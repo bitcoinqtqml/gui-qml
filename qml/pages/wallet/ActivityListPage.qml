@@ -261,6 +261,13 @@ Page {
                 objectName: "activityMoreButton"
                 checked: moreMenu.opened
                 onClicked: moreMenu.opened ? moreMenu.close() : moreMenu.open()
+
+                HoverToolTip {
+                    objectName: "activityMoreButtonTooltip"
+                    y: moreButton.height + Theme.space.m
+                    visible: moreButton.hovered && !moreMenu.opened
+                    text: moreButton.Accessible.name
+                }
             }
         }
 
@@ -304,6 +311,13 @@ Page {
                     iconSize: 20
                     text: count === 1 ? qsTr("1 active filter") : qsTr("%1 active filters").arg(count)
                     onClicked: clearFiltersMenu.opened ? clearFiltersMenu.close() : clearFiltersMenu.open()
+
+                    HoverToolTip {
+                        objectName: "activityActiveFiltersButtonTooltip"
+                        y: activeFiltersButton.height + Theme.space.m
+                        visible: activeFiltersButton.hovered && !clearFiltersMenu.opened
+                        text: activeFiltersButton.Accessible.name
+                    }
                 }
             }
             DropdownButton {
