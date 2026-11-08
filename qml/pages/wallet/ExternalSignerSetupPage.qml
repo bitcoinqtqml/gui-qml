@@ -21,7 +21,7 @@ OnboardingView {
     // Closing the download warning hides it until the step opens again,
     // like the RPC console's warning.
     property bool downloadWarningShown: true
-    readonly property var pathSection: loadedChildView ? loadedChildView.pathSection : null
+    property ExternalSignerPathSection pathSection: null
     readonly property bool deviceReady: root.pathSection !== null && root.pathSection.deviceReady
 
     signal cancel()
@@ -58,8 +58,13 @@ OnboardingView {
     }
 
     childView: ColumnLayout {
-        property alias pathSection: pathSection
         spacing: Theme.space.l
+
+        Binding {
+            target: root
+            property: "pathSection"
+            value: pathSection
+        }
 
         // Titled like the "Signer executable" section under it, so the step
         // reads as what to do, then where to do it. The links are part of

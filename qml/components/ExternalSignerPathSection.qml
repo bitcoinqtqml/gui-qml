@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
-import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import org.bitcoincore.qt 1.0
 
@@ -23,17 +22,17 @@ FormSection {
     // The field and Browse share one height, which grows with larger text
     // so neither label outgrows its control.
     readonly property int controlHeight: Math.round(Theme.size.control * Math.max(1, Theme.textScale))
-    readonly property var signerStatus: (optionsModel.coreSettingStatuses || ({})).signer || ({})
+    readonly property var signerStatus: (ApplicationModels.optionsModel.coreSettingStatuses || ({})).signer || ({})
     // The path and the check results live in externalSignerModel, shared by
     // every page that shows them; the section binds to it and forwards input.
-    readonly property bool editable: externalSignerModel.canEdit
-    readonly property bool canCheck: externalSignerModel.canCheck
-    readonly property string pathText: externalSignerModel.draftPath
-    readonly property string pathError: externalSignerModel.pathError
-    readonly property bool checking: externalSignerModel.checking
-    readonly property int status: externalSignerModel.status
-    readonly property bool commandResponding: externalSignerModel.commandResponding
-    readonly property bool deviceReady: externalSignerModel.deviceReady
+    readonly property bool editable: ApplicationModels.externalSignerModel.canEdit
+    readonly property bool canCheck: ApplicationModels.externalSignerModel.canCheck
+    readonly property string pathText: ApplicationModels.externalSignerModel.draftPath
+    readonly property string pathError: ApplicationModels.externalSignerModel.pathError
+    readonly property bool checking: ApplicationModels.externalSignerModel.checking
+    readonly property int status: ApplicationModels.externalSignerModel.status
+    readonly property bool commandResponding: ApplicationModels.externalSignerModel.commandResponding
+    readonly property bool deviceReady: ApplicationModels.externalSignerModel.deviceReady
 
     // The status icons' images pad their shapes differently: the cross fills
     // its image, the check and the alert leave a wide margin. Each gets the
@@ -48,7 +47,7 @@ FormSection {
     // Checks only run when asked for. The model saves an edited path first,
     // then runs the signer command off the GUI thread.
     function check() {
-        externalSignerModel.check()
+        ApplicationModels.externalSignerModel.check()
     }
 
     // A long path scrolls to its end after editing; show where it starts
@@ -58,7 +57,7 @@ FormSection {
     }
 
     function choosePath() {
-        pathDialog.currentFolder = optionsModel.externalSignerPathFolder(externalSignerModel.draftPath)
+        pathDialog.currentFolder = ApplicationModels.optionsModel.externalSignerPathFolder(ApplicationModels.externalSignerModel.draftPath)
         pathDialog.open()
     }
 
@@ -73,9 +72,9 @@ FormSection {
     // path loading. Typing into the field replaces its binding, so follow
     // the model's change signal.
     Connections {
-        target: externalSignerModel
+        target: ApplicationModels.externalSignerModel
         function onDraftPathChanged() {
-            if (pathInput.text !== externalSignerModel.draftPath) pathInput.text = externalSignerModel.draftPath
+            if (pathInput.text !== ApplicationModels.externalSignerModel.draftPath) pathInput.text = ApplicationModels.externalSignerModel.draftPath
             root.showPathStart()
         }
     }
@@ -88,7 +87,7 @@ FormSection {
         onAccepted: {
             if (selectedFile.toString().length === 0) return
             // A local path, not a file URL. Checking it is a separate step.
-            externalSignerModel.draftPath = walletController.normalizeWalletPath(selectedFile.toString())
+            ApplicationModels.externalSignerModel.draftPath = ApplicationModels.walletController.normalizeWalletPath(selectedFile.toString())
         }
     }
 
@@ -117,7 +116,7 @@ FormSection {
                 fieldHeight: root.controlHeight
                 fieldBackgroundColor: Theme.color.surface(root.surfaceLevel + 2)
                 fieldTextStyle: Theme.text.monoDescription
-                text: externalSignerModel.draftPath
+                text: ApplicationModels.externalSignerModel.draftPath
                 // An example path, not an instruction: the section title names the field.
                 placeholderText: Qt.platform.os === "windows"
                     //: Example path shown in the empty signer executable field on Windows. Keep it a file path.
@@ -129,7 +128,7 @@ FormSection {
                         : qsTr("/home/you/Downloads/hwi")
                 errorText: root.pathError
                 supportingText: root.signerStatus.infoText || ""
-                onTextChanged: externalSignerModel.draftPath = text
+                onTextChanged: ApplicationModels.externalSignerModel.draftPath = text
                 onAccepted: root.check()
             }
 
@@ -170,7 +169,7 @@ FormSection {
             : root.status === ExternalSignerModel.NotResponding ? "image://images/cross-circle-filled" : ""
         valueIconSize: root.statusIconBox(valueIconSource.toString())
         valueIconColor: root.commandResponding ? Theme.color.successText : Theme.color.dangerText
-        errorText: root.status === ExternalSignerModel.NotResponding ? externalSignerModel.error : ""
+        errorText: root.status === ExternalSignerModel.NotResponding ? ApplicationModels.externalSignerModel.error : ""
     }
 
     ValueRow {
@@ -184,8 +183,8 @@ FormSection {
         value: {
             switch (root.status) {
             case ExternalSignerModel.Ready:
-                return externalSignerModel.deviceName.length > 0
-                    ? externalSignerModel.deviceName
+                return ApplicationModels.externalSignerModel.deviceName.length > 0
+                    ? ApplicationModels.externalSignerModel.deviceName
                     //: Device status: one device was found, but it did not report a name.
                     : qsTr("Found")
             //: Device status: more than one hardware device is connected; only one can be used.
@@ -203,7 +202,7 @@ FormSection {
         valueIconColor: root.deviceReady ? Theme.color.successText : Theme.color.warningIcon
         supportingText: {
             if (root.deviceReady) return ""
-            if (externalSignerModel.error.length > 0) return externalSignerModel.error
+            if (ApplicationModels.externalSignerModel.error.length > 0) return ApplicationModels.externalSignerModel.error
             //: Shown when the external signer command works but no hardware device was found.
             return qsTr("Connect and unlock your device, then check again.")
         }
