@@ -1205,7 +1205,7 @@ bool WalletQmlModel::setCurrentPaymentRequestAddress(QString address)
     // An address that has received a payment is not offered for a new
     // request. Refuse it here too: the Receive page would otherwise
     // replace it with a fresh address without telling the user.
-    if (usedAddresses().count(QString::fromStdString(EncodeDestination(destination))) > 0) {
+    if (usedAddresses().contains(QString::fromStdString(EncodeDestination(destination)))) {
         return false;
     }
 
@@ -2049,7 +2049,7 @@ std::set<QString> WalletQmlModel::usedAddresses() const
                 continue;
 
             const QString address{QString::fromStdString(EncodeDestination(wallet_tx.txout_address[i]))};
-            if (!address.isEmpty() && receive_addresses.count(address) > 0)
+            if (!address.isEmpty() && receive_addresses.contains(address))
                 addresses.insert(address);
         }
     }
@@ -2083,7 +2083,7 @@ std::set<QString> WalletQmlModel::changeAddresses() const
             if (tx_out.txout.nValue <= 0)
                 continue;
 
-            if (change_outpoints.count(outpoint) > 0) {
+            if (change_outpoints.contains(outpoint)) {
                 CTxDestination destination;
                 if (!ExtractDestination(tx_out.txout.scriptPubKey, destination))
                     continue;
