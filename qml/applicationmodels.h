@@ -21,6 +21,7 @@
 #include <qml/models/peerlistsortproxy.h>
 #include <qml/models/rpcconsolemodel.h>
 #include <qml/models/walletlistmodel.h>
+#include <qml/quithandler.h>
 #include <qml/walletqmlcontroller.h>
 
 #include <QObject>
@@ -48,6 +49,7 @@ class ApplicationModels : public QObject
     Q_PROPERTY(ExternalSignerModel* externalSignerModel READ externalSignerModel CONSTANT)
     Q_PROPERTY(DesktopWindowBehaviorModel* desktopWindowBehaviorModel READ desktopWindowBehaviorModel CONSTANT)
     Q_PROPERTY(DesktopTrayIconController* desktopTrayIconController READ desktopTrayIconController CONSTANT)
+    Q_PROPERTY(QmlQuitHandler* quitHandler READ quitHandler CONSTANT)
     Q_PROPERTY(OnboardingOptionsModel* onboardingOptionsModel READ onboardingOptionsModel CONSTANT)
     Q_PROPERTY(QString startupError READ startupError CONSTANT)
 
@@ -70,6 +72,7 @@ public:
     ExternalSignerModel* externalSignerModel() const { return m_context ? m_context->contextProperty(QStringLiteral("externalSignerModel")).value<ExternalSignerModel*>() : nullptr; }
     DesktopWindowBehaviorModel* desktopWindowBehaviorModel() const { return m_context ? m_context->contextProperty(QStringLiteral("desktopWindowBehaviorModel")).value<DesktopWindowBehaviorModel*>() : nullptr; }
     DesktopTrayIconController* desktopTrayIconController() const { return m_context ? m_context->contextProperty(QStringLiteral("desktopTrayIconController")).value<DesktopTrayIconController*>() : nullptr; }
+    QmlQuitHandler* quitHandler() const { return m_context ? m_context->contextProperty(QStringLiteral("quitHandler")).value<QmlQuitHandler*>() : nullptr; }
     OnboardingOptionsModel* onboardingOptionsModel() const { return m_context ? m_context->contextProperty(QStringLiteral("optionsModel")).value<OnboardingOptionsModel*>() : nullptr; }
     QString startupError() const { return m_context ? m_context->contextProperty(QStringLiteral("message")).toString() : QString{}; }
 

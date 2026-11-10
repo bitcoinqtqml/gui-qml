@@ -63,6 +63,7 @@ struct WalletCommandResult {
     QString imported_key_scheme;
     bool migration_required{false};
     bool passphrase_required{false};
+    bool shutdown_requested{false};
 };
 
 QString NormalizeWalletPathHelper(const QString& path)
@@ -261,6 +262,10 @@ void WalletQmlController::setSelectedWallet(QString path, QString wallet_format)
         }
     }
 
+    if (walletImportInProgress()) {
+        return;
+    }
+
     startWalletLoad(path, wallet_format);
 }
 
@@ -367,6 +372,12 @@ void WalletQmlController::closeWallet(const QString& path)
 {
     if (!m_initialized) {
         setWalletLoadError(tr("Wallets are still loading. Try again in a moment."));
+        return;
+    }
+
+    // Core announces an imported wallet before the restore returns, and the
+    // result would add the closed wallet back.
+    if (walletImportInProgress() && path.trimmed() == m_importing_wallet_name) {
         return;
     }
 
@@ -713,7 +724,7 @@ void WalletQmlController::createWalletAsync(const QString& name,
 
 void WalletQmlController::createSingleSigWallet(const QString &name, const QString &passphrase)
 {
-    if (m_wallet_load_in_progress) {
+    if (walletWorkerBusy()) {
         return;
     }
     clearWalletCreateStatus();
@@ -745,6 +756,9 @@ void WalletQmlController::setExternalSignerModel(ExternalSignerModel* model)
 
 bool WalletQmlController::createExternalSignerWallet(const QString& name)
 {
+    if (walletImportInProgress()) {
+        return false;
+    }
     clearWalletLoadStatus();
     clearWalletMigrationStatus();
 #ifndef ENABLE_EXTERNAL_SIGNER
@@ -797,7 +811,7 @@ bool WalletQmlController::createExternalSignerWallet(const QString& name)
 
 void WalletQmlController::createWatchOnlyWallet(const QString &name, const QString &xpub)
 {
-    if (m_wallet_load_in_progress) {
+    if (walletWorkerBusy()) {
         return;
     }
     clearWalletLoadStatus();
@@ -864,7 +878,10 @@ void WalletQmlController::createWatchOnlyWallet(const QString &name, const QStri
 void WalletQmlController::importWallet(const QString& path)
 {
     if (!m_initialized) {
-        setWalletLoadError(tr("Wallets are still loading. Try again in a moment."));
+        setWalletImportError(tr("Wallets are still loading. Try again in a moment."));
+        return;
+    }
+    if (walletWorkerBusy()) {
         return;
     }
     startWalletImport(path);
@@ -886,6 +903,11 @@ void WalletQmlController::migrateWallet(const QString& path, const QString& pass
 {
     if (!m_initialized) {
         setWalletMigrationError(tr("Wallets are still loading. Try again in a moment."));
+        return;
+    }
+    if (walletWorkerBusy()) {
+        setWalletMigrationError(tr("Another wallet is still opening. Try again when it finishes."));
+        Q_EMIT walletMigrationFailed();
         return;
     }
     startWalletMigration(path, QmlUtil::SecureStringFromQString(passphrase));
@@ -981,7 +1003,7 @@ QString WalletQmlController::walletNameAvailabilityError(const QString& name) co
 
 QString WalletQmlController::walletImportErrorTitle() const
 {
-    const QString error = m_wallet_load_error.trimmed();
+    const QString error = m_wallet_import_error.trimmed();
     if (error.isEmpty()) {
         return {};
     }
@@ -1003,7 +1025,7 @@ QString WalletQmlController::walletImportErrorTitle() const
 
 QString WalletQmlController::walletImportErrorDescription() const
 {
-    const QString error = m_wallet_load_error.trimmed();
+    const QString error = m_wallet_import_error.trimmed();
     if (error.isEmpty()) {
         return {};
     }
@@ -1025,7 +1047,7 @@ QString WalletQmlController::walletImportErrorDescription() const
 
 QString WalletQmlController::walletImportErrorHelpText() const
 {
-    QString error = m_wallet_load_error.trimmed();
+    QString error = m_wallet_import_error.trimmed();
     if (error.isEmpty()) {
         return {};
     }
@@ -1078,20 +1100,25 @@ void WalletQmlController::startWalletImport(const QString& path)
     clearWalletMigrationStatus();
     clearWalletLoadStatus();
     clearLastImportedWalletInfo();
+    setWalletImportError(QString());
 
     if (normalized_path.isEmpty()) {
-        setWalletLoadError(tr("Choose a wallet backup file."));
+        setWalletImportError(tr("Choose a wallet backup file."));
         return;
     }
 
     if (!QFileInfo::exists(normalized_path)) {
-        setWalletLoadError(tr("The selected wallet path does not exist."));
+        setWalletImportError(tr("The selected wallet path does not exist."));
         return;
     }
 
     const QString restore_wallet_name = inferRestoreWalletName(normalized_path);
+    if (restore_wallet_name.isEmpty()) {
+        setWalletImportError(tr("Choose a wallet backup file."));
+        return;
+    }
 
-    setWalletLoadInProgress(true);
+    setImportingWalletName(restore_wallet_name);
 
     if (!m_session.run(m_command_task, [node_session = &m_session,
                              preferences = &m_preferences, normalized_path, restore_wallet_name](interfaces::Node& node) {
@@ -1102,26 +1129,28 @@ void WalletQmlController::startWalletImport(const QString& path)
         out.warnings = JoinWarnings(warnings);
         if (!wallet) {
             out.error = QString::fromStdString(util::ErrorString(wallet).translated);
+            out.shutdown_requested = node.shutdownRequested();
         } else {
             out.imported_key_scheme = WalletQmlModel::keySchemeDisplayText(WalletQmlModel::keySchemeForWallet(**wallet));
             out.session = WalletSession::Create(node_session->pool(), std::move(*wallet), node_session, preferences);
         }
         return out;
     }, [this](WalletCommandResult out) {
-        setWalletLoadInProgress(false);
         setWalletLoadWarnings(out.warnings);
         if (!out.session) {
-            setWalletLoadError(out.error.isEmpty() ? tr("Wallet import failed.") : out.error);
+            failWalletImport(out.error.isEmpty() ? tr("Wallet import failed.") : out.error, out.shutdown_requested);
             return;
         }
         setLastImportedWalletInfo(out.session->walletName(), out.imported_key_scheme);
-        WalletQmlModel* wallet_model = addOrSelectWalletModel(std::move(out.session));
+        WalletQmlModel* wallet_model = addOrSelectWalletModel(std::move(out.session), /*select=*/m_selected_wallet == m_empty_wallet);
+        // Core announces the wallet before restoreWallet() returns, so only
+        // this result marks the end of the import.
+        setImportingWalletName(QString());
         Q_EMIT walletImportSucceeded(wallet_model);
     }, [this](std::exception_ptr) {
-        setWalletLoadInProgress(false);
-        setWalletLoadError(tr("Wallet import failed."));
+        failWalletImport(tr("Wallet import failed."));
     })) {
-        setWalletLoadInProgress(false);
+        setImportingWalletName(QString());
     }
 }
 
@@ -1454,12 +1483,43 @@ void WalletQmlController::setWalletLoadInProgress(bool in_progress)
     }
 }
 
+void WalletQmlController::setImportingWalletName(const QString& wallet_name)
+{
+    if (m_importing_wallet_name != wallet_name) {
+        m_importing_wallet_name = wallet_name;
+        Q_EMIT walletImportInProgressChanged();
+    }
+}
+
 void WalletQmlController::setWalletLoadError(const QString& error)
 {
     if (m_wallet_load_error != error) {
         m_wallet_load_error = error;
         Q_EMIT walletLoadErrorChanged();
     }
+}
+
+void WalletQmlController::failWalletImport(const QString& error, bool shutdown_requested)
+{
+    // Shutdown aborts the rescan. Reporting that would reopen the import
+    // modal over the shutdown screen.
+    if (m_shutting_down || shutdown_requested) {
+        setImportingWalletName(QString());
+        return;
+    }
+    setWalletImportError(error);
+    setImportingWalletName(QString());
+    Q_EMIT walletImportFailed();
+}
+
+void WalletQmlController::setWalletImportError(const QString& error)
+{
+    if (m_wallet_import_error != error) {
+        m_wallet_import_error = error;
+        Q_EMIT walletImportErrorChanged();
+    }
+    // The import flow still follows the shared load error.
+    if (!error.isEmpty()) setWalletLoadError(error);
 }
 
 void WalletQmlController::setWalletLoadWarnings(const QString& warnings)
