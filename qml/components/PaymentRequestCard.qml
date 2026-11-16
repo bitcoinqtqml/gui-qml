@@ -8,6 +8,7 @@ import QtQuick.Layouts 1.15
 import org.bitcoincore.qt 1.0
 import "../controls"
 import "../pages/wallet"
+import "../controls/utils.js" as Utils
 
 Pane {
     id: root
@@ -121,7 +122,9 @@ Pane {
 
     function saveField(name, field) {
         if (!request || saved || !field.modified) return true
-        const value = name === "amount" ? displayAmount.parseDisplayToSatoshi(field.text) : field.text
+        const value = name === "amount"
+            ? displayAmount.parseDisplayToSatoshi(Utils.normalizeDecimalInput(field.text, amountInput.decimalPoint))
+            : field.text
         if (name === "amount" && value < 0) {
             amountErrorText = amountUnit === BitcoinAmount.SAT
                 ? qsTr("Enter a whole number of sats, up to 2,100,000,000,000,000.")
@@ -137,7 +140,9 @@ Pane {
     function saveFields() {
         if (saved) {
             if (!canUpdate) return false
-            const amount = paymentReceived ? request.amount.satoshi : displayAmount.parseDisplayToSatoshi(amountInput.text)
+            const amount = paymentReceived
+                ? request.amount.satoshi
+                : displayAmount.parseDisplayToSatoshi(Utils.normalizeDecimalInput(amountInput.text, amountInput.decimalPoint))
             if (amount < 0) { amountErrorText = qsTr("Enter a valid amount."); return false }
             amountErrorText = ""
             actionErrorText = ""
@@ -573,8 +578,10 @@ Pane {
                         fieldTextStyle: Theme.text.monoDescription
                         inputMethodHints: Qt.ImhFormattedNumbersOnly
                         maximumLength: 32
-                        validator: RegularExpressionValidator { regularExpression: /^0*\d{0,16}([.,]\d{0,8})?$/ }
-                        onTextChanged: if (displayAmount.parseDisplayToSatoshi(text) >= 0) root.amountErrorText = ""
+                        validator: RegularExpressionValidator {
+                            regularExpression: new RegExp("^0*\\d{0,16}(" + Utils.decimalSeparatorPattern(amountInput.decimalPoint) + "\\d{0,8})?$")
+                        }
+                        onTextChanged: if (displayAmount.parseDisplayToSatoshi(Utils.normalizeDecimalInput(text, amountInput.decimalPoint)) >= 0) root.amountErrorText = ""
                         onEditingFinished: if (!root.saved) root.saveField("amount", this)
                         unitControl: AmountUnitButton {
                             id: unitButton
