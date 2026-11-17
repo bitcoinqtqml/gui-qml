@@ -217,6 +217,7 @@ public:
     Q_INVOKABLE bool importPsbtFromFile(const QString& path);
     Q_INVOKABLE bool saveCurrentTransactionAsPsbt(const QString& path);
     Q_INVOKABLE void discardCurrentTransaction();
+    Q_INVOKABLE QString rebroadcastTransaction(const QString& txid);
     PsbtQmlModel* importedPsbt() const { return m_imported_psbt_model; }
     std::shared_ptr<WalletSession> walletSession() const { return m_session; }
     NodeSession* nodeSession() const { return m_node_session; }
@@ -306,6 +307,7 @@ Q_SIGNALS:
     // Core callback while it holds the wallet lock.
     void transactionChanged(const QString& txid, int change);
     void transactionNotification(const QString& title, const QString& body);
+    void transactionRebroadcastFinished(const QString& txid, const QString& error);
 
 private:
     enum class CurrentTransactionSource {

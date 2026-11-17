@@ -1338,6 +1338,9 @@ private:
     Q_PROPERTY(bool removeReceiveRequestResult MEMBER m_remove_receive_request_result NOTIFY removeReceiveRequestResultChanged)
     Q_PROPERTY(bool deferPaymentRequestUpdate MEMBER m_defer_payment_request_update)
     Q_PROPERTY(bool updatePaymentRequestResult MEMBER m_update_payment_request_result NOTIFY updatePaymentRequestResultChanged)
+    Q_PROPERTY(QString rebroadcastResponse MEMBER m_rebroadcast_response NOTIFY walletInfoChanged)
+    Q_PROPERTY(QString lastRebroadcastTxid MEMBER m_last_rebroadcast_txid NOTIFY lastRebroadcastTxidChanged)
+    Q_PROPERTY(int rebroadcastTransactionCalls MEMBER m_rebroadcast_transaction_calls NOTIFY rebroadcastTransactionCallsChanged)
 
 public:
     enum class KeyScheme {
@@ -1374,6 +1377,9 @@ public:
     bool m_defer_payment_request_update{false};
     bool m_update_payment_request_result{true};
     bool m_receive_request_reconciliation_pending{false};
+    QString m_rebroadcast_response;
+    QString m_last_rebroadcast_txid;
+    int m_rebroadcast_transaction_calls{0};
     QString m_saved_payment_request_label;
     QString m_saved_payment_request_message;
     QString m_saved_payment_request_note_self;
@@ -1845,6 +1851,17 @@ public:
         Q_EMIT paymentRequestRemoved(request_id, true);
         return true;
     }
+    Q_INVOKABLE QString rebroadcastTransaction(const QString& txid)
+    {
+        ++m_rebroadcast_transaction_calls;
+        m_last_rebroadcast_txid = txid;
+        Q_EMIT lastRebroadcastTxidChanged();
+        Q_EMIT rebroadcastTransactionCallsChanged();
+        QMetaObject::invokeMethod(this, [this, txid, res = m_rebroadcast_response] {
+            Q_EMIT transactionRebroadcastFinished(txid, res);
+        }, Qt::QueuedConnection);
+        return QString{};
+    }
 
 Q_SIGNALS:
     void availableChanged();
@@ -1897,6 +1914,9 @@ Q_SIGNALS:
     void sendTransactionFinished(bool success, const QString& txid, bool needsUnlock, const QString& error);
     void broadcastTransactionFinished(bool success, const QString& txid, const QString& error);
     void psbtSaveFinished(const QString& error);
+    void lastRebroadcastTxidChanged();
+    void rebroadcastTransactionCallsChanged();
+    void transactionRebroadcastFinished(const QString& txid, const QString& error);
 
 private:
     void setTransactionStatus(const QString& error, bool needs_unlock)
