@@ -3895,6 +3895,40 @@ void WalletQmlModel::discardCurrentTransaction()
     }
 }
 
+QString WalletQmlModel::rebroadcastTransaction(const QString& txid)
+{
+    if (!available()) {
+        return tr("The wallet is not available.");
+    }
+    const auto txid_opt{Txid::FromHex(txid.toStdString())};
+    if (!txid_opt.has_value()) {
+        return tr("Could not parse transaction id: %1").arg(txid);
+    }
+
+    const QPointer<WalletQmlModel> guard{this};
+    const bool queued = m_session->post([guard, txid, target = txid_opt.value()](interfaces::Wallet& wallet) {
+        QString error;
+        try {
+            const auto result{wallet.rebroadcastTransaction(target)};
+            if (!result) {
+                error = LocalizedString(result.error().message);
+            }
+        } catch (const std::exception& e) {
+            error = QString::fromUtf8(e.what());
+        } catch (...) {
+            error = tr("Unexpected exception while rebroadcasting the transaction.");
+        }
+        guithread::PostToGui([guard, txid, error = std::move(error)]() {
+            if (!guard) return;
+            Q_EMIT guard->transactionRebroadcastFinished(txid, error);
+        });
+    });
+
+    if (!queued) {
+        return tr("Could not schedule the rebroadcast job in the background.");
+    }
+    return QString{};
+}
 void WalletQmlModel::selectCoin(const COutPoint& output)
 {
     const bool was_selected{m_coin_control.IsSelected(output)};
