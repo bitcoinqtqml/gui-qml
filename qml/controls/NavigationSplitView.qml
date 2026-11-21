@@ -54,6 +54,10 @@ Item {
         if (moveFocus) (shownLoader.item || shownLoader).forceActiveFocus()
     }
 
+    function mirroredX(x, itemWidth) {
+        return LayoutMirroring.enabled ? root.width - x - itemWidth : x
+    }
+
     clip: true
 
     // States drive these plain flags rather than the loaders' own visible
@@ -77,7 +81,7 @@ Item {
         id: primaryLoader
         objectName: "navigationSplitPrimary"
         sourceComponent: root.primaryComponent
-        x: columns.primaryX
+        x: root.mirroredX(columns.primaryX, width)
         width: root.isCompact ? root.width : root.effectivePrimaryWidth
         height: root.height
         visible: columns.primaryShown
@@ -88,7 +92,7 @@ Item {
         id: separator
         objectName: "navigationSplitSeparator"
         visible: !root.isCompact && root.separatorWidth > 0
-        x: primaryLoader.width
+        x: root.mirroredX(primaryLoader.width, width)
         width: root.separatorWidth
         height: root.height
         color: root.separatorColor
@@ -98,7 +102,7 @@ Item {
         id: detailLoader
         objectName: "navigationSplitDetail"
         sourceComponent: root.detailComponent
-        x: columns.detailX
+        x: root.mirroredX(columns.detailX, width)
         width: root.isCompact
             ? root.width
             : Math.max(0, root.width - primaryLoader.width - root.separatorWidth)

@@ -119,8 +119,8 @@ SettingsPage {
                 id: messageFilterMenu
                 objectName: "debugLogFilterMenu"
                 parent: messageFilterButton
-                x: parent.width - width
-                y: parent.height + 2
+                x: messageFilterButton.mirrored ? 0 : messageFilterButton.width - width
+                y: messageFilterButton.height + 2
                 modal: true
                 dim: false
 
@@ -164,8 +164,8 @@ SettingsPage {
                 id: logOptionsMenu
                 objectName: "debugLogOptionsMenu"
                 parent: logOptionsButton
-                x: parent.width - width
-                y: parent.height + 2
+                x: logOptionsButton.mirrored ? 0 : logOptionsButton.width - width
+                y: logOptionsButton.height + 2
                 modal: true
                 dim: false
 

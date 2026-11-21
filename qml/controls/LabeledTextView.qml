@@ -39,6 +39,7 @@ LabeledField {
         selectByMouse: true
         textFormat: TextEdit.PlainText
         wrapMode: TextEdit.Wrap
+        horizontalAlignment: TextEdit.AlignLeft
         leftPadding: root.fieldPadding
         rightPadding: root.fieldPadding
         topPadding: root.fieldPadding

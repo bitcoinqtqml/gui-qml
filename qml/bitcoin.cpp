@@ -113,6 +113,7 @@
 #include <QPixmap>
 #include <QGuiApplication>
 #include <QJSEngine>
+#include <QLocale>
 #include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -567,6 +568,12 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     app.setApplicationName(QAPP_APP_NAME_DEFAULT);
 
     QmlTranslations translations;
+    const auto install_language = [&](const QString& lang) {
+        translations.install(lang);
+        const bool rtl = !lang.isEmpty() && QLocale(lang).textDirection() == Qt::RightToLeft;
+        const bool reverse = gArgs.GetBoolArg("-reverselayout", false);
+        QGuiApplication::setLayoutDirection(rtl != reverse ? Qt::RightToLeft : Qt::LeftToRight);
+    };
 
     // Parse command-line options. We do this after qt in order to show an error if there are problems parsing these.
     SetupServerArgs(gArgs, init->canListenIpc());
@@ -606,7 +613,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         ? QSettings().value(SettingsKeys::LANGUAGE, QmlLegacySettings::ReadLegacyGuiLanguage(QString::fromStdString(gArgs.GetChainTypeString()))).toString()
         : cli_lang;
     if (quit_handler.isQuitRequested()) return EXIT_SUCCESS;
-    translations.install(startup_language);
+    install_language(startup_language);
 
     std::vector<std::string> command_line_args;
     command_line_args.reserve(argc);
@@ -903,12 +910,12 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     engine->rootContext()->setContextProperty("testAutomationEnabled", false);
 #endif
     // Keep the startup language until the settings snapshot is ready.
-    if (options_model.settingsReady()) translations.install(options_model.language());
+    if (options_model.settingsReady()) install_language(options_model.language());
     engine->setUiLanguage(QmlLocaleName(QmlNamesLocale()));
 
     // Retranslate the QML UI immediately when the user picks a new language.
     QObject::connect(&options_model, &OptionsQmlModel::languageChanged, [&]() {
-        translations.install(options_model.language());
+        install_language(options_model.language());
         engine->setUiLanguage(QmlLocaleName(QmlNamesLocale()));
         engine->retranslate();
     });
