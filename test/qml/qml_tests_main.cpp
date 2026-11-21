@@ -4602,45 +4602,187 @@ private:
 class MockRpcOutputModel : public QAbstractListModel
 {
     Q_OBJECT
-    Q_PROPERTY(int count READ rowCount CONSTANT)
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
 
 public:
-    int rowCount(const QModelIndex& = {}) const override { return 0; }
-    QVariant data(const QModelIndex&, int) const override { return {}; }
+    enum Roles {
+        TimestampRole = Qt::UserRole + 1,
+        ContentRole,
+        PlainContentRole,
+        CategoryRole,
+        EntryRole,
+        CommandRole,
+        RedactedRole,
+    };
+
+    int count() const { return m_rows.size(); }
+    int rowCount(const QModelIndex& parent = QModelIndex{}) const override
+    {
+        return parent.isValid() ? 0 : count();
+    }
+
+    QVariant data(const QModelIndex& index, int role) const override
+    {
+        if (!index.isValid() || index.row() < 0 || index.row() >= count()) return {};
+        return get(index.row()).value(QString::fromLatin1(roleNames().value(role)));
+    }
+
     QHash<int, QByteArray> roleNames() const override
     {
-        return {{Qt::UserRole + 1, "timestamp"}, {Qt::UserRole + 2, "content"}, {Qt::UserRole + 3, "category"}};
+        return {
+            {TimestampRole, "timestamp"},
+            {ContentRole, "content"},
+            {PlainContentRole, "plainContent"},
+            {CategoryRole, "category"},
+            {EntryRole, "entry"},
+            {CommandRole, "command"},
+            {RedactedRole, "redacted"},
+        };
     }
+
+    Q_INVOKABLE QVariantMap get(int row) const
+    {
+        if (row < 0 || row >= count()) return {};
+        return m_rows.at(row);
+    }
+
+    Q_INVOKABLE QString plainTextAt(int row) const
+    {
+        return get(row).value(QStringLiteral("plainContent")).toString();
+    }
+
+    void appendEntry(int category, const QString& text, const QString& command, bool redacted)
+    {
+        const QStringList lines = text.split(QLatin1Char('\n'));
+        beginInsertRows({}, count(), count() + lines.size() - 1);
+        for (int i = 0; i < lines.size(); ++i) {
+            m_rows.append(QVariantMap{
+                {QStringLiteral("timestamp"), i == 0 ? QStringLiteral("12:00:00") : QString{}},
+                {QStringLiteral("content"), lines.at(i).toHtmlEscaped()},
+                {QStringLiteral("plainContent"), lines.at(i)},
+                {QStringLiteral("category"), category},
+                {QStringLiteral("entry"), m_next_entry},
+                {QStringLiteral("command"), command},
+                {QStringLiteral("redacted"), redacted},
+            });
+        }
+        ++m_next_entry;
+        endInsertRows();
+        Q_EMIT countChanged();
+    }
+
+    void removeFront(int count)
+    {
+        count = std::min(count, int(m_rows.size()));
+        if (count <= 0) return;
+        beginRemoveRows({}, 0, count - 1);
+        m_rows.remove(0, count);
+        endRemoveRows();
+        Q_EMIT countChanged();
+    }
+
+    void clear()
+    {
+        beginResetModel();
+        m_rows.clear();
+        endResetModel();
+        Q_EMIT countChanged();
+    }
+
+Q_SIGNALS:
+    void countChanged();
+
+private:
+    QList<QVariantMap> m_rows;
+    int m_next_entry{0};
 };
 
 class MockRpcConsoleModel : public QObject
 {
     Q_OBJECT
-    Q_PROPERTY(bool executing READ executing CONSTANT)
+    Q_PROPERTY(bool executing MEMBER m_executing NOTIFY executingChanged)
     Q_PROPERTY(QStringList availableCommands READ availableCommands CONSTANT)
     Q_PROPERTY(QString recallWarning READ recallWarning CONSTANT)
-    Q_PROPERTY(QObject* outputModel READ outputModel CONSTANT)
+    Q_PROPERTY(QAbstractListModel* outputModel READ outputModel CONSTANT)
     Q_PROPERTY(QColor requestColor MEMBER m_request_color)
     Q_PROPERTY(QColor replyColor MEMBER m_reply_color)
     Q_PROPERTY(QColor errorColor MEMBER m_error_color)
     Q_PROPERTY(QColor keyColor MEMBER m_key_color)
+    Q_PROPERTY(QString lastSubmittedCommand MEMBER m_last_submitted NOTIFY testStateChanged)
+    Q_PROPERTY(QString lastSubmittedWallet MEMBER m_last_wallet NOTIFY testStateChanged)
+    Q_PROPERTY(QStringList submittedCommands READ submittedCommands NOTIFY testStateChanged)
+    Q_PROPERTY(int submitCalls MEMBER m_submit_calls NOTIFY testStateChanged)
+    Q_PROPERTY(int clearCalls MEMBER m_clear_calls NOTIFY testStateChanged)
 
 public:
-    bool executing() const { return false; }
-    QStringList availableCommands() const { return {}; }
+    QStringList availableCommands() const
+    {
+        return {QStringLiteral("getblockcount"), QStringLiteral("getblockchaininfo"), QStringLiteral("help")};
+    }
     QString recallWarning() const { return {}; }
-    QObject* outputModel() { return &m_output; }
-    Q_INVOKABLE bool submitCommand(const QString&, const QString&) { return false; }
+    QAbstractListModel* outputModel() { return &m_output; }
+    QStringList submittedCommands() const { return m_submitted_commands; }
+
+    Q_INVOKABLE bool submitCommand(const QString& command, const QString& wallet_name = {})
+    {
+        if (!m_accept_commands) return false;
+        m_last_submitted = command;
+        m_last_wallet = wallet_name;
+        m_submitted_commands.append(command);
+        ++m_submit_calls;
+        Q_EMIT testStateChanged();
+        return true;
+    }
     Q_INVOKABLE QString browseHistory(int, const QString& current) { return current; }
     Q_INVOKABLE void resetHistoryNavigation() {}
-    Q_INVOKABLE void clear() {}
+    Q_INVOKABLE void clear()
+    {
+        ++m_clear_calls;
+        m_output.clear();
+        Q_EMIT testStateChanged();
+    }
+
+    Q_INVOKABLE void setAcceptCommands(bool accept) { m_accept_commands = accept; }
+
+    Q_INVOKABLE void appendForTest(int category, const QString& text,
+                                   const QString& command = {}, bool redacted = false)
+    {
+        m_output.appendEntry(category, text, command, redacted);
+    }
+
+    Q_INVOKABLE void trimForTest(int count) { m_output.removeFront(count); }
+
+    Q_INVOKABLE void resetForTest()
+    {
+        m_output.clear();
+        m_executing = false;
+        m_accept_commands = true;
+        m_last_submitted.clear();
+        m_last_wallet.clear();
+        m_submitted_commands.clear();
+        m_submit_calls = 0;
+        m_clear_calls = 0;
+        Q_EMIT executingChanged();
+        Q_EMIT testStateChanged();
+    }
+
+Q_SIGNALS:
+    void executingChanged();
+    void testStateChanged();
 
 private:
     MockRpcOutputModel m_output;
+    bool m_executing{false};
+    bool m_accept_commands{true};
     QColor m_request_color;
     QColor m_reply_color;
     QColor m_error_color;
     QColor m_key_color;
+    QString m_last_submitted;
+    QString m_last_wallet;
+    QStringList m_submitted_commands;
+    int m_submit_calls{0};
+    int m_clear_calls{0};
 };
 
 class TestIconProvider : public QQuickImageProvider

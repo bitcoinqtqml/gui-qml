@@ -13,12 +13,28 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QVariantMap>
 #include <QVector>
 
 #include <atomic>
 #include <memory>
 #include <optional>
 
+/**
+ * List model exposing the console output rows.
+ *
+ * Owned by RpcConsoleModel and exposed to QML via the outputModel property;
+ * the MonospaceOutputView in CommandConsole.qml binds to it directly. One row
+ * holds one *line* of output, never a whole reply, so the view can virtualize.
+ * Rows are capped at kMaxRows; the oldest entries are dropped whole when the
+ * cap is hit.
+ *
+ * Each row carries the content twice: contentHtml for rendering and
+ * contentPlain for search offsets, accessibility and copying. Rows appended in
+ * one batch share an entry id, so a whole reply can be selected and copied.
+ * The rows echoing a submitted command also carry it in the command role, and
+ * whether secrets were redacted from it, so the view can offer to run it again.
+ */
 class RpcOutputListModel : public QAbstractListModel
 {
     Q_OBJECT
@@ -28,10 +44,20 @@ public:
     enum Role {
         TimestampRole = Qt::UserRole + 1,
         ContentRole,
+        PlainContentRole,
         CategoryRole,
+        EntryRole,
+        CommandRole,
+        RedactedRole,
     };
 
-    static constexpr int kMaxRows = 5000;
+    /** Counts lines, not characters: one line can hold a whole long reply. */
+    static constexpr int kMaxRows = 50000;
+
+    struct OutputLine {
+        QString html;
+        QString plain;
+    };
 
     explicit RpcOutputListModel(execution::Executor* drop_executor = nullptr, QObject* parent = nullptr);
     ~RpcOutputListModel() override;
@@ -40,7 +66,14 @@ public:
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    void appendRow(const QString& timestamp, const QString& contentHtml, int category);
+    /** Role values of @p row keyed by role name, as QML's ListModel::get(). */
+    Q_INVOKABLE QVariantMap get(int row) const;
+    /** The plainContent role of @p row, without building the whole get() map. */
+    Q_INVOKABLE QString plainTextAt(int row) const;
+
+    /** Append a block of lines as one batch; only its first row is stamped. */
+    void appendLines(const QString& timestamp, const QVector<OutputLine>& lines, int category,
+                     const QString& command = {}, bool redacted = false);
     void resetAll();
 
 Q_SIGNALS:
@@ -50,10 +83,15 @@ private:
     struct Row {
         QString timestamp;
         QString contentHtml;
+        QString contentPlain;
         int category;
+        int entry;
+        QString command;
+        bool redacted;
     };
     execution::Executor* m_drop_executor{nullptr};
     QVector<Row> m_rows;
+    int m_next_entry{0};
 };
 
 class RpcConsoleModel : public QObject
@@ -106,7 +144,8 @@ private:
         QString wallet_name;
     };
 
-    void appendFormattedRow(const QString& time, int category, const QString& rawText);
+    void appendFormattedRow(const QString& time, int category, const QString& rawText,
+                            const QString& command = {}, bool redacted = false);
     void setExecuting(bool executing);
     void setRecallWarning(const QString& warning);
 
