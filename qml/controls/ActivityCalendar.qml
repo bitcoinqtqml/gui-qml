@@ -18,7 +18,7 @@ ColumnLayout {
     readonly property real calendarCellWidth: {
         let width = 36
         for (let day = 1; day <= 7; ++day)
-            width = Math.max(width, weekdayMetrics.advanceWidth(root.namesLocale.dayName(day, Locale.ShortFormat)) + Theme.space.m)
+            width = Math.max(width, weekdayMetrics.advanceWidth(root.namesLocale.dayName(day, root.dayNameFormat)) + Theme.space.m)
         return Math.ceil(width)
     }
     property FontMetrics weekdayMetrics: FontMetrics { font: Theme.text.caption.font }
@@ -66,8 +66,21 @@ ColumnLayout {
     // Internal state --------------------------------------------------------
 
     // Dates written with words follow the app language when set, falling back to
-    // the Gregorian date locale; week start stays on Qt.locale().
-    readonly property var namesLocale: Qt.uiLanguage ? Qt.locale(Qt.uiLanguage) : root.dateLocale
+    // the Gregorian date locale; digits go through LocaleFormat.latinDigits.
+    readonly property var namesLocale: Qt.uiLanguage ? Qt.locale(Qt.uiLanguage)
+        : (LocaleFormat.hasLanguage ? Qt.locale(LocaleFormat.name) : root.dateLocale)
+    readonly property string namesLocaleName: Qt.uiLanguage ? Qt.uiLanguage
+        : (LocaleFormat.hasLanguage ? LocaleFormat.name : root.dateLocale.name)
+    // Locales without real abbreviations (Arabic) repeat the full day name as
+    // the short one, which overflows the 36px column; use narrow names there.
+    readonly property int dayNameFormat: {
+        for (var day = 1; day <= 7; ++day) {
+            if (root.namesLocale.dayName(day, Locale.ShortFormat) === root.namesLocale.dayName(day, Locale.LongFormat)) {
+                return Locale.NarrowFormat
+            }
+        }
+        return Locale.ShortFormat
+    }
 
     // The chips take the short form because they are narrow; the day cells
     // take the long form because they are only ever read aloud.
@@ -86,10 +99,9 @@ ColumnLayout {
     // the weekday header maps it onto JS getDay()'s 0 = Sunday .. 6 = Saturday
     // numbering (7 % 7 == 0).
     readonly property int weekStart: Qt.locale().firstDayOfWeek
-    // Locale for dates with month names. The system locale can name months
-    // from the user's calendar while the grid is Gregorian, so this one comes
-    // from C++, like the Activity list. The week start stays on the system
-    // locale.
+    // Locale for Gregorian dates. The system locale can name months from the
+    // user's calendar while the grid is Gregorian, so this one comes from C++.
+    // The week start stays on the system locale.
     property var dateLocale: DateLocale.gregorian
     property var todayDate: new Date()
     // Day the keyboard focus ring is on while the day grid has active focus;
@@ -102,7 +114,7 @@ ColumnLayout {
         if (!date || isNaN(date.getTime())) {
             return ""
         }
-        return date.toLocaleDateString(root.dateLocale, Locale.ShortFormat)
+        return LocaleFormat.latinDigits(date.toLocaleDateString(root.dateLocale, Locale.ShortFormat))
     }
 
     function isoDate(date) {
@@ -247,7 +259,7 @@ ColumnLayout {
     // selection state, so the state is announced to a screen reader and not
     // conveyed by color alone.
     function dayCellAccessibleName(cell) {
-        var base = cell.modelData.toLocaleDateString(root.namesLocale, AppLocale.wordDateFormat(Qt.uiLanguage || root.dateLocale.name, false))
+        var base = LocaleFormat.latinDigits(cell.modelData.toLocaleDateString(root.namesLocale, AppLocale.wordDateFormat(root.namesLocaleName, false)))
         if (cell.endpoint) {
             //: Screen reader label for a chosen start or end day in the Activity custom date range calendar. %1 is the date.
             return qsTr("%1, selected range endpoint").arg(base)
@@ -319,7 +331,7 @@ ColumnLayout {
             objectName: "calendarMonthLabel"
             Layout.fillWidth: true
             // toLocaleDateString localizes the month name; a Qt.formatDate format string would render C-locale English.
-            text: root.civilDate(root.calYear, root.calMonth, 1).toLocaleDateString(root.namesLocale, AppLocale.wordDateFormat(Qt.uiLanguage || root.dateLocale.name, true))
+            text: LocaleFormat.latinDigits(root.civilDate(root.calYear, root.calMonth, 1).toLocaleDateString(root.namesLocale, AppLocale.wordDateFormat(root.namesLocaleName, true)))
             horizontalAlignment: Text.AlignHCenter
             color: Theme.color.neutral9
             textStyle: Theme.text.subheading
@@ -359,7 +371,8 @@ ColumnLayout {
                 readonly property int jsDay: (root.weekStart + index) % 7
                 width: root.calendarCellWidth
                 height: Math.max(22, implicitHeight)
-                text: root.namesLocale.dayName(jsDay === 0 ? 7 : jsDay, Locale.ShortFormat)
+                objectName: "calendarDayName_" + index
+                text: root.namesLocale.dayName(jsDay === 0 ? 7 : jsDay, root.dayNameFormat)
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 color: Theme.color.neutral6
@@ -386,7 +399,7 @@ ColumnLayout {
         //: Screen reader name of the day grid in the Activity custom date range calendar.
         Accessible.name: qsTr("Calendar")
         Accessible.description: root.calendarFocusDate
-            ? root.calendarFocusDate.toLocaleDateString(root.namesLocale, AppLocale.wordDateFormat(Qt.uiLanguage || root.dateLocale.name, false)) : ""
+            ? LocaleFormat.latinDigits(root.calendarFocusDate.toLocaleDateString(root.namesLocale, AppLocale.wordDateFormat(root.namesLocaleName, false))) : ""
         onActiveFocusChanged: {
             if (activeFocus) {
                 root.ensureCalendarFocusDate()

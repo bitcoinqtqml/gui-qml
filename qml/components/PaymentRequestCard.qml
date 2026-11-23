@@ -509,7 +509,7 @@ Pane {
                 visible: root.saved && !!root.request.createdIso
                 Layout.fillWidth: true
                 Layout.topMargin: root.sharing || root.publicDetailsEdited ? 4 : 0
-                text: visible ? qsTr("Created %1").arg(new Date(root.request.createdIso).toLocaleString(Qt.locale(), Locale.ShortFormat)) : ""
+                text: visible ? qsTr("Created %1").arg(LocaleFormat.formatShortDateTime(new Date(root.request.createdIso))) : ""
                 textStyle: Theme.text.caption
                 color: Theme.color.neutral7
                 horizontalAlignment: Text.AlignHCenter

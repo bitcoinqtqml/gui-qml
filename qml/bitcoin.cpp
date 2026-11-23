@@ -40,6 +40,7 @@
 #include <qml/fonts.h>
 #include <qml/guiargs.h>
 #include <qml/legacy_settings_migration.h>
+#include <qml/localeformat.h>
 #include <qml/onboarding_settings.h>
 #include <qml/urlopener.h>
 #ifdef __ANDROID__
@@ -362,6 +363,7 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
         return new QmlAppLocale;
     });
     qmlRegisterType<QmlFileDialog>("org.bitcoincore.qt", 1, 0, "AppFileDialog");
+    qmlRegisterSingletonInstance<LocaleFormat>("org.bitcoincore.qt", 1, 0, "LocaleFormat", &LocaleFormat::instance());
     qmlRegisterType<BlockClockDial>("org.bitcoincore.qt", 1, 0, "BlockClockDial");
     qmlRegisterType<LineGraph>("org.bitcoincore.qt", 1, 0, "LineGraph");
     qmlRegisterUncreatableType<PeerDetailsModel>("org.bitcoincore.qt", 1, 0, "PeerDetailsModel", "");
@@ -570,6 +572,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     QmlTranslations translations;
     const auto install_language = [&](const QString& lang) {
         translations.install(lang);
+        LocaleFormat::setLanguage(QmlLocaleName(QmlNamesLocale()));
         const bool rtl = !lang.isEmpty() && QLocale(lang).textDirection() == Qt::RightToLeft;
         const bool reverse = gArgs.GetBoolArg("-reverselayout", false);
         QGuiApplication::setLayoutDirection(rtl != reverse ? Qt::RightToLeft : Qt::LeftToRight);

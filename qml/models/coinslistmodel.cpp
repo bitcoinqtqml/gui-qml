@@ -6,6 +6,7 @@
 #include <qml/bitcoinamount.h>
 #include <qml/datelocale.h>
 #include <qml/guithread.h>
+#include <qml/localeformat.h>
 #include <qml/models/listdiff.h>
 #include <qml/models/walletqmlmodel.h>
 #include <interfaces/wallet.h>
@@ -33,6 +34,9 @@ CoinsListModel::CoinsListModel(WalletQmlModel* parent)
     }
     // Translator changes send LanguageChange to the application object only.
     if (QCoreApplication::instance()) QCoreApplication::instance()->installEventFilter(this);
+    connect(&LocaleFormat::instance(), &LocaleFormat::localeChanged, this, [this] {
+        if (rowCount() > 0 && m_group != "address") Q_EMIT dataChanged(index(0, 0), index(rowCount() - 1, 0), {GroupRole});
+    });
     update();
 }
 
@@ -55,11 +59,15 @@ int CoinsListModel::rowCount(const QModelIndex& parent) const { return parent.is
 QString CoinsListModel::groupTitle(const Coin& coin) const
 {
     if (m_group == "address") return coin.address;
-    const QLocale names = QmlUtil::GregorianLocale(QmlNamesLocale());
+    const QLocale names = LocaleFormat::instance().hasLanguage()
+        ? LocaleFormat::locale()
+        : QmlUtil::GregorianLocale(QmlNamesLocale());
     const QLocale regional = QmlUtil::GregorianLocale();
-    return names.toString(
-        coin.date.date(),
-        QmlWordDateFormat(m_group == "month" ? QmlWordDate::MonthYear : QmlWordDate::Long, names, regional));
+    return LocaleFormat::latinDigits(
+        names.toString(
+            coin.date.date(),
+            QmlWordDateFormat(m_group == "month" ? QmlWordDate::MonthYear : QmlWordDate::Long, names, regional)),
+        names);
 }
 bool CoinsListModel::eventFilter(QObject* watched, QEvent* event)
 {
