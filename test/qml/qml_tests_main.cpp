@@ -51,6 +51,7 @@
 #include <qml/buttonkeyactivation.h>
 #include <qml/components/blockclockdial.h>
 #include <qml/controls/linegraph.h>
+#include <qml/datelocale.h>
 #include <qml/filepaths.h>
 #include <qml/globalsettings.h>
 #include <qml/motionpreference.h>
@@ -4827,6 +4828,7 @@ public Q_SLOTS:
         static TestImage test_image;
         static TestResources test_resources;
         static MockBuildInfo build_info;
+        static DateLocale date_locale;
         static MockOptionsModel options_model;
         static MockChainModel chain_model;
         static MockBlockClockModel block_clock_model;
@@ -4888,6 +4890,7 @@ public Q_SLOTS:
             [](QQmlEngine* qml_engine, QJSEngine*) -> QObject* { return new MockApplicationModels(qml_engine); });
         qmlRegisterSingletonInstance<MockAppMode>("org.bitcoincore.qt", 1, 0, "AppMode", &app_mode);
         qmlRegisterSingletonInstance<MockBuildInfo>("org.bitcoincore.qt", 1, 0, "BuildInfo", &build_info);
+        qmlRegisterSingletonInstance<DateLocale>("org.bitcoincore.qt", 1, 0, "DateLocale", &date_locale);
         qmlRegisterSingletonInstance<MockUrlOpener>("org.bitcoincore.qt", 1, 0, "UrlOpener", &url_opener);
         qmlRegisterSingletonType<FilePaths>("org.bitcoincore.qt", 1, 0, "FilePaths", [](QQmlEngine*, QJSEngine*) -> QObject* {
             return new FilePaths{QStringLiteral("/tmp/a#b%c")};

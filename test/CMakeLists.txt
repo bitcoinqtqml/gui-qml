@@ -162,10 +162,11 @@ add_executable(bitcoinqml_qmltests
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/buttonkeyactivation.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/components/blockclockdial.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/controls/linegraph.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/qrimageprovider.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/datelocale.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/filepaths.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/globalsettings.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/motionpreference.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/qrimageprovider.cpp
   ${QMLTESTS_QRC_CPP}
 )
 

@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include <qml/models/coinslistmodel.h>
 #include <qml/bitcoinamount.h>
+#include <qml/datelocale.h>
 #include <qml/guithread.h>
 #include <qml/models/listdiff.h>
 #include <qml/models/walletqmlmodel.h>
@@ -49,7 +50,7 @@ int CoinsListModel::rowCount(const QModelIndex& parent) const { return parent.is
 QString CoinsListModel::groupTitle(const Coin& coin) const
 {
     if (m_group == "address") return coin.address;
-    return QLocale().toString(coin.date, m_group == "month" ? "MMMM yyyy" : "MMM d, yyyy");
+    return QmlUtil::GregorianLocale().toString(coin.date, m_group == "month" ? "MMMM yyyy" : "MMM d, yyyy");
 }
 QVariant CoinsListModel::data(const QModelIndex& index, int role) const
 {

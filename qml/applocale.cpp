@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/applocale.h>
+#include <qml/datelocale.h>
 
 #include <QCoreApplication>
 #include <QRegularExpression>
@@ -28,17 +29,10 @@ bool LoadSystemLanguage(QTranslator& translator, const QString& ui_language, con
     return translator.load(locale, name, QStringLiteral("_"), directory);
 }
 
-// Construct a concrete locale so a system locale with a different LC_TIME
-// cannot supply month names, weekday names, or patterns from another language.
-QLocale ConcreteLocale(const QLocale& locale)
-{
-    return QLocale(locale.language(), locale.script(), locale.territory());
-}
-
 // Only the GUI thread reads or writes it, unlike QLocale::setDefault().
 QLocale& NamesLocale()
 {
-    static QLocale locale = ConcreteLocale(QLocale::system());
+    static QLocale locale = QmlUtil::GregorianLocale(QLocale::system());
     return locale;
 }
 
@@ -47,7 +41,7 @@ QLocale LanguageLocale(const QString& language)
 {
     const qsizetype at = language.indexOf(QLatin1Char('@'));
     const QLocale base(language.left(at));
-    if (at < 0) return base;
+    if (at < 0) return QmlUtil::GregorianLocale(base);
     const QString modifier = language.mid(at + 1).toLower();
     QLocale::Script script = base.script();
     if (modifier.endsWith(QLatin1String("latin")) || modifier == QLatin1String("latn")) script = QLocale::LatinScript;
@@ -138,7 +132,7 @@ QLocale SystemNamesLocale(const QLocale& system_locale, const QTranslator* trans
     if (!translator) return QLocale(QLocale::English);
     const QLocale translated = LanguageLocale(translator->language());
     const bool same_language = translated.language() == system_locale.language() && translated.script() == system_locale.script();
-    return same_language ? ConcreteLocale(system_locale) : translated;
+    return QmlUtil::GregorianLocale(same_language ? system_locale : translated);
 }
 } // namespace
 
@@ -166,7 +160,7 @@ QString QmlWordDateFormat(QmlWordDate kind, const QLocale& names, const QLocale&
         // The system can report one language and take its date pattern from another, such as
         // LANG=es_ES with LC_TIME=ja_JP or LANG=en_US with LC_TIME=es_ES, so a customized
         // pattern keeps its words only when they appear in the names language's own patterns.
-        const QLocale names_concrete = ConcreteLocale(names);
+        const QLocale names_concrete = QmlUtil::GregorianLocale(names);
         const QLocale names_in_region(names.language(), names.script(), regional.territory());
         const QString region_pattern = names_in_region.dateFormat(QLocale::LongFormat);
         const bool own_pattern = regional_format == region_pattern

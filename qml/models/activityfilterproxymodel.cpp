@@ -9,6 +9,7 @@
 #include <qml/bitcoinunits.h>
 #include <qml/models/transaction.h>
 #include <qml/models/transactionactivitymodel.h>
+#include <qml/datelocale.h>
 
 #include <algorithm>
 
@@ -120,11 +121,11 @@ QVariant ActivityFilterProxyModel::data(const QModelIndex& index, int role) cons
         if (role == DateTimeLabelRole) {
             const QLocale locale;
             if (m_group_by == Day && !pending) return locale.toString(date, locale.timeFormat(QLocale::ShortFormat));
-            return locale.toString(date, QLocale::ShortFormat);
+            return QmlUtil::GregorianLocale().toString(date, QLocale::ShortFormat);
         }
         if (role == SectionKeyRole) return pending ? QStringLiteral("pending") : date.toString(m_group_by == Day ? "yyyy-MM-dd" : "yyyy-MM");
         if (pending) return tr("Pending");
-        const QLocale names = QmlNamesLocale();
+        const QLocale names = QmlUtil::GregorianLocale(QmlNamesLocale());
         return names.toString(date.date(), QmlWordDateFormat(m_group_by == Month ? QmlWordDate::MonthYear : QmlWordDate::Long, names));
     }
     return QSortFilterProxyModel::data(index, role);
