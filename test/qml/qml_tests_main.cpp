@@ -57,6 +57,7 @@
 #include <qml/globalsettings.h>
 #include <qml/localeformat.h>
 #include <qml/motionpreference.h>
+#include <qml/paymenturihandler.h>
 #include <qml/qrimageprovider.h>
 #include <qml/urlopener.h>
 
@@ -936,7 +937,7 @@ public:
         Q_EMIT totalAmountChanged();
     }
 
-    void setCurrent(QObject* recipient)
+    Q_INVOKABLE void setCurrent(QObject* recipient)
     {
         m_current = recipient;
         Q_EMIT currentChanged();
@@ -1242,6 +1243,15 @@ private:
     bool m_descending{true};
 };
 
+class MockImportedPsbt : public QObject
+{
+    Q_OBJECT
+
+public:
+    using QObject::QObject;
+    Q_INVOKABLE void clear() {}
+};
+
 class MockWalletQmlModel : public QObject
 {
     Q_OBJECT
@@ -1258,6 +1268,7 @@ class MockWalletQmlModel : public QObject
     Q_PROPERTY(qint64 balanceSatoshi MEMBER m_balance_satoshi NOTIFY balanceChanged)
     Q_PROPERTY(QObject* transactionActivityModel READ transactionActivityModel CONSTANT)
     Q_PROPERTY(QObject* bumpModel READ bumpModel CONSTANT)
+    Q_PROPERTY(QObject* importedPsbt READ importedPsbt CONSTANT)
     Q_PROPERTY(QObject* recipients READ recipients CONSTANT)
     Q_PROPERTY(QObject* coinsListModel READ coinsListModel CONSTANT)
     Q_PROPERTY(QObject* currentTransaction READ currentTransaction NOTIFY currentTransactionChanged)
@@ -1333,6 +1344,7 @@ public:
     bool m_available{true};
     QObject* m_transaction_activity_model{nullptr};
     QObject* m_bump_model{nullptr};
+    MockImportedPsbt* m_imported_psbt{new MockImportedPsbt(this)};
     QObject* m_recipients{nullptr};
     QObject* m_maximum_recipient{nullptr};
     QMetaObject::Connection m_maximum_amount_connection;
@@ -1369,6 +1381,7 @@ public:
 
     QObject* transactionActivityModel() const { return m_transaction_activity_model; }
     QObject* bumpModel() const { return m_bump_model; }
+    QObject* importedPsbt() const { return m_imported_psbt; }
     QObject* recipients() const { return m_recipients; }
     QObject* coinsListModel() const { return m_coins_list_model; }
     QObject* currentTransaction() const { return m_current_transaction; }
@@ -4665,6 +4678,19 @@ Q_SIGNALS:
     void quitRequested();
 };
 
+//! The production queue, filled from QML because tests have no command line.
+class TestPaymentUriHandler : public PaymentUriHandler
+{
+    Q_OBJECT
+
+public:
+    Q_INVOKABLE void queueForTest(const QString& uri) { queueRequest(uri); }
+    Q_INVOKABLE void clearForTest()
+    {
+        while (hasPendingRequest()) completePendingRequest();
+    }
+};
+
 class MockRpcOutputModel : public QAbstractListModel
 {
     Q_OBJECT
@@ -4992,6 +5018,7 @@ class MockApplicationModels : public QObject
     Q_PROPERTY(MockDesktopWindowBehaviorModel* desktopWindowBehaviorModel READ desktopWindowBehaviorModel CONSTANT)
     Q_PROPERTY(QObject* desktopTrayIconController READ desktopTrayIconController CONSTANT)
     Q_PROPERTY(MockQuitHandler* quitHandler READ quitHandler CONSTANT)
+    Q_PROPERTY(TestPaymentUriHandler* paymentUriHandler READ paymentUriHandler CONSTANT)
     Q_PROPERTY(MockOptionsModel* onboardingOptionsModel READ onboardingOptionsModel NOTIFY settingsModelsChanged)
     Q_PROPERTY(QString startupError READ startupError CONSTANT)
 
@@ -5015,6 +5042,7 @@ public:
     MockDesktopWindowBehaviorModel* desktopWindowBehaviorModel() const { return m_context->contextProperty(QStringLiteral("desktopWindowBehaviorModel")).value<MockDesktopWindowBehaviorModel*>(); }
     QObject* desktopTrayIconController() const { return m_context->contextProperty(QStringLiteral("desktopTrayIconController")).value<QObject*>(); }
     MockQuitHandler* quitHandler() const { return m_context->contextProperty(QStringLiteral("quitHandler")).value<MockQuitHandler*>(); }
+    TestPaymentUriHandler* paymentUriHandler() const { return m_context->contextProperty(QStringLiteral("paymentUriHandler")).value<TestPaymentUriHandler*>(); }
     MockOptionsModel* onboardingOptionsModel() const { return !m_preinit ? nullptr : m_context->contextProperty(QStringLiteral("optionsModel")).value<MockOptionsModel*>(); }
     QString startupError() const { return m_context->contextProperty(QStringLiteral("message")).toString(); }
 
@@ -5090,6 +5118,7 @@ public:
                  static_cast<QObject*>(&desktop_window_behavior_model),
                  static_cast<QObject*>(&desktop_tray_icon_controller),
                  static_cast<QObject*>(&quit_handler),
+                 static_cast<QObject*>(&payment_uri_handler),
                  static_cast<QObject*>(&rpc_console_model),
                  static_cast<QObject*>(&debug_log_model),
                  static_cast<QObject*>(&url_opener),
@@ -5135,6 +5164,7 @@ public:
     MockDesktopWindowBehaviorModel desktop_window_behavior_model;
     MockDesktopTrayIconController desktop_tray_icon_controller;
     MockQuitHandler quit_handler;
+    TestPaymentUriHandler payment_uri_handler;
     MockRpcConsoleModel rpc_console_model;
     MockDebugLogModel debug_log_model;
     MockUrlOpener url_opener{std::make_shared<MockUrlOpener::State>()};
@@ -5307,6 +5337,7 @@ public Q_SLOTS:
         engine->rootContext()->setContextProperty(QStringLiteral("desktopWindowBehaviorModel"), &env->desktop_window_behavior_model);
         engine->rootContext()->setContextProperty(QStringLiteral("desktopTrayIconController"), &env->desktop_tray_icon_controller);
         engine->rootContext()->setContextProperty(QStringLiteral("quitHandler"), &env->quit_handler);
+        engine->rootContext()->setContextProperty(QStringLiteral("paymentUriHandler"), &env->payment_uri_handler);
         engine->rootContext()->setContextProperty(QStringLiteral("rpcConsoleModel"), &env->rpc_console_model);
         engine->rootContext()->setContextProperty(QStringLiteral("testAccessibility"), &env->test_accessibility);
         engine->rootContext()->setContextProperty(QStringLiteral("testImage"), &env->test_image);

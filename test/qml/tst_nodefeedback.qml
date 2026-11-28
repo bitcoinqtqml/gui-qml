@@ -295,7 +295,7 @@ TestCase {
         tryCompare(popup, "opened", true)
 
         tryCompare(popup, "informationRowCount", 4)
-        tryCompare(popup, "lastInformationValueWrapMode", Text.WordWrap)
+        tryCompare(popup, "lastInformationValueWrapMode", Text.WrapAtWordBoundaryOrAnywhere)
         tryVerify(function() {
             return popup.lastInformationValueLineCount > 1
         }, 3000)

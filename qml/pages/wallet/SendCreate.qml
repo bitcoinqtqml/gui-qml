@@ -41,6 +41,9 @@ PageStack {
         : (feeBalanceErrorText.length > 0 ? feeBalanceErrorText : prepareTransactionErrorText)
 
     signal viewTransactionInActivity(string txid)
+    signal paymentRequestOutcome(string outcome)
+    // Something that held the form is gone, so a waiting request can be offered again.
+    signal paymentRequestAcceptable()
 
     function confirmTransactionReview() {
         if (!root.wallet) return
@@ -108,11 +111,14 @@ PageStack {
     }
 
     function openPaymentRequestImport() {
+        // The request under review owns the form until it is applied or discarded.
+        if (paymentRequestReviewPopup.visible) return
         root.returnToSendForm()
         root.openWhileShown(sendPage.openPaymentRequestImport)
     }
 
     function openPsbtFileImport() {
+        if (paymentRequestReviewPopup.visible) return
         root.returnToSendForm()
         root.openWhileShown(sendPage.openPsbtFileImport)
     }
@@ -137,6 +143,56 @@ PageStack {
             if (root && root.visible && hiddenCount === root.hiddenCount) open()
         })
     }
+
+    // A delivered request reports its outcome once. A clipboard paste reports
+    // none, so it cannot complete a queued request.
+    function finishIncomingPaymentRequest(outcome) {
+        if (!sendPage.m_incomingPaymentRequest) return
+        sendPage.m_incomingPaymentRequest = false
+        root.paymentRequestOutcome(outcome)
+    }
+
+    // A delivered request whose Send page is no longer shown, before or during
+    // its review, is reported as interrupted, so it is offered again. It is
+    // reported now: the page may be destroyed before the popup emits closed.
+    function interruptPaymentRequest() {
+        root.finishIncomingPaymentRequest("interrupted")
+    }
+
+    function applyPaymentRequest(uri, source) {
+        sendPage.m_incomingPaymentRequest = true
+        // Held in a local: the page may be destroyed, and already reported
+        // interrupted, before this runs.
+        const page = sendPage
+        Qt.callLater(function() {
+            if (!page || !page.m_incomingPaymentRequest) return
+            // The wallet can be unloaded, or the form taken, before this runs.
+            if (!root.canAcceptPaymentRequest()) {
+                root.interruptPaymentRequest()
+                return
+            }
+            page.handleIncomingPaymentUri(uri, source)
+        })
+    }
+
+    // Coin selection and an open review both own the form; a request waits.
+    function canAcceptPaymentRequest() {
+        return root.wallet !== null
+            && root.recipient !== null
+            && root.depth === 1
+            && !paymentRequestReviewPopup.visible
+            && !paymentUriOverwritePopup.visible
+            && !sendUriImportPopup.visible
+            && !psbtOpenDialog.visible
+            && !unsupportedPsbtPopup.visible
+            && !knownPsbtTxPopup.visible
+            && !transactionReviewPopup.visible
+            && !coinSelectionPopup.visible
+            && !reviewSweepAlert.visible
+            && !reviewPassphrasePopup.visible
+    }
+
+    onDepthChanged: if (root.depth === 1) root.paymentRequestAcceptable()
 
     function clearPrepareTransactionError() {
         if (prepareTransactionErrorText.length > 0) {
@@ -185,9 +241,11 @@ PageStack {
     onVisibleChanged: {
         if (visible) {
             sendPage.checkClipboard()
+            root.paymentRequestAcceptable()
         } else {
             root.hiddenCount++
             reviewSweepAlert.close()
+            root.interruptPaymentRequest()
         }
     }
     onWalletChanged: {
@@ -206,8 +264,10 @@ PageStack {
         sendPage.m_filledUri = ""
         sendPage.m_dismissedUri = ""
         sendPage.m_applyingUri = false
+        root.interruptPaymentRequest()
         sendPage.clearPendingPaymentUriPaste()
         paymentUriOverwritePopup.close()
+        paymentRequestReviewPopup.close()
     }
 
     Connections {
@@ -436,6 +496,7 @@ PageStack {
                 if (wallet && wasImported) {
                     wallet.discardCurrentTransaction()
                 }
+                root.paymentRequestAcceptable()
             }
 
             background: null
@@ -505,6 +566,7 @@ PageStack {
                 }
             }
             onRejected: targetWallet = null
+            onVisibleChanged: if (!visible) root.paymentRequestAcceptable()
         }
 
         // Kept hidden so functional tests can inject a PSBT path until the
@@ -522,7 +584,10 @@ PageStack {
             title: qsTr("Not supported")
             messageObjectName: "unsupportedPsbtPopupMessage"
 
-            onClosed: root.wallet.importedPsbt.clear()
+            onClosed: {
+                root.wallet.importedPsbt.clear()
+                root.paymentRequestAcceptable()
+            }
 
             AlertAction {
                 text: qsTr("OK")
@@ -540,7 +605,10 @@ PageStack {
 
             property string txid: ""
 
-            onClosed: root.wallet.importedPsbt.clear()
+            onClosed: {
+                root.wallet.importedPsbt.clear()
+                root.paymentRequestAcceptable()
+            }
 
             AlertAction {
                 text: qsTr("Close")
@@ -578,6 +646,8 @@ PageStack {
         property bool m_applyingUri: false
         property var m_pendingPastedPaymentRequest: null
         property string m_pendingPastedPaymentRequestText: ""
+        property string m_pendingPastedPaymentRequestSource: ""
+        property bool m_incomingPaymentRequest: false
 
         function looksLikePaymentUri(text) {
             return String(text).trim().toLowerCase().startsWith("bitcoin:")
@@ -608,20 +678,21 @@ PageStack {
                 && root.recipient.address.address !== result.address
             const amountConflict = sourceField !== "amount"
                 && result.hasAmount
-                && root.recipient.amount.satoshi !== 0
-                && root.recipient.amount.satoshi !== result.amountSats
+                && (root.wallet.maximumRecipient === root.recipient
+                    || root.recipient.amount.satoshi !== 0
+                    && root.recipient.amount.satoshi !== result.amountSats)
             const note = paymentRequestNote(result)
             const noteConflict = sourceField !== "label"
                 && note.length > 0
                 && root.recipient.label.length > 0
                 && root.recipient.label !== note
-            const messageConflict = result.hasMessage
-                && root.recipient.message.length > 0
-                && root.recipient.message !== result.uriMessage
-            const labelConflict = result.hasLabel
-                && root.recipient.paymentRequestLabel.length > 0
-                && root.recipient.paymentRequestLabel !== result.label
-            return addressConflict || amountConflict || noteConflict || messageConflict || labelConflict
+            // An earlier request's label and message are replaced, or cleared when omitted.
+            const requestLabelConflict = root.recipient.paymentRequestLabel.length > 0
+                && root.recipient.paymentRequestLabel !== (result.hasLabel ? result.label : "")
+            const requestMessageConflict = root.recipient.message.length > 0
+                && root.recipient.message !== (result.hasMessage ? result.uriMessage : "")
+            return addressConflict || amountConflict || noteConflict
+                || requestLabelConflict || requestMessageConflict
         }
 
         property var m_pendingPastedRecipient: null
@@ -629,31 +700,61 @@ PageStack {
         function clearPendingPaymentUriPaste() {
             m_pendingPastedPaymentRequest = null
             m_pendingPastedPaymentRequestText = ""
+            m_pendingPastedPaymentRequestSource = ""
             m_pendingPastedRecipient = null
         }
 
-        function applyPastedPaymentRequest(result, text) {
-            applyParsedPaymentRequest(result, qsTr("clipboard"))
+        function applyPastedPaymentRequest(result, text, source) {
+            applyParsedPaymentRequest(result, source)
             if (result.success && Clipboard.text() === text) {
                 m_filledUri = text
                 showClipboardUriBanner = false
             }
         }
 
-        function handlePaymentUriPaste(text, sourceField) {
+        function handleIncomingPaymentUri(text, source) {
             const result = BitcoinUri.parseBitcoinUri(text)
             if (!result.success) {
-                applyParsedPaymentRequest(result, qsTr("clipboard"))
+                // Named, so it is not read as an error in the recipient already in the form.
+                //: Error below the Send form when an incoming payment request is rejected. %1 is its source, such as "command line"; %2 is the reason.
+                paymentRequestStatus = qsTr("Payment request from %1 rejected: %2").arg(source).arg(result.error)
+                paymentRequestIsError = true
+                root.finishIncomingPaymentRequest("rejected")
+                return
+            }
+            m_pendingPastedPaymentRequest = result
+            m_pendingPastedPaymentRequestText = text
+            m_pendingPastedPaymentRequestSource = source
+            paymentRequestReviewPopup.walletName = root.wallet.displayName
+            paymentRequestReviewPopup.source = source
+            paymentRequestReviewPopup.address = result.address
+            paymentRequestReviewPopup.hasAmount = result.hasAmount
+            paymentRequestReviewPopup.amountSatoshi = result.hasAmount ? result.amountSats : 0
+            paymentRequestReviewPopup.keptAmountSatoshi = result.hasAmount ? 0 : root.recipient.amount.satoshi
+            paymentRequestReviewPopup.keepsMaximum = !result.hasAmount
+                && root.wallet.maximumRecipient === root.recipient
+            paymentRequestReviewPopup.requestLabel = result.hasLabel ? result.label : ""
+            paymentRequestReviewPopup.requestMessage = result.hasMessage ? result.uriMessage : ""
+            paymentRequestReviewPopup.replacesValues = paymentUriConflicts(result, "")
+            paymentRequestReviewPopup.open()
+        }
+
+        function handlePaymentUriPaste(text, sourceField) {
+            const source = qsTr("clipboard")
+            const result = BitcoinUri.parseBitcoinUri(text)
+            if (!result.success) {
+                applyParsedPaymentRequest(result, source)
                 return
             }
             if (paymentUriConflicts(result, sourceField)) {
                 m_pendingPastedPaymentRequest = result
                 m_pendingPastedPaymentRequestText = text
+                m_pendingPastedPaymentRequestSource = source
                 m_pendingPastedRecipient = root.recipient
                 paymentUriOverwritePopup.open()
                 return
             }
-            applyPastedPaymentRequest(result, text)
+            applyPastedPaymentRequest(result, text, source)
         }
 
         function handleClipboardPaste(field, editor) {
@@ -720,9 +821,10 @@ PageStack {
             sendPage.expandedRecipient = root.wallet.recipients.currentIndex - 1
             root.recipient.applyPaymentRequest(result.address, result.hasLabel ? result.label : "", result.hasMessage ? result.uriMessage : "")
             // Only fields present in the URI are applied. Amount is intentionally
-            // not cleared when the URI omits 'amount='. This matches Bitcoin Core
-            // Qt's URI import behaviour: only populate what the URI specifies.
+            // not cleared when the URI omits 'amount=', and the review of an
+            // incoming request shows the amount that stays.
             if (result.hasAmount) {
+                if (root.wallet.maximumRecipient === root.recipient) root.wallet.clearMaximum()
                 root.recipient.amount.satoshi = result.amountSats
             }
             const note = paymentRequestNote(result)
@@ -757,6 +859,28 @@ PageStack {
             applyParsedPaymentRequest(result, qsTr("file"))
         }
 
+        PaymentRequestReviewPopup {
+            id: paymentRequestReviewPopup
+            objectName: "sendPaymentRequestReviewPopup"
+            parent: Overlay.overlay
+
+            onClosed: {
+                // An interrupted request is offered again, so it is not applied here.
+                const accept = accepted && sendPage.m_incomingPaymentRequest
+                const result = sendPage.m_pendingPastedPaymentRequest
+                const text = sendPage.m_pendingPastedPaymentRequestText
+                const source = sendPage.m_pendingPastedPaymentRequestSource
+                sendPage.clearPendingPaymentUriPaste()
+                if (accept && result) {
+                    sendPage.applyPastedPaymentRequest(result, text, source)
+                }
+                root.finishIncomingPaymentRequest("resolved")
+                // A request interrupted while this review was closing waits
+                // for the form to be released.
+                root.paymentRequestAcceptable()
+            }
+        }
+
         AlertPopup {
             id: paymentUriOverwritePopup
             objectName: "sendPaymentUriOverwritePopup"
@@ -765,15 +889,19 @@ PageStack {
             message: qsTr("The payment request from the clipboard contains information that differs from the currently populated values. Pasting will replace the values.")
             messageObjectName: "sendPaymentUriOverwriteMessage"
 
+            // Escape and a press outside close the popup without going through
+            // an action, so the form is released here.
+            onClosed: {
+                sendPage.clearPendingPaymentUriPaste()
+                root.paymentRequestAcceptable()
+            }
+
             AlertAction {
                 text: qsTr("Cancel")
                 role: AlertAction.Cancel
                 buttonObjectName: "sendPaymentUriOverwriteCancelButton"
                 closesPopup: false
-                onTriggered: {
-                    sendPage.clearPendingPaymentUriPaste()
-                    paymentUriOverwritePopup.close()
-                }
+                onTriggered: paymentUriOverwritePopup.close()
             }
 
             AlertAction {
@@ -783,10 +911,10 @@ PageStack {
                 onTriggered: {
                     const result = sendPage.m_pendingPastedPaymentRequest
                     const text = sendPage.m_pendingPastedPaymentRequestText
+                    const source = sendPage.m_pendingPastedPaymentRequestSource
                     const target = sendPage.m_pendingPastedRecipient
-                    sendPage.clearPendingPaymentUriPaste()
                     paymentUriOverwritePopup.close()
-                    if (result && target === root.recipient) sendPage.applyPastedPaymentRequest(result, text)
+                    if (result && target === root.recipient) sendPage.applyPastedPaymentRequest(result, text, source)
                 }
             }
         }
@@ -802,10 +930,10 @@ PageStack {
         // The m_applyingUri guard prevents these from firing during a programmatic
         // fill, which would trigger a re-check before m_filledUri is set.
         Connections {
-            target: root.recipient.address
+            target: root.recipient ? root.recipient.address : null
             function onAddressChanged() {
                 if (!sendPage.m_applyingUri) {
-                    if (root.recipient.address.address === "") {
+                    if (root.recipient && root.recipient.address.address === "") {
                         sendPage.paymentRequestStatus = ""
                         sendPage.paymentRequestIsError = false
                         sendPage.paymentRequestMessage = ""
@@ -815,7 +943,7 @@ PageStack {
             }
         }
         Connections {
-            target: root.recipient.amount
+            target: root.recipient ? root.recipient.amount : null
             function onAmountChanged() {
                 if (!sendPage.m_applyingUri) sendPage.checkClipboard()
             }
@@ -844,6 +972,7 @@ PageStack {
             title: qsTr("Open payment request")
             initialFocusItem: uriImportInput.field
             implicitWidth: Math.max(420, horizontalActionsWidth + 40)
+            onClosed: root.paymentRequestAcceptable()
 
             content: LabeledTextField {
                 id: uriImportInput
@@ -994,7 +1123,7 @@ PageStack {
                             Layout.fillWidth: true
                             Layout.alignment: Qt.AlignTop
                             Layout.preferredWidth: sendSections.columns === 2 ? sendSections.width * 0.6 - 12 : sendSections.width
-                            title: root.wallet.recipients.count > 1 ? qsTr("Recipients") : qsTr("Recipient")
+                            title: root.wallet && root.wallet.recipients.count > 1 ? qsTr("Recipients") : qsTr("Recipient")
                             showBackground: false
                             rowSpacing: 12
 
@@ -1007,7 +1136,7 @@ PageStack {
 
                                 Repeater {
                                     id: recipientRepeater
-                                    model: root.wallet.recipients
+                                    model: root.wallet ? root.wallet.recipients : null
                                     delegate: SendRecipientCard {
                                         id: recipientDelegate
                                         wallet: root.wallet
@@ -1041,7 +1170,7 @@ PageStack {
                                 objectName: "sendAddRecipientButton"
                                 Layout.fillWidth: true
                                 text: qsTr("+ Add another")
-                                enabled: root.wallet.recipients.count < 25
+                                enabled: root.wallet !== null && root.wallet.recipients.count < 25
                                 onClicked: { root.wallet.recipients.add(); sendPage.expandedRecipient = root.wallet.recipients.currentIndex - 1 }
                             }
                         }
@@ -1096,7 +1225,7 @@ PageStack {
                                     visible: root.manualCoinSelection || root.selectedInputsActive
                                     Layout.fillWidth: true
                                     title: qsTr("Inputs")
-                                    description: root.wallet.coinsListModel.selectedCoinsCount === 0 ? qsTr("No inputs selected")
+                                    description: !root.wallet || root.wallet.coinsListModel.selectedCoinsCount === 0 ? qsTr("No inputs selected")
                                         : root.wallet.coinsListModel.selectedCoinsCount === 1 ? qsTr("1 input selected") : qsTr("%1 inputs selected").arg(root.wallet.coinsListModel.selectedCoinsCount)
                                     showDivider: false
                                     trailingItem: NeutralButton {
@@ -1111,7 +1240,8 @@ PageStack {
                                     objectName: "sendInputsSelectedText"
                                     visible: false
                                     //: Status in the Send form showing how many transaction inputs are selected.
-                                    text: root.selectedInputsActive ? (root.wallet.coinsListModel.selectedCoinsCount === 1 ? qsTr("1 input selected") : qsTr("%1 inputs selected").arg(root.wallet.coinsListModel.selectedCoinsCount))
+                                    text: !root.wallet ? ""
+                                        : root.selectedInputsActive ? (root.wallet.coinsListModel.selectedCoinsCount === 1 ? qsTr("1 input selected") : qsTr("%1 inputs selected").arg(root.wallet.coinsListModel.selectedCoinsCount))
                                         : qsTr("%1 inputs selected automatically").arg(root.wallet.estimatedInputCount)
                                 }
                                 NeutralButton {
@@ -1126,10 +1256,10 @@ PageStack {
                             FormSection {
                                 Layout.fillWidth: true
                                 title: qsTr("Summary")
-                                BitcoinAmount { id: summaryFee; satoshi: Math.max(0, root.wallet.estimatedFeeSatoshi); unit: ApplicationModels.optionsModel.displayUnit }
-                                BitcoinAmount { id: summaryTotal; satoshi: root.wallet.sendTotalSatoshi; unit: ApplicationModels.optionsModel.displayUnit }
-                                ValueRow { objectName: "sendTotalFeesValue"; Layout.fillWidth: true; amountValue: true; animateUnitChanges: false; title: qsTr("Total fees"); value: !root.wallet.feeEstimatePending && root.wallet.estimatedFeeSatoshi >= 0 ? summaryFee.localizedDisplay : "—"; valueUnit: summaryFee.unitLabel }
-                                ValueRow { objectName: "sendTotalAmountValue"; Layout.fillWidth: true; amountValue: true; animateUnitChanges: false; title: qsTr("Total to send"); showDivider: false; value: !root.wallet.feeEstimatePending && root.wallet.estimatedFeeSatoshi >= 0 ? summaryTotal.localizedDisplay : recipientsTotalAmount.localizedDisplay; valueUnit: !root.wallet.feeEstimatePending && root.wallet.estimatedFeeSatoshi >= 0 ? summaryTotal.unitLabel : recipientsTotalAmount.unitLabel; valueTextStyle: Theme.text.amountBody }
+                                BitcoinAmount { id: summaryFee; satoshi: root.wallet ? Math.max(0, root.wallet.estimatedFeeSatoshi) : 0; unit: ApplicationModels.optionsModel.displayUnit }
+                                BitcoinAmount { id: summaryTotal; satoshi: root.wallet ? root.wallet.sendTotalSatoshi : 0; unit: ApplicationModels.optionsModel.displayUnit }
+                                ValueRow { objectName: "sendTotalFeesValue"; Layout.fillWidth: true; amountValue: true; animateUnitChanges: false; title: qsTr("Total fees"); value: root.wallet && !root.wallet.feeEstimatePending && root.wallet.estimatedFeeSatoshi >= 0 ? summaryFee.localizedDisplay : "—"; valueUnit: summaryFee.unitLabel }
+                                ValueRow { objectName: "sendTotalAmountValue"; Layout.fillWidth: true; amountValue: true; animateUnitChanges: false; title: qsTr("Total to send"); showDivider: false; value: root.wallet && !root.wallet.feeEstimatePending && root.wallet.estimatedFeeSatoshi >= 0 ? summaryTotal.localizedDisplay : recipientsTotalAmount.localizedDisplay; valueUnit: root.wallet && !root.wallet.feeEstimatePending && root.wallet.estimatedFeeSatoshi >= 0 ? summaryTotal.unitLabel : recipientsTotalAmount.unitLabel; valueTextStyle: Theme.text.amountBody }
                             }
 
                             CoreText { objectName: "sendPrepareTransactionErrorText"; Layout.fillWidth: true; visible: root.formErrorText.length > 0; text: root.formErrorText; horizontalAlignment: Text.AlignLeft; textStyle: Theme.text.description; color: Theme.color.dangerText }
@@ -1173,9 +1303,15 @@ PageStack {
                 if (reviewSweepAlert.draftRevision === root.draftRevision) root.prepareTransactionForReview()
             }
         }
+        onClosed: root.paymentRequestAcceptable()
     }
 
-    SendCoinSelection { id: coinSelectionPopup; parent: Overlay.overlay; wallet: root.wallet }
+    SendCoinSelection {
+        id: coinSelectionPopup
+        parent: Overlay.overlay
+        wallet: root.wallet
+        onClosed: root.paymentRequestAcceptable()
+    }
 
     WalletPassphrasePopup {
         id: reviewPassphrasePopup
@@ -1189,6 +1325,7 @@ PageStack {
         descriptionText: qsTr("Enter your wallet password to prepare this transaction for review.")
         confirmText: qsTr("Unlock and continue")
         busyConfirmText: qsTr("Unlocking…")
+        onClosed: root.paymentRequestAcceptable()
         onSubmitted: (passphrase) => {
             reviewPassphrasePopup.busy = true
             root.pendingPrepare = true

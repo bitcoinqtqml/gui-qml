@@ -38,6 +38,7 @@ add_executable(bitcoinqml_unit_tests
   test_blockclockmodel.cpp
   test_bitcoinuri.cpp
   test_qmlfiledialog.cpp
+  test_paymenturihandler.cpp
   test_amountparse.cpp
   test_bitcoinamount.cpp
   test_debuglogmodel.cpp
@@ -154,6 +155,7 @@ add_executable(bitcoinqml_qmltests
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/globalsettings.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/localeformat.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/motionpreference.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/paymenturihandler.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/qrimageprovider.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/urlopener.h
   ${QMLTESTS_QRC_CPP}

@@ -31,7 +31,7 @@ Pane {
     contentItem: ColumnLayout {
         spacing: 12
         RowLayout {
-            visible: recipientCard.wallet.recipients.count > 1
+            visible: recipientCard.wallet !== null && recipientCard.wallet.recipients.count > 1
             Layout.fillWidth: true; spacing: 10
             AbstractButton {
                 id: recipientToggle
@@ -76,13 +76,13 @@ Pane {
         }
         Loader {
             id: editorLoader
-            active: recipientCard.expanded || recipientCard.wallet.recipients.count === 1
+            active: recipientCard.expanded || (recipientCard.wallet !== null && recipientCard.wallet.recipients.count === 1)
             visible: active
             Layout.fillWidth: true
             sourceComponent: SendRecipientEditor {
                 wallet: recipientCard.wallet; recipient: recipientCard.recipientObject
                 clipboardRequest: recipientCard.clipboardRequest
-                canRemove: recipientCard.wallet.recipients.count > 1
+                canRemove: recipientCard.wallet !== null && recipientCard.wallet.recipients.count > 1
                 removeButtonObjectName: "sendRemoveRecipient_" + recipientCard.index
                 onPasteRequested: function(field) { recipientCard.pasteRequested(field) }
                 onEdited: recipientCard.edited()

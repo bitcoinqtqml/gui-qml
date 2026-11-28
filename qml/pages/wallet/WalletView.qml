@@ -42,6 +42,8 @@ Item {
     signal tabRequested(int tab)
     signal settingsRequested()
     signal walletSelectionRequested()
+    signal paymentRequestOutcome(string outcome)
+    signal paymentRequestAcceptable()
 
     function requestTab(tab) {
         root.currentTab = tab
@@ -163,8 +165,13 @@ Item {
         }
     }
 
-    onActiveChanged: if (!active) root.closeOwnedPopups()
+    onActiveChanged: {
+        if (active) return
+        sendPage.interruptPaymentRequest()
+        root.closeOwnedPopups()
+    }
     Component.onDestruction: {
+        sendPage.interruptPaymentRequest()
         root.closeOwnedPopups()
         // StackView updates its implicit size when entries are removed. Clear
         // them while the surrounding layouts and their other items still live.
@@ -197,8 +204,13 @@ Item {
         SendCreate {
             id: sendPage
             wallet: root.wallet
-            onVisibleChanged: if (!visible) root.pageHidden(sendPage)
+            onVisibleChanged: {
+                if (visible) return
+                root.pageHidden(sendPage)
+            }
             onViewTransactionInActivity: (txid) => root.navigateToTransaction(txid)
+            onPaymentRequestOutcome: (outcome) => root.paymentRequestOutcome(outcome)
+            onPaymentRequestAcceptable: root.paymentRequestAcceptable()
         }
         ReceivePage {
             id: receivePage
