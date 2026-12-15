@@ -3547,7 +3547,7 @@ void WalletQmlModelTests::saveCurrentTransactionAsPsbt_savesUnsignedPreparedTran
         CMutableTransaction mtx;
         mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
         mtx.vin[0].scriptSig = CScript{script_sig_bytes.begin(), script_sig_bytes.end()};
-        mtx.vin[0].scriptWitness.stack.push_back(witness_bytes);
+        mtx.vin[0].scriptWitness = CScriptWitness{{witness_bytes}};
         mtx.vout.emplace_back(900, CScript{});
         change_pos = -1;
         fee = 100;
@@ -3577,10 +3577,10 @@ void WalletQmlModelTests::saveCurrentTransactionAsPsbt_savesUnsignedPreparedTran
     QVERIFY(decoded_tx.has_value());
     QCOMPARE(decoded_tx->vin.size(), size_t{1});
     QVERIFY(decoded_tx->vin[0].scriptSig.empty());
-    QVERIFY(decoded_tx->vin[0].scriptWitness.IsNull());
+    QVERIFY(decoded_tx->vin[0].scriptWitness.empty());
     QCOMPARE(decoded->inputs.size(), size_t{1});
     QVERIFY(decoded->inputs[0].final_script_sig.empty());
-    QVERIFY(decoded->inputs[0].final_script_witness.IsNull());
+    QVERIFY(decoded->inputs[0].final_script_witness.empty());
 }
 
 void WalletQmlModelTests::importPsbtFromFile_opensOwnedUnsignedPsbtWithoutSigning()
@@ -3632,7 +3632,7 @@ void WalletQmlModelTests::importPsbtFromFile_opensOwnedUnsignedPsbtWithoutSignin
     QVERIFY(model->currentTransaction()->getWtx() != nullptr);
     QCOMPARE(model->currentTransaction()->getWtx()->vin.size(), size_t{1});
     QVERIFY(model->currentTransaction()->getWtx()->vin[0].scriptSig.empty());
-    QVERIFY(model->currentTransaction()->getWtx()->vin[0].scriptWitness.IsNull());
+    QVERIFY(model->currentTransaction()->getWtx()->vin[0].scriptWitness.empty());
     QCOMPARE(model->sendRecipientList()->count(), 1);
     QCOMPARE(model->sendRecipientList()->currentRecipient()->address()->address(), VALID_MAINNET_ADDRESS);
     QCOMPARE(model->sendRecipientList()->currentRecipient()->amount()->satoshi(), 1'500);
@@ -4195,13 +4195,13 @@ void WalletQmlModelTests::saveCompleteBroadcastableImportedPsbt_preservesOrigina
 
     QVERIFY(!psbt.inputs[0].partial_sigs.empty());
     QVERIFY(!psbt.inputs[0].witness_script.empty());
-    QVERIFY(psbt.inputs[0].final_script_witness.IsNull());
+    QVERIFY(psbt.inputs[0].final_script_witness.empty());
 
     PartiallySignedTransaction finalized_copy{psbt};
     QVERIFY(FinalizePSBT(finalized_copy));
     QVERIFY(finalized_copy.inputs[0].partial_sigs.empty());
     QVERIFY(finalized_copy.inputs[0].witness_script.empty());
-    QVERIFY(!finalized_copy.inputs[0].final_script_witness.IsNull());
+    QVERIFY(!finalized_copy.inputs[0].final_script_witness.empty());
 
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
@@ -4221,7 +4221,7 @@ void WalletQmlModelTests::saveCompleteBroadcastableImportedPsbt_preservesOrigina
 
     QCOMPARE(saved.inputs[0].partial_sigs.size(), psbt.inputs[0].partial_sigs.size());
     QVERIFY(saved.inputs[0].witness_script == psbt.inputs[0].witness_script);
-    QVERIFY(saved.inputs[0].final_script_witness.IsNull());
+    QVERIFY(saved.inputs[0].final_script_witness.empty());
     QCOMPARE(PsbtQmlModel::SerializePsbtRaw(saved), PsbtQmlModel::SerializePsbtRaw(psbt));
 }
 
