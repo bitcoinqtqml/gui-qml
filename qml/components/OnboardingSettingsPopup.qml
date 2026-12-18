@@ -27,14 +27,17 @@ DialogPopup {
         PageStack {
             id: pages
             anchors.fill: parent
+            anchors.topMargin: Theme.space.m
             initialItem: root.initialPage
         }
 
         CloseButton {
             objectName: root.closeButtonObjectName
-            anchors.top: parent.top
+            y: pages.currentItem && pages.currentItem.pageHeader // qmllint disable missing-property
+                ? pages.y + Math.round((pages.currentItem.pageHeader.height - height) / 2) // qmllint disable missing-property
+                : Theme.space.l
             anchors.right: parent.right
-            anchors.margins: Theme.space.l
+            anchors.rightMargin: Theme.space.l
             z: 2
             onClicked: root.close()
         }
