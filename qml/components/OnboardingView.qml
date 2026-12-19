@@ -22,6 +22,7 @@ Page {
     property string backButtonObjectName: "onboardingBackButton"
     property bool usesSharedNavigation: false
     property bool autoNavigateBack: true
+    property bool navigationBackEnabled: true
     property string heading: ""
     property string subheading: ""
     property string headingObjectName: ""
@@ -71,14 +72,28 @@ Page {
         while (ancestor && ancestor !== contentFrame) ancestor = ancestor.parent
         if (!ancestor) return
 
-        const flickable = scrollView.contentItem
+        const flickable = scrollView.contentItem as Flickable
         const position = item.mapToItem(contentFrame, 0, 0)
+        let top = position.y
+        let bottom = position.y + item.height
+        // Clamp to clipping ancestors (e.g. a scrollable TextArea capped by
+        // maximumInputHeight) so long text inside a field that fits does not
+        // scroll the page past its heading.
+        for (let clipAncestor = item.parent; clipAncestor && clipAncestor !== contentFrame; clipAncestor = clipAncestor.parent) {
+            if (clipAncestor.clip) {
+                const clipPos = clipAncestor.mapToItem(contentFrame, 0, 0)
+                top = Math.max(top, clipPos.y)
+                bottom = Math.min(bottom, clipPos.y + clipAncestor.height)
+            }
+        }
+        if (bottom < top) return
+
         const margin = 8
         let contentY = flickable.contentY
-        if (position.y - margin < contentY) {
-            contentY = position.y - margin
-        } else if (position.y + item.height + margin > contentY + flickable.height) {
-            contentY = position.y + item.height + margin - flickable.height
+        if (top - margin < contentY) {
+            contentY = top - margin
+        } else if (bottom + margin > contentY + flickable.height) {
+            contentY = bottom + margin - flickable.height
         }
         flickable.contentY = Math.max(0, Math.min(contentY,
             flickable.contentHeight - flickable.height))
@@ -87,7 +102,7 @@ Page {
     Connections {
         target: root.Window.window
         function onActiveFocusItemChanged() {
-            Qt.callLater(root.ensureFocusedItemVisible)
+            if (root) Qt.callLater(root.ensureFocusedItemVisible)
         }
     }
 
@@ -140,9 +155,11 @@ Page {
         clip: true
         contentWidth: availableWidth
         contentHeight: contentFrame.height
-        onHeightChanged: Qt.callLater(root.ensureFocusedItemVisible)
-        onContentHeightChanged: Qt.callLater(root.ensureFocusedItemVisible)
+        onHeightChanged: if (root) Qt.callLater(root.ensureFocusedItemVisible)
+        onContentHeightChanged: if (root) Qt.callLater(root.ensureFocusedItemVisible)
         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+        ScrollBar.vertical.policy: contentFrame.height > root.viewportHeight
+            ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
 
         Item {
             id: contentFrame
@@ -273,33 +290,33 @@ Page {
         }
 
         SequentialAnimation {
-            PauseAnimation { duration: root.contentAnimationDelay + 100 }
+            PauseAnimation { duration: Theme.motion.delay(root.contentAnimationDelay + 100) }
             ParallelAnimation {
-                NumberAnimation { target: defaultImage; property: "opacity"; from: 0; to: 1; duration: 400; easing.type: Theme.motion.easing.enter }
-                NumberAnimation { target: defaultImageOffset; property: "y"; from: 16; to: 0; duration: 400; easing.type: Theme.motion.easing.enter }
-                NumberAnimation { target: imageLoader; property: "opacity"; from: 0; to: 1; duration: 400; easing.type: Theme.motion.easing.enter }
-                NumberAnimation { target: imageLoaderOffset; property: "y"; from: 16; to: 0; duration: 400; easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: defaultImage; property: "opacity"; from: 0; to: 1; duration: Theme.motion.fade(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: defaultImageOffset; property: "y"; from: Theme.motion.reduced ? 0 : 16; to: 0; duration: Theme.motion.travel(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: imageLoader; property: "opacity"; from: 0; to: 1; duration: Theme.motion.fade(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: imageLoaderOffset; property: "y"; from: Theme.motion.reduced ? 0 : 16; to: 0; duration: Theme.motion.travel(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
             }
         }
         SequentialAnimation {
-            PauseAnimation { duration: root.contentAnimationDelay + 180 }
+            PauseAnimation { duration: Theme.motion.delay(root.contentAnimationDelay + 180) }
             ParallelAnimation {
-                NumberAnimation { target: headingText; property: "opacity"; from: 0; to: 1; duration: 400; easing.type: Theme.motion.easing.enter }
-                NumberAnimation { target: headingOffset; property: "y"; from: 12; to: 0; duration: 400; easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: headingText; property: "opacity"; from: 0; to: 1; duration: Theme.motion.fade(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: headingOffset; property: "y"; from: Theme.motion.reduced ? 0 : 12; to: 0; duration: Theme.motion.travel(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
             }
         }
         SequentialAnimation {
-            PauseAnimation { duration: root.contentAnimationDelay + 260 }
+            PauseAnimation { duration: Theme.motion.delay(root.contentAnimationDelay + 260) }
             ParallelAnimation {
-                NumberAnimation { target: subheadingText; property: "opacity"; from: 0; to: 1; duration: 400; easing.type: Theme.motion.easing.enter }
-                NumberAnimation { target: subheadingOffset; property: "y"; from: 12; to: 0; duration: 400; easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: subheadingText; property: "opacity"; from: 0; to: 1; duration: Theme.motion.fade(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: subheadingOffset; property: "y"; from: Theme.motion.reduced ? 0 : 12; to: 0; duration: Theme.motion.travel(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
             }
         }
         SequentialAnimation {
-            PauseAnimation { duration: root.contentAnimationDelay + 340 }
+            PauseAnimation { duration: Theme.motion.delay(root.contentAnimationDelay + 340) }
             ParallelAnimation {
-                NumberAnimation { target: childLoader; property: "opacity"; from: 0; to: 1; duration: 400; easing.type: Theme.motion.easing.enter }
-                NumberAnimation { target: childOffset; property: "y"; from: 12; to: 0; duration: 400; easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: childLoader; property: "opacity"; from: 0; to: 1; duration: Theme.motion.fade(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: childOffset; property: "y"; from: Theme.motion.reduced ? 0 : 12; to: 0; duration: Theme.motion.travel(Theme.motion.slow); easing.type: Theme.motion.easing.enter }
             }
         }
     }

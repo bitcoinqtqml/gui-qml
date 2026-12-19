@@ -47,11 +47,12 @@ SettingsPage {
         }
 
         LinkRow {
+            objectName: "aboutLicenseRow"
             Layout.fillWidth: true
             dividerColor: Theme.color.surfaceDivider
             title: qsTr("License")
             value: "MIT"
-            link: "https://opensource.org/licenses/MIT"
+            link: "https://github.com/bitcoin/bitcoin/blob/master/COPYING"
             onActivated: function(link) { root.openExternalLink(link) }
         }
 
@@ -61,12 +62,14 @@ SettingsPage {
             dividerColor: Theme.color.surfaceDivider
             title: qsTr("Version")
             value: BuildInfo.fullClientVersion
-            link: "https://bitcoin.org/en/download"
+            link: "https://bitcoincore.org/en/download/"
             onActivated: function(link) { root.openExternalLink(link) }
         }
 
         ListRow {
             objectName: "aboutDeveloperRow"
+            visible: ApplicationModels.optionsModel !== null
+            enabled: visible
             Layout.fillWidth: true
             title: qsTr("Developer options")
             description: qsTr("Only use these if you have development experience.")

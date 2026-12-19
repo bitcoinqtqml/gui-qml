@@ -18,8 +18,11 @@ Control {
     property bool alternate: false
 
     property int typeColumnWidth: 48
-    property int timeColumnWidth: Math.max(80, Math.ceil(timeMetrics.advanceWidth("00:00:00")) + Theme.space.m)
-    property FontMetrics timeMetrics: FontMetrics { font: Theme.text.monoCaption.font }
+    property int timeColumnWidth: Math.max(80, Math.ceil(timeMetrics.advanceWidth) + Theme.space.m)
+    property TextMetrics timeMetrics: TextMetrics {
+        font: Theme.text.monoCaption.font
+        text: "00:00:00"
+    }
 
     readonly property color indicatorColor: isError
         ? Theme.color.danger
@@ -79,7 +82,7 @@ Control {
             id: messageText
             objectName: root.objectName.length > 0 ? root.objectName + "Message" : ""
             text: root.message
-            wrapMode: Text.WrapAnywhere
+            wrapMode: TextEdit.Wrap
             textStyle: Theme.text.monoCaption
             Layout.fillWidth: true
             Layout.minimumWidth: 0

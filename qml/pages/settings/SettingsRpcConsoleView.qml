@@ -22,6 +22,8 @@ SettingsPage {
     contentBottomPadding: 20
 
     property string walletName: ""
+    property bool walletContext: false
+    property bool targetAvailable: true
     property bool warningVisible: true
     readonly property alias consoleItem: rpcConsole
 
@@ -66,6 +68,13 @@ SettingsPage {
 
         HoverHandler {
             cursorShape: fontSizeButton.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+        }
+
+        HoverToolTip {
+            objectName: fontSizeButton.objectName + "Tooltip"
+            y: fontSizeButton.height + Theme.space.m
+            visible: fontSizeButton.hovered
+            text: fontSizeButton.accessibleName
         }
     }
 
@@ -167,13 +176,15 @@ SettingsPage {
         id: rpcConsole
         objectName: "rpcConsole"
         Layout.fillWidth: true
-        Layout.preferredHeight: Math.max(360, root.height - 342)
+        Layout.preferredHeight: Math.max(180, root.height - 356)
             + (warningBanner.visible
                ? 0
                : warningBanner.implicitHeight + root.contentSpacing)
         showHeader: false
         tabActive: root.visible
         walletName: root.walletName
+        walletContext: root.walletContext
+        targetAvailable: root.targetAvailable
         searchText: searchBar.text
     }
 

@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
-import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
 import "../controls"
 
@@ -66,18 +65,20 @@ Item {
     ColumnLayout {
         anchors.fill: parent
         CoreText {
-            //: Network traffic rate axis label. %1 is a size such as "10 KB".
-            text: qsTr("%1/s").arg(formatBytes(formatMagnitude(root.maxRateBps)))
+            objectName: "networkTrafficMaxRateLabel"
+            //: Network traffic rate axis label. %1 is a size such as "10 kB".
+            text: qsTr("%1/s").arg(root.formatBytes(root.formatMagnitude(root.maxRateBps)))
             color: root.unitLabelColor
-            textStyle: Theme.text.monoCaption
+            textStyle: Theme.text.caption
             Layout.alignment: Qt.AlignLeft | Qt.AlignBottom
             Layout.leftMargin: 5
             Layout.bottomMargin: Theme.space.s
         }
         CoreText {
-            text: qsTr("%1/s").arg(formatBytes(formatMagnitude(root.maxRateBps / 10)))
+            objectName: "networkTrafficMidRateLabel"
+            text: qsTr("%1/s").arg(root.formatBytes(root.formatMagnitude(root.maxRateBps / 10)))
             color: root.unitLabelColor
-            textStyle: Theme.text.monoCaption
+            textStyle: Theme.text.caption
             Layout.alignment: Qt.AlignLeft | Qt.AlignBottom
             Layout.leftMargin: 5
             Layout.bottomMargin: 5
@@ -90,7 +91,7 @@ Item {
     }
 
     function formatBytes(bytes) {
-        var units = [qsTr("%1 Bytes"), qsTr("%1 KB"), qsTr("%1 MB"), qsTr("%1 GB"), qsTr("%1 TB"), qsTr("%1 PB")];
+        var units = [qsTr("%1 Bytes"), qsTr("%1 kB"), qsTr("%1 MB"), qsTr("%1 GB"), qsTr("%1 TB"), qsTr("%1 PB")];
         var index = 0;
         while (bytes >= 1000 && index < units.length - 1) {
             bytes /= 1000;
