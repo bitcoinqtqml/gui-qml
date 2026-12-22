@@ -45,7 +45,6 @@
 #include <utility>
 #include <vector>
 
-#include <qml/backendexecutor.h>
 #include <qml/bitcoinamount.h>
 #include <qml/buttonkeyactivation.h>
 #include <qml/components/blockclockdial.h>
@@ -4729,10 +4728,6 @@ public Q_SLOTS:
 
     void cleanupTestCase()
     {
-        QEventLoop loop;
-        bool drained{false};
-        BackendExecutor::shutdownAll(&loop, [&] { drained = true; loop.quit(); });
-        while (!drained) loop.exec();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
 
