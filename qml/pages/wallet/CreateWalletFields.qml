@@ -79,6 +79,7 @@ ColumnLayout {
             id: passwordEntry
             objectName: "createWalletPasswordEntry"
             visible: encryptCheck.checked
+            stripTrailingLineEndings: true
             Layout.fillWidth: true
             label: qsTr("Password")
             fieldObjectName: "createWalletPasswordInput"
@@ -93,6 +94,7 @@ ColumnLayout {
             id: confirmEntry
             objectName: "createWalletConfirmPasswordEntry"
             visible: encryptCheck.checked
+            stripTrailingLineEndings: true
             Layout.fillWidth: true
             label: qsTr("Confirm password")
             fieldObjectName: "createWalletPasswordRepeatInput"
@@ -157,6 +159,7 @@ ColumnLayout {
         id: unencryptedWarning
         objectName: "createWalletUnencryptedWarning"
         parent: Overlay.overlay
+        confirmOnReturn: false
         title: qsTr("Create without encryption?")
         message: qsTr("This wallet file will be unencrypted. Anyone with access to it may be able to spend your bitcoin. You won't be able to set a password later.")
         AlertAction {
