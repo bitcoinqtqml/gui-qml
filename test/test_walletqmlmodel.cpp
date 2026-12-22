@@ -415,7 +415,9 @@ public:
     {
         ++backup_calls;
         last_backup_path = path;
-        return !path.empty();
+        if (path.empty()) return false;
+        QFile file(QString::fromStdString(path));
+        return file.open(QIODevice::WriteOnly) && file.write("backup-data") == 11;
     }
     std::string getWalletName() override { return "fake-wallet"; }
     bool getPubKey(const CScript&, const CKeyID&, CPubKey&) override { return false; }
@@ -879,10 +881,13 @@ void WalletQmlModelTests::changeWalletPassphraseForwardsPasswords()
 void WalletQmlModelTests::backupWalletForwardsPath()
 {
     auto [wallet, model] = MakePasswordWalletModel();
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString target = dir.filePath("fake-wallet.bak");
 
-    QVERIFY(model->backupWallet("/tmp/fake-wallet.bak"));
+    QVERIFY(model->backupWallet(target));
     QTRY_COMPARE(wallet->backup_calls, 1);
-    QCOMPARE(wallet->last_backup_path, std::string("/tmp/fake-wallet.bak"));
+    QTRY_VERIFY(QFileInfo::exists(target));
     QVERIFY(model->settingsError().isEmpty());
 }
 
