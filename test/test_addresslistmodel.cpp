@@ -5,6 +5,7 @@
 #include <QtTest/QtTest>
 
 #include <test/mocks/mockwallet.h>
+#include <test/mocks/testsession.h>
 
 #include <QVariantMap>
 
@@ -137,7 +138,8 @@ void AddressListModelTests::receiveAddressesHideUsedUntilEnabled()
     };
 
     TestAddressWallet* wallet_ptr{wallet.get()};
-    WalletQmlModel wallet_model{std::move(wallet)};
+    TestWalletSession ws{std::move(wallet)};
+    WalletQmlModel wallet_model{ws.session};
     AddressListModel* model{wallet_model.addressListModel()};
     QTRY_COMPARE(model->rowCount(), 2);
     wallet_ptr->m_txs.insert(WalletTxFor({used}, {COIN}, {false}));
@@ -204,7 +206,8 @@ void AddressListModelTests::labelsCanBeEdited()
     wallet->m_addresses = {
         {dest, true, wallet::AddressPurpose::RECEIVE, "first label"},
     };
-    WalletQmlModel wallet_model{std::move(wallet)};
+    TestWalletSession ws{std::move(wallet)};
+    WalletQmlModel wallet_model{ws.session};
     AddressListModel* model{wallet_model.addressListModel()};
     model->refresh();
 
@@ -233,7 +236,8 @@ void AddressListModelTests::changeAddressesComeFromUnspentChangeOutputs()
     change_out.time = 0;
 
     TestAddressWallet* wallet_ptr{wallet.get()};
-    WalletQmlModel wallet_model{std::move(wallet)};
+    TestWalletSession ws{std::move(wallet)};
+    WalletQmlModel wallet_model{ws.session};
     AddressListModel* model{wallet_model.addressListModel()};
     QTRY_COMPARE(model->rowCount(), 1);
     wallet_ptr->m_txs.insert(change_tx);
