@@ -1326,7 +1326,10 @@ public:
     bool m_ensure_receiving_address_result{true};
     Q_INVOKABLE bool ensureReceivingAddress(bool next = false, const QString& type = {})
     {
-        if (!m_ensure_receiving_address_result) return false;
+        if (!m_ensure_receiving_address_result) {
+            Q_EMIT receivingAddressFinished(false, m_receiving_address.m_needs_unlock, m_receiving_address.m_unlock_error);
+            return false;
+        }
         const QString selected = type.isEmpty() ? m_default_receive_address_type : type;
         // Like the wallet model, a paid address picked in Addresses stays on
         // its draft until a new address is requested explicitly.
@@ -1346,6 +1349,7 @@ public:
             Q_EMIT m_receiving_address.addressChanged();
             Q_EMIT m_receiving_address.addressTypeChanged();
         }
+        Q_EMIT receivingAddressFinished(true, false, QString{});
         return true;
     }
     Q_INVOKABLE bool ensureReceivingAddressWithPassphrase(const QString&, bool next = false, const QString& type = {})
@@ -1354,11 +1358,18 @@ public:
     Q_INVOKABLE bool commitReceivingPaymentRequest()
     {
         auto* request = qobject_cast<MockPaymentRequest*>(m_current_payment_request);
-        if (!request || m_receiving_address.m_payment_received || m_receiving_address.m_address.isEmpty()) return false;
+        if (!request || m_receiving_address.m_payment_received || m_receiving_address.m_address.isEmpty()) {
+            Q_EMIT paymentRequestCommitted(false, QString{}, false, QString{});
+            return false;
+        }
         request->m_address = m_receiving_address.m_address;
         request->m_address_type = m_receiving_address.m_address_type;
-        if (!commitPaymentRequest()) return false;
+        if (!commitPaymentRequest()) {
+            Q_EMIT paymentRequestCommitted(false, QString{}, false, QString{});
+            return false;
+        }
         m_receiving_address.clear();
+        Q_EMIT paymentRequestCommitted(true, request->m_id, false, QString{});
         return true;
     }
     MockPaymentRequest m_detail_payment_request;
@@ -1654,12 +1665,19 @@ public:
     Q_INVOKABLE bool updatePaymentRequest(const QString& id, qint64 amount, const QString& label, const QString& message, const QString& note)
     {
         auto* request = &m_detail_payment_request;
-        if (!m_update_payment_request_result || request->m_id != id) return false;
-        if (request->m_payment_received && (amount != request->m_amount.satoshi() || label != request->m_label || message != request->m_message)) return false;
+        if (!m_update_payment_request_result || request->m_id != id) {
+            Q_EMIT paymentRequestUpdated(id, false);
+            return false;
+        }
+        if (request->m_payment_received && (amount != request->m_amount.satoshi() || label != request->m_label || message != request->m_message)) {
+            Q_EMIT paymentRequestUpdated(id, false);
+            return false;
+        }
         request->m_amount.setSatoshi(amount);
         request->setProperty("label", label);
         request->setProperty("message", message);
         request->setProperty("noteSelf", note);
+        Q_EMIT paymentRequestUpdated(id, true);
         return true;
     }
     Q_INVOKABLE bool commitPaymentRequestWithPassphrase(const QString&)
@@ -1726,9 +1744,13 @@ public:
     }
     Q_INVOKABLE bool removeReceiveRequest(const QString& request_id)
     {
-        if (!m_remove_receive_request_result) return false;
+        if (!m_remove_receive_request_result) {
+            Q_EMIT paymentRequestRemoved(request_id, false);
+            return false;
+        }
         m_last_removed_request_id = request_id;
         Q_EMIT lastRemovedRequestIdChanged();
+        Q_EMIT paymentRequestRemoved(request_id, true);
         return true;
     }
 
@@ -1771,6 +1793,10 @@ Q_SIGNALS:
     void removeReceiveRequestResultChanged();
     void updatePaymentRequestResultChanged();
     void receiveRequestReconciliationPendingChanged();
+    void receivingAddressFinished(bool success, bool needsUnlock, const QString& error);
+    void paymentRequestCommitted(bool success, const QString& requestId, bool needsUnlock, const QString& error);
+    void paymentRequestUpdated(const QString& requestId, bool success);
+    void paymentRequestRemoved(const QString& requestId, bool success);
 
 private:
     void setTransactionStatus(const QString& error, bool needs_unlock)
