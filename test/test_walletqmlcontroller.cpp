@@ -59,6 +59,11 @@ public:
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
     TestNodeSession& testSession() { return test_session; }
+    void initialize()
+    {
+        WalletQmlController::initialize();
+        QTRY_VERIFY_WITH_TIMEOUT(initialized(), 5000);
+    }
 private:
     bool m_drained{false};
 };
@@ -73,13 +78,13 @@ std::unique_ptr<interfaces::Handler> MakeNoopHandler()
 class FakeWalletLoader : public interfaces::WalletLoader
 {
 public:
-    int create_wallet_calls{0};
-    int migrate_wallet_calls{0};
-    int is_encrypted_calls{0};
-    int handle_load_wallet_calls{0};
-    int get_wallets_calls{0};
-    int list_wallet_dir_calls{0};
-    int load_wallet_calls{0};
+    std::atomic<int> create_wallet_calls{0};
+    std::atomic<int> migrate_wallet_calls{0};
+    std::atomic<int> is_encrypted_calls{0};
+    std::atomic<int> handle_load_wallet_calls{0};
+    std::atomic<int> get_wallets_calls{0};
+    std::atomic<int> list_wallet_dir_calls{0};
+    std::atomic<int> load_wallet_calls{0};
     std::string wallet_dir;
 
     std::function<util::Result<std::unique_ptr<interfaces::Wallet>>(const std::string&, const SecureString&, uint64_t, std::vector<bilingual_str>&)>
@@ -1156,10 +1161,10 @@ void WalletQmlControllerTests::initializedControllerRequestsPassphraseBeforeEncr
     QSignalSpy passphrase_spy(&controller, &WalletQmlController::walletMigrationPassphraseRequired);
 
     controller.migrateWallet("legacy_wallet", "");
-    QCOMPARE(passphrase_spy.count(), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(passphrase_spy.count(), 1, 5000);
     QCOMPARE(passphrase_spy.takeFirst().at(0).toString(), QString{"legacy_wallet"});
-    QCOMPARE(loader.is_encrypted_calls, 1);
-    QCOMPARE(loader.migrate_wallet_calls, 0);
+    QCOMPARE(loader.is_encrypted_calls.load(), 1);
+    QCOMPARE(loader.migrate_wallet_calls.load(), 0);
     QVERIFY(!controller.walletMigrationInProgress());
     QVERIFY(controller.walletMigrationError().isEmpty());
 }
@@ -1371,7 +1376,9 @@ void WalletQmlControllerTests::initializedControllerEmitsWalletLoadStateChanged(
     QCOMPARE(load_state_spy.at(0).at(1).toBool(), true);
     QCOMPARE(load_state_spy.at(1).at(0).toString(), QString{"beta_wallet"});
     QCOMPARE(load_state_spy.at(1).at(1).toBool(), true);
-    QCOMPARE(loader.list_wallet_dir_calls, 0);
+    QCOMPARE(loader.list_wallet_dir_calls.load(), 1);
+    QCOMPARE(controller.walletNameAvailabilityError("new_wallet"), QString{});
+    QCOMPARE(loader.list_wallet_dir_calls.load(), 1);
 }
 
 void WalletQmlControllerTests::initializedControllerHandlesExternalWalletUnload()
