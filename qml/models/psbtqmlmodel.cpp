@@ -381,7 +381,7 @@ void PsbtQmlModel::copyToClipboard()
 QString PsbtQmlModel::saveToFile(const QString& path)
 {
     if (!m_psbt) {
-        const QString err{tr("No PSBT is loaded.")};
+        QString err{tr("No PSBT is loaded.")};
         refreshState(err);
         return err;
     }

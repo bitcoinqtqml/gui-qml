@@ -1030,7 +1030,7 @@ QString WalletQmlController::inferRestoreWalletName(const QString& normalized_pa
     }
 
     QString wallet_name;
-    const QString file_name = selected_path.fileName();
+    QString file_name = selected_path.fileName();
 
     if (file_name.compare("wallet.dat", Qt::CaseInsensitive) == 0) {
         wallet_name = selected_path.dir().dirName();

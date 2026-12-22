@@ -355,7 +355,7 @@ AddressListModel::Snapshot AddressListModel::CollectSnapshot(interfaces::Wallet&
             if (i >= wallet_tx.txout_address_is_mine.size() || !wallet_tx.txout_address_is_mine[i]) continue;
             if (i < wallet_tx.txout_is_change.size() && wallet_tx.txout_is_change[i]) continue;
             const QString address{QString::fromStdString(EncodeDestination(wallet_tx.txout_address[i]))};
-            if (!address.isEmpty() && receive_address_set.count(address) > 0) {
+            if (!address.isEmpty() && receive_address_set.contains(address)) {
                 used_addresses.insert(address);
             }
         }
@@ -373,7 +373,7 @@ AddressListModel::Snapshot AddressListModel::CollectSnapshot(interfaces::Wallet&
     for (const auto& [ancestor, outputs] : all_coins) {
         Q_UNUSED(ancestor);
         for (const auto& [outpoint, tx_out] : outputs) {
-            if (tx_out.txout.nValue <= 0 || change_outpoints.count(outpoint) == 0) continue;
+            if (tx_out.txout.nValue <= 0 || !change_outpoints.contains(outpoint)) continue;
             CTxDestination destination;
             if (!ExtractDestination(tx_out.txout.scriptPubKey, destination)) continue;
             const QString address{QString::fromStdString(EncodeDestination(destination))};
@@ -390,7 +390,7 @@ AddressListModel::Snapshot AddressListModel::CollectSnapshot(interfaces::Wallet&
         entry.address = address;
         entry.label = QString::fromStdString(label);
         entry.category = Change;
-        entry.used = used_addresses.count(address) > 0;
+        entry.used = used_addresses.contains(address);
         entry.script_type = ScriptTypeName(dest);
         const auto balance_it{balances.find(address)};
         entry.current_balance = balance_it == balances.end() ? 0 : balance_it->second;

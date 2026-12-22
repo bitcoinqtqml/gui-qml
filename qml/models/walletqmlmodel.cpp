@@ -2688,7 +2688,7 @@ void WalletQmlModel::approveExternalSignerTransaction()
             return;
         }
         m_current_psbt = std::move(out.psbt);
-        m_current_transaction->setWtx(std::move(out.signed_tx));
+        m_current_transaction->setWtx(out.signed_tx);
         m_current_transaction_can_send = true;
         m_current_transaction_can_broadcast = false;
         m_current_transaction_review_message.clear();
