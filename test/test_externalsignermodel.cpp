@@ -69,7 +69,7 @@ struct SignerFixture {
         if (*saved_path) QmlCoreSettings::SetRwSetting(args, QStringLiteral("signer"), common::SettingsValue{std::string{saved_path}});
         if (*command_line_path) {
             args.LockSettings([&](common::Settings& settings) {
-                settings.command_line_options["signer"].push_back(common::SettingsValue{std::string{command_line_path}});
+                settings.command_line_options["signer"].emplace_back(std::string{command_line_path});
             });
         }
         node.get_persistent_setting_fn = [this](const std::string& name) { return args.GetPersistentSetting(name); };
@@ -166,7 +166,7 @@ void ExternalSignerModelTests::discoverUsesTheCommandLineSigner()
 {
     ArgsManager args;
     args.LockSettings([](common::Settings& settings) {
-        settings.command_line_options["signer"].push_back(common::SettingsValue{std::string{"/opt/cli/hwi"}});
+        settings.command_line_options["signer"].emplace_back(std::string{"/opt/cli/hwi"});
     });
     MockNode node;
     SetSavedSigner(node, "/usr/bin/hwi");
@@ -186,7 +186,7 @@ void ExternalSignerModelTests::discoverTurnedOffOnCommandLine()
 {
     ArgsManager args;
     args.LockSettings([](common::Settings& settings) {
-        settings.command_line_options["signer"].push_back(common::SettingsValue{false});
+        settings.command_line_options["signer"].emplace_back(false);
     });
     MockNode node;
     SetSavedSigner(node, "/usr/bin/hwi");

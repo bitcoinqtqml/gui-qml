@@ -178,7 +178,7 @@ void AddressListModelTests::entryForAddressIncludesHiddenUsedAddress()
     interfaces::WalletTxOut coin;
     coin.txout = CTxOut{amount, GetScriptForDestination(dest)};
     wallet_ptr->m_txs.insert(payment);
-    wallet_ptr->m_coins[dest].push_back({COutPoint{payment.tx->GetHash(), 0}, coin});
+    wallet_ptr->m_coins[dest].emplace_back(COutPoint{payment.tx->GetHash(), 0}, coin);
     model->refresh();
 
     // The details refresh after every rebuild, so the lookup reuses the
@@ -235,7 +235,7 @@ void AddressListModelTests::changeAddressesComeFromUnspentChangeOutputs()
     WalletQmlModel wallet_model{std::move(wallet)};
     AddressListModel* model{wallet_model.addressListModel()};
     wallet_ptr->m_txs.insert(change_tx);
-    wallet_ptr->m_coins[receive].push_back({COutPoint{txid, 1}, change_out});
+    wallet_ptr->m_coins[receive].emplace_back(COutPoint{txid, 1}, change_out);
     model->setCategory(AddressListModel::Change);
 
     QCOMPARE(model->rowCount(), 1);
