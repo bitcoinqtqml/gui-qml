@@ -121,6 +121,7 @@ target_link_libraries(bitcoinqml_unit_tests
 )
 
 add_test(NAME bitcoinqml_unit_tests COMMAND bitcoinqml_unit_tests -platform minimal)
+set_tests_properties(bitcoinqml_unit_tests PROPERTIES TIMEOUT 300)
 
 add_test(NAME bitcoinqml_fatal_exception_tests
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/qml_test_fatal_exceptions.py
@@ -191,6 +192,7 @@ target_include_directories(bitcoinqml_qmltests
 
 set(qml_test_platform minimal)
 add_test(NAME bitcoinqml_qmltests COMMAND bitcoinqml_qmltests -platform ${qml_test_platform})
+set_tests_properties(bitcoinqml_qmltests PROPERTIES TIMEOUT 300)
 # Keep warning enforcement disabled on Qt 6.2 to match qml_tests_main.cpp.
 if(Qt6_VERSION VERSION_GREATER_EQUAL 6.3)
   # Fail on any unexpected Qt/QML warning or critical message across startup,
