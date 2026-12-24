@@ -26,6 +26,7 @@
 #include <QPointer>
 #include <QObject>
 #include <QSet>
+#include <QUrl>
 
 struct WalletLoadNotifications;
 
@@ -75,12 +76,17 @@ public:
     Q_INVOKABLE QString normalizeWalletPath(const QString& path) const;
     Q_INVOKABLE bool walletPathExists(const QString& path) const;
     Q_INVOKABLE QString homePath() const;
+    Q_INVOKABLE QUrl homeFolderUrl() const;
+    Q_INVOKABLE QUrl fileUrlInFolder(const QUrl& folder, const QString& file_name) const;
+    Q_INVOKABLE QUrl folderUrlOfFile(const QUrl& file) const;
     Q_INVOKABLE QString walletNameAvailabilityError(const QString& name) const;
     Q_INVOKABLE bool openWalletLocation(WalletQmlModel* wallet);
     Q_INVOKABLE void clearWalletLocationOpenError();
     Q_INVOKABLE void requestOpenWalletSettings(WalletQmlModel* wallet);
     Q_INVOKABLE void requestOpenReceive(WalletQmlModel* wallet);
     Q_INVOKABLE void requestClosePaymentRequestDetail(WalletQmlModel* wallet);
+
+    static QUrl localFileUrl(const QString& folder, const QString& file_name = {});
 
     WalletQmlModel* selectedWallet() const;
     QList<QObject*> openWallets() const;
