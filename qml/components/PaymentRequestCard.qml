@@ -45,6 +45,8 @@ Pane {
     readonly property bool hasFields: amountInput.text.trim() !== "" || labelInput.text.trim() !== ""
         || messageInput.text.trim() !== "" || noteInput.text.trim() !== ""
     readonly property bool modified: amountInput.modified || labelInput.modified || messageInput.modified || noteInput.modified
+    readonly property bool canUpdate: saved && modified && !!wallet && pendingUpdateId === ""
+        && !wallet.receiveRequestReconciliationPending
     readonly property bool hasPublicFields: showAmount || showMessage || showRecipientName
     // A draft started from Addresses keeps the address picked there. If that
     // address is paid before the request is created, the user chooses what
@@ -61,6 +63,7 @@ Pane {
     signal requestAgain(string requestId)
     signal created(string requestId)
     signal closeRequested()
+    signal updateFinished(bool success)
     signal deleted(string requestId)
 
     padding: modalView ? (width < 480 ? 16 : 24) : 0
@@ -133,9 +136,11 @@ Pane {
     }
     function saveFields() {
         if (saved) {
+            if (!canUpdate) return false
             const amount = paymentReceived ? request.amount.satoshi : displayAmount.parseDisplayToSatoshi(amountInput.text)
             if (amount < 0) { amountErrorText = qsTr("Enter a valid amount."); return false }
             amountErrorText = ""
+            actionErrorText = ""
             pendingUpdateId = request.id
             if (!wallet.updatePaymentRequest(request.id, amount,
                 paymentReceived ? request.label : labelInput.text,
@@ -274,8 +279,13 @@ Pane {
         function onPaymentRequestUpdated(requestId, success) {
             if (root.pendingUpdateId === "" || root.pendingUpdateId !== requestId) return
             root.pendingUpdateId = ""
+            if (!root.request || root.request.id !== requestId) {
+                root.updateFinished(false)
+                return
+            }
             if (success) root.resetFields()
             else root.actionErrorText = qsTr("The changes could not be saved. Please try again.")
+            root.updateFinished(success)
         }
     }
     Connections {
@@ -747,8 +757,7 @@ Pane {
             objectName: "requestPaymentUpdateButton"
             visible: root.saved && root.modified
             Layout.fillWidth: true
-            enabled: root.modified && !!root.wallet
-                && !root.wallet.receiveRequestReconciliationPending
+            enabled: root.canUpdate
             text: root.wallet && root.wallet.receiveRequestReconciliationPending
                 ? qsTr("Checking payments…") : qsTr("Update payment request")
             onClicked: root.saveFields()

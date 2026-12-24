@@ -78,7 +78,7 @@ PageStack {
     Connections {
         target: ApplicationModels.walletController
         function onClosePaymentRequestDetailRequested(wallet) {
-            if (wallet === stackView.wallet) paymentRequestModal.close()
+            if (wallet === stackView.wallet) paymentRequestModal.requestClose()
         }
     }
     Connections {

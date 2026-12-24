@@ -90,7 +90,11 @@ def receive_smoke(harness, checkpoint):
         "address": address, "amount": 0.00001, "fee_rate": 1,
     }, wallet="payer")
     gui.wait_for_property("paymentRequestStatus", "text", "Payment received", timeout_ms=30000)
+    gui.set_text("requestPaymentNoteSelfInput", "Lunch paid")
     gui.click("paymentRequestModalClose")
+    gui.wait_for_property("paymentRequestClosePrompt", "opened", True)
+    gui.wait_for_property("paymentRequestSaveCloseButton", "enabled", True)
+    gui.click("paymentRequestSaveCloseButton")
     gui.wait_for_property("paymentRequestModal", "visible", False)
     checkpoint("request received a payment")
 
@@ -125,7 +129,7 @@ def receive_smoke(harness, checkpoint):
     gui.click("transactionFlowRequest_1")
     gui.wait_for_property("transactionPaymentRequestModal", "opened", True)
     gui.wait_for_property("paymentRequestStatus", "text", "Payment received")
-    gui.wait_for_property("requestPaymentNoteRow", "value", "Private lunch note")
+    gui.wait_for_property("requestPaymentNoteRow", "value", "Lunch paid")
     checkpoint("receipt reopened from Activity after restart")
 
 if __name__ == "__main__":
