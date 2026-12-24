@@ -41,10 +41,9 @@ Page {
         { label: qsTr("Mapped AS"), value: mappedAsValue(), mono: true }
     ]
     readonly property var blockRelayRows: [
-        { label: qsTr("Starting block"), value: available(details ? details.startingHeight : ""), mono: true },
         { label: qsTr("Synced headers"), value: heightValue(details ? details.syncedHeaders : ""), mono: true },
         { label: qsTr("Synced blocks"), value: heightValue(details ? details.syncedBlocks : ""), mono: true },
-        { label: qsTr("High bandwidth"), value: yesNo(details && details.highBandwidth), mono: false }
+        { label: qsTr("High bandwidth"), value: available(details ? details.highBandwidth : ""), mono: false }
     ]
     readonly property var addressRelayRows: {
         const rows = [
