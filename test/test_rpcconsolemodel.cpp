@@ -12,6 +12,7 @@
 // therefore sufficient.
 
 #include <coins.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/testsession.h>
 #include <interfaces/handler.h>
 #include <interfaces/node.h>
@@ -29,6 +30,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -105,9 +107,7 @@ private:
 
 // RpcTestStubNode whose long-running command blocks the worker thread until
 // "stop" is executed. "stop" records that it ran and releases the blocked
-// command, modelling shutdown aborting an in-flight RPC. This only works if
-// "stop" runs on the caller's thread: a worker-queued "stop" would sit behind
-// the blocked command and never release it.
+// command, modelling shutdown aborting an in-flight RPC.
 class StopAbortNode : public RpcTestStubNode
 {
 public:
@@ -118,9 +118,12 @@ public:
             m_gate.release();
             return {};
         }
-        m_gate.tryAcquire(1, 5000);
+        entered.release();
+        m_timed_out = !m_gate.tryAcquire(1, 5000);
         return {};
     }
+    QSemaphore entered;
+    std::atomic_bool m_timed_out{false};
     bool stopExecuted() const { return m_stop_executed; }
 
 private:
@@ -181,7 +184,8 @@ private Q_SLOTS:
     void historyTruncatesAtMax();
     void resetHistoryNavigationClearsState();
     void submitRefusedWhileExecuting();
-    void stopRunsSynchronouslyWhileExecuting();
+    void stopBypassesBlockedCommand();
+    void sessionDrainWaitsForStop();
     void walletNameScopesRpcToWalletUri();
     void outputRowsExposeCategoryAndRawTimestamp();
     void clearRemovesOutput();
@@ -317,7 +321,7 @@ void RpcConsoleModelTests::submitRefusedWhileExecuting()
     QCOMPARE(model.browseHistory(1, ""), QString("waitfornewblock")); // clamped: no 2nd entry
 }
 
-void RpcConsoleModelTests::stopRunsSynchronouslyWhileExecuting()
+void RpcConsoleModelTests::stopBypassesBlockedCommand()
 {
     StopAbortNode mock;
     TestNodeSession ts{mock};
@@ -327,15 +331,41 @@ void RpcConsoleModelTests::stopRunsSynchronouslyWhileExecuting()
     QVERIFY(model.submitCommand("waitfornewblock"));
     QVERIFY(model.executing());
 
-    // "stop" is exempt from the executing guard and runs synchronously on the
-    // calling thread (matching Core), so its effect is already visible here
-    // without spinning the event loop. A worker-queued "stop" would not have run
-    // yet, since the worker is blocked on the in-flight command.
+    // Wait until the normal command has entered executeRpc before submitting stop.
+    QVERIFY(mock.entered.tryAcquire(1, 5000));
     QVERIFY(model.submitCommand("stop"));
     QTRY_VERIFY(mock.stopExecuted());
 
-    // The off-GUI urgent "stop" released the blocked command, so the model settles.
     QTRY_VERIFY(!model.executing());
+    QVERIFY(!mock.m_timed_out.load());
+}
+
+void RpcConsoleModelTests::sessionDrainWaitsForStop()
+{
+    ManualExecutor pool;
+    struct StopNode final : RpcTestStubNode {
+        std::function<void()> on_stop;
+        UniValue executeRpc(const std::string& method, const UniValue& params, const std::string& uri) override
+        {
+            if (method == "stop" && params.isArray() && params.size() == 0 && uri.empty()) on_stop();
+            return {};
+        }
+    } node;
+    NodeSession session{pool, node};
+    int closed{0};
+    bool ran{false};
+    node.on_stop = [&] {
+        ran = true;
+        // Finish all other work while the stop call is still on the stack.
+        pool.drain();
+        QCOMPARE(closed, 0);
+    };
+    QVERIFY(session.requestRpcStop());
+    session.close([&] { ++closed; });
+    QVERIFY(!session.requestRpcStop());
+    pool.drain();
+    QVERIFY(ran);
+    QCOMPARE(closed, 1);
 }
 
 void RpcConsoleModelTests::walletNameScopesRpcToWalletUri()
