@@ -28,33 +28,24 @@ struct Strand::State : std::enable_shared_from_this<Strand::State> {
     bool post(std::function<void()> task)
     {
         if (!task) return false;
-        bool should_schedule{false};
+        std::vector<std::function<void()>> ready;
         {
             std::lock_guard lock{mutex};
             if (closed) return false;
-            tasks.push_back(std::move(task));
-            if (!scheduled) {
+            // The executor schedules asynchronously. Keep other posters from
+            // seeing a runner until its submission has actually succeeded.
+            if (scheduled || executor.post([self = shared_from_this()] { self->run(); })) {
                 scheduled = true;
-                should_schedule = true;
+                tasks.push_back(std::move(task));
+                return true;
             }
+            closed = true;
+            ready.swap(listeners);
         }
-        if (should_schedule) {
-            if (!executor.post([self = shared_from_this()] { self->run(); })) {
-                std::deque<std::function<void()>> dropped;
-                std::vector<std::function<void()>> ready;
-                {
-                    std::lock_guard lock{mutex};
-                    closed = true;
-                    scheduled = false;
-                    dropped.swap(tasks);
-                    ready.swap(listeners);
-                }
-                dropped.clear();
-                notifyDrain(std::move(ready));
-                return false;
-            }
-        }
-        return true;
+        // Rejected captures and drain callbacks may re-enter this strand.
+        task = {};
+        notifyDrain(std::move(ready));
+        return false;
     }
 
     void run()
