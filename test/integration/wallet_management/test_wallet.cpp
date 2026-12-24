@@ -113,18 +113,22 @@ private Q_SLOTS:
     {
         auto* wallet = qmltest::CreateWallet(m_app);
         QVERIFY(wallet);
-        QVERIFY(wallet->encryptWallet("old password"));
-        QTRY_VERIFY(wallet->isLocked());
-        QVERIFY(!wallet->changeWalletPassphrase("wrong password", "new password"));
+        QVERIFY(qmltest::EncryptWallet(*wallet, "old password"));
+        QSignalSpy passphrase_changed{wallet, &WalletQmlModel::passphraseChangeFinished};
+        QVERIFY(wallet->changeWalletPassphrase("wrong password", "new password"));
+        QTRY_COMPARE_WITH_TIMEOUT(passphrase_changed.count(), 1, 30'000);
+        QVERIFY(!passphrase_changed.at(0).at(0).toBool());
         QVERIFY(!wallet->settingsError().isEmpty());
         QVERIFY(wallet->isLocked());
         QVERIFY(wallet->changeWalletPassphrase("old password", "new password"));
+        QTRY_COMPARE_WITH_TIMEOUT(passphrase_changed.count(), 2, 30'000);
+        QVERIFY(passphrase_changed.at(1).at(0).toBool());
         QVERIFY(wallet->settingsError().isEmpty());
         QVERIFY(wallet->isLocked());
         qmltest::Rpc(m_app, "walletpassphrase", qmltest::Json("[\"new password\", 10]"), wallet->name());
-        QTRY_VERIFY(!wallet->isLocked());
+        QTRY_VERIFY_WITH_TIMEOUT(!wallet->isLocked(), 30'000);
         qmltest::Rpc(m_app, "walletlock", {}, wallet->name());
-        QTRY_VERIFY(wallet->isLocked());
+        QTRY_VERIFY_WITH_TIMEOUT(wallet->isLocked(), 30'000);
     }
 
     void settingsExposeReadOnlyNameAndBackUpToTheChosenDirectory()
@@ -152,8 +156,7 @@ private Q_SLOTS:
     {
         auto* wallet = qmltest::CreateWallet(m_app);
         QVERIFY(wallet);
-        QVERIFY(wallet->encryptWallet("old password"));
-        QTRY_VERIFY(wallet->isLocked());
+        QVERIFY(qmltest::EncryptWallet(*wallet, "old password"));
         QVERIFY(qmltest::SelectSettings(m_app, "wallet"));
         QVERIFY(qmltest::Click(m_app, "walletPasswordRow"));
         QVERIFY(qmltest::WaitForVisible(m_app, "walletPasswordSettingsPage"));
@@ -163,7 +166,7 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "walletPasswordSaveButton"));
         auto* error_text = qmltest::Find(m_app, "walletPasswordErrorText");
         QVERIFY(error_text);
-        QTRY_VERIFY(error_text->property("text").toString().contains("incorrect", Qt::CaseInsensitive));
+        QTRY_VERIFY_WITH_TIMEOUT(error_text->property("text").toString().contains("incorrect", Qt::CaseInsensitive), 30'000);
         auto* current_field = qmltest::FindVisible(m_app, "walletPasswordCurrentField");
         QVERIFY(current_field);
         QCOMPARE(current_field->property("text").toString(), QStringLiteral("wrong password"));
@@ -182,7 +185,7 @@ private Q_SLOTS:
         QFETCH(bool, close_wallet);
         auto* alpha = qmltest::CreateWallet(m_app, "alpha");
         QVERIFY(alpha);
-        QVERIFY(alpha->encryptWallet("alpha password"));
+        QVERIFY(qmltest::EncryptWallet(*alpha, "alpha password"));
         if (!close_wallet) {
             QVERIFY(qmltest::CreateWallet(m_app, "beta"));
             QVERIFY(selectWallet("alpha"));
@@ -260,7 +263,7 @@ private Q_SLOTS:
     {
         QPointer<WalletQmlModel> wallet{qmltest::CreateWallet(m_app, "broken")};
         QVERIFY(wallet);
-        const auto database_path = QString::fromStdString(wallet->wallet()->wallet()->GetDatabase().Filename());
+        const auto database_path = QDir(QString::fromStdString(m_app.node().walletLoader().getWalletDir())).filePath(QStringLiteral("broken/wallet.dat"));
         QFile database{database_path};
         QVERIFY(database.open(QIODevice::ReadOnly));
         const auto header = database.read(32);
@@ -335,8 +338,7 @@ private Q_SLOTS:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto backup = directory.filePath(QString::fromUtf8("wallet backup ü.dat"));
-        QVERIFY(wallet->backupWallet(backup));
-        QVERIFY(QFileInfo{backup}.size() > 0);
+        QVERIFY(qmltest::BackupWallet(*wallet, backup));
         auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController");
         QVERIFY(controller);
         controller->closeWallet("original");
@@ -359,12 +361,11 @@ private Q_SLOTS:
         auto* wallet = qmltest::CreateWallet(m_app, "encrypted_source");
         QVERIFY(wallet);
         const auto address = qmltest::NewAddress(m_app, wallet->name(), "legacy");
-        QVERIFY(wallet->encryptWallet("backup password"));
-        QTRY_VERIFY(wallet->isLocked());
+        QVERIFY(qmltest::EncryptWallet(*wallet, "backup password"));
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto backup = directory.filePath("encrypted_restore.bak");
-        QVERIFY(wallet->backupWallet(backup));
+        QVERIFY(qmltest::BackupWallet(*wallet, backup));
         auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController");
         QVERIFY(controller);
         controller->closeWallet(wallet->name());
@@ -376,7 +377,10 @@ private Q_SLOTS:
         QVERIFY(restored->isEncrypted());
         QVERIFY(restored->isLocked());
         auto* signer = restored->signVerifyMessageModel();
+        QSignalSpy signed_spy{signer, &SignVerifyMessageModel::signingFinished};
         QVERIFY(signer->signMessageWithPassphrase(address, "restored wallet", "backup password"));
+        QTRY_COMPARE_WITH_TIMEOUT(signed_spy.count(), 1, 30'000);
+        QVERIFY(signed_spy.at(0).at(0).toBool());
         QVERIFY(signer->verifyMessage(address, "restored wallet", signer->signature()));
         QVERIFY(restored->isLocked());
     }

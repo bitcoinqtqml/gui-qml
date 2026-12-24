@@ -113,25 +113,18 @@ TestCase {
 
     function verifyWraps(textItem) {
         compare(textItem.wrapMode, Text.WordWrap)
-        for (let i = 0; i < 20; ++i) {
-            if (textItem.width > 0 && textItem.lineCount > 1) {
-                return
-            }
-            wait(25)
-        }
-        verify(textItem.width > 0)
-        verify(textItem.lineCount > 1)
+        tryVerify(function() {
+            return textItem.width > 0 && textItem.lineCount > 1
+        }, 3000)
     }
 
     function waitForChild(parent, objectName) {
-        for (let i = 0; i < 20; ++i) {
-            const child = findChild(parent, objectName)
-            if (child !== null) {
-                return child
-            }
-            wait(25)
-        }
-        return null
+        let child = null
+        tryVerify(function() {
+            child = findChild(parent, objectName)
+            return child !== null
+        }, 3000)
+        return child
     }
 
     function test_alert_popup_actions_and_text_styles() {
@@ -258,13 +251,9 @@ TestCase {
 
         tryCompare(popup, "warningCount", 1)
         tryCompare(popup, "firstWarningWrapMode", Text.WordWrap)
-        for (let i = 0; i < 20; ++i) {
-            if (popup.firstWarningLineCount > 1) {
-                return
-            }
-            wait(25)
-        }
-        verify(popup.firstWarningLineCount > 1)
+        tryVerify(function() {
+            return popup.firstWarningLineCount > 1
+        }, 3000)
     }
 
     function test_feedback_popups_expand_in_wide_window() {
@@ -306,13 +295,9 @@ TestCase {
 
         tryCompare(popup, "informationRowCount", 4)
         tryCompare(popup, "lastInformationValueWrapMode", Text.WordWrap)
-        for (let i = 0; i < 20; ++i) {
-            if (popup.lastInformationValueLineCount > 1) {
-                return
-            }
-            wait(25)
-        }
-        verify(popup.lastInformationValueLineCount > 1)
+        tryVerify(function() {
+            return popup.lastInformationValueLineCount > 1
+        }, 3000)
     }
 
     function test_runtime_dialog_opens_from_node_model_and_answers() {

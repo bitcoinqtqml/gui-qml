@@ -8,6 +8,7 @@
 
 #include <QFile>
 #include <QFileInfo>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 
 class PsbtIntegrationTests : public QObject
@@ -221,15 +222,22 @@ private Q_SLOTS:
         recipient->amount()->setSatoshi(COIN);
         wallet->setCustomFeeEnabled(true);
         wallet->setCustomFeeRate("1");
+        QSignalSpy prepared{wallet, &WalletQmlModel::prepareTransactionFinished};
         QVERIFY2(wallet->prepareTransaction(), qPrintable(wallet->transactionError()));
+        QTRY_COMPARE_WITH_TIMEOUT(prepared.count(), 1, 30'000);
+        QVERIFY2(prepared.at(0).at(0).toBool(), qPrintable(wallet->transactionError()));
+        QSignalSpy sent{wallet, &WalletQmlModel::sendTransactionFinished};
         QVERIFY2(wallet->sendTransaction(), qPrintable(wallet->transactionError()));
-        const auto txid = wallet->currentTransaction()->txid();
+        QTRY_COMPARE_WITH_TIMEOUT(sent.count(), 1, 30'000);
+        QVERIFY2(sent.at(0).at(0).toBool(), qPrintable(wallet->transactionError()));
+        const auto txid = sent.at(0).at(1).toString();
+        QVERIFY(!txid.isEmpty());
         auto* bump = wallet->bumpModel();
         bump->prepareFeeBump(txid, 2);
-        QCOMPARE(bump->state(), BumpTransactionModel::NeedsConfirmation);
+        QTRY_COMPARE_WITH_TIMEOUT(bump->state(), BumpTransactionModel::NeedsConfirmation, 30'000);
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool")[0].get_str(), txid.toStdString());
         QVERIFY2(bump->confirmFeeBump(), qPrintable(bump->errorText()));
-        QCOMPARE(bump->state(), BumpTransactionModel::Succeeded);
+        QTRY_COMPARE_WITH_TIMEOUT(bump->state(), BumpTransactionModel::Succeeded, 30'000);
         QVERIFY(bump->newTxid() != txid);
         const auto pool = qmltest::Rpc(m_app, "getrawmempool");
         QCOMPARE(pool.size(), 1U);

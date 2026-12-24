@@ -74,18 +74,18 @@ TestCase {
     // so they read colors, not pixels.
     function compareIcon(rowName, expected) {
         const icon = statusIcon(rowName)
-        verify(Qt.colorEqual(icon.icon.color, expected),
-               rowName + " icon color " + icon.icon.color + ", expected " + expected)
-        const image = findItem(icon.contentItem, function(item) {
-            return String(item).indexOf("QQuickIconImage") === 0
-        })
-        verify(image !== null, rowName + " has no icon image")
-        verify(Qt.colorEqual(image.color, expected),
-               rowName + " icon image color " + image.color + ", expected " + expected)
+        let image = null
+        tryVerify(function() {
+            image = findItem(icon.contentItem, function(item) {
+                return String(item).indexOf("QQuickIconImage") === 0
+            })
+            return image !== null
+                && Qt.colorEqual(icon.icon.color, expected)
+                && Qt.colorEqual(image.color, expected)
+        }, 3000, rowName + " icon color " + icon.icon.color + ", expected " + expected)
     }
 
     function test_iconsShowTheirStateAfterAPathChange() {
-        wait(400)
         compareIcon("testCommandRow", Theme.color.successText)
         compareIcon("testDeviceRow", Theme.color.successText)
 
@@ -93,12 +93,10 @@ TestCase {
         // result arrives while the check runs.
         findChild(section, "testPathInput").text = "/signer/multi_signers.py"
         externalSignerModel.status = ExternalSignerModel.NotChecked
-        wait(400)
         externalSignerModel.holdChecks = true
         section.check()
         setStatus(ExternalSignerModel.MultipleDevices, "", "More than one external signer was found. Connect only one device.")
         externalSignerModel.finishCheckForTest()
-        wait(400)
         compareIcon("testCommandRow", Theme.color.successText)
         compareIcon("testDeviceRow", Theme.color.warningIcon)
     }

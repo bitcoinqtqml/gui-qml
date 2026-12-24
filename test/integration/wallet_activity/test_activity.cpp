@@ -9,6 +9,7 @@
 
 #include <QDate>
 #include <QFile>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 
 #include <initializer_list>
@@ -146,8 +147,13 @@ class ActivityIntegrationTests : public QObject
         request->setLabel("Alice");
         request->setMessage("pizza");
         request->setNoteSelf("Lunch payment");
+        QSignalSpy committed{m_wallet, &WalletQmlModel::paymentRequestCommitted};
         if (!m_wallet->commitPaymentRequest()) {
             qWarning() << "createPendingRequestAndMiningReward: commitPaymentRequest failed";
+            return false;
+        }
+        if (!QTest::qWaitFor([&] { return committed.count() >= 1; }, 30'000) || !committed.at(0).at(0).toBool()) {
+            qWarning() << "createPendingRequestAndMiningReward: paymentRequestCommitted did not succeed";
             return false;
         }
         m_request_address = request->address();

@@ -37,6 +37,7 @@ LabeledField {
         placeholderTextColor: root.placeholderColor
         font: root.fieldTextStyle.font
         selectByMouse: true
+        textFormat: TextEdit.PlainText
         wrapMode: TextEdit.Wrap
         leftPadding: root.fieldPadding
         rightPadding: root.fieldPadding

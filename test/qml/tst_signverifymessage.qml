@@ -27,6 +27,7 @@ TestCase {
         property string signature: ""
         property string signingError: ""
         property bool signingNeedsUnlock: false
+        signal signingFinished(bool success)
 
         function clear() {
             mockSignVerifyModel.signature = ""

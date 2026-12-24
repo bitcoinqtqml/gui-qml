@@ -14,6 +14,7 @@
 #include <qml/walletqmlcontroller.h>
 #include <scheduler.h>
 #include <test/mocks/mocknode.h>
+#include <test/mocks/testsession.h>
 #include <util/translation.h>
 #include <wallet/imports.h>
 #include <wallet/types.h>
@@ -35,10 +36,17 @@ const TranslateFn G_TRANSLATION_FUN{nullptr};
 
 namespace {
 
-class DrainingWalletController : public WalletQmlController
+struct ControllerSessionBase {
+    TestNodeSession test_session;
+    explicit ControllerSessionBase(interfaces::Node& node) : test_session(node) {}
+};
+
+class DrainingWalletController : private ControllerSessionBase, public WalletQmlController
 {
 public:
-    explicit DrainingWalletController(interfaces::Node& node) : WalletQmlController(node)
+    explicit DrainingWalletController(interfaces::Node& node)
+        : ControllerSessionBase(node)
+        , WalletQmlController(test_session.session, test_session.preferences)
     {
         connect(this, &WalletQmlController::walletsDrained, this, [this] { m_drained = true; });
     }
@@ -49,6 +57,12 @@ public:
         beginShutdown();
         if (!m_drained && drained.empty()) QVERIFY(drained.wait(10000));
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+    TestNodeSession& testSession() { return test_session; }
+    void initialize()
+    {
+        WalletQmlController::initialize();
+        QTRY_VERIFY_WITH_TIMEOUT(initialized(), 5000);
     }
 private:
     bool m_drained{false};
@@ -64,13 +78,13 @@ std::unique_ptr<interfaces::Handler> MakeNoopHandler()
 class FakeWalletLoader : public interfaces::WalletLoader
 {
 public:
-    int create_wallet_calls{0};
-    int migrate_wallet_calls{0};
-    int is_encrypted_calls{0};
-    int handle_load_wallet_calls{0};
-    int get_wallets_calls{0};
-    int list_wallet_dir_calls{0};
-    int load_wallet_calls{0};
+    std::atomic<int> create_wallet_calls{0};
+    std::atomic<int> migrate_wallet_calls{0};
+    std::atomic<int> is_encrypted_calls{0};
+    std::atomic<int> handle_load_wallet_calls{0};
+    std::atomic<int> get_wallets_calls{0};
+    std::atomic<int> list_wallet_dir_calls{0};
+    std::atomic<int> load_wallet_calls{0};
     std::string wallet_dir;
 
     std::function<util::Result<std::unique_ptr<interfaces::Wallet>>(const std::string&, const SecureString&, uint64_t, std::vector<bilingual_str>&)>
@@ -278,7 +292,9 @@ private:
 void ConfigureExpectedControllerInitialization(MockNode& node, FakeWalletLoader& loader)
 {
     node.wallet_loader_fn = [&loader]() -> interfaces::WalletLoader& { return loader; };
+    node.get_persistent_setting_fn = [](const std::string&) { return common::SettingsValue{}; };
     node.ExpectAtLeast(node.calls.walletLoader, 2);
+    node.ExpectAtLeast(node.calls.getPersistentSetting, 0);
     node.get_dust_relay_fee_fn = [] { return CFeeRate{3000}; };
     // Loading wallets runs no signer command; that waits for a check.
     node.ExpectExactly(node.calls.listExternalSigners, 0);
@@ -350,21 +366,28 @@ void WalletQmlControllerTests::initTestCase()
 
 void WalletQmlControllerTests::shutdownDrainsWalletQueueAndPlaceholder()
 {
+    FakeWallet::State state;
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
+    loader.get_wallets_fn = [&] {
+        std::vector<std::unique_ptr<interfaces::Wallet>> wallets;
+        wallets.push_back(std::make_unique<FakeWallet>("alpha_wallet", &state));
+        return wallets;
+    };
     ConfigureExpectedControllerInitialization(node, loader);
     DrainingWalletController controller(node);
     controller.initialize();
     QSemaphore entered, release;
-    const auto empty_executor = controller.selectedWallet()->backendExecutor();
+    const auto session = controller.selectedWallet()->walletSession();
+    QVERIFY(session != nullptr);
     const auto gui_thread = QThread::currentThread();
     std::atomic_bool off_gui{false};
-    empty_executor->submit(&controller, [&] {
+    QVERIFY(session->postCore([&](interfaces::Wallet&) {
         off_gui = QThread::currentThread() != gui_thread;
         entered.release();
         release.acquire();
-    }, [] {});
+    }));
     struct Release { QSemaphore& semaphore; ~Release() { semaphore.release(); } } release_on_exit{release};
     QTRY_VERIFY(entered.available() > 0);
     QSignalSpy drained{&controller, &WalletQmlController::walletsDrained};
@@ -376,7 +399,7 @@ void WalletQmlControllerTests::shutdownDrainsWalletQueueAndPlaceholder()
     QVERIFY(drained.empty());
     release.release();
     QTRY_COMPARE(drained.size(), 1);
-    QVERIFY(empty_executor->isDrained());
+    QVERIFY(session->isClosing());
 }
 
 void WalletQmlControllerTests::shutdownRetiresQueuedLoadNotificationOffGui()
@@ -1140,10 +1163,10 @@ void WalletQmlControllerTests::initializedControllerRequestsPassphraseBeforeEncr
     QSignalSpy passphrase_spy(&controller, &WalletQmlController::walletMigrationPassphraseRequired);
 
     controller.migrateWallet("legacy_wallet", "");
-    QCOMPARE(passphrase_spy.count(), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(passphrase_spy.count(), 1, 5000);
     QCOMPARE(passphrase_spy.takeFirst().at(0).toString(), QString{"legacy_wallet"});
-    QCOMPARE(loader.is_encrypted_calls, 1);
-    QCOMPARE(loader.migrate_wallet_calls, 0);
+    QCOMPARE(loader.is_encrypted_calls.load(), 1);
+    QCOMPARE(loader.migrate_wallet_calls.load(), 0);
     QVERIFY(!controller.walletMigrationInProgress());
     QVERIFY(controller.walletMigrationError().isEmpty());
 }
@@ -1291,16 +1314,17 @@ void WalletQmlControllerTests::reopeningRetiringWalletReportsLoadErrorAndSucceed
     ConfigureExpectedControllerInitialization(node, loader);
     QSemaphore entered, release;
     DrainingWalletController controller{node};
-    WalletListModel list{node};
+    WalletListModel list{controller.testSession().session, controller.testSession().preferences};
     list.listWalletDir();
+    QTRY_VERIFY(list.walletDirLoaded());
     connect(&controller, &WalletQmlController::walletLoadStateChanged, &list, &WalletListModel::setWalletLoadState);
     controller.initialize();
     const auto row = list.index(0);
     QCOMPARE(list.data(row, WalletListModel::LoadStateRole).toInt(), static_cast<int>(WalletListModel::LoadState::Open));
 
-    const auto executor = controller.selectedWallet()->backendExecutor();
+    const auto session = controller.selectedWallet()->walletSession();
     QSignalSpy retired{controller.selectedWallet(), &WalletQmlModel::shutdownFinished};
-    executor->submit(this, [&] { entered.release(); release.acquire(); }, [] {});
+    QVERIFY(session->postCore([&](interfaces::Wallet&) { entered.release(); release.acquire(); }));
     const auto release_on_exit = qScopeGuard([&] { release.release(); });
     QTRY_VERIFY(entered.available() > 0);
     controller.closeWallet("alpha_wallet");
@@ -1317,7 +1341,7 @@ void WalletQmlControllerTests::reopeningRetiringWalletReportsLoadErrorAndSucceed
 
     release.release();
     QTRY_COMPARE(retired.size(), 1);
-    QVERIFY(executor->isDrained());
+    QVERIFY(session->isClosing());
     QSignalSpy loaded{&controller, &WalletQmlController::walletLoadSucceeded};
     controller.setSelectedWallet("alpha_wallet", "sqlite");
     QCOMPARE(list.data(row, WalletListModel::LoadStateRole).toInt(), static_cast<int>(WalletListModel::LoadState::Loading));
@@ -1354,7 +1378,9 @@ void WalletQmlControllerTests::initializedControllerEmitsWalletLoadStateChanged(
     QCOMPARE(load_state_spy.at(0).at(1).toBool(), true);
     QCOMPARE(load_state_spy.at(1).at(0).toString(), QString{"beta_wallet"});
     QCOMPARE(load_state_spy.at(1).at(1).toBool(), true);
-    QCOMPARE(loader.list_wallet_dir_calls, 0);
+    QCOMPARE(loader.list_wallet_dir_calls.load(), 1);
+    QCOMPARE(controller.walletNameAvailabilityError("new_wallet"), QString{});
+    QCOMPARE(loader.list_wallet_dir_calls.load(), 1);
 }
 
 void WalletQmlControllerTests::initializedControllerHandlesExternalWalletUnload()

@@ -50,8 +50,12 @@ ApplicationWindow {
     readonly property var menuWalletController: appWindow.desktopWalletMode ? ApplicationModels.walletController : null
     readonly property bool menuNavigationEnabled: main.depth === 1
         && (!appWindow.waitForPostOnboardingWalletRoute || appWindow.postOnboardingWalletRouteResolved)
+        && !walletCreationModal.visible
 
     function routeToShell(method, argument) {
+        if (!appWindow.menuNavigationEnabled) {
+            return
+        }
         const shell = main.depth === 1 ? main.currentItem : null
         if (shell && typeof shell[method] === "function") {
             if (argument === undefined) {
@@ -308,13 +312,22 @@ ApplicationWindow {
         function onFatalExceptionChanged() {
             if (!ApplicationModels.nodeModel.fatalException) return
             appWindow.showNormal()
-            appWindow.raise()
+            if (Qt.platform.pluginName !== "minimal") appWindow.raise()
+            appWindow.requestActivate()
+        }
+        function onRuntimeDialogVisibleChanged() {
+            if (!ApplicationModels.nodeModel.runtimeDialogVisible) return
+            appWindow.showNormal()
+            if (Qt.platform.pluginName !== "minimal") appWindow.raise()
             appWindow.requestActivate()
         }
         function onRequestedShutdown() {
             appWindow.shutdownInProgress = true
             main.clear()
             main.push(shutdown)
+            appWindow.showNormal()
+            if (Qt.platform.pluginName !== "minimal") appWindow.raise()
+            appWindow.requestActivate()
         }
     }
 

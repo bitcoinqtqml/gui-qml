@@ -30,19 +30,22 @@ SettingsPage {
     property bool selectedHasPaymentRequest: false
     property string errorText: ""
     property var pendingNotesByAddress: ({})
+    property var pendingCreateCloseAction: null
 
     signal paymentRequestRequested(string requestId)
     signal receiveRequested
 
-    function createPaymentRequestFromSelected(closeAction) {
-        root.errorText = "";
-        const requests = wallet && wallet.receiveRequests
-            ? wallet.receiveRequests.matchingEntriesForAddress(root.selectedAddress) : [];
-        if (requests.length > 0) {
-            if (closeAction) closeAction();
-            root.paymentRequestRequested(requests[0].requestId);
-            return;
-        }
+    function hasActiveReceiveDraft() {
+        if (!wallet || !wallet.currentPaymentRequest) return false;
+        const req = wallet.currentPaymentRequest;
+        if (req.id !== "") return false;
+        return req.amount.satoshi > 0
+            || req.label.trim().length > 0
+            || req.message.trim().length > 0
+            || req.noteSelf.trim().length > 0;
+    }
+
+    function applyCreatePaymentRequestFromSelected(closeAction) {
         if (wallet && wallet.setCurrentPaymentRequestAddress(root.selectedAddress)) {
             if (closeAction) {
                 closeAction();
@@ -67,6 +70,23 @@ SettingsPage {
         root.selectedAmount = entry.displayAmount;
         root.selectedHasAmount = entry.hasAmount;
         root.selectedUsed = entry.isUsed;
+    }
+
+    function createPaymentRequestFromSelected(closeAction) {
+        root.errorText = "";
+        const requests = wallet && wallet.receiveRequests
+            ? wallet.receiveRequests.matchingEntriesForAddress(root.selectedAddress) : [];
+        if (requests.length > 0) {
+            if (closeAction) closeAction();
+            root.paymentRequestRequested(requests[0].requestId);
+            return;
+        }
+        if (hasActiveReceiveDraft()) {
+            root.pendingCreateCloseAction = closeAction;
+            replaceDraftAlert.open();
+            return;
+        }
+        applyCreatePaymentRequestFromSelected(closeAction);
     }
 
     function pendingNote(address, fallbackLabel) {
@@ -169,6 +189,31 @@ SettingsPage {
                         noteErrorText = qsTr("This address is no longer available.");
                     }
                 }
+            }
+        }
+    }
+
+    AlertPopup {
+        id: replaceDraftAlert
+        objectName: "addressReplaceDraftAlert"
+        title: qsTr("Replace current payment request?")
+        message: qsTr("Creating a payment request for this address will discard your unfinished Receive draft.")
+        AlertAction {
+            text: qsTr("Cancel")
+            role: AlertAction.Cancel
+            onTriggered: {
+                root.pendingCreateCloseAction = null;
+                replaceDraftAlert.close();
+            }
+        }
+        AlertAction {
+            text: qsTr("Replace")
+            role: AlertAction.Destructive
+            onTriggered: {
+                const closeAction = root.pendingCreateCloseAction;
+                root.pendingCreateCloseAction = null;
+                replaceDraftAlert.close();
+                root.applyCreatePaymentRequestFromSelected(closeAction);
             }
         }
     }

@@ -78,8 +78,6 @@ TestCase {
     }
 
     function test_fatal_exception_during_shutdown_shows_dialog() {
-        if (Qt.platform.pluginName === "minimal")
-            ignoreWarning("This plugin does not support raise()")
         const window = createMain(false)
         nodeModel.requestShutdown()
         window.hide()
@@ -103,8 +101,6 @@ TestCase {
     }
 
     function test_closing_fatal_exception_requests_exit_even_with_minimize_on_close() {
-        if (Qt.platform.pluginName === "minimal")
-            ignoreWarning("This plugin does not support raise()")
         const window = createMain(false)
         desktopWindowBehaviorModel.minimizeOnClose = true
         nodeModel.fatalException = true

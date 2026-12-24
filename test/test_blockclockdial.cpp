@@ -291,14 +291,13 @@ void BlockClockDialTests::inactiveDialStopsAnimationAndRetainsLatestState()
     ConfigureDial(dial);
     dial.setConnectingAnimationDelayMs(0);
     dial.complete();
-    QTest::qWait(20);
 
     QTimer* animation_timer{nullptr};
     for (QTimer* timer : dial.findChildren<QTimer*>()) {
         if (timer->interval() == 16) animation_timer = timer;
     }
     QVERIFY(animation_timer);
-    QVERIFY(animation_timer->isActive());
+    QTRY_VERIFY(animation_timer->isActive());
 
     dial.setRenderingActive(false);
     QVERIFY(!animation_timer->isActive());

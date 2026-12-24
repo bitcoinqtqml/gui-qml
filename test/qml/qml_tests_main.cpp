@@ -45,7 +45,6 @@
 #include <utility>
 #include <vector>
 
-#include <qml/backendexecutor.h>
 #include <qml/bitcoinamount.h>
 #include <qml/buttonkeyactivation.h>
 #include <qml/components/blockclockdial.h>
@@ -1327,7 +1326,10 @@ public:
     bool m_ensure_receiving_address_result{true};
     Q_INVOKABLE bool ensureReceivingAddress(bool next = false, const QString& type = {})
     {
-        if (!m_ensure_receiving_address_result) return false;
+        if (!m_ensure_receiving_address_result) {
+            Q_EMIT receivingAddressFinished(false, m_receiving_address.m_needs_unlock, m_receiving_address.m_unlock_error);
+            return false;
+        }
         const QString selected = type.isEmpty() ? m_default_receive_address_type : type;
         // Like the wallet model, a paid address picked in Addresses stays on
         // its draft until a new address is requested explicitly.
@@ -1347,6 +1349,7 @@ public:
             Q_EMIT m_receiving_address.addressChanged();
             Q_EMIT m_receiving_address.addressTypeChanged();
         }
+        Q_EMIT receivingAddressFinished(true, false, QString{});
         return true;
     }
     Q_INVOKABLE bool ensureReceivingAddressWithPassphrase(const QString&, bool next = false, const QString& type = {})
@@ -1355,11 +1358,18 @@ public:
     Q_INVOKABLE bool commitReceivingPaymentRequest()
     {
         auto* request = qobject_cast<MockPaymentRequest*>(m_current_payment_request);
-        if (!request || m_receiving_address.m_payment_received || m_receiving_address.m_address.isEmpty()) return false;
+        if (!request || m_receiving_address.m_payment_received || m_receiving_address.m_address.isEmpty()) {
+            Q_EMIT paymentRequestCommitted(false, QString{}, false, QString{});
+            return false;
+        }
         request->m_address = m_receiving_address.m_address;
         request->m_address_type = m_receiving_address.m_address_type;
-        if (!commitPaymentRequest()) return false;
+        if (!commitPaymentRequest()) {
+            Q_EMIT paymentRequestCommitted(false, QString{}, false, QString{});
+            return false;
+        }
         m_receiving_address.clear();
+        Q_EMIT paymentRequestCommitted(true, request->m_id, false, QString{});
         return true;
     }
     MockPaymentRequest m_detail_payment_request;
@@ -1560,6 +1570,7 @@ public:
                 ? QStringLiteral("Selected inputs do not cover the amount plus fee")
                 : QStringLiteral("Amount plus fee exceeds available balance"), false);
         }
+        Q_EMIT prepareTransactionFinished(m_prepare_transaction_result, m_transaction_needs_unlock, m_transaction_error);
         return m_prepare_transaction_result;
     }
     Q_INVOKABLE bool prepareTransactionWithPassphrase(const QString&)
@@ -1594,12 +1605,16 @@ public:
         if (m_send_transaction_result) {
             setTransactionStatus({}, false);
         }
+        const QString txid = m_current_transaction ? m_current_transaction->property("txid").toString() : QString{};
+        Q_EMIT sendTransactionFinished(m_send_transaction_result, txid, m_transaction_needs_unlock, m_transaction_error);
         return m_send_transaction_result;
     }
     Q_INVOKABLE bool sendTransactionWithPassphrase(const QString&)
     {
         ++m_send_transaction_with_passphrase_calls;
         Q_EMIT sendTransactionCallsChanged();
+        const QString txid = m_current_transaction ? m_current_transaction->property("txid").toString() : QString{};
+        Q_EMIT sendTransactionFinished(m_send_transaction_result, txid, m_transaction_needs_unlock, m_transaction_error);
         return m_send_transaction_result;
     }
     /** Stand in for a new review or PSBT import replacing the transaction. */
@@ -1612,13 +1627,16 @@ public:
     {
         ++m_broadcast_current_transaction_calls;
         Q_EMIT broadcastCurrentTransactionCallsChanged();
+        const QString txid = m_current_transaction ? m_current_transaction->property("txid").toString() : QString{};
+        Q_EMIT broadcastTransactionFinished(m_current_transaction_can_broadcast, txid, {});
         return m_current_transaction_can_broadcast;
     }
-    Q_INVOKABLE QString saveCurrentTransactionAsPsbt(const QString& path)
+    Q_INVOKABLE bool saveCurrentTransactionAsPsbt(const QString& path)
     {
         m_last_saved_psbt_path = path;
         Q_EMIT lastSavedPsbtPathChanged();
-        return {};
+        Q_EMIT psbtSaveFinished({});
+        return true;
     }
     Q_INVOKABLE void discardCurrentTransaction()
     {
@@ -1655,12 +1673,19 @@ public:
     Q_INVOKABLE bool updatePaymentRequest(const QString& id, qint64 amount, const QString& label, const QString& message, const QString& note)
     {
         auto* request = &m_detail_payment_request;
-        if (!m_update_payment_request_result || request->m_id != id) return false;
-        if (request->m_payment_received && (amount != request->m_amount.satoshi() || label != request->m_label || message != request->m_message)) return false;
+        if (!m_update_payment_request_result || request->m_id != id) {
+            Q_EMIT paymentRequestUpdated(id, false);
+            return false;
+        }
+        if (request->m_payment_received && (amount != request->m_amount.satoshi() || label != request->m_label || message != request->m_message)) {
+            Q_EMIT paymentRequestUpdated(id, false);
+            return false;
+        }
         request->m_amount.setSatoshi(amount);
         request->setProperty("label", label);
         request->setProperty("message", message);
         request->setProperty("noteSelf", note);
+        Q_EMIT paymentRequestUpdated(id, true);
         return true;
     }
     Q_INVOKABLE bool commitPaymentRequestWithPassphrase(const QString&)
@@ -1727,9 +1752,13 @@ public:
     }
     Q_INVOKABLE bool removeReceiveRequest(const QString& request_id)
     {
-        if (!m_remove_receive_request_result) return false;
+        if (!m_remove_receive_request_result) {
+            Q_EMIT paymentRequestRemoved(request_id, false);
+            return false;
+        }
         m_last_removed_request_id = request_id;
         Q_EMIT lastRemovedRequestIdChanged();
+        Q_EMIT paymentRequestRemoved(request_id, true);
         return true;
     }
 
@@ -1758,6 +1787,8 @@ Q_SIGNALS:
     void externalSignerApprovalPartiallySucceeded();
     void externalSignerApprovalFailed(const QString& message, bool signerNotFound);
     void securityStateChanged();
+    void encryptFinished(bool success, const QString& error);
+    void passphraseChangeFinished(bool success, const QString& error);
     void walletInfoChanged();
     void settingsErrorChanged();
     void backupWalletCallsChanged();
@@ -1772,6 +1803,15 @@ Q_SIGNALS:
     void removeReceiveRequestResultChanged();
     void updatePaymentRequestResultChanged();
     void receiveRequestReconciliationPendingChanged();
+    void receivingAddressFinished(bool success, bool needsUnlock, const QString& error);
+    void paymentRequestCommitted(bool success, const QString& requestId, bool needsUnlock, const QString& error);
+    void paymentRequestUpdated(const QString& requestId, bool success);
+    void paymentRequestRemoved(const QString& requestId, bool success);
+    void psbtImportFinished(int result);
+    void prepareTransactionFinished(bool success, bool needsUnlock, const QString& error);
+    void sendTransactionFinished(bool success, const QString& txid, bool needsUnlock, const QString& error);
+    void broadcastTransactionFinished(bool success, const QString& txid, const QString& error);
+    void psbtSaveFinished(const QString& error);
 
 private:
     void setTransactionStatus(const QString& error, bool needs_unlock)
@@ -2706,6 +2746,23 @@ public:
     Q_INVOKABLE QString validateProxyLocation(const QString& location) const { return location.length() > 0 ? QString{} : QStringLiteral("Proxy location is required."); }
     Q_INVOKABLE bool commitProxyLocation(const QString&) { return true; }
     Q_INVOKABLE bool commitTorLocation(const QString&) { return true; }
+    Q_INVOKABLE bool commitProxyDraft(bool proxy_enabled, const QString& proxy_address,
+                                      bool tor_enabled, const QString& tor_address) {
+        auto* proxy_entry = qobject_cast<MockCoreSettingEntryModel*>(m_core_settings.entry(QStringLiteral("proxy")));
+        auto* onion_entry = qobject_cast<MockCoreSettingEntryModel*>(m_core_settings.entry(QStringLiteral("onion")));
+        if (proxy_entry && proxy_entry->canEdit()) {
+            const QString trimmed = proxy_address.trimmed();
+            if (!trimmed.isEmpty()) proxy_entry->commitAddress(trimmed);
+            proxy_entry->setEnabled(proxy_enabled);
+        }
+        if (onion_entry && onion_entry->canEdit()) {
+            const QString trimmed = tor_address.trimmed();
+            if (!trimmed.isEmpty()) onion_entry->commitAddress(trimmed);
+            onion_entry->setEnabled(tor_enabled);
+        }
+        Q_EMIT proxyDraftSaved(true);
+        return true;
+    }
     Q_INVOKABLE QString defaultProxyAddress() const { return QStringLiteral("127.0.0.1:9050"); }
     Q_INVOKABLE QString externalSignerPathValidationError(const QString&) const { return {}; }
     Q_INVOKABLE QUrl externalSignerPathFolder(const QString&) const { return QUrl{QStringLiteral("file:///signer/folder")}; }
@@ -2834,6 +2891,7 @@ public:
 
 Q_SIGNALS:
     void settingsReadyChanged();
+    void proxyDraftSaved(bool ok);
     void settingsPendingChanged();
     void settingsErrorChanged();
     void validationPendingChanged();
@@ -4494,6 +4552,7 @@ class MockRpcConsoleModel : public QObject
     Q_OBJECT
     Q_PROPERTY(bool executing READ executing CONSTANT)
     Q_PROPERTY(QStringList availableCommands READ availableCommands CONSTANT)
+    Q_PROPERTY(QString recallWarning READ recallWarning CONSTANT)
     Q_PROPERTY(QObject* outputModel READ outputModel CONSTANT)
     Q_PROPERTY(QColor requestColor MEMBER m_request_color)
     Q_PROPERTY(QColor replyColor MEMBER m_reply_color)
@@ -4503,6 +4562,7 @@ class MockRpcConsoleModel : public QObject
 public:
     bool executing() const { return false; }
     QStringList availableCommands() const { return {}; }
+    QString recallWarning() const { return {}; }
     QObject* outputModel() { return &m_output; }
     Q_INVOKABLE bool submitCommand(const QString&, const QString&) { return false; }
     Q_INVOKABLE QString browseHistory(int, const QString& current) { return current; }
@@ -4729,10 +4789,6 @@ public Q_SLOTS:
 
     void cleanupTestCase()
     {
-        QEventLoop loop;
-        bool drained{false};
-        BackendExecutor::shutdownAll(&loop, [&] { drained = true; loop.quit(); });
-        while (!drained) loop.exec();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
 

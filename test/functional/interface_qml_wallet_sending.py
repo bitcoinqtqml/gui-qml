@@ -15,7 +15,10 @@ from qml_smoke_lib import (
     wait_until,
     wallet_scenario,
 )
-from qml_wallet_test_lib import rpc_call
+from qml_wallet_test_lib import (
+    open_wallet_selector,
+    rpc_call,
+)
 
 
 def send_receive_smoke(harness, checkpoint):
@@ -90,6 +93,9 @@ def psbt_smoke(harness, checkpoint):
     gui.wait_for_property("walletBadge", "loading", False, timeout_ms=30000)
     for name in ("signer", "recipient", "reviewer"):
         rpc_call(harness.gui_rpc_port, "createwallet", {"wallet_name": name})
+    open_wallet_selector(gui)
+    gui.wait_for_property("walletSelectItem_reviewer", "visible", True, timeout_ms=30000)
+    gui.click("walletSelectItem_reviewer")
     gui.wait_for_property("walletBadge", "text", "reviewer", timeout_ms=30000)
     addresses = [rpc_call(harness.gui_rpc_port, "getnewaddress", wallet="recipient") for _ in range(2)]
     mining_address = rpc_call(harness.gui_rpc_port, "getnewaddress", wallet="signer")
@@ -140,6 +146,9 @@ def replacement_smoke(harness, checkpoint):
     rpc_call(harness.gui_rpc_port, "createwallet", {"wallet_name": "receiver"})
     address = rpc_call(harness.gui_rpc_port, "getnewaddress", wallet="receiver")
     rpc_call(harness.gui_rpc_port, "createwallet", {"wallet_name": "sender", "passphrase": "replacement password"})
+    open_wallet_selector(gui)
+    gui.wait_for_property("walletSelectItem_sender", "visible", True, timeout_ms=30000)
+    gui.click("walletSelectItem_sender")
     gui.wait_for_property("walletBadge", "text", "sender", timeout_ms=30000)
     mining_address = rpc_call(harness.gui_rpc_port, "getnewaddress", wallet="sender")
     rpc_call(harness.gui_rpc_port, "generatetoaddress", [101, mining_address])

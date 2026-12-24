@@ -52,15 +52,19 @@ private Q_SLOTS:
         request->setLabel("Alice");
         request->setMessage("pizza");
         request->setNoteSelf("Private lunch note");
+        QSignalSpy committed{wallet, &WalletQmlModel::paymentRequestCommitted};
         QVERIFY(wallet->commitPaymentRequest());
+        QTRY_COMPARE_WITH_TIMEOUT(committed.count(), 1, 30'000);
+        QVERIFY(committed.at(0).at(0).toBool());
         const auto id = request->id();
+        QVERIFY(!id.isEmpty());
         const auto address = request->address();
         const auto uri = request->qrPayload();
-        QVERIFY(!id.isEmpty());
         QVERIFY(!address.isEmpty());
         QVERIFY(!uri.contains("Private"));
-        QCOMPARE(wallet->receiveRequests()->count(), 1);
-        QCOMPARE(wallet->getAddressLabel(address), QStringLiteral("Private lunch note"));
+        QTRY_COMPARE(wallet->receiveRequests()->count(), 1);
+        const auto addr_info = qmltest::Rpc(m_app, "getaddressinfo", qmltest::Json("[\"" + address.toStdString() + "\"]"), wallet->name());
+        QCOMPARE(QString::fromStdString(addr_info.find_value("labels")[0].get_str()), QStringLiteral("Private lunch note"));
         QSignalSpy changed{wallet->receiveRequests(), &QAbstractItemModel::dataChanged};
         QVERIFY(wallet->addressListModel()->setAddressLabel(address, "Renamed on Addresses page"));
         QTRY_VERIFY(!changed.isEmpty());
@@ -160,7 +164,7 @@ private Q_SLOTS:
             const auto& value = types.find_value(wallet->name().toStdString());
             return value.isStr() ? QString::fromStdString(value.get_str()) : QString{};
         };
-        QTRY_COMPARE(read_saved_type(), QStringLiteral("bech32m"));
+        QCOMPARE(read_saved_type(), QString{});
 
         QVERIFY(qmltest::Click(m_app, "receiveAddressSettingsButton"));
         auto* type_menu = qmltest::WaitForVisible(m_app, "receiveAddressTypeMenu");
@@ -169,21 +173,31 @@ private Q_SLOTS:
         auto* type_picker = qmltest::FindVisible(m_app, "receiveAddressTypePicker");
         QVERIFY(type_picker);
         QCOMPARE(type_picker->property("currentValue").toString(), QStringLiteral("bech32m"));
+        QSignalSpy address_ready{wallet, &WalletQmlModel::receivingAddressFinished};
         QVERIFY(qmltest::Click(m_app, "receiveAddressType_bech32"));
         QTRY_VERIFY(!type_menu->property("visible").toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(address_ready.count(), 1, 30'000);
+        QVERIFY(address_ready.at(0).at(0).toBool());
         QCOMPARE(type_picker->property("currentValue").toString(), QStringLiteral("bech32"));
-        QTRY_VERIFY(wallet->receivingAddress()->address().startsWith(QStringLiteral("bcrt1q")));
-        QTRY_COMPARE(read_saved_type(), QStringLiteral("bech32"));
+        QVERIFY(wallet->receivingAddress()->address().startsWith(QStringLiteral("bcrt1q")));
+        QTRY_COMPARE_WITH_TIMEOUT(read_saved_type(), QStringLiteral("bech32"), 30'000);
 
         const auto address = wallet->receivingAddress()->address();
         QVERIFY(!address.isEmpty());
+        address_ready.clear();
         QVERIFY(wallet->ensureReceivingAddress());
+        QTRY_COMPARE_WITH_TIMEOUT(address_ready.count(), 1, 30'000);
+        QVERIFY(address_ready.at(0).at(0).toBool());
         QCOMPARE(wallet->receivingAddress()->address(), address);
         QVERIFY(wallet->ensureReceivingAddress(true));
+        QTRY_COMPARE_WITH_TIMEOUT(address_ready.count(), 2, 30'000);
+        QVERIFY(address_ready.at(1).at(0).toBool());
         QVERIFY(wallet->receivingAddress()->address() != address);
         const auto types = wallet->availableReceiveAddressTypes();
         QVERIFY(!types.isEmpty());
         QVERIFY(wallet->ensureReceivingAddress(true, "legacy"));
+        QTRY_COMPARE_WITH_TIMEOUT(address_ready.count(), 3, 30'000);
+        QVERIFY(address_ready.at(2).at(0).toBool());
         const auto legacy = wallet->receivingAddress()->address();
         QVERIFY(legacy.startsWith('m') || legacy.startsWith('n'));
     }
@@ -193,12 +207,19 @@ private Q_SLOTS:
         auto* wallet = qmltest::CreateWallet(m_app);
         QVERIFY(wallet);
         const auto address = qmltest::NewAddress(m_app, wallet->name(), "legacy");
-        QVERIFY(wallet->encryptWallet("signing password"));
+        QVERIFY(qmltest::EncryptWallet(*wallet, "signing password"));
         auto* signer = wallet->signVerifyMessageModel();
-        QVERIFY(!signer->signMessage(address, "integration message"));
+        QSignalSpy signed_spy{signer, &SignVerifyMessageModel::signingFinished};
+        QVERIFY(signer->signMessage(address, "integration message"));
+        QTRY_COMPARE_WITH_TIMEOUT(signed_spy.count(), 1, 30'000);
+        QVERIFY(!signed_spy.at(0).at(0).toBool());
         QVERIFY(signer->signingNeedsUnlock());
-        QVERIFY(!signer->signMessageWithPassphrase(address, "integration message", "incorrect"));
+        QVERIFY(signer->signMessageWithPassphrase(address, "integration message", "incorrect"));
+        QTRY_COMPARE_WITH_TIMEOUT(signed_spy.count(), 2, 30'000);
+        QVERIFY(!signed_spy.at(1).at(0).toBool());
         QVERIFY(signer->signMessageWithPassphrase(address, "integration message", "signing password"));
+        QTRY_COMPARE_WITH_TIMEOUT(signed_spy.count(), 3, 30'000);
+        QVERIFY(signed_spy.at(2).at(0).toBool());
         const auto signature = signer->signature();
         QVERIFY(!signature.isEmpty());
         QVERIFY(signer->verifyMessage(address, "integration message", signature));
@@ -376,7 +397,10 @@ private Q_SLOTS:
         request->amount()->setSatoshi(10'000);
         request->setMessage("pizza");
         request->setNoteSelf("Private lunch note");
+        QSignalSpy committed{receiver, &WalletQmlModel::paymentRequestCommitted};
         QVERIFY(receiver->commitPaymentRequest());
+        QTRY_COMPARE(committed.count(), 1);
+        QVERIFY(committed.at(0).at(0).toBool());
         const auto id = request->id();
         const auto address = request->address();
         QVERIFY(receiver->loadPaymentRequestDetail(id));
@@ -458,7 +482,9 @@ private Q_SLOTS:
         QCOMPARE(detail->receivedAmountSatoshi(), 3'000);
         // Saves can also be refused while a queued transaction notification is
         // pending. Retry that busy result without changing the public metadata.
+        QSignalSpy updated{receiver, &WalletQmlModel::paymentRequestUpdated};
         QTRY_VERIFY_WITH_TIMEOUT(receiver->updatePaymentRequest(id, 10'000, {}, "pizza", "Partial payment received"), 30'000);
+        QTRY_VERIFY_WITH_TIMEOUT(!updated.isEmpty() && updated.last().at(1).toBool(), 30'000);
         QVERIFY(receiver->loadPaymentRequestDetail(id));
         QCOMPARE(detail->noteSelf(), QStringLiteral("Partial payment received"));
         QCOMPARE(detail->message(), QStringLiteral("pizza"));

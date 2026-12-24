@@ -22,6 +22,7 @@ AlertPopup {
     objectName: popupObjectName
     title: titleText
     message: descriptionText
+    confirmOnReturn: false
 
     AlertAction {
         text: qsTr("Cancel")

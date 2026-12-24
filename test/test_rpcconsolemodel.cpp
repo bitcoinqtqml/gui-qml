@@ -12,6 +12,7 @@
 // therefore sufficient.
 
 #include <coins.h>
+#include <test/mocks/testsession.h>
 #include <interfaces/handler.h>
 #include <interfaces/node.h>
 #include <interfaces/wallet.h>
@@ -189,12 +190,15 @@ private Q_SLOTS:
     void jsonReplyPreservesNestedFormatting_data();
     void jsonReplyPreservesNestedFormatting();
     void availableCommandsIncludesHelpVariants();
+    void sensitiveCommandsStayRedactedInOutputAndHistoryAfterClear();
+    void historyRecallRefusedOnceWhenWalletTargetChanged();
 };
 
 void RpcConsoleModelTests::historyNavigationOldestToNewest()
 {
     RpcTestStubNode mock;
-    RpcConsoleModel model{mock};
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
 
     // Each command must settle before the next, since submitCommand() refuses a
     // new command while one is executing.
@@ -221,7 +225,8 @@ void RpcConsoleModelTests::historyNavigationOldestToNewest()
 void RpcConsoleModelTests::historyNavigationRestoresPendingText()
 {
     RpcTestStubNode mock;
-    RpcConsoleModel model{mock};
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
 
     submitAndSettle(model, "getblockcount");
     submitAndSettle(model, "help");
@@ -237,7 +242,8 @@ void RpcConsoleModelTests::historyNavigationRestoresPendingText()
 void RpcConsoleModelTests::historyDeduplicatesConsecutiveDuplicates()
 {
     RpcTestStubNode mock;
-    RpcConsoleModel model{mock};
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
 
     submitAndSettle(model, "getblockcount");
     submitAndSettle(model, "getblockcount"); // duplicate — should not be added
@@ -254,7 +260,8 @@ void RpcConsoleModelTests::historyDeduplicatesConsecutiveDuplicates()
 void RpcConsoleModelTests::historyTruncatesAtMax()
 {
     RpcTestStubNode mock;
-    RpcConsoleModel model{mock};
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
 
     // Submit 51 unique commands — only the last 50 should be kept.
     for (int i = 0; i < 51; ++i) {
@@ -273,7 +280,8 @@ void RpcConsoleModelTests::historyTruncatesAtMax()
 void RpcConsoleModelTests::resetHistoryNavigationClearsState()
 {
     RpcTestStubNode mock;
-    RpcConsoleModel model{mock};
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
 
     submitAndSettle(model, "getblockcount");
     submitAndSettle(model, "help");
@@ -289,7 +297,8 @@ void RpcConsoleModelTests::resetHistoryNavigationClearsState()
 void RpcConsoleModelTests::submitRefusedWhileExecuting()
 {
     BlockingNode mock;
-    RpcConsoleModel model{mock};
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
 
     // First command occupies the worker thread and blocks there.
     QVERIFY(model.submitCommand("waitfornewblock"));
@@ -311,7 +320,8 @@ void RpcConsoleModelTests::submitRefusedWhileExecuting()
 void RpcConsoleModelTests::stopRunsSynchronouslyWhileExecuting()
 {
     StopAbortNode mock;
-    RpcConsoleModel model{mock};
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
 
     // A long-running command blocks the worker thread.
     QVERIFY(model.submitCommand("waitfornewblock"));
@@ -322,16 +332,17 @@ void RpcConsoleModelTests::stopRunsSynchronouslyWhileExecuting()
     // without spinning the event loop. A worker-queued "stop" would not have run
     // yet, since the worker is blocked on the in-flight command.
     QVERIFY(model.submitCommand("stop"));
-    QVERIFY(mock.stopExecuted());
+    QTRY_VERIFY(mock.stopExecuted());
 
-    // The synchronous "stop" released the blocked command, so the model settles.
+    // The off-GUI urgent "stop" released the blocked command, so the model settles.
     QTRY_VERIFY(!model.executing());
 }
 
 void RpcConsoleModelTests::walletNameScopesRpcToWalletUri()
 {
     UriCapturingNode mock;
-    RpcConsoleModel model{mock};
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
 
     // A non-empty wallet name is percent-encoded into a /wallet/<name> endpoint.
     model.submitCommand("getwalletinfo", "my wallet");
@@ -347,7 +358,8 @@ void RpcConsoleModelTests::walletNameScopesRpcToWalletUri()
 void RpcConsoleModelTests::outputRowsExposeCategoryAndRawTimestamp()
 {
     RpcTestStubNode mock;
-    RpcConsoleModel model{mock};
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
 
     auto* out = qobject_cast<QAbstractListModel*>(model.outputModel());
     QVERIFY(out != nullptr);
@@ -380,7 +392,8 @@ void RpcConsoleModelTests::outputRowsExposeCategoryAndRawTimestamp()
 void RpcConsoleModelTests::clearRemovesOutput()
 {
     RpcTestStubNode mock;
-    RpcConsoleModel model{mock};
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
 
     auto* out = qobject_cast<QAbstractListModel*>(model.outputModel());
     QVERIFY(out != nullptr);
@@ -394,7 +407,8 @@ void RpcConsoleModelTests::clearRemovesOutput()
 void RpcConsoleModelTests::outputTruncatedWhenResultTooLong()
 {
     LargeResultNode mock;
-    RpcConsoleModel model{mock};
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
 
     auto* out = qobject_cast<QAbstractListModel*>(model.outputModel());
     QVERIFY(out != nullptr);
@@ -428,7 +442,8 @@ void RpcConsoleModelTests::outputTruncatedWhenResultTooLong()
 void RpcConsoleModelTests::jsonReplyKeyColoringSkipsStringsContainingColons()
 {
     JsonReplyNode mock;
-    RpcConsoleModel model{mock};
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
 
     auto* out = qobject_cast<QAbstractListModel*>(model.outputModel());
     QVERIFY(out != nullptr);
@@ -490,7 +505,8 @@ void RpcConsoleModelTests::jsonReplyPreservesNestedFormatting()
     UniValue reply;
     QVERIFY(reply.read(json.toStdString()));
     StructuredReplyNode mock{std::move(reply)};
-    RpcConsoleModel model{mock};
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
     QVERIFY(model.setProperty("keyColor", QColor{"#123456"}));
     submitAndSettle(model, "getsomething");
     auto* out{model.outputModel()};
@@ -503,10 +519,12 @@ void RpcConsoleModelTests::jsonReplyPreservesNestedFormatting()
 void RpcConsoleModelTests::availableCommandsIncludesHelpVariants()
 {
     CommandListNode mock;
-    RpcConsoleModel model{mock};
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
 
-    // Populate availableCommands via the public slot.
+    // Populate availableCommands via the public slot (loaded off-GUI).
     model.onNodeInitialized();
+    QTRY_VERIFY(!model.availableCommands().isEmpty());
 
     QStringList cmds = model.availableCommands();
 
@@ -533,6 +551,67 @@ void RpcConsoleModelTests::availableCommandsIncludesHelpVariants()
     QStringList deduped = cmds;
     deduped.removeDuplicates();
     QCOMPARE(cmds.size(), deduped.size());
+}
+
+void RpcConsoleModelTests::sensitiveCommandsStayRedactedInOutputAndHistoryAfterClear()
+{
+    RpcTestStubNode mock;
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
+
+    auto* out = qobject_cast<QAbstractListModel*>(model.outputModel());
+    QVERIFY(out != nullptr);
+    const int content_role = roleForName(out, "content");
+    QVERIFY(content_role != -1);
+
+    QVERIFY(model.submitCommand(QStringLiteral("createwallet w false false unique-secret-92")));
+    QTRY_VERIFY(!model.executing());
+    QVERIFY(out->rowCount() >= 1);
+    for (int row = 0; row < out->rowCount(); ++row) {
+        const QString text = out->data(out->index(row, 0), content_role).toString();
+        QVERIFY2(!text.contains("unique-secret-92"), qPrintable(text));
+    }
+
+    model.clear();
+    QCOMPARE(out->rowCount(), 0);
+    const QString recalled = model.browseHistory(1, {});
+    QVERIFY(!recalled.contains("unique-secret-92"));
+    QCOMPARE(recalled, QStringLiteral("createwallet") + QString::fromUtf8("(\xe2\x80\xa6)"));
+}
+
+void RpcConsoleModelTests::historyRecallRefusedOnceWhenWalletTargetChanged()
+{
+    UriCapturingNode mock;
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
+
+    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("alpha")));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/alpha"));
+
+    QCOMPARE(model.browseHistory(1, {}), QStringLiteral("getbalance"));
+    QVERIFY(!model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("beta")));
+    QVERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/alpha"));
+    QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("\"beta\""),
+             qPrintable(model.recallWarning()));
+
+    // Second submit proceeds in the current wallet and clears the warning.
+    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("beta")));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/beta"));
+    QVERIFY(model.recallWarning().isEmpty());
+
+    // Recalling the command in beta now runs immediately without warning.
+    QCOMPARE(model.browseHistory(1, {}), QStringLiteral("getbalance"));
+    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("beta")));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/beta"));
+
+    // Recalling a wallet command when no wallet is selected is guarded too.
+    QCOMPARE(model.browseHistory(1, {}), QStringLiteral("getbalance"));
+    QVERIFY(!model.submitCommand(QStringLiteral("getbalance"), QString{}));
+    QVERIFY2(model.recallWarning().contains("no wallet"), qPrintable(model.recallWarning()));
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

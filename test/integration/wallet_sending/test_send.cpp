@@ -170,7 +170,15 @@ private Q_SLOTS:
         const auto reviewed_fee = wallet->currentTransaction()->getTransactionFee();
 
         // Derive the expected fee independently using Core's size estimate.
-        auto* core_wallet = wallet->wallet()->wallet();
+        std::unique_ptr<interfaces::Wallet> wallet_handle;
+        for (auto& w : m_app.node().walletLoader().getWallets()) {
+            if (w && w->getWalletName() == wallet->name().toStdString()) {
+                wallet_handle = std::move(w);
+                break;
+            }
+        }
+        QVERIFY(wallet_handle);
+        auto* core_wallet = wallet_handle->wallet();
         QVERIFY(core_wallet);
         int64_t maximum_signed_vsize;
         {
@@ -433,8 +441,7 @@ private Q_SLOTS:
         const auto setup = prepareSweep(true);
         QVERIFY(setup);
         auto* wallet = setup->wallet;
-        QVERIFY(wallet->encryptWallet("review password"));
-        QTRY_VERIFY(wallet->isLocked());
+        QVERIFY(qmltest::EncryptWallet(*wallet, "review password"));
         QCOMPARE(wallet->listSelectedCoins().size(), 2U);
         QVERIFY(qmltest::SetText(m_app, "sendAddressInput", setup->address));
         const auto amount = BitcoinUnits::format(BitcoinUnits::Unit::BTC, setup->expected_amount - 100, false, BitcoinUnits::SeparatorStyle::NEVER);

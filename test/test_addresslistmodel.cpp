@@ -5,6 +5,7 @@
 #include <QtTest/QtTest>
 
 #include <test/mocks/mockwallet.h>
+#include <test/mocks/testsession.h>
 
 #include <QVariantMap>
 
@@ -118,6 +119,7 @@ private Q_SLOTS:
     void entryForAddressIncludesHiddenUsedAddress();
     void labelsCanBeEdited();
     void changeAddressesComeFromUnspentChangeOutputs();
+    void incrementalRefreshAvoidsModelReset();
 };
 
 void AddressListModelTests::initTestCase()
@@ -137,12 +139,14 @@ void AddressListModelTests::receiveAddressesHideUsedUntilEnabled()
     };
 
     TestAddressWallet* wallet_ptr{wallet.get()};
-    WalletQmlModel wallet_model{std::move(wallet)};
+    TestWalletSession ws{std::move(wallet)};
+    WalletQmlModel wallet_model{ws.session};
     AddressListModel* model{wallet_model.addressListModel()};
+    QTRY_COMPARE(model->rowCount(), 2);
     wallet_ptr->m_txs.insert(WalletTxFor({used}, {COIN}, {false}));
     model->refresh();
 
-    QCOMPARE(model->rowCount(), 1);
+    QTRY_COMPARE(model->rowCount(), 1);
     QCOMPARE(model->data(model->index(0), AddressListModel::LabelRole).toString(), QStringLiteral("unused"));
     QCOMPARE(model->data(model->index(0), AddressListModel::DisplayAmountRole).toString(), QStringLiteral("₿ 0"));
     QCOMPARE(model->data(model->index(0), AddressListModel::HasAmountRole).toBool(), false);
@@ -162,13 +166,14 @@ void AddressListModelTests::entryForAddressIncludesHiddenUsedAddress()
     };
 
     TestAddressWallet* wallet_ptr{wallet.get()};
-    WalletQmlModel wallet_model{std::move(wallet)};
+    TestWalletSession ws{std::move(wallet)};
+    WalletQmlModel wallet_model{ws.session};
     AddressListModel* model{wallet_model.addressListModel()};
     model->refresh();
 
     const QString address{QString::fromStdString(EncodeDestination(dest))};
+    QTRY_COMPARE(model->rowCount(), 1);
     QVariantMap entry{model->entryForAddress(address)};
-    QCOMPARE(model->rowCount(), 1);
     QCOMPARE(entry.value(QStringLiteral("address")).toString(), address);
     QCOMPARE(entry.value(QStringLiteral("isUsed")).toBool(), false);
     QCOMPARE(entry.value(QStringLiteral("hasAmount")).toBool(), false);
@@ -180,13 +185,13 @@ void AddressListModelTests::entryForAddressIncludesHiddenUsedAddress()
     wallet_ptr->m_txs.insert(payment);
     wallet_ptr->m_coins[dest].emplace_back(COutPoint{payment.tx->GetHash(), 0}, coin);
     model->refresh();
+    QTRY_COMPARE(model->rowCount(), 0);
 
     // The details refresh after every rebuild, so the lookup reuses the
     // rebuild's scan instead of reading the wallet history again.
     const int wallet_txs_calls{wallet_ptr->m_wallet_txs_calls};
     entry = model->entryForAddress(address);
     QCOMPARE(wallet_ptr->m_wallet_txs_calls, wallet_txs_calls);
-    QCOMPARE(model->rowCount(), 0);
     QCOMPARE(entry.value(QStringLiteral("address")).toString(), address);
     QCOMPARE(entry.value(QStringLiteral("isUsed")).toBool(), true);
     QCOMPARE(entry.value(QStringLiteral("hasAmount")).toBool(), true);
@@ -203,16 +208,17 @@ void AddressListModelTests::labelsCanBeEdited()
     wallet->m_addresses = {
         {dest, true, wallet::AddressPurpose::RECEIVE, "first label"},
     };
-    WalletQmlModel wallet_model{std::move(wallet)};
+    TestWalletSession ws{std::move(wallet)};
+    WalletQmlModel wallet_model{ws.session};
     AddressListModel* model{wallet_model.addressListModel()};
     model->refresh();
 
     const QString address{QString::fromStdString(EncodeDestination(dest))};
-    QCOMPARE(model->rowCount(), 1);
+    QTRY_COMPARE(model->rowCount(), 1);
     QCOMPARE(model->data(model->index(0), AddressListModel::LabelRole).toString(), QStringLiteral("first label"));
 
     QVERIFY(model->setAddressLabel(address, QStringLiteral("updated label")));
-    QCOMPARE(model->data(model->index(0), AddressListModel::LabelRole).toString(), QStringLiteral("updated label"));
+    QTRY_COMPARE(model->data(model->index(0), AddressListModel::LabelRole).toString(), QStringLiteral("updated label"));
 }
 
 void AddressListModelTests::changeAddressesComeFromUnspentChangeOutputs()
@@ -232,13 +238,16 @@ void AddressListModelTests::changeAddressesComeFromUnspentChangeOutputs()
     change_out.time = 0;
 
     TestAddressWallet* wallet_ptr{wallet.get()};
-    WalletQmlModel wallet_model{std::move(wallet)};
+    TestWalletSession ws{std::move(wallet)};
+    WalletQmlModel wallet_model{ws.session};
     AddressListModel* model{wallet_model.addressListModel()};
+    QTRY_COMPARE(model->rowCount(), 1);
     wallet_ptr->m_txs.insert(change_tx);
     wallet_ptr->m_coins[receive].emplace_back(COutPoint{txid, 1}, change_out);
     model->setCategory(AddressListModel::Change);
+    model->refresh();
 
-    QCOMPARE(model->rowCount(), 1);
+    QTRY_COMPARE(model->rowCount(), 1);
     QCOMPARE(model->data(model->index(0), AddressListModel::AddressRole).toString(), QString::fromStdString(EncodeDestination(change)));
     QCOMPARE(model->data(model->index(0), AddressListModel::CategoryRole).toString(), QStringLiteral("change"));
     QCOMPARE(model->data(model->index(0), AddressListModel::DisplayAmountRole).toString(), QStringLiteral("₿ 2.25"));
@@ -258,6 +267,42 @@ void AddressListModelTests::changeAddressesComeFromUnspentChangeOutputs()
     wallet_model.setDisplayUnit(3);
     QCOMPARE(data_changed.count(), 3);
     QCOMPARE(model->data(model->index(0), AddressListModel::DisplayAmountRole).toString(), QStringLiteral("225\u2009000\u2009000 sats"));
+}
+
+void AddressListModelTests::incrementalRefreshAvoidsModelReset()
+{
+    auto wallet{std::make_unique<TestAddressWallet>()};
+    const CTxDestination first{TestDestination(21)};
+    const CTxDestination second{TestDestination(22)};
+    const CTxDestination third{TestDestination(23)};
+    wallet->m_addresses = {
+        {first, true, wallet::AddressPurpose::RECEIVE, "alpha"},
+        {second, true, wallet::AddressPurpose::RECEIVE, "beta"},
+    };
+    TestAddressWallet* wallet_ptr{wallet.get()};
+    TestWalletSession ws{std::move(wallet)};
+    WalletQmlModel wallet_model{ws.session};
+    AddressListModel* model{wallet_model.addressListModel()};
+    QTRY_COMPARE(model->rowCount(), 2);
+
+    QSignalSpy reset_spy{model, &QAbstractItemModel::modelReset};
+    QPersistentModelIndex second_idx{model->index(1)};
+
+    // Back-to-back refreshes adding, updating, and removing rows must not reset the model.
+    wallet_ptr->m_addresses[1].name = "beta-edited";
+    wallet_ptr->m_addresses.emplace_back(third, true, wallet::AddressPurpose::RECEIVE, "gamma");
+    model->refresh();
+    QTRY_COMPARE(model->rowCount(), 3);
+    QCOMPARE(reset_spy.count(), 0);
+    QVERIFY(second_idx.isValid());
+    QCOMPARE(model->data(second_idx, AddressListModel::LabelRole).toString(), QStringLiteral("beta-edited"));
+
+    wallet_ptr->m_addresses.erase(wallet_ptr->m_addresses.begin());
+    model->refresh();
+    QTRY_COMPARE(model->rowCount(), 2);
+    QCOMPARE(reset_spy.count(), 0);
+    QVERIFY(second_idx.isValid());
+    QCOMPARE(model->data(second_idx, AddressListModel::LabelRole).toString(), QStringLiteral("beta-edited"));
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN
