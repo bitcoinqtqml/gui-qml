@@ -203,17 +203,6 @@ std::map<QString, CAmount> ScanReceiveRequestTransaction(const interfaces::Walle
     return received;
 }
 
-int FallbackFeeMultiplier(const unsigned int target)
-{
-    for (size_t i = 0; i < STANDARD_FEE_TARGETS.size(); ++i) {
-        if (STANDARD_FEE_TARGETS[i] == target) {
-            return static_cast<int>(STANDARD_FEE_TARGETS.size() - i);
-        }
-    }
-
-    return 1;
-}
-
 QString FormatFeeEstimate(CAmount amount)
 {
     BitcoinAmount bitcoin_amount;
@@ -324,16 +313,20 @@ void ApplyPreviewChangeDestination(wallet::CCoinControl& coin_control, const Out
     }
 }
 
-void ApplyRegtestStaticFeeOverride(wallet::CCoinControl& coin_control)
+void ApplyRegtestStaticFeeOverride(interfaces::Wallet& wallet, wallet::CCoinControl& coin_control)
 {
     if (Params().GetChainType() != ChainType::REGTEST) {
         return;
     }
 
     // Regtest commonly runs without fee estimation, so use a fixed static fee
-    // rate instead of target-based estimation.
+    // rate instead of target-based estimation, raised to what the wallet accepts.
+    CFeeRate fee_rate{wallet::DEFAULT_TRANSACTION_MINFEE};
+    if (const auto* raw_wallet = wallet.wallet()) {
+        fee_rate = std::max(fee_rate, wallet::GetRequiredFeeRate(*raw_wallet));
+    }
     coin_control.m_confirm_target.reset();
-    coin_control.m_feerate = CFeeRate{wallet::DEFAULT_TRANSACTION_MINFEE};
+    coin_control.m_feerate = fee_rate;
 }
 
 // Use the same available input set for automatic sendall and sweep detection.
@@ -510,45 +503,36 @@ std::optional<SendFeePreview> TryPreviewFee(interfaces::Wallet& wallet,
         result->tx && !result->change_pos && TransactionSweepsAvailableFunds(wallet, *result->tx, coin_control)};
 }
 
-std::optional<SendFeePreview> EstimatePreviewFee(interfaces::Wallet& wallet,
-                                          const std::vector<wallet::CRecipient>& recipients,
-                                          const wallet::CCoinControl& base_coin_control,
-                                          const OutputType preview_change_type,
-                                          const unsigned int target, int remainder_index = -1)
+wallet::CCoinControl NetworkTargetCoinControl(interfaces::Wallet& wallet, const wallet::CCoinControl& base_coin_control, const unsigned int target)
 {
     wallet::CCoinControl coin_control{base_coin_control};
-    ApplySelectedInputsPolicy(coin_control);
     coin_control.m_feerate.reset();
     coin_control.m_confirm_target = target;
+    ApplyRegtestStaticFeeOverride(wallet, coin_control);
+    return coin_control;
+}
+
+std::optional<SendFeePreview> EstimatePreviewFee(interfaces::Wallet& wallet,
+                                          const std::vector<wallet::CRecipient>& recipients,
+                                          const wallet::CCoinControl& target_coin_control,
+                                          const OutputType preview_change_type,
+                                          int remainder_index = -1)
+{
+    wallet::CCoinControl coin_control{target_coin_control};
+    ApplySelectedInputsPolicy(coin_control);
     ApplyPreviewChangeDestination(coin_control, preview_change_type);
-    ApplyRegtestStaticFeeOverride(coin_control);
 
-    if (const auto fee = TryPreviewFee(wallet, recipients, coin_control, remainder_index)) {
-        return fee;
-    }
+    return TryPreviewFee(wallet, recipients, coin_control, remainder_index);
+}
 
-    // A maximum amount must use the same fee policy as final construction.
-    // Do not fill an amount using a made-up rate if sendall cannot be estimated.
-    if (remainder_index >= 0 || Params().GetChainType() == ChainType::REGTEST) {
-        return std::nullopt;
-    }
+bool NetworkFeeEstimateUnavailable(interfaces::Wallet& wallet, const wallet::CCoinControl& target_coin_control)
+{
+    if (target_coin_control.m_feerate) return false;
 
-    const CAmount required_fee_per_k = wallet.getRequiredFee(FEE_RATE_BASIS_VBYTES);
-    if (required_fee_per_k <= 0) {
-        return std::nullopt;
-    }
-
-    wallet::CCoinControl fallback_coin_control{coin_control};
-    fallback_coin_control.m_confirm_target.reset();
-    // Keep fallback previews distinct across presets even when the backend can
-    // only provide a minimum required feerate.
-    fallback_coin_control.m_feerate = CFeeRate{required_fee_per_k * FallbackFeeMultiplier(target)};
-
-    if (const auto fee = TryPreviewFee(wallet, recipients, fallback_coin_control, remainder_index)) {
-        return fee;
-    }
-
-    return std::nullopt;
+    FeeReason reason{FeeReason::FEE_RATE_ESTIMATOR};
+    wallet.getMinimumFee(FEE_RATE_BASIS_VBYTES, target_coin_control, nullptr, &reason);
+    const auto* raw_wallet = wallet.wallet();
+    return reason == FeeReason::FALLBACK && raw_wallet && !raw_wallet->m_allow_fallback_fee;
 }
 
 std::optional<SendFeePreview> EstimateCustomPreviewFee(interfaces::Wallet& wallet,
@@ -1142,40 +1126,27 @@ void WalletQmlModel::updateMaximumAmount()
 void WalletQmlModel::setCustomFeeTarget(unsigned int target)
 {
     if (!m_session || target < 1 || target > 1008) return;
-    wallet::CCoinControl control{m_coin_control};
-    control.m_feerate.reset();
-    control.m_confirm_target = target;
-    ApplyRegtestStaticFeeOverride(control);
+    const wallet::CCoinControl base_coin_control{m_coin_control};
     setCustomFeeEnabled(true);
     // Explicit slider selection takes precedence over an inferred target when
     // several targets currently have the same estimated fee rate.
     setFeeTargetBlocks(target);
-    if (control.m_feerate) {
-        const CAmount rate = control.m_feerate->GetFeePerK();
-        ++m_custom_fee_lookup_id;
-        const bool was_valid = customFeeRateValid();
-        const QString formatted = rate > 0 ? QString::number(rate / 1000.0, 'f', 3) : QString{};
-        if (m_custom_fee_rate != formatted) {
-            m_custom_fee_rate = formatted;
-            m_custom_fee_estimate.reset();
-            Q_EMIT customFeeRateChanged();
-            if (was_valid != customFeeRateValid()) Q_EMIT customFeeRateValidChanged();
-            Q_EMIT estimatedFeeChanged();
-            Q_EMIT sendAmountExhaustsBalanceChanged();
-            scheduleFeeEstimates();
-        }
-        return;
-    }
 
     const quint64 lookup_id = ++m_custom_fee_lookup_id;
     const QPointer<WalletQmlModel> guard{this};
-    m_session->postCore([guard, lookup_id, control](interfaces::Wallet& wallet) {
-        const CAmount rate = wallet.getMinimumFee(FEE_RATE_BASIS_VBYTES, control, nullptr, nullptr);
+    m_session->postCore([guard, lookup_id, base_coin_control, target](interfaces::Wallet& wallet) {
+        const wallet::CCoinControl control{NetworkTargetCoinControl(wallet, base_coin_control, target)};
+        const CAmount rate = control.m_feerate ? control.m_feerate->GetFeePerK()
+            : wallet.getMinimumFee(FEE_RATE_BASIS_VBYTES, control, nullptr, nullptr);
         guithread::PostToGui([guard, lookup_id, rate] {
             if (!guard || guard->m_stopping || lookup_id != guard->m_custom_fee_lookup_id) return;
+            // Without an estimate, preserve a manually entered rate, but clear a
+            // previous automatic suggestion so the slider does not pair a new
+            // target with an unrelated old estimate.
+            if (rate <= 0 && !guard->m_custom_fee_rate_auto_suggested) return;
             const bool was_valid = guard->customFeeRateValid();
-            // Leave an unavailable estimate blank instead of suggesting a zero fee.
             const QString formatted = rate > 0 ? QString::number(rate / 1000.0, 'f', 3) : QString{};
+            guard->m_custom_fee_rate_auto_suggested = rate > 0;
             if (guard->m_custom_fee_rate != formatted) {
                 guard->m_custom_fee_rate = formatted;
                 guard->m_custom_fee_estimate.reset();
@@ -1212,6 +1183,11 @@ bool WalletQmlModel::sendAmountExhaustsBalance() const
     // Without an estimate, a fixed-amount send cannot safely spend the full
     // balance because prepareTransaction() will still need to add a fee.
     return total_amount >= balance;
+}
+
+bool WalletQmlModel::feeEstimationUnavailable() const
+{
+    return m_unavailable_fee_targets.contains(feeTargetBlocks());
 }
 
 bool WalletQmlModel::customFeeRateValid() const
@@ -2673,6 +2649,7 @@ void WalletQmlModel::requestFeeEstimatesNow()
 
     struct FeeEstimateResult {
         QHash<unsigned int, SendFeePreview> estimates;
+        QSet<unsigned int> unavailable_targets;
         std::optional<SendFeePreview> custom_estimate;
         CAmount balance{0};
         CAmount available_balance{0};
@@ -2695,11 +2672,16 @@ void WalletQmlModel::requestFeeEstimatesNow()
 
         for (const unsigned int target : STANDARD_FEE_TARGETS) {
             if (cancelled.load(std::memory_order_acquire)) break;
+            const wallet::CCoinControl target_coin_control{NetworkTargetCoinControl(wallet, base_coin_control, target)};
+            if (NetworkFeeEstimateUnavailable(wallet, target_coin_control)) {
+                out.unavailable_targets.insert(target);
+                continue;
+            }
             if (const auto estimate = EstimatePreviewFee(wallet,
                                                          recipients,
-                                                         base_coin_control,
+                                                         target_coin_control,
                                                          preview_change_type,
-                                                         target, remainder_index)) {
+                                                         remainder_index)) {
                 out.estimates.insert(target, *estimate);
             }
         }
@@ -2729,7 +2711,7 @@ void WalletQmlModel::requestFeeEstimatesNow()
                 m_cached_available_balance = result.available_balance;
             }
         }
-        applyFeeEstimates(result.estimates, result.custom_estimate, request_id);
+        applyFeeEstimates(result.estimates, result.unavailable_targets, result.custom_estimate, request_id);
         if (balances_changed) {
             Q_EMIT balanceChanged();
         }
@@ -2737,11 +2719,12 @@ void WalletQmlModel::requestFeeEstimatesNow()
             Q_EMIT sendAmountExhaustsBalanceChanged();
         }
     }, [this, request_id](std::exception_ptr) {
-        applyFeeEstimates({}, {}, request_id);
+        applyFeeEstimates({}, {}, {}, request_id);
     });
 }
 
 void WalletQmlModel::applyFeeEstimates(const QHash<unsigned int, SendFeePreview>& estimates,
+                                       const QSet<unsigned int>& unavailable_targets,
                                        const std::optional<SendFeePreview>& custom_estimate,
                                        const quint64 request_id)
 {
@@ -2749,7 +2732,8 @@ void WalletQmlModel::applyFeeEstimates(const QHash<unsigned int, SendFeePreview>
         return;
     }
 
-    bool estimates_changed{m_fee_estimates != estimates};
+    bool estimates_changed{m_fee_estimates != estimates || m_unavailable_fee_targets != unavailable_targets};
+    m_unavailable_fee_targets = unavailable_targets;
     bool custom_estimate_changed{m_custom_fee_estimate != custom_estimate};
     if (estimates_changed) {
         m_fee_estimates = estimates;
@@ -2779,10 +2763,11 @@ void WalletQmlModel::clearFeeEstimates()
 {
     ++m_fee_estimate_request_id;
 
-    bool estimates_changed{!m_fee_estimates.isEmpty()};
+    bool estimates_changed{!m_fee_estimates.isEmpty() || !m_unavailable_fee_targets.isEmpty()};
     bool custom_estimate_changed{m_custom_fee_estimate.has_value()};
     if (estimates_changed) {
         m_fee_estimates.clear();
+        m_unavailable_fee_targets.clear();
     }
     if (custom_estimate_changed) {
         m_custom_fee_estimate.reset();
@@ -2852,7 +2837,8 @@ bool WalletQmlModel::prepareTransactionInternal(std::optional<SecureString> pass
 
     wallet::CCoinControl coin_control{m_coin_control};
     ApplySelectedInputsPolicy(coin_control, m_session->avoidReuse());
-    if (m_custom_fee_enabled) {
+    const bool custom_fee_enabled = m_custom_fee_enabled;
+    if (custom_fee_enabled) {
         const auto custom_fee_rate_per_kvb = ParseCustomFeeRatePerKvB(m_custom_fee_rate, MinimumCustomFeeRatePerKvB(m_session.get()));
         if (!custom_fee_rate_per_kvb.has_value()) {
             return fail_sync(QString{});
@@ -2865,7 +2851,6 @@ bool WalletQmlModel::prepareTransactionInternal(std::optional<SecureString> pass
         if (!coin_control.m_confirm_target.has_value()) {
             coin_control.m_confirm_target = DEFAULT_STANDARD_FEE_TARGET;
         }
-        ApplyRegtestStaticFeeOverride(coin_control);
     }
 
     const int maximum_index = m_maximum_recipient ? m_send_recipients->recipients().indexOf(m_maximum_recipient) : -1;
@@ -2892,9 +2877,12 @@ bool WalletQmlModel::prepareTransactionInternal(std::optional<SecureString> pass
     const QPointer<WalletQmlModel> guard{this};
     auto secret = std::make_shared<std::optional<SecureString>>(std::move(passphrase));
     const bool accepted = m_session->run(*m_send_task,
-        [guard, vec_send = *vec_send, coin_control, total, maximum_index,
+        [guard, vec_send = *vec_send, coin_control, custom_fee_enabled, total, maximum_index,
          reviewed_addresses = std::move(reviewed_addresses), secret](interfaces::Wallet& wallet) mutable -> PrepareResult {
             PrepareResult out;
+            if (!custom_fee_enabled) {
+                ApplyRegtestStaticFeeOverride(wallet, coin_control);
+            }
             if (!wallet.privateKeysDisabled() && wallet.isCrypted() && wallet.isLocked() && !secret->has_value()) {
                 out.needs_unlock = true;
                 out.refresh_security = true;
@@ -3899,6 +3887,7 @@ void WalletQmlModel::setFeeTargetBlocks(unsigned int target_blocks)
         Q_EMIT feeTargetBlocksChanged();
         Q_EMIT estimatedFeeChanged();
         Q_EMIT sendAmountExhaustsBalanceChanged();
+        if (m_unavailable_fee_targets.contains(target_blocks)) scheduleFeeEstimates();
     }
 }
 
@@ -3917,6 +3906,7 @@ void WalletQmlModel::setCustomFeeRate(const QString& fee_rate)
 {
     const QString trimmed_fee_rate = fee_rate.trimmed();
     const bool was_valid = customFeeRateValid();
+    m_custom_fee_rate_auto_suggested = false;
 
     if (m_custom_fee_rate == trimmed_fee_rate) {
         return;
