@@ -41,7 +41,7 @@ DialogPopup {
         }
         AlertAction {
             text: qsTr("Discard")
-            role: AlertAction.Destructive
+            role: AlertAction.Neutral
             buttonObjectName: "paymentRequestDiscardButton"
             onTriggered: root.close()
         }
