@@ -13,26 +13,28 @@ TextFieldRow {
     property bool editable: true
     property bool hidesAmount: false
     readonly property bool amountHidden: hidesAmount && ApplicationModels.optionsModel.hideAmounts
-    echoMode: amountHidden && !field.activeFocus ? TextInput.NoEcho : TextInput.Normal
+    readonly property bool concealAmount: amountHidden && (!editable || !field.activeFocus)
+    echoMode: concealAmount ? TextInput.NoEcho : TextInput.Normal
 
     Binding {
         target: root.field
         property: "placeholderText"
-        value: root.amountHidden && !root.field.activeFocus ? "" : root.placeholderText
+        value: root.concealAmount ? "" : root.placeholderText
     }
 
     Binding {
         target: root.field.Accessible
         property: "description"
-        value: root.amountHidden && !root.field.activeFocus ? qsTr("Hidden amount") : root.description
+        value: root.concealAmount ? qsTr("Hidden amount") : root.description
     }
 
     BitcoinAmountDisplayLabelBase {
+        objectName: root.fieldObjectName.length ? root.fieldObjectName + "Mask" : ""
         parent: root.field
         anchors.fill: parent
         anchors.leftMargin: root.field.leftPadding
         anchors.rightMargin: root.field.rightPadding
-        visible: root.amountHidden && !root.field.activeFocus
+        visible: root.concealAmount
         hidesAmount: true
         textStyle: root.fieldTextStyle
         horizontalAlignment: root.textAlignment
