@@ -13,6 +13,7 @@
 #include <interfaces/node.h>
 #include <util/exception.h>
 
+#include <QPointer>
 #include <QString>
 
 #include <atomic>
@@ -138,6 +139,15 @@ void QmlInitExecutor::shutdown()
     if (m_shutdown_requested || m_runaway_exception) return;
     m_shutdown_requested = true;
     m_worker_state->stopping = true;
+    m_session.close([guard = QPointer<QmlInitExecutor>{this}] {
+        guithread::PostToGui([guard] {
+            if (guard && !guard->m_runaway_exception) guard->shutdownAfterDrain();
+        });
+    });
+}
+
+void QmlInitExecutor::shutdownAfterDrain()
+{
     m_session.run(m_shutdown_task,
         [state = m_worker_state](interfaces::Node& node) {
             if (state->initialization_threw) return false;

@@ -308,18 +308,8 @@ bool RpcConsoleModel::submitCommand(const QString& command, const QString& walle
     }
     const QString filtered_cmd = QString::fromStdString(filtered).trimmed();
 
-    // "stop" runs off-GUI directly on the elastic ThreadPool so it can abort a
-    // long-running RPC blocking m_strand without blocking the GUI thread.
-    if (trimmed_command == QLatin1String("stop")) {
-        m_session.postUrgent([cmd = trimmed_command.toStdString()](interfaces::Node& node) {
-            try {
-                std::string result;
-                RpcCommandExecutor::RPCExecuteCommandLine(node, result, cmd);
-            } catch (...) {
-            }
-        });
-        return true;
-    }
+    // Allow stop even while a normal command is blocked.
+    if (trimmed_command == QLatin1String("stop")) return m_session.requestRpcStop();
 
     if (m_executing) return false;
 

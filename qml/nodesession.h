@@ -26,10 +26,8 @@ class Handler;
 class Node;
 } // namespace interfaces
 
-// Sole owner/gateway for interfaces::Node calls from QML models. Serializes
-// node work on its FIFO Strand on the app's ThreadPool (while urgent
-// shutdown/stop posts directly to the pool) and disconnects registered Core
-// handlers off the GUI thread during close().
+// Gateway for interfaces::Node calls from QML models. The session owns
+// independent strands for normal node work and the console stop RPC.
 class NodeSession final
 {
 public:
@@ -49,9 +47,8 @@ public:
     bool postWithPreferences(PreferencesStore& preferences,
                              std::function<void(interfaces::Node&, QSettings&)> work);
 
-    // Schedule urgent shutdown / "stop" directly on the underlying elastic pool
-    // so it is never blocked behind slow node or RPC queries.
-    bool postUrgent(std::function<void(interfaces::Node&)> work);
+    // Run the console stop RPC independently of blocked queries.
+    bool requestRpcStop();
 
     // Run a single-flight AsyncTask with off-GUI interfaces::Node& access.
     template <typename Work, typename Done, typename Failed = std::function<void(std::exception_ptr)>>
@@ -73,8 +70,8 @@ public:
     // automatically disconnected on the node strand during close().
     void registerHandler(std::function<std::unique_ptr<interfaces::Handler>(interfaces::Node&)> factory);
 
-    // Close the node strand, disconnect all registered handlers off the GUI
-    // thread, and invoke `on_closed` once drained.
+    // Disconnect handlers and drain both session-owned strands. Callers
+    // remain responsible for draining their own strands.
     void close(std::function<void()> on_closed = {});
 
     execution::Executor& pool() noexcept { return m_pool; }
@@ -86,6 +83,7 @@ private:
     execution::Executor& m_pool;
     interfaces::Node& m_node;
     execution::Strand m_node_strand;
+    execution::Strand m_stop_strand;
     std::shared_ptr<std::vector<std::unique_ptr<interfaces::Handler>>> m_handlers;
     bool m_closing{false};
 };

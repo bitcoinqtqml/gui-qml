@@ -47,6 +47,7 @@ Q_SIGNALS:
 
 private:
     void handleRunawayException(std::exception_ptr error);
+    void shutdownAfterDrain();
     void finishShutdown();
 
     struct WorkerState;

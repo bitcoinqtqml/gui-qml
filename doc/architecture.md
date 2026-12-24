@@ -19,7 +19,7 @@ All Bitcoin Core interface calls (`interfaces::Node`, `interfaces::Chain`, `inte
 
 QML models do not own raw `interfaces::Node&`, `interfaces::Chain&`, `interfaces::Wallet*`, `interfaces::WalletLoader*`, or direct `QSettings` handles:
 
-- **`NodeSession`** (`qml/nodesession.{h,cpp}`): Sole owner of `interfaces::Node&` access for QML models. Owns the serialized `nodeStrand` for node queries/mutations and direct `postUrgent()` on the elastic pool for shutdown/stop. Disconnects registered Core notification handlers off-GUI during `close()`.
+- **`NodeSession`** (`qml/nodesession.{h,cpp}`): Sole owner of `interfaces::Node&` access for QML models. Owns the serialized `nodeStrand` for node queries/mutations and a separate strand for `requestRpcStop()` so a blocked query cannot delay the console stop command. `QmlInitExecutor` waits for `close()` to disconnect registered handlers and drain both strands before calling `appShutdown()`.
 - **`WalletSession`** (`qml/walletsession.{h,cpp}`): Sole owner of one open `std::unique_ptr<interfaces::Wallet>`. Serializes all Core wallet access FIFO on `coreStrand` and caches immutable startup capabilities off-GUI at creation time. During `close(remove_wallet, on_closed)`, disconnects registered handlers, optionally calls `wallet->remove()`, and destroys `interfaces::Wallet` on `coreStrand` before notifying the GUI thread.
 - **`PreferencesStore`** (`qml/models/preferencesstore.{h,cpp}`): Dedicated FIFO `Strand` serializing all `QSettings` reads and writes off the GUI thread.
 
