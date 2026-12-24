@@ -9,6 +9,7 @@ import QtTest 1.2
 import "../../qml/components"
 import "../../qml/controls"
 import "../../qml/pages/node"
+import "../../qml/pages/settings" as SettingsPages
 
 TestCase {
     name: "NodeFeedback"
@@ -433,5 +434,95 @@ TestCase {
         const text = findChild(popup, "nodeFatalErrorText")
         verify(text !== null)
         verifyWraps(text)
+    }
+
+    Component {
+        id: trafficGraphComponent
+        NetworkTrafficGraph {
+            width: 400
+            height: 200
+            maxRateBps: 1000
+            maxSamples: 10
+            maxValue: 1000
+            valueList: []
+        }
+    }
+
+    Component {
+        id: trafficPageComponent
+        SettingsPages.NetworkTrafficSettingsPage {
+            width: 600
+            height: 480
+            visible: false
+        }
+    }
+
+    Component {
+        id: peersComponent
+        Peers {
+            width: 640
+            height: 480
+        }
+    }
+
+    Component {
+        id: rpcConsoleSettingsComponent
+        SettingsPages.SettingsRpcConsoleView {
+            width: 760
+            height: 625
+        }
+    }
+
+    function test_network_traffic_uses_si_kilobyte_unit_and_peers_copy() {
+        const graph = createTemporaryObject(trafficGraphComponent, testWindow.contentItem)
+        verify(graph !== null)
+        compare(graph.formatBytes(1000), "1 kB")
+
+        const page = createTemporaryObject(trafficPageComponent, testWindow.contentItem)
+        verify(page !== null)
+        compare(page.formatBytes(1000), "1 kB")
+
+        const peers = createTemporaryObject(peersComponent, testWindow.contentItem)
+        verify(peers !== null)
+        const description = findChild(peers, "peersDescriptionLabel")
+        verify(description !== null)
+        compare(description.text, "Peers are nodes you exchange blocks and transactions with.")
+    }
+
+    function test_rpc_console_height_floor_keeps_warning_visible_at_760x625() {
+        const previousScale = Theme.textScale
+        const scales = [1, Theme.textScales[Theme.textScales.length - 1]]
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        try {
+            for (let i = 0; i < scales.length; ++i) {
+                Theme.textScale = scales[i]
+                const page = createTemporaryObject(rpcConsoleSettingsComponent, testWindow.contentItem)
+                verify(page !== null)
+                verify(waitForRendering(page))
+                const consoleItem = findChild(page, "rpcConsole")
+                const consoleInput = findChild(page, "consoleInput")
+                const warningBanner = findChild(page, "rpcConsoleWarningBanner")
+                verify(consoleItem !== null)
+                verify(consoleInput !== null)
+                verify(warningBanner !== null)
+                tryVerify(function() { return consoleItem.height >= 180 && consoleItem.height < 360 })
+
+                consoleInput.forceActiveFocus()
+                tryCompare(consoleInput, "activeFocus", true)
+                verify(waitForRendering(page))
+
+                const viewport = page.scrollView
+                verify(viewport !== null)
+                const bannerTopLeft = warningBanner.mapToItem(viewport, 0, 0)
+                const bannerBottom = bannerTopLeft.y + warningBanner.height
+                verify(warningBanner.visible)
+                verify(bannerTopLeft.y >= 0, "Warning banner top clipped at textScale=" + scales[i] + ": y=" + bannerTopLeft.y)
+                verify(bannerBottom <= viewport.height, "Warning banner bottom clipped at textScale=" + scales[i] + ": bottom=" + bannerBottom + " viewport.height=" + viewport.height)
+                page.destroy()
+            }
+        } finally {
+            Theme.textScale = previousScale
+        }
     }
 }
