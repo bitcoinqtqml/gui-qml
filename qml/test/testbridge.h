@@ -103,7 +103,7 @@ private:
     QByteArray cmdListObjects();
     QByteArray cmdCloseWindow();
     QByteArray cmdSetClipboardText(const QString& text);
-    QByteArray cmdTextLocations(const QString& text);
+    QByteArray cmdTextLocations(const QString& text, bool rendered_only);
 
     /// Build a JSON error response.
     static QByteArray errorResponse(const QString& message);

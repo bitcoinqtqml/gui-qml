@@ -743,7 +743,9 @@ void TransactionActivityModelTests::exposesParentsAndActionsWithoutAllocatingFee
     const auto actions = row.data(Model::ActionsRole).toList();
     QCOMPARE(actions.size(), 2);
     QCOMPARE(actions[0].toMap().value("label").toString(), QString("Robert"));
+    QVERIFY(actions[0].toMap().value("amountKnown").toBool());
     QCOMPARE(actions[0].toMap().value("amountSat").toLongLong(), 60'000);
+    QVERIFY(actions[1].toMap().value("amountKnown").toBool());
     QCOMPARE(actions[1].toMap().value("amountSat").toLongLong(), 40'000);
     QCOMPARE(actions[1].toMap().value("outputIndex").toInt(), 1);
     QVERIFY(actions[0].toMap().value("actionId") != actions[1].toMap().value("actionId"));

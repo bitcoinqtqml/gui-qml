@@ -510,7 +510,8 @@ void TransactionActivityModel::rebuildRows()
                 {"actionId", action.id}, {"direction", static_cast<int>(action.direction)},
                 {"source", static_cast<int>(action.source)}, {"outputIndex", action.output_index},
                 {"inputs", inputs}, {"address", action.address}, {"label", label},
-                {"amountSat", qint64(action.amount)}, {"amount", formatAmount(action.amount, receive)},
+                {"amountKnown", true}, {"amountSat", qint64(action.amount)},
+                {"amount", formatAmount(action.amount, receive)},
                 {"paymentRequests", matches}, {"hasPaymentRequest", !matches.isEmpty()},
             });
             search << action.address << label << record.labels.at(i);

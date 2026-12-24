@@ -1225,4 +1225,39 @@ TestCase {
         tryCompare(findChild(page, "receiveMoreMenu"), "opened", false)
         compare(requests, 1)
     }
+
+    function test_saved_paid_request_conceals_amount_even_on_focus() {
+        const page = createPage()
+        try {
+            optionsModel.hideAmounts = true
+            const draftAmount = findChild(page, "requestPaymentAmountInput")
+            const draftMask = findChild(page, "requestPaymentAmountInputMask")
+            verify(draftAmount !== null)
+            verify(draftMask !== null)
+            // Draft requests remain unmasked so the user can enter an amount.
+            compare(draftAmount.echoMode, TextInput.Normal)
+            compare(draftMask.visible, false)
+
+            // A saved, paid request in the modal stays concealed even if focused.
+            const saved = createRequest(page)
+            saved.request.paymentReceived = true
+            const savedAmount = findChild(saved, "requestPaymentAmountInput")
+            const savedMask = findChild(saved, "requestPaymentAmountInputMask")
+            verify(savedAmount !== null)
+            verify(savedMask !== null)
+            compare(savedAmount.echoMode, TextInput.NoEcho)
+            compare(savedMask.visible, true)
+
+            savedAmount.forceActiveFocus()
+            compare(savedAmount.echoMode, TextInput.NoEcho)
+            compare(savedMask.visible, true)
+
+            optionsModel.hideAmounts = false
+            compare(savedAmount.echoMode, TextInput.Normal)
+            compare(savedMask.visible, false)
+            page.requestModal.close()
+        } finally {
+            optionsModel.hideAmounts = false
+        }
+    }
 }
