@@ -28,6 +28,7 @@ private Q_SLOTS:
     void formatPingTime();
     void formatTimeOffset();
     void formatBytes();
+    void formatHighBandwidth();
 };
 
 void PeerStatsUtilTests::connectionType_toQString()
@@ -97,6 +98,14 @@ void PeerStatsUtilTests::formatBytes()
     QCOMPARE(PeerStatsUtil::FormatBytes(1000), QString("1 kB"));
     QCOMPARE(PeerStatsUtil::FormatBytes(1'500'000), QString("1 MB"));
     QCOMPARE(PeerStatsUtil::FormatBytes(2'500'000'000), QString("2 GB"));
+}
+
+void PeerStatsUtilTests::formatHighBandwidth()
+{
+    QCOMPARE(PeerStatsUtil::FormatHighBandwidth(true, false), QString("To"));
+    QCOMPARE(PeerStatsUtil::FormatHighBandwidth(false, true), QString("From"));
+    QCOMPARE(PeerStatsUtil::FormatHighBandwidth(true, true), QString("To/From"));
+    QCOMPARE(PeerStatsUtil::FormatHighBandwidth(false, false), QString("No"));
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

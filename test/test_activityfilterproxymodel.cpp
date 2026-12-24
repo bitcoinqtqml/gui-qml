@@ -724,6 +724,8 @@ void ActivityFilterProxyModelTests::refiltersWhenSourceAmountChanges()
     QCOMPARE(proxy.count(), 1);
     QVERIFY(ContainsLabel(proxy, "Send"));
     QCOMPARE(proxy.pendingBalanceSat(), -150);
+    QVERIFY(proxy.pendingBalance().endsWith(QStringLiteral(" BTC")));
+    QVERIFY(!proxy.pendingBalance().contains(QStringLiteral("₿")));
 
     int notified_count{-1};
     connect(&proxy, &ActivityFilterProxyModel::countChanged, &proxy, [&] {

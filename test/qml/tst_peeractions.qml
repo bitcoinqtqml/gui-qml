@@ -52,6 +52,8 @@ TestCase {
     function init() {
         testPeerDetailsModel.type = "Outbound Full Relay"
         testPeerDetailsModel.bytesSent = "1.0 MiB"
+        testPeerDetailsModel.syncedHeaders = "200"
+        testPeerDetailsModel.highBandwidth = "To"
         nodeModel.resetPeerActionTestState()
         networkStatusModel.setNetworkOfflineForTest(false)
         peerTableModel.resetTestState()
@@ -176,8 +178,17 @@ TestCase {
         compare(addresses.visible, true)
         compare(page.informationRows[4].label, "Session ID")
         compare(page.informationRows[4].value, testPeerDetailsModel.sessionId)
-        compare(page.blockRelayRows[3].label, "High bandwidth")
-        compare(page.blockRelayRows[3].value, "Yes")
+        compare(page.blockRelayRows.length, 3)
+        compare(page.blockRelayRows[0].label, "Synced headers")
+        compare(page.blockRelayRows[1].label, "Synced blocks")
+        compare(page.blockRelayRows[2].label, "High bandwidth")
+        compare(page.blockRelayRows[2].value, "To")
+        testPeerDetailsModel.highBandwidth = "From"
+        compare(page.blockRelayRows[2].value, "From")
+        testPeerDetailsModel.highBandwidth = "To/From"
+        compare(page.blockRelayRows[2].value, "To/From")
+        testPeerDetailsModel.highBandwidth = "No"
+        compare(page.blockRelayRows[2].value, "No")
         compare(page.addressRelayRows[0].label, "Address relay")
         compare(page.addressRelayRows[0].value, "No")
         compare(page.addressRelayRows.length, 1)
@@ -281,6 +292,7 @@ TestCase {
         verify(page !== null)
         compare(page.informationRows[5].value, "Default")
         compare(page.informationRows[10].value, "—")
+        testPeerDetailsModel.syncedHeaders = ""
         compare(page.blockRelayRows[0].value, "—")
         compare(page.trafficRows[6].value, "—")
         compare(page.trafficRows[5].value, testPeerDetailsModel.pingTime)
@@ -461,7 +473,7 @@ TestCase {
         verify(listCard !== null)
         verify(connected !== null)
         verify(banned !== null)
-        compare(description.text, "Peers are nodes you exchange transaction data with.")
+        compare(description.text, "Peers are nodes you exchange blocks and transactions with.")
         const listBottom = listCard.mapToItem(page, 0, listCard.height)
         const connectedTop = connected.mapToItem(page, 0, 0)
         const bannedTop = banned.mapToItem(page, 0, 0)

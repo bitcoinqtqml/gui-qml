@@ -190,4 +190,68 @@ TestCase {
         compare(page.primaryButton.width, page.secondaryButton.width)
         verify(page.secondaryButton.y > page.primaryButton.y)
     }
+
+    function test_verticalScrollBarAppearsWhenContentOverflows() {
+        if (typeof failOnWarning === "function") failOnWarning(/Binding loop detected/)
+        const page = createTemporaryObject(nearlyFullPage, testCase)
+        verify(page !== null)
+        const content = findChild(page, "onboardingContent")
+        const view = page.scrollView
+        const fixedHeight = content.height
+        page.childHeight = 20
+        tryCompare(content, "height", fixedHeight + page.childHeight)
+        compare(view.ScrollBar.vertical.policy, ScrollBar.AlwaysOff)
+
+        page.childHeight = view.height
+        tryCompare(content, "height", fixedHeight + page.childHeight)
+        compare(view.ScrollBar.vertical.policy, ScrollBar.AlwaysOn)
+    }
+
+    Component {
+        id: clippedTextAreaPage
+        OnboardingView {
+            width: 720
+            height: 620
+            showNavigationBar: false
+            heading: "Watch-only wallet"
+            subheading: "An external signer is needed to spend."
+            childTopMargin: 24
+            primaryButtonText: "Create wallet"
+            childView: Column {
+                spacing: 16
+                Item {
+                    width: parent.width
+                    height: 160
+                    clip: true
+                    TextEdit {
+                        objectName: "watchOnlyAreaInput"
+                        width: parent.width
+                        wrapMode: TextEdit.Wrap
+                    }
+                }
+                Item {
+                    width: parent.width
+                    height: 360
+                }
+            }
+        }
+    }
+
+    function test_clippedFocusedTextAreaDoesNotOvershootHeading() {
+        const page = createTemporaryObject(clippedTextAreaPage, testCase)
+        verify(page !== null)
+        verify(waitForRendering(page))
+        const input = findChild(page, "watchOnlyAreaInput")
+        verify(input !== null)
+        input.forceActiveFocus()
+        let longText = ""
+        for (let i = 0; i < 40; ++i) longText += "descriptor-line-" + i + "\n"
+        input.text = longText
+        tryVerify(function() { return input.height > 200 })
+        page.ensureFocusedItemVisible()
+        const flickable = page.scrollView.contentItem
+        verify(flickable !== null)
+        verify(flickable.contentHeight > flickable.height)
+        compare(flickable.contentY, 0)
+    }
 }

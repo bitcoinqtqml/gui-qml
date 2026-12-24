@@ -22,7 +22,8 @@ SettingsPage {
     readonly property var serverSetting: coreSettingsModel.entry("server")
 
     ToastBanner {
-        shown: !root.onboardingModal && root.settingsModel.connectionSettingsDirty
+        objectName: "connectionRestartNotice"
+        shown: !root.onboardingModal && (root.settingsModel.connectionSettingsDirty || root.settingsModel.proxySettingsDirty)
         Layout.fillWidth: true
         text: qsTr("Restart the application for these changes to take effect.")
     }

@@ -474,4 +474,15 @@ TestCase {
                 && Math.abs((shifted.y - list.contentY) - anchorOffset) < 0.5
         })
     }
+
+    function test_debug_log_messages_wrap_at_word_boundaries() {
+        testDebugLogModel.resetForTest(1, false)
+        const view = createView()
+        const list = findChild(view, "debugLogListView")
+        tryVerify(function() { return list.itemAtIndex(0) !== null })
+        const row = list.itemAtIndex(0)
+        const message = findChild(row, "debugLogItemRow_0Message")
+        verify(message !== null)
+        compare(message.wrapMode, TextEdit.Wrap)
+    }
 }

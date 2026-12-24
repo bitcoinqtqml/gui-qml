@@ -169,6 +169,8 @@ SettingsPage {
                 visibilityToggleObjectName: "walletPasswordConfirmVisibilityToggle"
                 placeholderText: root.updating ? qsTr("Enter new password again…") : qsTr("Enter password again…")
                 fieldBackgroundColor: Theme.color.surface2
+                errorText: text.length > 0 && newPassword.text !== text
+                    ? qsTr("Passwords don't match") : ""
                 onTextEdited: root.clearResult()
             }
 

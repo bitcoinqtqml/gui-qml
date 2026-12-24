@@ -131,11 +131,10 @@ class MockPeerDetailsModel : public QObject
     Q_PROPERTY(QString services MEMBER m_services NOTIFY dataChanged)
     Q_PROPERTY(bool transactionRelay MEMBER m_transaction_relay NOTIFY dataChanged)
     Q_PROPERTY(bool addressRelay MEMBER m_address_relay NOTIFY dataChanged)
-    Q_PROPERTY(bool highBandwidth MEMBER m_high_bandwidth NOTIFY dataChanged)
+    Q_PROPERTY(QString highBandwidth MEMBER m_high_bandwidth NOTIFY dataChanged)
     Q_PROPERTY(QString addressesProcessed MEMBER m_addresses_processed NOTIFY dataChanged)
     Q_PROPERTY(QString addressesRateLimited MEMBER m_addresses_rate_limited NOTIFY dataChanged)
     Q_PROPERTY(QString mappedAS MEMBER m_mapped_as NOTIFY dataChanged)
-    Q_PROPERTY(QString startingHeight MEMBER m_starting_height NOTIFY dataChanged)
     Q_PROPERTY(QString syncedHeaders MEMBER m_synced_headers NOTIFY dataChanged)
     Q_PROPERTY(QString syncedBlocks MEMBER m_synced_blocks NOTIFY dataChanged)
     Q_PROPERTY(QString direction MEMBER m_direction NOTIFY dataChanged)
@@ -164,11 +163,10 @@ public:
     QString m_services{QStringLiteral("NETWORK|WITNESS")};
     bool m_transaction_relay{true};
     bool m_address_relay{false};
-    bool m_high_bandwidth{true};
+    QString m_high_bandwidth{QStringLiteral("To")};
     QString m_addresses_processed{QStringLiteral("1076")};
     QString m_addresses_rate_limited{QStringLiteral("0")};
     QString m_mapped_as{};
-    QString m_starting_height{};
     QString m_synced_headers{QStringLiteral("200")};
     QString m_synced_blocks{QStringLiteral("150")};
     QString m_direction{QStringLiteral("Inbound")};
