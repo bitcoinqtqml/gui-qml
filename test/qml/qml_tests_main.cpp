@@ -4161,6 +4161,7 @@ class MockDesktopWindowBehaviorModel : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(bool desktopPlatform READ desktopPlatform CONSTANT)
+    Q_PROPERTY(bool desktopNotifications MEMBER m_desktop_notifications NOTIFY desktopNotificationsChanged)
     Q_PROPERTY(bool showTrayIcon READ showTrayIcon WRITE setShowTrayIcon NOTIFY showTrayIconChanged)
     Q_PROPERTY(bool minimizeToTray READ minimizeToTray WRITE setMinimizeToTray NOTIFY minimizeToTrayChanged)
     Q_PROPERTY(bool minimizeOnClose READ minimizeOnClose WRITE setMinimizeOnClose NOTIFY minimizeOnCloseChanged)
@@ -4201,12 +4202,14 @@ public:
     }
 
 Q_SIGNALS:
+    void desktopNotificationsChanged();
     void showTrayIconChanged(bool show);
     void minimizeToTrayChanged(bool minimize);
     void minimizeOnCloseChanged(bool minimize);
 
 private:
     bool m_desktop_platform{true};
+    bool m_desktop_notifications{false};
     bool m_show_tray_icon{true};
     bool m_minimize_to_tray{false};
     bool m_minimize_on_close{false};
@@ -4531,6 +4534,7 @@ class MockDesktopTrayIconController : public QObject
     Q_OBJECT
     Q_PROPERTY(bool supported READ supported CONSTANT)
     Q_PROPERTY(bool visible MEMBER m_visible NOTIFY visibleChanged)
+    Q_PROPERTY(bool notificationsAvailable MEMBER m_notifications_available NOTIFY notificationsAvailableChanged)
     Q_PROPERTY(bool windowVisible MEMBER m_window_visible NOTIFY windowVisibleChanged)
 
 public:
@@ -4540,6 +4544,7 @@ public:
 
 Q_SIGNALS:
     void visibleChanged();
+    void notificationsAvailableChanged();
     void windowVisibleChanged();
     void showRequested();
     void hideRequested();
@@ -4547,6 +4552,7 @@ Q_SIGNALS:
 
 private:
     bool m_visible{false};
+    bool m_notifications_available{false};
     bool m_window_visible{true};
 };
 

@@ -997,6 +997,11 @@ bool NodeModel::showRuntimeQuestion(const QString& message, unsigned int style)
     return future.get();
 }
 
+void NodeModel::setRuntimeNotificationHandler(RuntimeNotification handler)
+{
+    m_runtime_notification = std::move(handler);
+}
+
 void NodeModel::enqueueRuntimeDialogOnGui(const std::shared_ptr<RuntimeDialogRequest>& request)
 {
     if (m_shutdown_requested || m_workers_stopping) {
@@ -1016,6 +1021,14 @@ void NodeModel::enqueueRuntimeDialogOnGui(const std::shared_ptr<RuntimeDialogReq
             request->resolve(false);
             return;
         }
+    }
+
+    // Never hand sensitive messages or requests for a response to the OS.
+    constexpr unsigned int in_app = CClientUIInterface::SECURE | CClientUIInterface::MODAL | CClientUIInterface::BTN_MASK;
+    if (m_runtime_dialogs_enabled && !request->question && !(request->style & in_app) && m_runtime_notification &&
+        m_runtime_notification(RuntimeDialogTitle(request->style), request->message, request->style)) {
+        request->resolve(false);
+        return;
     }
 
     if (!m_runtime_dialogs_enabled && (request->question || (request->style & CClientUIInterface::ICON_ERROR))) {

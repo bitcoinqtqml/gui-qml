@@ -52,4 +52,27 @@ SettingsPage {
             onToggled: root.windowBehaviorModel.minimizeOnClose = checked
         }
     }
+
+    FormSection {
+        Layout.fillWidth: true
+
+        SwitchRow {
+            Layout.fillWidth: true
+            //: Window behavior setting for native operating system notifications.
+            title: qsTr("Desktop notifications")
+            description: !enabled
+                //: Explain why desktop notifications are unavailable in Window behavior.
+                ? qsTr("Requires a visible tray icon and a desktop that supports notifications.")
+                : AppMode.walletEnabled
+                    //: Explain which private details can appear on the lock screen and how to pause wallet notifications.
+                    ? qsTr("Show node messages and new transactions. Amounts and wallet names may appear on your lock screen. Turn on Hide amounts to pause transaction alerts.")
+                    //: Description of desktop notifications when wallet support is disabled.
+                    : qsTr("Show node messages on your desktop.")
+            enabled: root.windowBehaviorModel.desktopPlatform && ApplicationModels.desktopTrayIconController.notificationsAvailable
+            showDivider: false
+            switchObjectName: "desktopNotificationsSwitch"
+            checked: root.windowBehaviorModel.desktopNotifications
+            onToggled: root.windowBehaviorModel.desktopNotifications = checked
+        }
+    }
 }

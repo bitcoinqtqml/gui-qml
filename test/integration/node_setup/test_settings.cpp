@@ -232,6 +232,10 @@ private Q_SLOTS:
         QVERIFY(!minimize_on_close->property("checked").toBool());
         QVERIFY(qmltest::Click(m_app, "showTrayIconSwitch"));
         QTRY_VERIFY(!behavior->showTrayIcon());
+        auto* notifications = qmltest::FindVisible(m_app, "desktopNotificationsSwitch");
+        QVERIFY(notifications);
+        QVERIFY(!notifications->property("checked").toBool());
+        QTRY_VERIFY(!notifications->property("enabled").toBool());
         QVERIFY(qmltest::Click(m_app, "showTrayIconSwitch"));
         QTRY_VERIFY(behavior->showTrayIcon());
         QVERIFY(qmltest::Click(m_app, "minimizeOnCloseSwitch"));

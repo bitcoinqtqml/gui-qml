@@ -95,6 +95,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <QApplication>
@@ -120,6 +121,7 @@
 #include <QScopeGuard>
 #include <QString>
 #include <QStyleHints>
+#include <QSystemTrayIcon>
 #include <QTranslator>
 #include <QThread>
 #include <QUrl>
@@ -684,6 +686,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             QSettings settings{defaults.format(), defaults.scope(), defaults.organizationName(),
                                ChainQSettingsName(QString::fromStdString(gArgs.GetChainTypeString()).toUpper())};
             settings.remove(QStringLiteral("fHideTrayIcon"));
+            settings.remove(QStringLiteral("fDesktopNotifications"));
             settings.remove(QStringLiteral("fMinimizeToTray"));
             settings.remove(QStringLiteral("fMinimizeOnClose"));
             settings.sync();
@@ -936,6 +939,55 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         [&desktop_window_behavior_model](bool supported) {
             if (!supported) desktop_window_behavior_model.setShowTrayIcon(false);
     });
+
+    if (app_mode.isDesktop()) {
+        node_model.setRuntimeNotificationHandler(
+            [tray = QPointer{&desktop_tray_icon_controller}, behavior = QPointer{&desktop_window_behavior_model}]
+            (const QString& title, const QString& message, unsigned int style) {
+                if (!tray || !behavior || !behavior->desktopNotifications()) return false;
+                const auto icon = (style & CClientUIInterface::ICON_ERROR) ? QSystemTrayIcon::Critical :
+                                  (style & CClientUIInterface::ICON_WARNING) ? QSystemTrayIcon::Warning :
+                                                                             QSystemTrayIcon::Information;
+                return tray->showNotification(title, message, icon);
+            });
+#ifdef ENABLE_WALLET
+        if (wallet_controller) {
+            // Subscribe every open wallet, independent of the selected wallet
+            // and lazy activity views. Only cached GUI state is read here.
+            const auto update_notifications = [&] {
+                std::optional<int> unit;
+                if (!shutdown_coordinator.isStopping() && options_model.settingsReady() && !options_model.hideAmounts() &&
+                    node_model.initialSyncComplete() && !node_model.blockSyncActive() &&
+                    desktop_window_behavior_model.desktopNotifications() && desktop_tray_icon_controller.notificationsAvailable()) {
+                    unit = options_model.displayUnit();
+                }
+                const auto wallets = wallet_controller->openWallets();
+                for (auto* object : wallets) {
+                    auto* wallet = qobject_cast<WalletQmlModel*>(object);
+                    if (!wallet) continue;
+                    wallet->setTransactionNotifications(unit, wallets.size() > 1);
+                    QObject::connect(wallet, &WalletQmlModel::transactionNotification,
+                                     &desktop_tray_icon_controller, &DesktopTrayIconController::showTransactionNotification,
+                                     Qt::UniqueConnection);
+                }
+            };
+            const auto watch = [&](auto* sender, auto signal) {
+                QObject::connect(sender, signal, &options_model, update_notifications);
+            };
+            watch(wallet_controller.get(), &WalletQmlController::openWalletsChanged);
+            watch(&options_model, &OptionsQmlModel::settingsReadyChanged);
+            watch(&options_model, &OptionsQmlModel::displayUnitChanged);
+            watch(&options_model, &OptionsQmlModel::hideAmountsChanged);
+            watch(&node_model, &NodeModel::initialSyncCompleteChanged);
+            watch(&node_model, &NodeModel::blockSyncActiveChanged);
+            watch(&desktop_window_behavior_model, &DesktopWindowBehaviorModel::desktopNotificationsChanged);
+            watch(&desktop_tray_icon_controller, &DesktopTrayIconController::notificationsAvailableChanged);
+            watch(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted);
+            update_notifications();
+        }
+#endif
+    }
+
     engine->rootContext()->setContextProperty("desktopWindowBehaviorModel", &desktop_window_behavior_model);
     engine->rootContext()->setContextProperty("desktopTrayIconController", &desktop_tray_icon_controller);
 

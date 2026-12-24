@@ -17,6 +17,7 @@ class DesktopTrayIconControllerTests : public QObject
 
 private Q_SLOTS:
     void initiallyNotVisible();
+    void notificationsRequireVisibleTrayAndClicksShowWindow();
     void destroysMenuWithController();
     void setVisibleFalseWhenAlreadyHidden_noSignal();
     void showWithoutSystemTrayStaysHidden();
@@ -28,6 +29,21 @@ void DesktopTrayIconControllerTests::initiallyNotVisible()
 {
     DesktopTrayIconController controller;
     QVERIFY(!controller.visible());
+}
+
+void DesktopTrayIconControllerTests::notificationsRequireVisibleTrayAndClicksShowWindow()
+{
+    DesktopTrayIconController controller;
+    QVERIFY(!controller.notificationsAvailable());
+    QVERIFY(!controller.showNotification("Title", "Message", QSystemTrayIcon::Information));
+    QVERIFY(!controller.visible());
+    auto* tray = controller.findChild<QSystemTrayIcon*>();
+    QVERIFY(tray);
+    QSignalSpy show{&controller, &DesktopTrayIconController::showRequested};
+    QSignalSpy hide{&controller, &DesktopTrayIconController::hideRequested};
+    QVERIFY(QMetaObject::invokeMethod(tray, "messageClicked"));
+    QCOMPARE(show.count(), 1);
+    QCOMPARE(hide.count(), 0);
 }
 
 void DesktopTrayIconControllerTests::destroysMenuWithController()

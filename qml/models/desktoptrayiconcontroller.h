@@ -21,6 +21,7 @@ class DesktopTrayIconController : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(bool supported READ supported NOTIFY supportedChanged)
+    Q_PROPERTY(bool notificationsAvailable READ notificationsAvailable NOTIFY notificationsAvailableChanged)
     Q_PROPERTY(bool visible READ visible WRITE setVisible NOTIFY visibleChanged)
     Q_PROPERTY(bool windowVisible READ windowVisible WRITE setWindowVisible NOTIFY windowVisibleChanged)
 
@@ -29,6 +30,9 @@ public:
     ~DesktopTrayIconController() override;
 
     bool supported() const;
+    bool notificationsAvailable() const;
+    bool showNotification(const QString& title, const QString& body, QSystemTrayIcon::MessageIcon icon);
+    void showTransactionNotification(const QString& title, const QString& body);
     bool visible() const;
     void setVisible(bool visible);
     void setBasePixmap(const QPixmap& pixmap);
@@ -43,6 +47,7 @@ public:
     Q_INVOKABLE void showMainWindow();
 
 Q_SIGNALS:
+    void notificationsAvailableChanged();
     void visibleChanged(bool visible);
     void supportedChanged(bool supported);
     void showRequested();

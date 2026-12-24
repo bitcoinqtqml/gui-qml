@@ -17,6 +17,7 @@ class DesktopWindowBehaviorModel : public QObject
     Q_OBJECT
     Q_PROPERTY(bool desktopPlatform READ desktopPlatform CONSTANT)
     Q_PROPERTY(bool showTrayIcon READ showTrayIcon WRITE setShowTrayIcon NOTIFY showTrayIconChanged)
+    Q_PROPERTY(bool desktopNotifications READ desktopNotifications WRITE setDesktopNotifications NOTIFY desktopNotificationsChanged)
     Q_PROPERTY(bool minimizeToTray READ minimizeToTray WRITE setMinimizeToTray NOTIFY minimizeToTrayChanged)
     Q_PROPERTY(bool minimizeOnClose READ minimizeOnClose WRITE setMinimizeOnClose NOTIFY minimizeOnCloseChanged)
 
@@ -30,6 +31,9 @@ public:
     bool showTrayIcon() const;
     void setShowTrayIcon(bool show);
 
+    bool desktopNotifications() const { return m_desktop_notifications; }
+    void setDesktopNotifications(bool enabled);
+
     bool minimizeToTray() const;
     void setMinimizeToTray(bool minimize);
 
@@ -41,16 +45,19 @@ public:
 
 Q_SIGNALS:
     void showTrayIconChanged(bool show);
+    void desktopNotificationsChanged();
     void minimizeToTrayChanged(bool minimize);
     void minimizeOnCloseChanged(bool minimize);
 
 private:
+    static constexpr const char* KEY_DESKTOP_NOTIFICATIONS{"fDesktopNotifications"};
     static constexpr const char* KEY_HIDE_TRAY_ICON{"fHideTrayIcon"};
     static constexpr const char* KEY_MINIMIZE_TO_TRAY{"fMinimizeToTray"};
     static constexpr const char* KEY_MINIMIZE_ON_CLOSE{"fMinimizeOnClose"};
 
     struct LoadedState {
         bool show_tray_icon{true};
+        bool desktop_notifications{false};
         bool minimize_to_tray{false};
         bool minimize_on_close{false};
     };
@@ -63,6 +70,8 @@ private:
     std::shared_ptr<std::atomic<DesktopWindowBehaviorModel*>> m_alive;
     bool m_desktop_platform{false};
     bool m_show_tray_icon{true};
+    bool m_desktop_notifications{false};
+    bool m_user_modified_notifications{false};
     bool m_minimize_to_tray{false};
     bool m_minimize_on_close{false};
     bool m_user_modified_show_tray{false};

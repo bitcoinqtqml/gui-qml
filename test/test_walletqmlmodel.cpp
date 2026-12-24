@@ -292,6 +292,7 @@ public:
         m_transaction_statuses[txid].is_abandoned = abandoned;
     }
     mutable std::mutex handler_mutex;
+    ShowProgressFn progress_fn;
     TransactionChangedFn transaction_changed_fn;
     bool hasTransactionChanged() const
     {
@@ -604,7 +605,12 @@ public:
     CAmount getMaxTxFee() override { return COIN; }
     void remove() override {}
     std::unique_ptr<interfaces::Handler> handleUnload(UnloadFn) override { return MakeNoopHandler(); }
-    std::unique_ptr<interfaces::Handler> handleShowProgress(ShowProgressFn) override { return MakeNoopHandler(); }
+    std::unique_ptr<interfaces::Handler> handleShowProgress(ShowProgressFn fn) override
+    {
+        std::lock_guard lock(handler_mutex);
+        progress_fn = std::move(fn);
+        return MakeNoopHandler();
+    }
     std::unique_ptr<interfaces::Handler> handleStatusChanged(StatusChangedFn) override { return MakeNoopHandler(); }
     std::unique_ptr<interfaces::Handler> handleAddressBookChanged(AddressBookChangedFn) override { return MakeNoopHandler(); }
     std::unique_ptr<interfaces::Handler> handleTransactionChanged(TransactionChangedFn fn) override
@@ -890,6 +896,8 @@ private Q_SLOTS:
     void scheduleFeeEstimates_debouncesRapidRestarts();
     void scheduleFeeEstimates_invalidatesStalePreviewState();
     void transactionChangedEmitsBalanceChanged();
+    void desktopNotificationUsesNetImpactAndDisplayUnit();
+    void desktopNotificationSkipsRescansAndStaleEvents();
     void setCurrentPaymentRequestAddressUsesAddressListLabel();
     void commitPaymentRequestUsesSelectedAddressType();
     void updateChangesUnpaidPaymentRequestAmount();
@@ -2181,6 +2189,86 @@ void WalletQmlModelTests::scheduleFeeEstimates_invalidatesStalePreviewState()
     QTRY_VERIFY_WITH_TIMEOUT(!model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
     QVERIFY(model->sendAmountExhaustsBalance());
     QVERIFY(wallet->calls.createTransaction.load() >= 6);
+}
+
+void WalletQmlModelTests::desktopNotificationUsesNetImpactAndDisplayUnit()
+{
+    const QLocale previous_locale;
+    const auto restore = qScopeGuard([previous_locale] { QLocale::setDefault(previous_locale); });
+    QLocale::setDefault(QLocale::c());
+    auto [wallet, model] = MakePasswordWalletModel();
+    QTRY_VERIFY(wallet->hasTransactionChanged());
+    model->setDisplayName("Personal");
+    model->setTransactionNotifications(/*display_unit=*/3, /*include_wallet=*/true);
+    QSignalSpy notices{model.get(), &WalletQmlModel::transactionNotification};
+    CMutableTransaction incoming;
+    incoming.vout.emplace_back(100, CScript{} << OP_TRUE);
+    const auto payment = MakeIncomingPayment(incoming, {true});
+    wallet->setTransactionDetails(payment);
+    wallet->notifyTransactionChanged(payment.tx->GetHash(), CT_NEW);
+    QTRY_COMPARE(notices.size(), 1);
+    QCOMPARE(notices.first().at(0).toString(), QStringLiteral("Incoming transaction"));
+    QVERIFY(notices.first().at(1).toString().startsWith("+100 sats\nPersonal\n"));
+
+    // Debit 500, change 200, recipient 290, fee 10. Report the net
+    // impact once, without adding the fee a second time.
+    model->setTransactionNotifications(/*display_unit=*/0, /*include_wallet=*/false);
+    CMutableTransaction outgoing;
+    outgoing.vout.emplace_back(290, CScript{} << OP_TRUE);
+    outgoing.vout.emplace_back(200, CScript{} << OP_TRUE);
+    auto sent = MakeIncomingPayment(outgoing, {false, true});
+    sent.txin_is_mine[0] = true;
+    sent.txout_is_change[1] = true;
+    sent.debit = 500;
+    wallet->setTransactionDetails(sent);
+    wallet->notifyTransactionChanged(sent.tx->GetHash(), CT_NEW);
+    QTRY_COMPARE(notices.size(), 2);
+    QCOMPARE(notices.last().at(0).toString(), QStringLiteral("Sent transaction"));
+    QVERIFY(notices.last().at(1).toString().startsWith("-0.00000300 BTC\n"));
+    QVERIFY(!notices.last().at(1).toString().contains("Personal"));
+}
+
+void WalletQmlModelTests::desktopNotificationSkipsRescansAndStaleEvents()
+{
+    auto [wallet, model] = MakePasswordWalletModel();
+    QTRY_VERIFY(wallet->hasTransactionChanged());
+    interfaces::Wallet::ShowProgressFn progress;
+    {
+        std::lock_guard lock(wallet->handler_mutex);
+        progress = wallet->progress_fn;
+    }
+    QVERIFY(progress);
+    CMutableTransaction tx;
+    tx.vout.emplace_back(100, CScript{} << OP_TRUE);
+    const auto payment = MakeIncomingPayment(tx, {true});
+    wallet->setTransactionDetails(payment);
+    const Txid id = payment.tx->GetHash();
+    QSignalSpy changed{model.get(), &WalletQmlModel::transactionChanged};
+    QSignalSpy notices{model.get(), &WalletQmlModel::transactionNotification};
+
+    // An event queued before opt-in / sync completion must not be replayed.
+    wallet->notifyTransactionChanged(id, CT_NEW);
+    model->setTransactionNotifications(3, false);
+    progress("Rescan", 0);
+    wallet->notifyTransactionChanged(id, CT_NEW);
+    progress("Rescan", 100);
+    wallet->notifyTransactionChanged(id, CT_UPDATED);
+    wallet->notifyTransactionChanged(id, CT_DELETED);
+    QTRY_COMPARE(changed.size(), 4);
+    QCOMPARE(notices.size(), 0);
+
+    // Change privacy settings after the worker has prepared the message,
+    // before the same GUI completion can hand it to the desktop.
+    const auto connection = connect(model.get(), &WalletQmlModel::transactionChanged, model.get(), [&] {
+        model->setTransactionNotifications(std::nullopt, false);
+        model->setTransactionNotifications(3, false);
+    });
+    wallet->notifyTransactionChanged(id, CT_NEW);
+    QTRY_COMPARE(changed.size(), 5);
+    QCOMPARE(notices.size(), 0);
+    disconnect(connection);
+    wallet->notifyTransactionChanged(id, CT_NEW);
+    QTRY_COMPARE(notices.size(), 1);
 }
 
 void WalletQmlModelTests::transactionChangedEmitsBalanceChanged()
