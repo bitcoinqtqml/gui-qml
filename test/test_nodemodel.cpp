@@ -383,9 +383,9 @@ void NodeModelTests::banPeerReturnsFalseWithoutDisconnectWhenBackendFails()
     WaitForInitialMempoolRefresh(mempool);
 
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
-    bool received_expected_ban{false};
+    std::atomic<bool> received_expected_ban{false};
     node.ban_fn = [&](const CNetAddr& value, int64_t duration) {
-        received_expected_ban = value.ToStringAddr() == "127.0.0.1" && duration == 3600;
+        received_expected_ban.store(value.ToStringAddr() == "127.0.0.1" && duration == 3600);
         return false;
     };
     node.ExpectExactly(node.calls.ban, 1);
@@ -393,7 +393,8 @@ void NodeModelTests::banPeerReturnsFalseWithoutDisconnectWhenBackendFails()
 
     QVERIFY(model.banPeer(QStringLiteral("127.0.0.1"), 3600));
     QTRY_COMPARE_WITH_TIMEOUT(node.calls.ban.load(), 1, ASYNC_TIMEOUT_MS);
-    QVERIFY(received_expected_ban);
+    DrainNodeModel(model);
+    QVERIFY(received_expected_ban.load());
 }
 
 void NodeModelTests::banPeerDisconnectsAddressAfterSuccessfulBan()
@@ -410,14 +411,14 @@ void NodeModelTests::banPeerDisconnectsAddressAfterSuccessfulBan()
     WaitForInitialMempoolRefresh(mempool);
 
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
-    bool received_expected_ban{false};
-    bool received_expected_disconnect{false};
+    std::atomic<bool> received_expected_ban{false};
+    std::atomic<bool> received_expected_disconnect{false};
     node.ban_fn = [&](const CNetAddr& value, int64_t duration) {
-        received_expected_ban = value.ToStringAddr() == "127.0.0.1" && duration == 3600;
+        received_expected_ban.store(value.ToStringAddr() == "127.0.0.1" && duration == 3600);
         return true;
     };
     node.disconnect_by_address_fn = [&](const CNetAddr& value) {
-        received_expected_disconnect = value.ToStringAddr() == "127.0.0.1";
+        received_expected_disconnect.store(value.ToStringAddr() == "127.0.0.1");
         return true;
     };
     node.ExpectExactly(node.calls.ban, 1);
@@ -425,8 +426,9 @@ void NodeModelTests::banPeerDisconnectsAddressAfterSuccessfulBan()
 
     QVERIFY(model.banPeer(QStringLiteral("127.0.0.1"), 3600));
     QTRY_COMPARE_WITH_TIMEOUT(node.calls.disconnectByAddress.load(), 1, ASYNC_TIMEOUT_MS);
-    QVERIFY(received_expected_ban);
-    QVERIFY(received_expected_disconnect);
+    DrainNodeModel(model);
+    QVERIFY(received_expected_ban.load());
+    QVERIFY(received_expected_disconnect.load());
 }
 
 void NodeModelTests::networkActionReadyFollowsInitializationAndShutdown_data()

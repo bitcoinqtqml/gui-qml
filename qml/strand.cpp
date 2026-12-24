@@ -25,7 +25,7 @@ struct ActiveStrandScope {
 struct Strand::State : std::enable_shared_from_this<Strand::State> {
     explicit State(Executor& exec) : executor(exec) {}
 
-    bool post(std::function<void()> task)
+    bool post(std::function<void()>&& task)
     {
         if (!task) return false;
         std::vector<std::function<void()>> ready;
