@@ -714,7 +714,11 @@ void DebugLogModel::onReadCompleted(const ReadResult& result,
     m_refresh_pending = false;
     m_pending_full_load = false;
     m_read_in_flight = false;
-    if (!m_stopping && run_trailing_refresh) refresh(do_full);
+    if (!m_stopping && run_trailing_refresh) {
+        refresh(do_full);
+    } else {
+        Q_EMIT refreshFinished();
+    }
 }
 
 void DebugLogModel::connectFileWatcher()

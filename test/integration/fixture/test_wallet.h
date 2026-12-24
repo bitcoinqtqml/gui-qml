@@ -6,9 +6,11 @@
 #define BITCOIN_QML_TEST_INTEGRATION_FIXTURE_TEST_WALLET_H
 
 #include <test/integration/fixture/test_util.h>
+#include <qml/models/walletbackupmodel.h>
 #include <qml/walletqmlcontroller.h>
 #include <script/descriptor.h>
 
+#include <QFileInfo>
 #include <QPointer>
 #include <QSignalSpy>
 
@@ -69,6 +71,16 @@ inline bool EncryptWallet(WalletQmlModel& wallet, const QString& passphrase)
     if (!QTest::qWaitFor([&] { return !encrypted.isEmpty(); }, 30'000)) return false;
     if (!encrypted.at(0).at(0).toBool()) return false;
     return QTest::qWaitFor([&] { return wallet.isEncrypted() && wallet.isLocked(); }, 30'000);
+}
+
+inline bool BackupWallet(WalletQmlModel& wallet, const QString& path)
+{
+    auto* backup_model = wallet.backup();
+    if (!backup_model) return false;
+    QSignalSpy finished{backup_model, &WalletBackupModel::backupFinished};
+    if (!wallet.backupWallet(path)) return false;
+    if (!QTest::qWaitFor([&] { return !finished.isEmpty(); }, 30'000)) return false;
+    return finished.at(0).at(0).toBool() && QFileInfo{path}.size() > 0;
 }
 
 inline WalletQmlModel* CreateLockedHardenedWallet(BitcoinQmlApplication& app, const QString& name, const QString& passphrase)

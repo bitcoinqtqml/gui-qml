@@ -52,9 +52,12 @@ private Q_SLOTS:
         request->setLabel("Alice");
         request->setMessage("pizza");
         request->setNoteSelf("Private lunch note");
+        QSignalSpy committed{wallet, &WalletQmlModel::paymentRequestCommitted};
         QVERIFY(wallet->commitPaymentRequest());
-        QTRY_VERIFY(!request->id().isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(committed.count(), 1, 30'000);
+        QVERIFY(committed.at(0).at(0).toBool());
         const auto id = request->id();
+        QVERIFY(!id.isEmpty());
         const auto address = request->address();
         const auto uri = request->qrPayload();
         QVERIFY(!address.isEmpty());

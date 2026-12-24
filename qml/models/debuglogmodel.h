@@ -141,6 +141,7 @@ Q_SIGNALS:
     void logAvailableChanged();
     //! Emitted when new lines are appended during an auto-refresh.
     void newLinesAdded(int count);
+    void refreshFinished();
 
 private:
     struct LogLine {

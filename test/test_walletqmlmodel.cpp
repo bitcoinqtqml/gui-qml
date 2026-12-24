@@ -1202,7 +1202,11 @@ void WalletQmlModelTests::receivingAddressCreationAndRequestPersistenceAreSepara
     // consuming another key or saving a payment request.
     auto [restored_wallet, restored_model] = MakePasswordWalletModel();
     restored_wallet->get_address_result = true;
-    QTest::qWait(50);
+    std::atomic_bool prefs_loaded{false};
+    QVERIFY(restored_model->walletSession()->preferences()->post([&prefs_loaded](QSettings&) {
+        guithread::PostToGui([&prefs_loaded] { prefs_loaded.store(true, std::memory_order_release); });
+    }));
+    QTRY_VERIFY(prefs_loaded.load(std::memory_order_acquire));
     QVERIFY(EnsureReceivingAddressAndWait(*restored_model));
     QCOMPARE(restored_model->receivingAddress()->address(), address);
     QCOMPARE(restored_wallet->get_new_destination_calls, 0);

@@ -338,8 +338,7 @@ private Q_SLOTS:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto backup = directory.filePath(QString::fromUtf8("wallet backup ü.dat"));
-        QVERIFY(wallet->backupWallet(backup));
-        QTRY_VERIFY(QFileInfo{backup}.size() > 0);
+        QVERIFY(qmltest::BackupWallet(*wallet, backup));
         auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController");
         QVERIFY(controller);
         controller->closeWallet("original");
@@ -366,8 +365,7 @@ private Q_SLOTS:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto backup = directory.filePath("encrypted_restore.bak");
-        QVERIFY(wallet->backupWallet(backup));
-        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo{backup}.size() > 0, 30'000);
+        QVERIFY(qmltest::BackupWallet(*wallet, backup));
         auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController");
         QVERIFY(controller);
         controller->closeWallet(wallet->name());

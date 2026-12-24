@@ -416,10 +416,11 @@ void DebugLogModelTests::liveRefresh_handlesDuplicateRecordsAndPartialWrites()
     QCOMPARE(reset_spy.count(), 0);
 
     // The incomplete record is retained off-model until its newline arrives.
+    QSignalSpy refresh_spy(&model, &DebugLogModel::refreshFinished);
     QVERIFY(WriteBytes(log_path, QByteArray{"2026-06-19T10:00:00Z split"},
                        QIODevice::Append | QIODevice::WriteOnly));
     model.refresh();
-    QTest::qWait(50);
+    QTRY_COMPARE_WITH_TIMEOUT(refresh_spy.count(), 1, 5'000);
     QCOMPARE(model.rowCount(), 3);
     QCOMPARE(insert_spy.count(), 1);
 
@@ -445,11 +446,12 @@ void DebugLogModelTests::liveRefresh_discardsOversizedPartialUntilNewline()
     model.setActive(true);
     QTRY_COMPARE(model.rowCount(), 1);
 
+    QSignalSpy refresh_spy(&model, &DebugLogModel::refreshFinished);
     QVERIFY(WriteBytes(log_path,
                        QByteArray(DebugLogModel::kMaxLogLineBytes - 16, 'x'),
                        QIODevice::Append | QIODevice::WriteOnly));
     model.refresh();
-    QTest::qWait(100);
+    QTRY_COMPARE_WITH_TIMEOUT(refresh_spy.count(), 1, 5'000);
     QCOMPARE(model.rowCount(), 1);
 
     // Cross the limit in a later watcher read, then verify further fragments
@@ -457,11 +459,11 @@ void DebugLogModelTests::liveRefresh_discardsOversizedPartialUntilNewline()
     QVERIFY(WriteBytes(log_path, QByteArray(32, 'y'),
                        QIODevice::Append | QIODevice::WriteOnly));
     model.refresh();
-    QTest::qWait(100);
+    QTRY_COMPARE_WITH_TIMEOUT(refresh_spy.count(), 2, 5'000);
     QVERIFY(WriteBytes(log_path, QByteArray{"ignored tail"},
                        QIODevice::Append | QIODevice::WriteOnly));
     model.refresh();
-    QTest::qWait(100);
+    QTRY_COMPARE_WITH_TIMEOUT(refresh_spy.count(), 3, 5'000);
     QCOMPARE(model.rowCount(), 1);
 
     QVERIFY(WriteBytes(log_path, QByteArray{"\n"} + Record("after oversized"),
