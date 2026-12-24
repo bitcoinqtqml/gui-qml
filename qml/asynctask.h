@@ -68,7 +68,9 @@ public:
         if (m_policy == SingleFlightPolicy::RejectIfBusy && m_running) return false;
 
         auto item = makeRun(std::move(work), std::move(on_done), std::move(on_failed));
-        if (m_running) {
+        // During completion delivery m_running is already clear, but a
+        // coalesced follow-up can still be pending. Replace it in place.
+        if (m_running || m_next) {
             const bool was_busy = busy();
             if (m_policy == SingleFlightPolicy::CancelPrevious) {
                 m_discarded = true;

@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <memory>
 #include <vector>
 
 class StrandTests : public QObject
@@ -68,6 +69,54 @@ private Q_SLOTS:
         strand.whenDrained([&] { second_drained = true; });
         exec.drain();
         QVERIFY(second_drained);
+    }
+
+    void concurrentPostDuringInitialScheduleRejection()
+    {
+        struct RejectingExecutor final : execution::Executor {
+            std::promise<void> entered;
+            std::promise<void> release;
+            bool post(std::function<void()>) override
+            {
+                entered.set_value();
+                release.get_future().wait();
+                return false;
+            }
+        } exec;
+        execution::Strand strand{exec};
+        auto first = std::async(std::launch::async, [&] { return strand.post([] {}); });
+        exec.entered.get_future().wait();
+
+        std::promise<void> started;
+        auto second = std::async(std::launch::async, [&] {
+            started.set_value();
+            return strand.post([] {});
+        });
+        started.get_future().wait();
+        // Give the second poster a chance to observe the pending submission.
+        // Release the runner before asserting so both posters can always exit.
+        second.wait_for(std::chrono::milliseconds{100});
+        exec.release.set_value();
+        QVERIFY(!first.get());
+        QVERIFY(!second.get());
+        QVERIFY(strand.closed());
+    }
+
+    void rejectionReleasesCapturesAndNotifiesDrainOutsideLock()
+    {
+        ManualExecutor exec;
+        exec.close();
+        execution::Strand strand{exec};
+        bool released{false};
+        bool drained{false};
+        strand.whenDrained([&] { drained = strand.closed() && released; });
+        auto capture = std::shared_ptr<int>(new int{}, [&](int* ptr) {
+            delete ptr;
+            released = strand.closed();
+        });
+        QVERIFY(!strand.post([capture = std::move(capture)] {}));
+        QVERIFY(released);
+        QVERIFY(drained);
     }
 
     void serializesConcurrentPostersOnThreadPool()

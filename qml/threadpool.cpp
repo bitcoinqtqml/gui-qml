@@ -101,11 +101,23 @@ struct ThreadPool::WorkerThread {
 };
 
 ThreadPool::ThreadPool(Config config)
+    : ThreadPool(config, [](ThreadPool& pool) { pool.spawnLocked(); })
+{
+}
+
+ThreadPool::ThreadPool(Config config, void (*spawn)(ThreadPool&))
     : m_min_threads(config.min_threads), m_idle_timeout(config.idle_timeout)
 {
-    std::lock_guard lock{m_mutex};
-    for (size_t i{0}; i < m_min_threads; ++i) {
-        spawnLocked();
+    try {
+        std::lock_guard lock{m_mutex};
+        for (size_t i{0}; i < m_min_threads; ++i) {
+            spawn(*this);
+        }
+    } catch (...) {
+        // The destructor will not run if construction fails. Release the
+        // mutex before waking and joining any workers already started.
+        stopAndJoin();
+        throw;
     }
 }
 
@@ -139,21 +151,18 @@ bool ThreadPool::post(std::function<void()> task)
 
 void ThreadPool::stopAndJoin()
 {
-    std::vector<WorkerThread> threads;
+    // Avoid growing a vector during cleanup after an allocation failure.
+    std::list<WorkerThread> threads;
+    std::vector<WorkerThread> finished;
     {
         std::lock_guard lock{m_mutex};
-        if (m_closed && m_threads.empty() && m_finished.empty()) return;
         m_closed = true;
+        threads.swap(m_threads);
+        finished.swap(m_finished);
     }
     m_ready.notify_all();
-
-    {
-        std::lock_guard lock{m_mutex};
-        threads.swap(m_finished);
-        for (auto& thread : m_threads) {
-            threads.push_back(std::move(thread));
-        }
-        m_threads.clear();
+    for (auto& thread : finished) {
+        if (thread.joinable()) thread.join();
     }
     for (auto& thread : threads) {
         if (thread.joinable()) thread.join();
