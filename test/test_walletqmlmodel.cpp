@@ -1836,6 +1836,7 @@ void WalletQmlModelTests::scheduleFeeEstimates_usesDummyPreviewChangeDestination
     model->scheduleFeeEstimates();
 
     QTRY_COMPARE_WITH_TIMEOUT(wallet->calls.createTransaction.load(), 3, FEE_ESTIMATE_TIMEOUT_MS);
+    QTRY_VERIFY_WITH_TIMEOUT(!model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
     QVERIFY(!saw_missing_change.load());
     QVERIFY(!saw_wrong_change_type.load());
 }
