@@ -60,29 +60,33 @@ TabBar {
         interactive: false
     }
 
+    // Keying the Repeater by option count keeps delegates alive when model
+    // labels re-evaluate (e.g. runtime language switches), preventing TabBar
+    // from clearing and resetting currentIndex to 0.
     Repeater {
         id: segments
-        model: root.model
+        model: root.model ? root.model.length : 0
 
         Segment {
             required property int index
-            required property var modelData
+            readonly property var optionData: root.model && index >= 0 && index < root.model.length
+                ? root.model[index] : null
 
-            objectName: typeof modelData === "object" && modelData !== null && modelData.objectName !== undefined
-                ? modelData.objectName
+            objectName: typeof optionData === "object" && optionData !== null && optionData.objectName !== undefined
+                ? optionData.objectName
                 : (root.objectName.length > 0 ? root.objectName + "Option_" + index : "")
             width: Math.max(0, (root.availableWidth - root.spacing * (root.model.length - 1)) / Math.max(1, root.model.length))
             height: root.availableHeight
             activeFocusOnTab: checked
             autoExclusive: true
             checked: index === root.currentIndex
-            text: root.optionText(modelData)
+            text: root.optionText(optionData)
             Accessible.role: Accessible.PageTab
             Keys.onLeftPressed: root.moveSelection(index - 1)
             Keys.onRightPressed: root.moveSelection(index + 1)
 
             onClicked: {
-                root.selected(index, modelData)
+                root.selected(index, optionData)
             }
         }
     }
