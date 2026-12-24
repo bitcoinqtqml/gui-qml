@@ -32,6 +32,11 @@ Page {
     property string saveStatus: ""
     property bool saveError: false
 
+    function resetScrollPosition() {
+        const flickable = scroll.contentItem as Flickable
+        if (flickable) flickable.contentY = 0
+    }
+
     onVisibleChanged: {
         if (!visible) {
             sweepAlert.close()
@@ -40,6 +45,7 @@ Page {
             saveStatus = ""
             saveError = false
         }
+        resetScrollPosition()
     }
 
     signal back()
@@ -65,7 +71,10 @@ Page {
     }
 
     onWalletChanged: sweepAlert.close()
-    onTransactionChanged: sweepAlert.close()
+    onTransactionChanged: {
+        sweepAlert.close()
+        resetScrollPosition()
+    }
 
     function requestSend() {
         if (sending || !wallet) return
@@ -173,6 +182,9 @@ Page {
 
     header: NavigationBar2 {
         id: reviewHeader
+        objectName: "sendTransactionReviewHeader"
+        z: 1
+        background: Rectangle { color: Theme.color.background }
         implicitWidth: 0
         leftPadding: (root.width - root.reviewContentWidth) / 2
         rightPadding: leftPadding
@@ -213,6 +225,7 @@ Page {
 
     ScrollView {
         id: scroll
+        objectName: "sendTransactionReviewScrollView"
         anchors.fill: parent
         clip: true
         contentWidth: availableWidth
