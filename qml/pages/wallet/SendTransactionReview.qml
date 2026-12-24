@@ -148,8 +148,8 @@ Page {
     }
 
     function defaultSavePsbtFileUrl() {
-        return "file://" + ApplicationModels.walletController.homePath() + "/transaction-"
-            + Qt.formatDateTime(new Date(), "yyyy-MM-dd-HHmm") + ".psbt"
+        const stamp = Qt.formatDateTime(new Date(), "yyyy-MM-dd-HHmm")
+        return FilePaths.fileUrlInFolder(savePsbtDialog.currentFolder, "transaction-" + stamp + ".psbt")
     }
 
     function savePsbt(path) {
@@ -191,7 +191,7 @@ Page {
         objectName: "sendTransactionReviewSaveDialog"
         title: qsTr("Save transaction as PSBT")
         fileMode: AppFileDialog.SaveFile
-        currentFolder: "file://" + ApplicationModels.walletController.homePath()
+        currentFolder: FilePaths.homeFolderUrl
         defaultSuffix: "psbt"
         nameFilters: [qsTr("Partially Signed Bitcoin Transactions (*.psbt)"), qsTr("All files (*)")]
         property var targetWallet: null

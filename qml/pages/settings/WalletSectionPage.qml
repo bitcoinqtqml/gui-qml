@@ -35,23 +35,6 @@ SettingsPage {
         return walletName + ".bak"
     }
 
-    function backupDefaultFileUrl() {
-        return "file://" + ApplicationModels.walletController.homePath() + "/" + root.backupFileName()
-    }
-
-    function resolvedBackupPath(rawPath) {
-        let normalized = ApplicationModels.walletController.normalizeWalletPath(rawPath)
-        if (normalized.length === 0) return ""
-
-        const hasKnownSuffix = /\.(bak|dat)$/i.test(normalized)
-        if (ApplicationModels.walletController.walletPathExists(normalized) && !hasKnownSuffix) {
-            normalized += "/" + root.backupFileName()
-        } else if (!hasKnownSuffix) {
-            normalized += ".bak"
-        }
-        return normalized
-    }
-
     function startBackup() {
         if (!root.wallet) return
         root.errorText = ""
@@ -70,8 +53,8 @@ SettingsPage {
         id: backupDialog
         objectName: "walletSettingsBackupDialog"
         fileMode: AppFileDialog.SaveFile
-        currentFolder: "file://" + ApplicationModels.walletController.homePath()
-        currentFile: root.backupDefaultFileUrl()
+        currentFolder: FilePaths.homeFolderUrl
+        currentFile: FilePaths.fileUrlInFolder(currentFolder, root.backupFileName())
         defaultSuffix: "bak"
         nameFilters: [qsTr("Wallet backup files (*.bak *.dat)"), qsTr("All files (*)")]
         property var targetWallet: null

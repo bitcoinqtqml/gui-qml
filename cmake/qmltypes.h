@@ -5,6 +5,7 @@
 #ifndef BITCOIN_CMAKE_QMLTYPES_H
 #define BITCOIN_CMAKE_QMLTYPES_H
 
+#include <qml/filepaths.h>
 #include <qml/globalsettings.h>
 #include <qml/motionpreference.h>
 #include <qml/appmode.h>
@@ -107,6 +108,13 @@ struct BitcoinUriModelForeign {
     Q_GADGET
     QML_FOREIGN(BitcoinUriModel)
     QML_NAMED_ELEMENT(BitcoinUri)
+    QML_SINGLETON
+};
+
+struct FilePathsForeign {
+    Q_GADGET
+    QML_FOREIGN(FilePaths)
+    QML_NAMED_ELEMENT(FilePaths)
     QML_SINGLETON
 };
 

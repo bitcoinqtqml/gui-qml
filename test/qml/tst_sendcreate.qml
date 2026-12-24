@@ -379,6 +379,12 @@ TestCase {
         const saveButton = findChild(review, "sendTransactionReviewSaveButton")
         verify(path !== null)
         verify(saveButton !== null)
+        saveButton.clicked()
+        const dialog = findChild(review, "sendTransactionReviewSaveDialog")
+        compare(dialog.currentFolder.toString(), "file:///tmp/a%23b%25c")
+        verify(dialog.currentFile.toString().startsWith("file:///tmp/a%23b%25c/transaction-"))
+        verify(dialog.currentFile.toString().endsWith(".psbt"))
+        dialog.close()
         path.text = "file:///tmp/review-test.psbt"
         saveButton.clicked()
         compare(testWalletModel.lastSavedPsbtPath, "file:///tmp/review-test.psbt")

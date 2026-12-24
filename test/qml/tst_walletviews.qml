@@ -190,6 +190,9 @@ TestCase {
         tryCompare(first.settingsStack, "parent", page.walletSettingsHost)
         const backup = findChild(first.settingsStack, "walletSettingsBackupDialog")
         verify(backup !== null)
+        compare(backup.currentFolder.toString(), "file:///tmp/a%23b%25c")
+        verify(backup.currentFile.toString().startsWith("file:///tmp/a%23b%25c/"))
+        verify(backup.currentFile.toString().endsWith(".bak"))
         backup.open()
         compare(backup.visible, true)
 

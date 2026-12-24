@@ -66,7 +66,6 @@ public:
     void setNodeSession(NodeSession* node_session) { m_node_session = node_session; }
     void refreshState(const QString& status_override = {});
 
-    static QString LocalFilePath(const QString& path);
     static QString LoadPsbtFromFile(const QString& path, PartiallySignedTransaction& psbt);
     static QByteArray SerializePsbtRaw(const PartiallySignedTransaction& psbt);
     static QString SavePsbtToFile(const PartiallySignedTransaction& psbt, const QString& path);

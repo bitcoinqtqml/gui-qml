@@ -145,7 +145,6 @@ private:
     QString exportTypeLabelForIndex(const QModelIndex& proxy_index) const;
     void scheduleMidnightRefresh();
     bool dateMatches(qint64 timestamp) const;
-    QString normalizedExportPath(const QString& path) const;
 
     QString m_search_text;
     DateFilter m_date_filter{DateAll};

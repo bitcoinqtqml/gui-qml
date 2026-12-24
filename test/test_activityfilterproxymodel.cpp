@@ -432,7 +432,7 @@ void ActivityFilterProxyModelTests::exportsCsvEscapesSignedRowsAndHandlesFailure
 
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
-    const QString path = temp_dir.filePath("activity.csv");
+    const QString path = temp_dir.filePath("activity #1%20.csv");
     QVERIFY(proxy.exportCsv(QUrl::fromLocalFile(path).toString()));
 
     QFile file(path);
