@@ -47,8 +47,8 @@ public:
     QString error() const { return m_error; }
     QStringList summary() const { return m_summary; }
     bool canSign() const { return m_can_sign; }
-    bool canBroadcast() const { return m_can_broadcast; }
-    bool complete() const { return m_complete; }
+    bool canBroadcast() const { return m_broadcast_tx != nullptr; }
+    bool complete() const { return canBroadcast(); }
     int unsignedInputCount() const { return m_unsigned_inputs; }
     int couldSignInputCount() const { return m_could_sign_inputs; }
     QString matchedTxid() const { return m_matched_txid; }
@@ -66,6 +66,7 @@ public:
     void setNodeSession(NodeSession* node_session) { m_node_session = node_session; }
     void refreshState(const QString& status_override = {});
 
+    static PartiallySignedTransaction VerificationCopy(interfaces::Wallet& wallet, PartiallySignedTransaction psbt);
     static QString LoadPsbtFromFile(const QString& path, PartiallySignedTransaction& psbt);
     static QByteArray SerializePsbtRaw(const PartiallySignedTransaction& psbt);
     static QString SavePsbtToFile(const PartiallySignedTransaction& psbt, const QString& path);
@@ -86,8 +87,7 @@ private:
     QString m_error;
     QStringList m_summary;
     bool m_can_sign{false};
-    bool m_can_broadcast{false};
-    bool m_complete{false};
+    CTransactionRef m_broadcast_tx;
     int m_unsigned_inputs{0};
     int m_could_sign_inputs{0};
     QString m_matched_txid;

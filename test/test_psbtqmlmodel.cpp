@@ -35,6 +35,13 @@ const auto VALID_MAINNET_ADDRESS = QStringLiteral("1BoatSLRHtKNngkdXEeobR76b53LE
 class PsbtTestWallet : public StubWallet
 {
 public:
+    CTransactionRef parent_tx;
+    CTransactionRef getTx(const Txid& txid) override
+    {
+        if (QThread::currentThread() == QCoreApplication::instance()->thread()) saw_gui_thread.store(true);
+        return parent_tx && parent_tx->GetHash() == txid ? parent_tx : nullptr;
+    }
+
     bool private_keys_disabled{false};
     std::vector<bool> sign_args;
     std::atomic<bool> saw_gui_thread{false};
@@ -118,6 +125,7 @@ private Q_SLOTS:
     void signUsesInjectedWallet();
     void savePreservesPsbtMetadata();
     void broadcastsCompletePsbt();
+    void verifiesMissingParentWithoutChangingDocument();
 };
 
 void PsbtQmlModelTests::initTestCase()
@@ -222,6 +230,29 @@ void PsbtQmlModelTests::savePreservesPsbtMetadata()
     QCOMPARE(saved->unknown, psbt.unknown);
     QCOMPARE(saved->inputs[0].unknown, psbt.inputs[0].unknown);
     QCOMPARE(saved->outputs[0].unknown, psbt.outputs[0].unknown);
+}
+
+void PsbtQmlModelTests::verifiesMissingParentWithoutChangingDocument()
+{
+    execution::ThreadPool pool;
+    auto wallet = std::make_unique<PsbtTestWallet>();
+    auto* observed = wallet.get();
+    auto psbt = MakeCompletePsbt();
+    wallet->parent_tx = std::move(psbt.inputs[0].non_witness_utxo);
+    auto session = WalletSession::Create(pool, std::move(wallet));
+    PsbtQmlModel model{session, nullptr};
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("finalized.psbt"));
+    QCOMPARE(PsbtQmlModel::SavePsbtToFile(psbt, path), QString{});
+    QCOMPARE(model.loadFromFile(path), QString{});
+    QTRY_VERIFY(model.complete());
+    QVERIFY(!observed->saw_gui_thread.load());
+    QCOMPARE(PsbtQmlModel::SerializePsbtRaw(*model.psbt()), PsbtQmlModel::SerializePsbtRaw(psbt));
+    model.clear();
+    QVERIFY(!model.canBroadcast());
+    model.detachWallet();
+    session->close();
 }
 
 void PsbtQmlModelTests::broadcastsCompletePsbt()

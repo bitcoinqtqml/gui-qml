@@ -234,8 +234,7 @@ void PsbtQmlModel::clear()
     m_error.clear();
     m_summary.clear();
     m_can_sign = false;
-    m_can_broadcast = false;
-    m_complete = false;
+    m_broadcast_tx.reset();
     m_unsigned_inputs = 0;
     m_could_sign_inputs = 0;
     m_matched_txid.clear();
@@ -249,8 +248,7 @@ void PsbtQmlModel::setError(const QString& error)
     m_error = error;
     m_summary.clear();
     m_can_sign = false;
-    m_can_broadcast = false;
-    m_complete = false;
+    m_broadcast_tx.reset();
     m_unsigned_inputs = 0;
     m_could_sign_inputs = 0;
     m_matched_txid.clear();
@@ -273,9 +271,25 @@ QString PsbtQmlModel::loadFromFile(const QString& path)
         return error;
     }
 
+    m_broadcast_tx.reset();
     m_psbt = std::make_unique<PartiallySignedTransaction>(std::move(psbt));
     refreshState();
     return QString{};
+}
+
+PartiallySignedTransaction PsbtQmlModel::VerificationCopy(interfaces::Wallet& wallet, PartiallySignedTransaction psbt)
+{
+    // FillPSBT skips finalized inputs. Recover missing parents only for local
+    // verification, keeping signer and export documents unchanged.
+    for (auto& input : psbt.inputs) {
+        if (!PSBTInputSigned(input) || input.non_witness_utxo || !input.witness_utxo.IsNull()) continue;
+        const auto prevout = input.GetOutPoint();
+        const auto parent = wallet.getTx(prevout.hash);
+        if (parent && parent->GetHash() == prevout.hash && prevout.n < parent->vout.size()) {
+            input.non_witness_utxo = parent;
+        }
+    }
+    return psbt;
 }
 
 void PsbtQmlModel::sign()
@@ -302,7 +316,7 @@ void PsbtQmlModel::sign()
         QString status;
         if (error) {
             status = tr("Could not sign PSBT: %1").arg(PsbtErrorText(*error));
-        } else if (complete) {
+        } else if (auto verification = VerificationCopy(wallet, psbt); FinalizePSBT(verification)) {
             status = tr("PSBT signed. Transaction is ready for broadcast.");
         } else if (signed_inputs > 0) {
             status = tr("Signed %n input(s). More signatures are still required.", "", static_cast<int>(signed_inputs));
@@ -311,6 +325,7 @@ void PsbtQmlModel::sign()
         }
         return {std::move(psbt), std::move(status)};
     }, [this](SignResult out) {
+        m_broadcast_tx.reset();
         m_psbt = std::make_unique<PartiallySignedTransaction>(std::move(out.psbt));
         refreshState(out.status);
     });
@@ -327,13 +342,12 @@ void PsbtQmlModel::broadcast()
         return;
     }
 
-    CMutableTransaction mutable_tx;
-    if (!FinalizeAndExtractPSBT(*m_psbt, mutable_tx)) {
+    if (!m_broadcast_tx) {
         refreshState(tr("PSBT is not complete and cannot be broadcast."));
         return;
     }
 
-    const CTransactionRef tx{MakeTransactionRef(std::move(mutable_tx))};
+    const CTransactionRef tx{m_broadcast_tx};
     const QPointer<PsbtQmlModel> guard{this};
     m_node_session->postNode([tx, guard](interfaces::Node& node) {
         std::string error_string;
@@ -387,10 +401,10 @@ void PsbtQmlModel::refreshState(const QString& status_override)
     }
 
     if (!m_session || !m_wallet_task) {
-        const bool complete{FinalizePSBT(*m_psbt)};
+        CMutableTransaction tx;
+        const bool complete{FinalizeAndExtractPSBT(*m_psbt, tx)};
         m_error.clear();
-        m_complete = complete;
-        m_can_broadcast = complete;
+        m_broadcast_tx = complete ? MakeTransactionRef(std::move(tx)) : nullptr;
         m_could_sign_inputs = 0;
         m_unsigned_inputs = static_cast<int>(CountPSBTUnsignedInputs(*m_psbt));
         m_can_sign = false;
@@ -411,7 +425,7 @@ void PsbtQmlModel::refreshState(const QString& status_override)
         QString error{};
         QString status{};
         QStringList summary{};
-        bool complete{false};
+        CTransactionRef broadcast_tx{};
         bool can_sign{false};
         int could_sign{0};
         int unsigned_inputs{0};
@@ -425,11 +439,14 @@ void PsbtQmlModel::refreshState(const QString& status_override)
         std::optional<common::PSBTError> fill_error{
             wallet.fillPSBT({.sign = false, .bip32_derivs = true}, &could_sign, out.psbt, complete)};
         out.error = fill_error ? PsbtErrorText(*fill_error) : QString();
-        out.complete = complete;
+        auto verification = VerificationCopy(wallet, out.psbt);
+        CMutableTransaction tx;
+        complete = !fill_error && FinalizeAndExtractPSBT(verification, tx);
+        if (complete) out.broadcast_tx = MakeTransactionRef(std::move(tx));
         out.could_sign = static_cast<int>(could_sign);
         out.unsigned_inputs = static_cast<int>(CountPSBTUnsignedInputs(out.psbt));
         out.can_sign = !complete && !wallet.privateKeysDisabled() && could_sign > 0;
-        out.summary = BuildPsbtSummary(out.psbt, &wallet);
+        out.summary = BuildPsbtSummary(verification, &wallet);
         if (!status_override.isEmpty()) {
             out.status = status_override;
         } else if (!out.error.isEmpty()) {
@@ -448,8 +465,7 @@ void PsbtQmlModel::refreshState(const QString& status_override)
         if (!m_psbt) return;
         m_psbt = std::make_unique<PartiallySignedTransaction>(std::move(out.psbt));
         m_error = std::move(out.error);
-        m_complete = out.complete;
-        m_can_broadcast = out.complete;
+        m_broadcast_tx = std::move(out.broadcast_tx);
         m_could_sign_inputs = out.could_sign;
         m_unsigned_inputs = out.unsigned_inputs;
         m_can_sign = out.can_sign;

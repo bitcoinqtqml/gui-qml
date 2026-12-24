@@ -2961,7 +2961,7 @@ bool WalletQmlModel::prepareTransactionInternal(std::optional<SecureString> pass
             m_current_transaction_source = CurrentTransactionSource::SendDraft;
             m_current_transaction_sweeps_wallet = out.sweeps_wallet;
             m_current_transaction_can_send = out.can_send;
-            m_current_transaction_can_broadcast = false;
+            m_broadcast_tx.reset();
             m_current_transaction_review_message.clear();
             m_current_transaction->setWtx(out.tx);
             if (!m_current_transaction->captureReviewedRecipients(*m_send_recipients)) {
@@ -3073,7 +3073,9 @@ void WalletQmlModel::approveExternalSignerTransaction()
             }
 
             CMutableTransaction signed_tx;
-            if (!FinalizeAndExtractPSBT(psbtx, signed_tx)) {
+            FinalizePSBT(psbtx);
+            auto verification = PsbtQmlModel::VerificationCopy(wallet, psbtx);
+            if (!FinalizeAndExtractPSBT(verification, signed_tx)) {
                 out.outcome = ApprovalResult::Outcome::Partial;
                 out.psbt = std::make_unique<PartiallySignedTransaction>(std::move(psbtx));
                 return out;
@@ -3096,7 +3098,7 @@ void WalletQmlModel::approveExternalSignerTransaction()
         if (out.outcome == ApprovalResult::Outcome::Partial) {
             m_current_psbt = std::move(out.psbt);
             m_current_transaction_can_send = false;
-            m_current_transaction_can_broadcast = false;
+            m_broadcast_tx.reset();
             m_current_transaction_review_message = tr("Signed on external signer. More signatures are required.");
             Q_EMIT currentTransactionChanged();
             Q_EMIT externalSignerApprovalPartiallySucceeded();
@@ -3105,7 +3107,7 @@ void WalletQmlModel::approveExternalSignerTransaction()
         m_current_psbt = std::move(out.psbt);
         m_current_transaction->setWtx(out.signed_tx);
         m_current_transaction_can_send = true;
-        m_current_transaction_can_broadcast = false;
+        m_broadcast_tx.reset();
         m_current_transaction_review_message.clear();
         Q_EMIT currentTransactionChanged();
         Q_EMIT externalSignerApprovalSucceeded();
@@ -3139,22 +3141,13 @@ bool WalletQmlModel::broadcastCurrentTransaction()
     if (m_broadcast_pending) {
         return fail_sync(tr("A transaction broadcast is already in progress."));
     }
-    if (!m_node_session || !m_current_transaction || !m_current_psbt || !m_current_transaction_can_broadcast) {
+    if (!m_node_session || !m_current_transaction || !m_current_psbt || !m_broadcast_tx) {
         return fail_sync(tr("This transaction is not ready to broadcast."));
     }
 
-    PartiallySignedTransaction psbt{*m_current_psbt};
-    const node::PSBTAnalysis analysis{node::AnalyzePSBT(psbt)};
-    if (!analysis.fee || *analysis.fee < 0) {
-        return fail_sync(tr("The transaction fee is missing or invalid."));
-    }
-
-    CMutableTransaction mutable_tx;
-    if (!FinalizeAndExtractPSBT(psbt, mutable_tx)) {
-        return fail_sync(tr("This transaction is not fully signed."));
-    }
-
-    const CTransactionRef tx{MakeTransactionRef(std::move(mutable_tx))};
+    // Import already authenticated the fee and extracted this exact transaction
+    // on the wallet strand. The original export document may lack prevouts.
+    const CTransactionRef tx{m_broadcast_tx};
     m_broadcast_pending = true;
     const QPointer<WalletQmlModel> guard{this};
     const bool posted = m_node_session->postNode([guard, tx](interfaces::Node& node) {
@@ -3185,7 +3178,7 @@ bool WalletQmlModel::broadcastCurrentTransaction()
             guard->m_current_psbt.reset();
             guard->m_current_transaction_source = CurrentTransactionSource::None;
             guard->m_current_transaction_can_send = false;
-            guard->m_current_transaction_can_broadcast = false;
+            guard->m_broadcast_tx.reset();
             guard->m_current_transaction_review_message.clear();
             guard->clearTransactionStatus();
             guard->clearSelectedCoins();
@@ -3277,7 +3270,7 @@ bool WalletQmlModel::sendTransactionInternal(std::optional<SecureString> passphr
             if (has_psbt && psbt_shared) {
                 PartiallySignedTransaction psbt{*psbt_shared};
                 CMutableTransaction mutable_tx;
-                PartiallySignedTransaction finalized_psbt{psbt};
+                auto finalized_psbt = PsbtQmlModel::VerificationCopy(wallet, psbt);
                 bool complete{FinalizeAndExtractPSBT(finalized_psbt, mutable_tx)};
 
                 if (!complete) {
@@ -3319,7 +3312,8 @@ bool WalletQmlModel::sendTransactionInternal(std::optional<SecureString> passphr
                         out.error = PsbtQmlModel::PsbtErrorText(*fill_error);
                         return out;
                     }
-                    if (!complete || !FinalizeAndExtractPSBT(psbt, mutable_tx)) {
+                    finalized_psbt = PsbtQmlModel::VerificationCopy(wallet, std::move(psbt));
+                    if (!FinalizeAndExtractPSBT(finalized_psbt, mutable_tx)) {
                         out.error = tr("Only PSBTs this wallet can fully sign are supported right now.");
                         return out;
                     }
@@ -3372,7 +3366,7 @@ bool WalletQmlModel::sendTransactionInternal(std::optional<SecureString> passphr
                 m_current_psbt.reset();
                 m_current_transaction_source = CurrentTransactionSource::None;
                 m_current_transaction_can_send = true;
-                m_current_transaction_can_broadcast = false;
+                m_broadcast_tx.reset();
                 m_current_transaction_review_message.clear();
             } else {
                 m_current_transaction_source = CurrentTransactionSource::None;
@@ -3437,7 +3431,7 @@ bool WalletQmlModel::importPsbtFromFile(const QString& path)
         std::optional<CAmount> fee;
         std::unique_ptr<PartiallySignedTransaction> psbt;
         bool can_send{false};
-        bool can_broadcast{false};
+        CTransactionRef broadcast_tx;
         QString review_message;
         QVariantMap raw_flow;
     };
@@ -3493,12 +3487,14 @@ bool WalletQmlModel::importPsbtFromFile(const QString& path)
                 out.error = PsbtQmlModel::PsbtErrorText(*fill_error);
                 return out;
             }
+            analysis_psbt = PsbtQmlModel::VerificationCopy(wallet, std::move(analysis_psbt));
             complete = FinalizePSBT(analysis_psbt);
             if (complete) {
                 CMutableTransaction finalized_tx;
                 PartiallySignedTransaction extract_copy{analysis_psbt};
                 if (FinalizeAndExtractPSBT(extract_copy, finalized_tx)) {
-                    const Txid finalized_txid{finalized_tx.GetHash()};
+                    out.broadcast_tx = MakeTransactionRef(std::move(finalized_tx));
+                    const Txid finalized_txid{out.broadcast_tx->GetHash()};
                     if (finalized_txid != psbt_txid && wallet.getTx(finalized_txid)) {
                         out.status = PsbtImportResult::TransactionAlreadyKnown;
                         out.matched_txid = QString::fromStdString(finalized_txid.GetHex());
@@ -3577,7 +3573,7 @@ bool WalletQmlModel::importPsbtFromFile(const QString& path)
             const size_t unsigned_inputs{CountPSBTUnsignedInputs(analysis_psbt)};
             const bool wallet_has_signer{!wallet.privateKeysDisabled() || wallet.hasExternalSigner()};
             const bool can_send{fee_is_known && !multisig_sig_info && spends_only_wallet_inputs && (complete || (wallet_has_signer && unsigned_inputs > 0 && could_sign >= unsigned_inputs))};
-            const bool can_broadcast{fee_is_known && complete};
+            const bool can_broadcast{fee_is_known && out.broadcast_tx};
             const QString review_message{
                 !fee_is_known
                     ? tr("The transaction fee is missing or invalid. Add valid input information before broadcasting.")
@@ -3634,7 +3630,7 @@ bool WalletQmlModel::importPsbtFromFile(const QString& path)
             out.fee = effective_fee;
             out.psbt = std::make_unique<PartiallySignedTransaction>(psbt);
             out.can_send = can_send;
-            out.can_broadcast = can_broadcast;
+            if (!can_broadcast) out.broadcast_tx.reset();
             out.review_message = review_message;
             out.raw_flow = BuildRawTransactionFlowOnStrand(wallet, out.analysis_tx, out.psbt.get(), reviewed_addresses);
             out.status = can_send ? PsbtImportResult::WalletCanSign : PsbtImportResult::WalletCannotSign;
@@ -3685,7 +3681,7 @@ bool WalletQmlModel::importPsbtFromFile(const QString& path)
             m_current_transaction_raw_flow = std::move(out.raw_flow);
             m_current_transaction_source = CurrentTransactionSource::ImportedPsbt;
             m_current_transaction_can_send = out.can_send;
-            m_current_transaction_can_broadcast = out.can_broadcast;
+            m_broadcast_tx = std::move(out.broadcast_tx);
             m_current_transaction_review_message = out.review_message;
             m_imported_psbt_model->clear();
             Q_EMIT currentTransactionChanged();
@@ -3803,7 +3799,7 @@ void WalletQmlModel::discardCurrentTransaction()
         m_current_transaction ||
         m_current_psbt ||
         m_current_transaction_can_send ||
-        m_current_transaction_can_broadcast ||
+        m_broadcast_tx ||
         !m_current_transaction_review_message.isEmpty()};
 
     delete m_current_transaction;
@@ -3812,7 +3808,7 @@ void WalletQmlModel::discardCurrentTransaction()
     m_current_transaction_raw_flow.clear();
     m_current_transaction_source = CurrentTransactionSource::None;
     m_current_transaction_can_send = false;
-    m_current_transaction_can_broadcast = false;
+    m_broadcast_tx.reset();
     m_current_transaction_review_message.clear();
     clearTransactionStatus();
     m_send_recipients->clear();
