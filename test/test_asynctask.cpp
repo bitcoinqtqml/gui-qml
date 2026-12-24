@@ -126,6 +126,41 @@ private Q_SLOTS:
         QCOMPARE(busy_changes, 2);
     }
 
+    void coalesceReentrantCompletionKeepsLatest()
+    {
+        for (bool fail : {false, true}) {
+            ManualExecutor worker;
+            ManualExecutor gui;
+            int changes{0};
+            execution::AsyncTask task{worker, execution::SingleFlightPolicy::Coalesce,
+                                      [&] { ++changes; }, QueueTo(gui)};
+            std::vector<int> ran;
+            std::vector<int> delivered;
+            auto complete = [&] {
+                QVERIFY(task.busy());
+                QVERIFY(task.run([&] { ran.push_back(3); return 3; },
+                                 [&](int v) { delivered.push_back(v); }));
+            };
+            QVERIFY(task.run([&] {
+                ran.push_back(1);
+                if (fail) throw std::runtime_error("first");
+            }, [&] { QVERIFY(!fail); complete(); },
+               [&](std::exception_ptr) { QVERIFY(fail); complete(); }));
+            QVERIFY(task.run([&] { ran.push_back(2); }, [] {}));
+
+            worker.drain();
+            gui.drain();
+            QCOMPARE(changes, 1);
+            worker.drain();
+            gui.drain();
+            QCOMPARE(worker.pending(), size_t{0});
+            QCOMPARE(ran, (std::vector<int>{1, 3}));
+            QCOMPARE(delivered, (std::vector<int>{3}));
+            QVERIFY(!task.busy());
+            QCOMPARE(changes, 2);
+        }
+    }
+
     void propagatesExceptionsAndSurvivesDestruction()
     {
         ManualExecutor worker;
