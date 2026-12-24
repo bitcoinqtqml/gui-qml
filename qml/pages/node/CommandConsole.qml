@@ -222,7 +222,7 @@ Page {
     Rectangle {
         id: recallWarningBar
         objectName: "consoleRecallWarning"
-        visible: rpcConsoleModel && rpcConsoleModel.recallWarning.length > 0
+        visible: ApplicationModels.rpcConsoleModel && ApplicationModels.rpcConsoleModel.recallWarning.length > 0
         anchors {
             left: parent.left
             right: parent.right
@@ -240,7 +240,7 @@ Page {
                 topMargin: 6
                 bottomMargin: 6
             }
-            text: rpcConsoleModel ? rpcConsoleModel.recallWarning : ""
+            text: ApplicationModels.rpcConsoleModel ? ApplicationModels.rpcConsoleModel.recallWarning : ""
             textStyle: Theme.text.caption
             color: Theme.color.dangerText
             horizontalAlignment: Text.AlignLeft

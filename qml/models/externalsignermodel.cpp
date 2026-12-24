@@ -5,6 +5,7 @@
 #include <qml/models/externalsignermodel.h>
 
 #include <qml/core_settings.h>
+#include <qml/guithread.h>
 #include <qml/models/options_model.h>
 
 #include <common/args.h>
@@ -12,8 +13,9 @@
 #include <interfaces/node.h>
 #include <univalue.h>
 
-#include <QEventLoop>
+#include <QPointer>
 #include <QRegularExpression>
+#include <QSemaphore>
 #include <QTextDocument>
 #include <QVariantMap>
 
@@ -33,12 +35,12 @@ QString SignerPathSetting(interfaces::Node& node, ArgsManager& args, bool comman
 }
 } // namespace
 
-ExternalSignerModel::ExternalSignerModel(interfaces::Node& node, ArgsManager& args, OptionsQmlModel& options, QObject* parent)
-    : QObject(parent), m_node{node}, m_args{args}, m_options{options},
-      m_command_line{QmlCoreSettings::IsCommandLineOverridden(args, QStringLiteral("signer"))}
+ExternalSignerModel::ExternalSignerModel(NodeSession& session, ArgsManager& args, OptionsQmlModel& options, QObject* parent)
+    : QObject(parent), m_session{session}, m_args{args}, m_options{options},
+      m_command_line{QmlCoreSettings::IsCommandLineOverridden(args, QStringLiteral("signer"))},
+      m_strand{session.pool()},
+      m_discovery_task{m_strand, execution::SingleFlightPolicy::RejectIfBusy}
 {
-    m_executor.setObjectName(QStringLiteral("external-signer"));
-    connect(&m_executor, &BackendExecutor::drained, this, &ExternalSignerModel::shutdownFinished);
     m_draft_path = m_options.externalSignerPath();
 
     // A path saved elsewhere, or loaded at startup, replaces the field's text
@@ -73,18 +75,29 @@ ExternalSignerModel::ExternalSignerModel(interfaces::Node& node, ArgsManager& ar
 ExternalSignerModel::~ExternalSignerModel()
 {
     // A running check uses Node and Args, so they must outlive it, like in
-    // OptionsQmlModel. Normal shutdown has drained the worker already.
-    QEventLoop loop;
-    connect(&m_executor, &BackendExecutor::drained, &loop, &QEventLoop::quit);
+    // OptionsQmlModel. Normal shutdown has drained the strand already.
     beginShutdown();
-    while (!m_executor.isDrained()) loop.exec();
+    if (m_drained) return;
+    QSemaphore drained;
+    m_strand.whenDrained([&drained] { drained.release(); });
+    drained.acquire();
+    m_drained = true;
 }
 
 void ExternalSignerModel::beginShutdown()
 {
     if (m_stopping) return;
     m_stopping = true;
-    m_executor.shutdown();
+    m_discovery_task.stop();
+    m_strand.close();
+    const QPointer<ExternalSignerModel> guard{this};
+    m_strand.whenDrained([guard] {
+        guithread::PostToGui([guard] {
+            if (!guard || guard->m_drained) return;
+            guard->m_drained = true;
+            Q_EMIT guard->shutdownFinished();
+        });
+    });
 }
 
 void ExternalSignerModel::setDraftPath(const QString& path)
@@ -160,7 +173,10 @@ bool ExternalSignerModel::canCheck() const
 
 QString ExternalSignerModel::effectivePath() const
 {
-    if (m_command_line) return SignerPathSetting(m_node, m_args, /*command_line=*/true);
+    if (m_command_line) {
+        if (m_args.IsArgNegated("-signer")) return {};
+        return QString::fromStdString(m_args.GetArg("-signer", "")).trimmed();
+    }
     return OptionsQmlModel::normalizeSignerPath(m_draft_path);
 }
 
@@ -256,8 +272,8 @@ void ExternalSignerModel::continueCheck()
 void ExternalSignerModel::startDiscovery()
 {
     const quint64 revision{m_revision};
-    const bool submitted = m_executor.submit(this, [node = &m_node, args = &m_args] {
-        return Discover(*node, *args);
+    const bool submitted = m_session.run(m_discovery_task, [args = &m_args](interfaces::Node& node) {
+        return Discover(node, *args);
     }, [this, revision](Result result) {
         // A newer check owns the state; this result is for an older one.
         if (revision != m_revision) return;

@@ -42,7 +42,7 @@ AlertPopup {
             if (root.pendingDeleteId === "" || root.pendingDeleteId !== requestId) return
             root.pendingDeleteId = ""
             if (success) root.deleted(requestId)
-            else failurePopup.open()
+            else root.failurePopup.open()
         }
     }
 

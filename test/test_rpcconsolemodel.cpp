@@ -505,7 +505,8 @@ void RpcConsoleModelTests::jsonReplyPreservesNestedFormatting()
     UniValue reply;
     QVERIFY(reply.read(json.toStdString()));
     StructuredReplyNode mock{std::move(reply)};
-    RpcConsoleModel model{mock};
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
     QVERIFY(model.setProperty("keyColor", QColor{"#123456"}));
     submitAndSettle(model, "getsomething");
     auto* out{model.outputModel()};

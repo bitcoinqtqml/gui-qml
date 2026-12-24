@@ -22,6 +22,8 @@ NODE_ALLOWED = {
     "qml/models/blockclockhistory.h",
     "qml/models/blockclockhistory.cpp",
     "qml/models/core_settings_model.h",
+    "qml/models/externalsignermodel.h",
+    "qml/models/externalsignermodel.cpp",
     "qml/models/networktraffictower.cpp",
     "qml/models/nodemodel.cpp",
     "qml/models/options_model.h",

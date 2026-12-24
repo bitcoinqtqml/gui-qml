@@ -1787,6 +1787,8 @@ Q_SIGNALS:
     void externalSignerApprovalPartiallySucceeded();
     void externalSignerApprovalFailed(const QString& message, bool signerNotFound);
     void securityStateChanged();
+    void encryptFinished(bool success, const QString& error);
+    void passphraseChangeFinished(bool success, const QString& error);
     void walletInfoChanged();
     void settingsErrorChanged();
     void backupWalletCallsChanged();
@@ -1805,6 +1807,7 @@ Q_SIGNALS:
     void paymentRequestCommitted(bool success, const QString& requestId, bool needsUnlock, const QString& error);
     void paymentRequestUpdated(const QString& requestId, bool success);
     void paymentRequestRemoved(const QString& requestId, bool success);
+    void psbtImportFinished(int result);
     void prepareTransactionFinished(bool success, bool needsUnlock, const QString& error);
     void sendTransactionFinished(bool success, const QString& txid, bool needsUnlock, const QString& error);
     void broadcastTransactionFinished(bool success, const QString& txid, const QString& error);
@@ -4549,6 +4552,7 @@ class MockRpcConsoleModel : public QObject
     Q_OBJECT
     Q_PROPERTY(bool executing READ executing CONSTANT)
     Q_PROPERTY(QStringList availableCommands READ availableCommands CONSTANT)
+    Q_PROPERTY(QString recallWarning READ recallWarning CONSTANT)
     Q_PROPERTY(QObject* outputModel READ outputModel CONSTANT)
     Q_PROPERTY(QColor requestColor MEMBER m_request_color)
     Q_PROPERTY(QColor replyColor MEMBER m_reply_color)
@@ -4558,6 +4562,7 @@ class MockRpcConsoleModel : public QObject
 public:
     bool executing() const { return false; }
     QStringList availableCommands() const { return {}; }
+    QString recallWarning() const { return {}; }
     QObject* outputModel() { return &m_output; }
     Q_INVOKABLE bool submitCommand(const QString&, const QString&) { return false; }
     Q_INVOKABLE QString browseHistory(int, const QString& current) { return current; }

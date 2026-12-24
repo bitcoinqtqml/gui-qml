@@ -166,13 +166,14 @@ void AddressListModelTests::entryForAddressIncludesHiddenUsedAddress()
     };
 
     TestAddressWallet* wallet_ptr{wallet.get()};
-    WalletQmlModel wallet_model{std::move(wallet)};
+    TestWalletSession ws{std::move(wallet)};
+    WalletQmlModel wallet_model{ws.session};
     AddressListModel* model{wallet_model.addressListModel()};
     model->refresh();
 
     const QString address{QString::fromStdString(EncodeDestination(dest))};
+    QTRY_COMPARE(model->rowCount(), 1);
     QVariantMap entry{model->entryForAddress(address)};
-    QCOMPARE(model->rowCount(), 1);
     QCOMPARE(entry.value(QStringLiteral("address")).toString(), address);
     QCOMPARE(entry.value(QStringLiteral("isUsed")).toBool(), false);
     QCOMPARE(entry.value(QStringLiteral("hasAmount")).toBool(), false);
@@ -184,13 +185,13 @@ void AddressListModelTests::entryForAddressIncludesHiddenUsedAddress()
     wallet_ptr->m_txs.insert(payment);
     wallet_ptr->m_coins[dest].emplace_back(COutPoint{payment.tx->GetHash(), 0}, coin);
     model->refresh();
+    QTRY_COMPARE(model->rowCount(), 0);
 
     // The details refresh after every rebuild, so the lookup reuses the
     // rebuild's scan instead of reading the wallet history again.
     const int wallet_txs_calls{wallet_ptr->m_wallet_txs_calls};
     entry = model->entryForAddress(address);
     QCOMPARE(wallet_ptr->m_wallet_txs_calls, wallet_txs_calls);
-    QCOMPARE(model->rowCount(), 0);
     QCOMPARE(entry.value(QStringLiteral("address")).toString(), address);
     QCOMPARE(entry.value(QStringLiteral("isUsed")).toBool(), true);
     QCOMPARE(entry.value(QStringLiteral("hasAmount")).toBool(), true);
@@ -289,7 +290,7 @@ void AddressListModelTests::incrementalRefreshAvoidsModelReset()
 
     // Back-to-back refreshes adding, updating, and removing rows must not reset the model.
     wallet_ptr->m_addresses[1].name = "beta-edited";
-    wallet_ptr->m_addresses.push_back({third, true, wallet::AddressPurpose::RECEIVE, "gamma"});
+    wallet_ptr->m_addresses.emplace_back(third, true, wallet::AddressPurpose::RECEIVE, "gamma");
     model->refresh();
     QTRY_COMPARE(model->rowCount(), 3);
     QCOMPARE(reset_spy.count(), 0);

@@ -312,13 +312,13 @@ ApplicationWindow {
         function onFatalExceptionChanged() {
             if (!ApplicationModels.nodeModel.fatalException) return
             appWindow.showNormal()
-            appWindow.raise()
+            if (Qt.platform.pluginName !== "minimal") appWindow.raise()
             appWindow.requestActivate()
         }
         function onRuntimeDialogVisibleChanged() {
-            if (!nodeModel.runtimeDialogVisible) return
+            if (!ApplicationModels.nodeModel.runtimeDialogVisible) return
             appWindow.showNormal()
-            appWindow.raise()
+            if (Qt.platform.pluginName !== "minimal") appWindow.raise()
             appWindow.requestActivate()
         }
         function onRequestedShutdown() {
@@ -326,7 +326,7 @@ ApplicationWindow {
             main.clear()
             main.push(shutdown)
             appWindow.showNormal()
-            appWindow.raise()
+            if (Qt.platform.pluginName !== "minimal") appWindow.raise()
             appWindow.requestActivate()
         }
     }

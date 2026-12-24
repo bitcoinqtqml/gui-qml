@@ -2562,6 +2562,8 @@ void WalletQmlModelTests::setCurrentPaymentRequestAddressRejectsUsedAddress()
     tx.vout.emplace_back(200'000, GetScriptForDestination(destination));
     const interfaces::WalletTx payment{MakeIncomingPayment(tx, {true})};
     wallet->setWalletTxsFn([payment] { return std::set<interfaces::WalletTx>{payment}; });
+    model->addressListModel()->refresh();
+    QTRY_COMPARE(model->addressListModel()->entryForAddress(VALID_MAINNET_ADDRESS).value(QStringLiteral("isUsed")).toBool(), true);
     const QString receiving_address{model->receivingAddress()->address()};
 
     // A request for an address that already received a payment would be
@@ -2581,7 +2583,7 @@ void WalletQmlModelTests::paidPickedAddressStaysWithItsDraft()
     const QString fresh_address{QString::fromStdString(EncodeDestination(fresh))};
     wallet->wallet_addresses.emplace_back(picked, true, wallet::AddressPurpose::RECEIVE, "picked");
     wallet->get_address_result = true;
-    wallet->get_new_destination_fn = [&](OutputType, const std::string&) -> util::Result<CTxDestination> {
+    wallet->get_new_destination_fn = [wallet, fresh](OutputType, const std::string&) -> util::Result<CTxDestination> {
         ++wallet->get_new_destination_calls;
         return fresh;
     };
@@ -2597,22 +2599,22 @@ void WalletQmlModelTests::paidPickedAddressStaysWithItsDraft()
 
     // Refreshing Receive keeps the draft on the picked address, and the
     // paid address still cannot be saved as a new request.
-    QVERIFY(model->ensureReceivingAddress());
+    QVERIFY(EnsureReceivingAddressAndWait(*model));
     QVERIFY(model->receivingAddress()->paymentReceived());
     QCOMPARE(model->receivingAddress()->address(), VALID_MAINNET_ADDRESS);
     QCOMPARE(draft->address(), VALID_MAINNET_ADDRESS);
     QCOMPARE(wallet->get_new_destination_calls, 0);
-    QVERIFY(!model->commitReceivingPaymentRequest());
+    QVERIFY(!CommitReceivingPaymentRequestAndWait(*model));
     QCOMPARE(model->receiveRequests()->count(), 0);
     QCOMPARE(wallet->set_address_receive_request_calls, 0);
 
     // Only an explicit request for a new address moves the draft there.
-    QVERIFY(model->ensureReceivingAddress(true));
+    QVERIFY(EnsureReceivingAddressAndWait(*model, true));
     QCOMPARE(wallet->get_new_destination_calls, 1);
     QCOMPARE(model->receivingAddress()->address(), fresh_address);
     QVERIFY(draft->address().isEmpty());
     QCOMPARE(draft->message(), QStringLiteral("Lunch"));
-    QVERIFY(model->commitReceivingPaymentRequest());
+    QVERIFY(CommitReceivingPaymentRequestAndWait(*model));
     QCOMPARE(draft->address(), fresh_address);
     QCOMPARE(draft->message(), QStringLiteral("Lunch"));
     QCOMPARE(model->receiveRequests()->count(), 1);

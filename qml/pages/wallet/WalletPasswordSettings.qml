@@ -95,15 +95,16 @@ SettingsPage {
             root.errorText = root.wallet ? root.wallet.settingsError : ""
         }
 
-        function onSecurityStateChanged() {
-            if (!root.awaitingSave || !root.wallet) return
-            if (root.wallet.securityState === WalletQmlModel.SecuritySucceeded) {
-                root.awaitingSave = false
-                root.handleSaveResult(true)
-            } else if (root.wallet.securityState === WalletQmlModel.SecurityFailed) {
-                root.awaitingSave = false
-                root.handleSaveResult(false)
-            }
+        function onEncryptFinished(success, error) {
+            if (!root.awaitingSave || root.updating) return
+            root.awaitingSave = false
+            root.handleSaveResult(success)
+        }
+
+        function onPassphraseChangeFinished(success, error) {
+            if (!root.awaitingSave || !root.updating) return
+            root.awaitingSave = false
+            root.handleSaveResult(success)
         }
     }
 

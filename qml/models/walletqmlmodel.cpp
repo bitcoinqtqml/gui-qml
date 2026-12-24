@@ -757,6 +757,8 @@ WalletQmlModel::WalletQmlModel(std::shared_ptr<WalletSession> session, QObject* 
     m_address_list_model = new AddressListModel(this);
     m_security_model = new WalletSecurityModel(m_session, this);
     connect(m_security_model, &WalletSecurityModel::securityStateChanged, this, &WalletQmlModel::securityStateChanged);
+    connect(m_security_model, &WalletSecurityModel::encryptFinished, this, &WalletQmlModel::encryptFinished);
+    connect(m_security_model, &WalletSecurityModel::passphraseChangeFinished, this, &WalletQmlModel::passphraseChangeFinished);
     connect(m_security_model, &WalletSecurityModel::errorChanged, this, [this] {
         if (!m_security_model->error().isEmpty()) setSettingsError(m_security_model->error());
     });
@@ -1524,7 +1526,8 @@ bool WalletQmlModel::setCurrentPaymentRequestAddress(QString address)
     // An address that has received a payment is not offered for a new
     // request. Refuse it here too: the Receive page would otherwise
     // replace it with a fresh address without telling the user.
-    if (usedAddresses().contains(QString::fromStdString(EncodeDestination(destination)))) {
+    const QString canonical{QString::fromStdString(EncodeDestination(destination))};
+    if (m_address_list_model && m_address_list_model->entryForAddress(canonical).value(QStringLiteral("isUsed")).toBool()) {
         return false;
     }
 
@@ -1594,6 +1597,8 @@ bool WalletQmlModel::ensureReceivingAddressInternal(std::optional<SecureString> 
     const QString current_address = m_receiving_address->address();
     const CTxDestination current_dest = m_receiving_address->destination();
     const bool current_paid = m_receiving_address->paymentReceived();
+    const bool draft_uses_receiving = m_current_payment_request && m_current_payment_request->id().isEmpty()
+        && !current_address.isEmpty() && m_current_payment_request->address() == current_address;
     const QString persisted_address = m_persisted_receive_address;
     const bool explicit_type = !address_type.isEmpty();
     auto secure_pass = passphrase
@@ -1615,7 +1620,7 @@ bool WalletQmlModel::ensureReceivingAddressInternal(std::optional<SecureString> 
     const QPointer<WalletQmlModel> guard{this};
     const bool posted = m_session->postCore(
         [guard, secure_pass, next, type, explicit_type, output_type = *parsed,
-         current_address, current_dest, current_paid, persisted_address](interfaces::Wallet& wallet) mutable {
+         current_address, current_dest, current_paid, draft_uses_receiving, persisted_address](interfaces::Wallet& wallet) mutable {
             EnsureResult out;
             out.type = type;
             bool relock{false};
@@ -1660,8 +1665,9 @@ bool WalletQmlModel::ensureReceivingAddressInternal(std::optional<SecureString> 
                     }
                 }
                 const bool same_type = !explicit_type || OutputTypeIdFromDestination(active_dest) == type;
-                if (!next && !paid && same_type) {
+                if ((!next && !paid && same_type) || (!next && !explicit_type && draft_uses_receiving)) {
                     out.ok = true;
+                    out.paid = paid;
                     out.destination = active_dest;
                     relock_guard.relock();
                     guithread::PostToGui([guard, out = std::move(out)]() mutable {
@@ -1670,6 +1676,7 @@ bool WalletQmlModel::ensureReceivingAddressInternal(std::optional<SecureString> 
                         if (out.restored && out.destination) {
                             guard->m_receiving_address->setDestination(*out.destination);
                         }
+                        if (out.paid) guard->m_receiving_address->setPaymentReceived(true);
                         guard->m_receiving_address->setNeedsUnlock(false);
                         guard->m_receiving_address->setUnlockError(QString{});
                         Q_EMIT guard->receivingAddressFinished(true, false, QString{});
@@ -1687,7 +1694,7 @@ bool WalletQmlModel::ensureReceivingAddressInternal(std::optional<SecureString> 
                 out.destination = *destination;
             }
             relock_guard.relock();
-            guithread::PostToGui([guard, explicit_type, out = std::move(out)]() mutable {
+            guithread::PostToGui([guard, explicit_type, draft_uses_receiving, current_address, out = std::move(out)]() mutable {
                 if (!guard || guard->m_stopping || !guard->m_receiving_address) return;
                 if (out.security_changed) guard->refreshSecurityState();
                 if (!out.ok) {
@@ -1696,6 +1703,11 @@ bool WalletQmlModel::ensureReceivingAddressInternal(std::optional<SecureString> 
                     guard->m_receiving_address->setUnlockError(out.unlock_error);
                     Q_EMIT guard->receivingAddressFinished(false, out.needs_unlock, out.unlock_error);
                     return;
+                }
+                if (draft_uses_receiving && guard->m_current_payment_request
+                    && guard->m_current_payment_request->id().isEmpty()
+                    && guard->m_current_payment_request->address() == current_address) {
+                    guard->m_current_payment_request->setDestination(CNoDestination{});
                 }
                 guard->m_receiving_address->clear();
                 guard->m_receiving_address->setDestination(*out.destination);
@@ -2873,6 +2885,7 @@ bool WalletQmlModel::prepareTransactionInternal(std::optional<SecureString> pass
         CAmount fee{0};
         std::optional<unsigned int> change_pos;
         bool sweeps_wallet{false};
+        bool can_send{false};
         QVariantMap raw_flow;
     };
 
@@ -2932,6 +2945,7 @@ bool WalletQmlModel::prepareTransactionInternal(std::optional<SecureString> pass
             out.fee = result->fee;
             out.change_pos = result->change_pos;
             out.sweeps_wallet = !result->change_pos && TransactionSweepsAvailableFunds(wallet, *result->tx, coin_control);
+            out.can_send = sign || wallet.hasExternalSigner();
             out.raw_flow = BuildRawTransactionFlowOnStrand(wallet, result->tx, /*psbt=*/nullptr, reviewed_addresses);
             relock_guard.relock();
             return out;
@@ -2958,7 +2972,7 @@ bool WalletQmlModel::prepareTransactionInternal(std::optional<SecureString> pass
             m_current_transaction_raw_flow = std::move(out.raw_flow);
             m_current_transaction_source = CurrentTransactionSource::SendDraft;
             m_current_transaction_sweeps_wallet = out.sweeps_wallet;
-            m_current_transaction_can_send = true;
+            m_current_transaction_can_send = out.can_send;
             m_current_transaction_can_broadcast = false;
             m_current_transaction_review_message.clear();
             m_current_transaction->setWtx(out.tx);
@@ -3222,10 +3236,13 @@ bool WalletQmlModel::sendTransactionInternal(std::optional<SecureString> passphr
     }
 
     const bool has_psbt = m_current_psbt != nullptr;
-    if (has_psbt && !m_current_transaction_can_send) {
-        return fail_sync(m_current_transaction_review_message.isEmpty()
+    if (!m_current_transaction_can_send) {
+        if (!m_current_transaction_review_message.isEmpty()) {
+            return fail_sync(m_current_transaction_review_message);
+        }
+        return fail_sync(has_psbt
             ? tr("This transaction cannot be sent from this wallet.")
-            : m_current_transaction_review_message);
+            : tr("This wallet cannot sign transactions."));
     }
 
     CTransactionRef prepared_tx;
@@ -3455,10 +3472,7 @@ bool WalletQmlModel::importPsbtFromFile(const QString& path)
                 return out;
             }
             const Txid psbt_txid{unsigned_tx->GetHash()};
-            interfaces::WalletTxStatus tx_status;
-            int num_blocks{0};
-            int64_t block_time{0};
-            if (wallet.tryGetTxStatus(psbt_txid, tx_status, num_blocks, block_time)) {
+            if (wallet.getTx(psbt_txid)) {
                 out.status = PsbtImportResult::TransactionAlreadyKnown;
                 out.matched_txid = QString::fromStdString(psbt_txid.GetHex());
                 return out;
@@ -3497,8 +3511,7 @@ bool WalletQmlModel::importPsbtFromFile(const QString& path)
                 PartiallySignedTransaction extract_copy{analysis_psbt};
                 if (FinalizeAndExtractPSBT(extract_copy, finalized_tx)) {
                     const Txid finalized_txid{finalized_tx.GetHash()};
-                    if (finalized_txid != psbt_txid &&
-                        wallet.tryGetTxStatus(finalized_txid, tx_status, num_blocks, block_time)) {
+                    if (finalized_txid != psbt_txid && wallet.getTx(finalized_txid)) {
                         out.status = PsbtImportResult::TransactionAlreadyKnown;
                         out.matched_txid = QString::fromStdString(finalized_txid.GetHex());
                         return out;

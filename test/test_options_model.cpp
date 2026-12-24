@@ -853,7 +853,8 @@ void OptionsModelTests::externalSignerPathValidationRejectsSpaces()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestNodeSession ts(node);
+    OptionsQmlModel model(ts.session, ts.preferences, model_args);
     QTRY_VERIFY(model.settingsReady());
     QTRY_VERIFY(!model.settingsPending());
     const auto validation_error = [&](const QString& path) {
@@ -882,7 +883,8 @@ void OptionsModelTests::externalSignerPathFolderStartsNextToSigner()
     QTemporaryDir model_settings_dir;
     QVERIFY(model_settings_dir.isValid());
     PrepareRuntimePersistence(node, model_args, model_settings_dir);
-    OptionsQmlModel model(node, model_args);
+    TestNodeSession ts(node);
+    OptionsQmlModel model(ts.session, ts.preferences, model_args);
     QTRY_VERIFY(model.settingsReady());
     const QUrl home{QUrl::fromLocalFile(QDir::homePath())};
     QCOMPARE(model.externalSignerPathFolder(signer_path), QUrl::fromLocalFile(QDir(temp_dir.path()).absolutePath()));
@@ -3968,7 +3970,7 @@ void OptionsModelTests::pruneTargetMiBAndManualPruneSurviveToggle()
         ArgsManager args;
         args.SelectConfigNetwork("main");
         args.LockSettings([](common::Settings& settings) {
-            settings.ro_config[""]["prune"].push_back(common::SettingsValue{int64_t{550}});
+            settings.ro_config[""]["prune"].emplace_back(int64_t{550});
         });
         MockNode node;
         InstallPersistentSettings(node, args);
@@ -3996,7 +3998,7 @@ void OptionsModelTests::pruneTargetMiBAndManualPruneSurviveToggle()
         ArgsManager args;
         args.SelectConfigNetwork("main");
         args.LockSettings([](common::Settings& settings) {
-            settings.ro_config[""]["prune"].push_back(common::SettingsValue{int64_t{1}});
+            settings.ro_config[""]["prune"].emplace_back(int64_t{1});
         });
         const QmlCoreSettings::Values values = QmlCoreSettings::LoadEffectiveValues(args);
         QVERIFY(values.prune);

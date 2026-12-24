@@ -290,6 +290,8 @@ Q_SIGNALS:
     void externalSignerApprovalFailed(const QString& message, bool signerNotFound);
     void displayUnitChanged(int unit);
     void securityStateChanged();
+    void encryptFinished(bool success, const QString& error);
+    void passphraseChangeFinished(bool success, const QString& error);
     void transactionErrorChanged();
     void transactionNeedsUnlockChanged();
     void availableChanged();

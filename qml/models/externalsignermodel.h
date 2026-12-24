@@ -5,7 +5,9 @@
 #ifndef BITCOIN_QML_MODELS_EXTERNALSIGNERMODEL_H
 #define BITCOIN_QML_MODELS_EXTERNALSIGNERMODEL_H
 
-#include <qml/backendexecutor.h>
+#include <qml/asynctask.h>
+#include <qml/nodesession.h>
+#include <qml/strand.h>
 
 #include <QObject>
 #include <QString>
@@ -61,7 +63,7 @@ public:
         QString error;
     };
 
-    ExternalSignerModel(interfaces::Node& node, ArgsManager& args, OptionsQmlModel& options, QObject* parent = nullptr);
+    ExternalSignerModel(NodeSession& session, ArgsManager& args, OptionsQmlModel& options, QObject* parent = nullptr);
     ~ExternalSignerModel() override;
 
     QString draftPath() const { return m_draft_path; }
@@ -107,12 +109,13 @@ private:
     void startDiscovery();
     void finishCheck();
 
-    interfaces::Node& m_node;
+    NodeSession& m_session;
     ArgsManager& m_args;
     OptionsQmlModel& m_options;
     // The command line can't change while the app runs.
     const bool m_command_line;
-    BackendExecutor m_executor;
+    execution::Strand m_strand;
+    execution::AsyncTask m_discovery_task;
     QString m_draft_path;
     bool m_draft_edited{false};
     bool m_checking{false};
@@ -122,6 +125,7 @@ private:
     Result m_result;
     quint64 m_revision{0};
     bool m_stopping{false};
+    bool m_drained{false};
 };
 
 #endif // BITCOIN_QML_MODELS_EXTERNALSIGNERMODEL_H

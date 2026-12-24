@@ -292,7 +292,9 @@ private:
 void ConfigureExpectedControllerInitialization(MockNode& node, FakeWalletLoader& loader)
 {
     node.wallet_loader_fn = [&loader]() -> interfaces::WalletLoader& { return loader; };
+    node.get_persistent_setting_fn = [](const std::string&) { return common::SettingsValue{}; };
     node.ExpectAtLeast(node.calls.walletLoader, 2);
+    node.ExpectAtLeast(node.calls.getPersistentSetting, 0);
     node.get_dust_relay_fee_fn = [] { return CFeeRate{3000}; };
     // Loading wallets runs no signer command; that waits for a check.
     node.ExpectExactly(node.calls.listExternalSigners, 0);

@@ -915,7 +915,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     // Runs the signer command on its own worker, so it must stop before Core does.
     std::unique_ptr<ExternalSignerModel> external_signer_model;
     if (wallet_controller) {
-        external_signer_model = std::make_unique<ExternalSignerModel>(*node, gArgs, options_model);
+        external_signer_model = std::make_unique<ExternalSignerModel>(node_session, gArgs, options_model);
         shutdown_coordinator.addBeforeInterruptParticipant(external_signer_model.get(), &ExternalSignerModel::shutdownFinished,
                                             [&] { external_signer_model->beginShutdown(); });
         wallet_controller->setExternalSignerModel(external_signer_model.get());

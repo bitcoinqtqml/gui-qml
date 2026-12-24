@@ -93,7 +93,7 @@ SettingsPage {
         message: root.wallet && root.wallet.backup
             ? qsTr("The backup file %1 already exists. Do you want to replace it?").arg(root.wallet.backup.pendingOverwritePath)
             : ""
-        visible: root.wallet !== null && root.wallet.backup !== null && root.wallet.backup.overwriteConfirmationPending
+        visible: !!root.wallet && !!root.wallet.backup && root.wallet.backup.overwriteConfirmationPending
         AlertAction {
             objectName: "walletBackupOverwriteCancelButton"
             text: qsTr("Cancel")

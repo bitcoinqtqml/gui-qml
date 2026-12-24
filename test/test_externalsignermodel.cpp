@@ -16,6 +16,7 @@
 #include <qml/models/externalsignermodel.h>
 #include <qml/models/options_model.h>
 #include <test/mocks/mocknode.h>
+#include <test/mocks/testsession.h>
 #include <util/translation.h>
 
 #include <atomic>
@@ -61,6 +62,7 @@ struct SignerFixture {
     MockNode node;
     ArgsManager args;
     QTemporaryDir settings_dir;
+    TestNodeSession node_session{node};
     std::unique_ptr<OptionsQmlModel> options;
 
     explicit SignerFixture(const char* saved_path = "", const char* command_line_path = "")
@@ -73,7 +75,7 @@ struct SignerFixture {
             });
         }
         node.get_persistent_setting_fn = [this](const std::string& name) { return args.GetPersistentSetting(name); };
-        options = std::make_unique<OptionsQmlModel>(node, args);
+        options = std::make_unique<OptionsQmlModel>(node_session.session, node_session.preferences, args);
     }
 
     bool ready()
@@ -264,7 +266,7 @@ void ExternalSignerModelTests::checkSavesTheEditedPathThenRunsOffTheGuiThread()
         path_seen = fixture.args.GetPersistentSetting("signer").get_str();
         return MakeSigners({"Coldcard Mk4"});
     };
-    ExternalSignerModel model(fixture.node, fixture.args, *fixture.options);
+    ExternalSignerModel model(fixture.node_session.session, fixture.args, *fixture.options);
     QCOMPARE(model.status(), ExternalSignerModel::Status::NotSet);
     QVERIFY(model.canEdit());
 
@@ -303,7 +305,7 @@ void ExternalSignerModelTests::checkCanBeRetried()
         if (++runs == 1) throw std::runtime_error("'hwi' error: Device is locked");
         return MakeSigners({"Trezor T"});
     };
-    ExternalSignerModel model(fixture.node, fixture.args, *fixture.options);
+    ExternalSignerModel model(fixture.node_session.session, fixture.args, *fixture.options);
     QCOMPARE(model.status(), ExternalSignerModel::Status::NotChecked);
 
     model.check();
@@ -331,7 +333,7 @@ void ExternalSignerModelTests::checkWhileOneRunsIsIgnored()
         release.acquire();
         return Signers{};
     };
-    ExternalSignerModel model(fixture.node, fixture.args, *fixture.options);
+    ExternalSignerModel model(fixture.node_session.session, fixture.args, *fixture.options);
     QSignalSpy finished(&model, &ExternalSignerModel::checkFinished);
     model.check();
     model.check();
@@ -356,7 +358,7 @@ void ExternalSignerModelTests::editWhileACheckRunsIsRefused()
         release.acquire();
         return MakeSigners({"Trezor T"});
     };
-    ExternalSignerModel model(fixture.node, fixture.args, *fixture.options);
+    ExternalSignerModel model(fixture.node_session.session, fixture.args, *fixture.options);
     QSignalSpy draft_changed(&model, &ExternalSignerModel::draftPathChanged);
     model.check();
     model.setDraftPath(QStringLiteral("hwi2"));
@@ -380,7 +382,7 @@ void ExternalSignerModelTests::resultIsDroppedWhenThePathChanges()
     SignerFixture fixture{"hwi"};
     QVERIFY(fixture.ready());
     fixture.node.list_external_signers_fn = [] { return MakeSigners({"Trezor T"}); };
-    ExternalSignerModel model(fixture.node, fixture.args, *fixture.options);
+    ExternalSignerModel model(fixture.node_session.session, fixture.args, *fixture.options);
     model.check();
     QVERIFY(WaitForCheck(model));
     QCOMPARE(model.status(), ExternalSignerModel::Status::Ready);
@@ -407,7 +409,7 @@ void ExternalSignerModelTests::invalidPathIsNotSavedOrRun()
         ran = true;
         return Signers{};
     };
-    ExternalSignerModel model(fixture.node, fixture.args, *fixture.options);
+    ExternalSignerModel model(fixture.node_session.session, fixture.args, *fixture.options);
 
     // The check waits for the path to be validated, then stops on its error.
     model.setDraftPath(QStringLiteral("/definitely/not/a/real/signer"));
@@ -432,7 +434,7 @@ void ExternalSignerModelTests::commandLinePathIsCheckedWithoutSaving()
     SignerFixture fixture{"saved-hwi", "cli-hwi"};
     QVERIFY(fixture.ready());
     fixture.node.list_external_signers_fn = [] { return MakeSigners({"Trezor T"}); };
-    ExternalSignerModel model(fixture.node, fixture.args, *fixture.options);
+    ExternalSignerModel model(fixture.node_session.session, fixture.args, *fixture.options);
     QVERIFY(!model.canEdit());
     QVERIFY(model.canCheck());
     QCOMPARE(model.status(), ExternalSignerModel::Status::NotChecked);
@@ -450,7 +452,7 @@ void ExternalSignerModelTests::savedPathReplacesAnUneditedDraft()
 {
     SignerFixture fixture;
     QVERIFY(fixture.ready());
-    ExternalSignerModel model(fixture.node, fixture.args, *fixture.options);
+    ExternalSignerModel model(fixture.node_session.session, fixture.args, *fixture.options);
     QSignalSpy draft_changed(&model, &ExternalSignerModel::draftPathChanged);
     fixture.options->setExternalSignerPath(QStringLiteral("hwi"));
     QCOMPARE(model.draftPath(), QString{"hwi"});
@@ -467,7 +469,7 @@ void ExternalSignerModelTests::revertDraftDropsAnEdit()
 {
     SignerFixture fixture{"hwi"};
     QVERIFY(fixture.ready());
-    ExternalSignerModel model(fixture.node, fixture.args, *fixture.options);
+    ExternalSignerModel model(fixture.node_session.session, fixture.args, *fixture.options);
     QCOMPARE(model.draftPath(), QString{"hwi"});
     model.setDraftPath(QStringLiteral("hwi-edit"));
     model.revertDraft();
@@ -487,7 +489,7 @@ void ExternalSignerModelTests::destroyingWhileACheckRunsWaitsForIt()
         finished = true;
         return Signers{};
     };
-    auto model = std::make_unique<ExternalSignerModel>(fixture.node, fixture.args, *fixture.options);
+    auto model = std::make_unique<ExternalSignerModel>(fixture.node_session.session, fixture.args, *fixture.options);
     model->check();
     QVERIFY(QTest::qWaitFor([&] { return started.available() == 1; }, 5000));
     model.reset();

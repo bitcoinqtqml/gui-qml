@@ -38,7 +38,7 @@ Pane {
     // offered only while the public fields in the form still match it,
     // including after a failed update. The private note is never shared.
     readonly property bool publicDetailsEdited: saved
-        && (amountInput.modified && amountInSatoshis(amountInput.text) !== request.amount.satoshi
+        && (amountInput.modified && displayAmount.parseDisplayToSatoshi(amountInput.text) !== request.amount.satoshi
             || labelInput.modified && labelInput.text !== request.label
             || messageInput.modified && messageInput.text !== request.message)
     readonly property bool sharing: addressShareable && !publicDetailsEdited

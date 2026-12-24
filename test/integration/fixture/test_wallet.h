@@ -9,6 +9,9 @@
 #include <qml/walletqmlcontroller.h>
 #include <script/descriptor.h>
 
+#include <QPointer>
+#include <QSignalSpy>
+
 #include <stdexcept>
 
 namespace qmltest {
@@ -34,9 +37,19 @@ inline WalletQmlModel* WaitForWallet(BitcoinQmlApplication& app, const QString& 
 {
     auto* controller = Model<WalletQmlController>(app, "walletController");
     if (!controller || !QTest::qWaitFor([&] {
-            return controller->isWalletLoaded() && !controller->walletLoadInProgress() &&
-                   controller->selectedWallet() && controller->selectedWallet()->name() == name;
+            if (!controller->isWalletLoaded() || controller->walletLoadInProgress()) return false;
+            for (QObject* item : controller->openWallets()) {
+                auto* wallet = qobject_cast<WalletQmlModel*>(item);
+                if (wallet && wallet->name() == name) return true;
+            }
+            return false;
         }, 30'000)) return nullptr;
+    if (!controller->selectedWallet() || controller->selectedWallet()->name() != name) {
+        controller->setSelectedWallet(name);
+    }
+    if (!QTest::qWaitFor([&] {
+            return controller->selectedWallet() && controller->selectedWallet()->name() == name;
+        }, 10'000)) return nullptr;
     return controller->selectedWallet();
 }
 
@@ -49,6 +62,15 @@ inline WalletQmlModel* CreateWallet(BitcoinQmlApplication& app, const QString& n
 }
 
 // Hardened derivation cannot replenish an exhausted keypool while locked.
+inline bool EncryptWallet(WalletQmlModel& wallet, const QString& passphrase)
+{
+    QSignalSpy encrypted{&wallet, &WalletQmlModel::encryptFinished};
+    if (!wallet.encryptWallet(passphrase)) return false;
+    if (!QTest::qWaitFor([&] { return !encrypted.isEmpty(); }, 30'000)) return false;
+    if (!encrypted.at(0).at(0).toBool()) return false;
+    return QTest::qWaitFor([&] { return wallet.isEncrypted() && wallet.isLocked(); }, 30'000);
+}
+
 inline WalletQmlModel* CreateLockedHardenedWallet(BitcoinQmlApplication& app, const QString& name, const QString& passphrase)
 {
     UniValue params{UniValue::VOBJ};
@@ -56,7 +78,7 @@ inline WalletQmlModel* CreateLockedHardenedWallet(BitcoinQmlApplication& app, co
     params.pushKV("blank", true);
     Rpc(app, "createwallet", params);
     auto* wallet = WaitForWallet(app, name);
-    if (!wallet || !wallet->encryptWallet(passphrase)) return nullptr;
+    if (!wallet || !EncryptWallet(*wallet, passphrase)) return nullptr;
     UniValue unlock{UniValue::VARR};
     unlock.push_back(passphrase.toStdString());
     unlock.push_back(60);
@@ -80,6 +102,14 @@ inline WalletQmlModel* CreateLockedHardenedWallet(BitcoinQmlApplication& app, co
     }
     Rpc(app, "keypoolrefill", Json("[1]"), name);
     Rpc(app, "walletlock", {}, name);
+    QPointer<WalletQmlModel> previous_wallet{wallet};
+    Rpc(app, "unloadwallet", {}, name);
+    if (!QTest::qWaitFor([&] { return previous_wallet.isNull(); }, 30'000)) return nullptr;
+    UniValue load_params{UniValue::VARR};
+    load_params.push_back(name.toStdString());
+    Rpc(app, "loadwallet", load_params);
+    wallet = WaitForWallet(app, name);
+    if (!wallet || !QTest::qWaitFor([&] { return wallet->isLocked(); }, 30'000)) return nullptr;
     return wallet;
 }
 
