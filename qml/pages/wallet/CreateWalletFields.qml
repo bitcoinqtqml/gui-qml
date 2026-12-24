@@ -31,7 +31,7 @@ ColumnLayout {
         unencryptedWarning.open()
     }
 
-    spacing: 16
+    spacing: 12
 
     LabeledTextField {
         id: nameEntry
