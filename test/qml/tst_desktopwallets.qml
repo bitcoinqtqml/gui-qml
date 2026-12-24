@@ -324,4 +324,20 @@ TestCase {
         popup.close()
         tryCompare(popup, "opened", false)
     }
+
+    function test_unavailable_selected_wallet_does_not_show_blank_badge() {
+        const page = createDesktopWallets()
+        const badge = findChild(page, "walletBadge")
+        const typeIcon = findChild(badge, "walletBadgeTypeIcon")
+        verify(badge !== null)
+        verify(typeIcon !== null)
+        try {
+            walletController.isWalletLoaded = true
+            testWalletModel.available = false
+            compare(badge.noWalletLoaded, true)
+            compare(typeIcon.visible, false)
+        } finally {
+            testWalletModel.available = true
+        }
+    }
 }
