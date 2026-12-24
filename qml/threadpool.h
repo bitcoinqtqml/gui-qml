@@ -49,6 +49,8 @@ public:
 
 private:
     struct WorkerThread;
+    friend struct ThreadPoolTestAccess;
+    ThreadPool(Config config, void (*spawn)(ThreadPool&));
 
     void spawnLocked();
     void run(std::list<WorkerThread>::iterator self);

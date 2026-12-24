@@ -10,14 +10,40 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <system_error>
 #include <thread>
 #include <vector>
+
+namespace execution {
+struct ThreadPoolTestAccess {
+    static void failSecondSpawn()
+    {
+        ThreadPool pool{ThreadPool::Config{.min_threads = 2}, [](ThreadPool& self) {
+            if (self.m_live == 1) {
+                throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+            }
+            self.spawnLocked();
+        }};
+    }
+};
+} // namespace execution
 
 class ThreadPoolTests : public QObject
 {
     Q_OBJECT
 
 private Q_SLOTS:
+    void partialStartupJoinsWorkersAndRethrows()
+    {
+        bool caught{false};
+        try {
+            execution::ThreadPoolTestAccess::failSecondSpawn();
+        } catch (const std::system_error& error) {
+            caught = error.code() == std::errc::resource_unavailable_try_again;
+        }
+        QVERIFY(caught);
+    }
+
     void growsUnderBlockingLoadAndWindsDown()
     {
         execution::ThreadPool pool{execution::ThreadPool::Config{
