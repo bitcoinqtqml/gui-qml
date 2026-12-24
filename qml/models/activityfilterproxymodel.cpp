@@ -399,7 +399,7 @@ QString ActivityFilterProxyModel::pendingBalance() const
     const auto amount = pendingBalanceSat();
     const auto unit = QmlBitcoinUnits::fromDisplayUnit(m_display_unit);
     return QmlBitcoinUnits::formatForDisplay(unit, amount, true) + QLatin1Char(' ')
-        + QmlBitcoinUnits::displayLabel(unit, amount);
+        + QmlBitcoinUnits::label(unit, amount);
 }
 
 bool ActivityFilterProxyModel::typeMatches(const QModelIndex& source_index, TypeFilter filter) const
