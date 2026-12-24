@@ -61,7 +61,7 @@ SettingsPage {
             dividerColor: Theme.color.surfaceDivider
             title: qsTr("Version")
             value: BuildInfo.fullClientVersion
-            link: "https://bitcoin.org/en/download"
+            link: "https://bitcoincore.org/en/download/"
             onActivated: function(link) { root.openExternalLink(link) }
         }
 
