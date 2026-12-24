@@ -1276,4 +1276,22 @@ TestCase {
             testWalletModel.replaceCurrentTransactionForTest(reviewed)
         }
     }
+
+    function test_coins_list_keeps_horizontal_gap_between_details_and_amount() {
+        const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem, { width: 900, height: 700 })
+        verify(page !== null)
+        const popup = findChild(page, "coinSelectionPopup")
+        verify(popup !== null)
+        popup.open()
+        tryCompare(popup, "opened", true)
+        const coinsList = findChild(popup.contentItem, "sendCoinsList")
+        verify(coinsList !== null)
+        tryVerify(function() { return findChild(coinsList, "coinTrailingRow") !== null })
+        const details = findChild(coinsList, "coinDetailsColumn")
+        const trailing = findChild(coinsList, "coinTrailingRow")
+        verify(details !== null)
+        verify(trailing !== null)
+        verify(trailing.x - (details.x + details.width) >= Theme.space.m)
+        popup.close()
+    }
 }
