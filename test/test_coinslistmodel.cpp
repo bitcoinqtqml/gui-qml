@@ -5,9 +5,13 @@
 #include <test/mocks/mockwallet.h>
 #include <test/mocks/testsession.h>
 #include <test/qt_test_registry.h>
+#include <qml/applocale.h>
+#include <qml/datelocale.h>
 #include <qml/models/walletqmlmodel.h>
 #include <key_io.h>
 #include <addresstype.h>
+#include <QLocale>
+#include <QScopeGuard>
 #include <set>
 
 namespace {
@@ -167,6 +171,41 @@ private Q_SLOTS:
         coins->update();
         QTRY_COMPARE(coins->data(kept_idx, CoinsListModel::LabelRole).toString(), QStringLiteral("Second-Updated"));
         QCOMPARE(reset_spy.count(), 0);
+    }
+
+    void dateAndMonthSectionHeadersUseQmlWordDateFormatAndRefreshOnLanguageChange() {
+        const QLocale previous_default;
+        QmlTranslations translations;
+        const auto restore = qScopeGuard([&] {
+            translations.install(QString{});
+            QLocale::setDefault(previous_default);
+        });
+        const QLocale swiss{QStringLiteral("de_CH")};
+        QLocale::setDefault(swiss);
+        translations.install(QStringLiteral("es"), swiss);
+
+        const QDateTime date(QDate(2026, 1, 15), QTime(14, 30));
+        auto wallet = std::make_unique<CoinWallet>();
+        wallet->add(0, 1000, date.toSecsSinceEpoch(), 1, "Coin");
+        TestWalletSession ws{std::move(wallet)};
+        WalletQmlModel model{ws.session};
+        auto* coins = model.coinsListModel();
+        QTRY_COMPARE(coins->rowCount(), 1);
+
+        coins->setGroupBy(QStringLiteral("month"));
+        QCOMPARE(coins->data(coins->index(0), CoinsListModel::GroupRole).toString(), QStringLiteral("enero 2026"));
+
+        QSignalSpy data_spy{coins, &QAbstractItemModel::dataChanged};
+        translations.install(QStringLiteral("en"), swiss);
+        QVERIFY(data_spy.count() > 0);
+        QVERIFY(data_spy.last().at(2).value<QList<int>>().contains(CoinsListModel::GroupRole));
+        QCOMPARE(coins->data(coins->index(0), CoinsListModel::GroupRole).toString(), QStringLiteral("January 2026"));
+
+        coins->setGroupBy(QStringLiteral("date"));
+        QCOMPARE(coins->data(coins->index(0), CoinsListModel::GroupRole).toString(), QStringLiteral("Thursday, 15. January 2026"));
+
+        QLocale::setDefault(QLocale{QStringLiteral("ja_JP")});
+        QCOMPARE(coins->data(coins->index(0), CoinsListModel::GroupRole).toString(), QStringLiteral("2026 January 15 Thursday"));
     }
 };
 BITCOINQML_REGISTER_QT_TEST(CoinsListModelTests)
