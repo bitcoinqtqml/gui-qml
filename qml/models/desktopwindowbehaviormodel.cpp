@@ -46,6 +46,7 @@ void DesktopWindowBehaviorModel::loadFromSettings()
 {
     m_preferences.post([alive = m_alive](QSettings& settings) {
         LoadedState loaded;
+        loaded.desktop_notifications = settings.value(KEY_DESKTOP_NOTIFICATIONS, false).toBool();
         loaded.show_tray_icon = !settings.value(KEY_HIDE_TRAY_ICON, false).toBool();
         const bool raw_minimize_to_tray = settings.value(KEY_MINIMIZE_TO_TRAY, false).toBool();
         loaded.minimize_to_tray = raw_minimize_to_tray && loaded.show_tray_icon;
@@ -67,6 +68,10 @@ void DesktopWindowBehaviorModel::applyLoadedState(const LoadedState& state)
     if (!m_user_modified_show_tray && m_show_tray_icon != state.show_tray_icon) {
         m_show_tray_icon = state.show_tray_icon;
         Q_EMIT showTrayIconChanged(m_show_tray_icon);
+    }
+    if (!m_user_modified_notifications && m_desktop_notifications != state.desktop_notifications) {
+        m_desktop_notifications = state.desktop_notifications;
+        Q_EMIT desktopNotificationsChanged();
     }
     const bool effective_minimize = state.minimize_to_tray && m_show_tray_icon;
     if (!m_user_modified_minimize_to_tray && m_minimize_to_tray != effective_minimize) {
@@ -102,6 +107,16 @@ void DesktopWindowBehaviorModel::setShowTrayIcon(bool show)
     }
 
     Q_EMIT showTrayIconChanged(m_show_tray_icon);
+}
+
+void DesktopWindowBehaviorModel::setDesktopNotifications(bool enabled)
+{
+    if (!m_desktop_platform) return;
+    m_user_modified_notifications = true;
+    if (m_desktop_notifications == enabled) return;
+    m_desktop_notifications = enabled;
+    persistValue(KEY_DESKTOP_NOTIFICATIONS, enabled);
+    Q_EMIT desktopNotificationsChanged();
 }
 
 bool DesktopWindowBehaviorModel::minimizeToTray() const { return m_minimize_to_tray; }

@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <future>
 #include <memory>
 #include <vector>
@@ -143,6 +144,10 @@ public:
     Q_INVOKABLE bool disconnectPeer(int nodeId);
     Q_INVOKABLE bool banPeer(const QString& rawAddress, int64_t banDuration);
     Q_INVOKABLE QVariantList nodeInformationRows();
+    // Called on the GUI thread. Returning false keeps the in-app fallback.
+    using RuntimeNotification = std::function<bool(const QString&, const QString&, unsigned int)>;
+    void setRuntimeNotificationHandler(RuntimeNotification handler);
+
     Q_INVOKABLE void answerRuntimeDialog(unsigned int button);
 #ifdef ENABLE_TEST_AUTOMATION
     Q_INVOKABLE void showRuntimeDialogForTest(const QString& message, unsigned int style, bool question);
@@ -282,6 +287,7 @@ private:
     bool m_initialization_requested{false};
     bool m_shutdown_requested{false};
     bool m_fatal_exception{false};
+    RuntimeNotification m_runtime_notification;
     bool m_runtime_dialogs_enabled{false};
     bool m_startup_failure_dialog_shown{false};
     bool m_runtime_dialog_visible{false};

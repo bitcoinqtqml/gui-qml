@@ -39,6 +39,7 @@ private Q_SLOTS:
     // QSettings persistence
     void loadSettings_clampsMinimizeToTrayWhenTrayHidden();
     void settings_persistAcrossInstances();
+    void notificationsRequireOptInAndPersist();
 
 private:
     // Use a unique org/app name so tests don't pollute the user's real settings.
@@ -60,6 +61,7 @@ void DesktopWindowBehaviorModelTests::clearTestSettings()
 {
     QSettings settings;
     settings.remove("fHideTrayIcon");
+    settings.remove("fDesktopNotifications");
     settings.remove("fMinimizeToTray");
     settings.remove("fMinimizeOnClose");
     settings.sync();
@@ -227,6 +229,26 @@ void DesktopWindowBehaviorModelTests::loadSettings_clampsMinimizeToTrayWhenTrayH
     drainPreferences();
     QSettings updated_settings;
     QCOMPARE(updated_settings.value("fMinimizeToTray", true).toBool(), false);
+}
+
+void DesktopWindowBehaviorModelTests::notificationsRequireOptInAndPersist()
+{
+    {
+        DesktopWindowBehaviorModel model(true, *m_preferences);
+        QVERIFY(!model.desktopNotifications());
+        QSignalSpy changed{&model, &DesktopWindowBehaviorModel::desktopNotificationsChanged};
+        model.setDesktopNotifications(true);
+        model.setDesktopNotifications(true);
+        model.setShowTrayIcon(false);
+        QCOMPARE(changed.count(), 1);
+        QVERIFY(model.desktopNotifications());
+    }
+    DesktopWindowBehaviorModel desktop(true, *m_preferences);
+    QTRY_VERIFY(desktop.desktopNotifications());
+    QVERIFY(!desktop.showTrayIcon());
+    DesktopWindowBehaviorModel mobile(false, *m_preferences);
+    mobile.setDesktopNotifications(true);
+    QVERIFY(!mobile.desktopNotifications());
 }
 
 void DesktopWindowBehaviorModelTests::settings_persistAcrossInstances()

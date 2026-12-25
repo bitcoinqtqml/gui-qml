@@ -179,6 +179,7 @@ private Q_SLOTS:
     void runtimeDialogExposesFullCoreButtonMask();
     void runtimeBlockingDialogsAreQueued();
     void runtimeNonBlockingDialogsAreQueued();
+    void onlyPassiveRuntimeMessagesGoToDesktop();
     void initializeFailureShowsStartupWarningsWithoutMakingThemCurrentWarnings();
     void initializeFailureUsesNodeErrorMessages();
     void runawayExceptionSetsFatalStartupError();
@@ -1616,6 +1617,49 @@ void NodeModelTests::runtimeBlockingDialogsAreQueued()
     QVERIFY(first_result);
     QVERIFY(!second_result);
     QVERIFY(!model.runtimeDialogVisible());
+}
+
+void NodeModelTests::onlyPassiveRuntimeMessagesGoToDesktop()
+{
+    MockNode node;
+    MempoolState mempool;
+    interfaces::Node::MessageBoxFn message_box;
+    ConfigureNodeModelDefaults(node);
+    ConfigureMempoolGetters(node, mempool);
+    node.handle_message_box_fn = [&](interfaces::Node::MessageBoxFn fn) {
+        message_box = std::move(fn);
+        return MakeNoopHandler();
+    };
+    TestNodeSession ts{node};
+    NodeModel model{ts.session};
+    const auto drain = qScopeGuard([&] { DrainNodeModel(model); });
+    WaitForInitialMempoolRefresh(mempool);
+    QVERIFY(message_box);
+    QStringList notifications;
+    bool available{true};
+    model.setRuntimeNotificationHandler([&](const QString& title, const QString& message, unsigned int) {
+        notifications << title << message;
+        return available;
+    });
+    message_box(bilingual_str{"Startup", "Startup"}, CClientUIInterface::MSG_INFORMATION);
+    QVERIFY(notifications.empty());
+    model.initializeResult(true, {});
+
+    message_box(bilingual_str{"Warning", "Translated"}, CClientUIInterface::ICON_WARNING);
+    QCOMPARE(notifications, QStringList({QStringLiteral("Warning"), QStringLiteral("Translated")}));
+    QVERIFY(!model.runtimeDialogVisible());
+    for (auto style : {CClientUIInterface::SECURE, CClientUIInterface::MSG_ERROR, CClientUIInterface::BTN_OK}) {
+        message_box(bilingual_str{"Private", "Private"}, style);
+        QCOMPARE(notifications.size(), 2);
+        QVERIFY(model.runtimeDialogVisible());
+        model.answerRuntimeDialog(CClientUIInterface::BTN_OK);
+    }
+    available = false;
+    message_box(bilingual_str{"Fallback", "Fallback"}, CClientUIInterface::MSG_INFORMATION);
+    QCOMPARE(notifications.size(), 4);
+    QVERIFY(model.runtimeDialogVisible());
+    QCOMPARE(model.runtimeDialogMessage(), QStringLiteral("Fallback"));
+    model.answerRuntimeDialog(CClientUIInterface::BTN_OK);
 }
 
 void NodeModelTests::runtimeNonBlockingDialogsAreQueued()

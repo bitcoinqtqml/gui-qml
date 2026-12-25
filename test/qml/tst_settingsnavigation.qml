@@ -1563,6 +1563,31 @@ TestCase {
         compare(proxySetting.address, "10.0.0.1:9050")
     }
 
+    function test_desktopNotificationsFollowTrayAvailability() {
+        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
+        verify(view !== null)
+        view.selectSection("window-behavior", true)
+        const toggle = findChild(view, "desktopNotificationsSwitch")
+        verify(toggle !== null)
+        const tray = ApplicationModels.desktopTrayIconController
+        const behavior = ApplicationModels.desktopWindowBehaviorModel
+        try {
+            tray.notificationsAvailable = false
+            tryCompare(toggle, "enabled", false)
+            tray.notificationsAvailable = true
+            tryCompare(toggle, "enabled", true)
+            toggle.toggle()
+            toggle.toggled()
+            compare(behavior.desktopNotifications, true)
+            tray.notificationsAvailable = false
+            tryCompare(toggle, "enabled", false)
+            compare(toggle.checked, true)
+        } finally {
+            tray.notificationsAvailable = false
+            behavior.desktopNotifications = false
+        }
+    }
+
     function test_settingsViewCanInstantiateEveryVisibleTopLevelDestination() {
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
         verify(view !== null)

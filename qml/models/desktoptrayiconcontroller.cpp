@@ -56,6 +56,7 @@ DesktopTrayIconController::DesktopTrayIconController(QObject* parent)
     connect(quitAction, &QAction::triggered, this, [this] { Q_EMIT quitRequested(); });
     m_tray_icon->setContextMenu(m_menu.get());
 
+    connect(m_tray_icon, &QSystemTrayIcon::messageClicked, this, &DesktopTrayIconController::showRequested);
     connect(m_tray_icon, &QSystemTrayIcon::activated, this,
         [this](QSystemTrayIcon::ActivationReason reason) {
             if (reason == QSystemTrayIcon::Trigger) {
@@ -117,6 +118,11 @@ void DesktopTrayIconController::showMainWindow()
     if (target.isValid()) {
         m_main_window->setGeometry(target);
     }
+    // A minimized window can already be visible. Preserve its other states
+    // so a maximized window returns maximized.
+    auto states = m_main_window->windowStates();
+    states.setFlag(Qt::WindowMinimized, false);
+    m_main_window->setWindowStates(states);
     m_main_window->show();
     if (target.isValid()) {
         m_main_window->resize(target.size());
@@ -128,6 +134,23 @@ void DesktopTrayIconController::showMainWindow()
 bool DesktopTrayIconController::supported() const
 {
     return QSystemTrayIcon::isSystemTrayAvailable();
+}
+
+bool DesktopTrayIconController::notificationsAvailable() const
+{
+    return visible() && supported() && QSystemTrayIcon::supportsMessages();
+}
+
+bool DesktopTrayIconController::showNotification(const QString& title, const QString& body, QSystemTrayIcon::MessageIcon icon)
+{
+    if (!notificationsAvailable()) return false;
+    m_tray_icon->showMessage(title, body, icon);
+    return true; // Qt accepted the request. The desktop controls actual delivery.
+}
+
+void DesktopTrayIconController::showTransactionNotification(const QString& title, const QString& body)
+{
+    showNotification(title, body, QSystemTrayIcon::Information);
 }
 
 bool DesktopTrayIconController::visible() const
@@ -150,6 +173,7 @@ void DesktopTrayIconController::setVisible(bool visible)
         m_tray_icon->hide();
     }
     Q_EMIT visibleChanged(m_tray_icon->isVisible());
+    Q_EMIT notificationsAvailableChanged();
 }
 
 void DesktopTrayIconController::setBasePixmap(const QPixmap& pixmap)

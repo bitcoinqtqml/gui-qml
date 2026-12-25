@@ -19,6 +19,7 @@
 #include <qml/models/signverifymessagemodel.h>
 #include <qml/models/walletunlock.h>
 #include <qml/models/walletqmlmodeltransaction.h>
+#include <qml/models/transactionactivity.h>
 #include <qml/models/transactionflow.h>
 #include <qml/util.h>
 
@@ -57,6 +58,7 @@
 #include <wallet/wallet.h>
 
 #include <QDateTime>
+#include <QLocale>
 #include <QMetaObject>
 #include <QRegularExpression>
 #include <QScopedValueRollback>
@@ -82,6 +84,55 @@ constexpr unsigned int FEE_RATE_BASIS_VBYTES{1000};
 constexpr std::array<unsigned int, 3> STANDARD_FEE_TARGETS{2, DEFAULT_STANDARD_FEE_TARGET, 10};
 constexpr std::array<unsigned int, 7> CUSTOM_FEE_TARGETS{2, 3, 4, 6, 10, 25, 50};
 const QRegularExpression CUSTOM_FEE_RATE_PATTERN{QStringLiteral(R"(^(?:[0-9]+(?:\.[0-9]{0,3})?|\.[0-9]{1,3})$)")};
+
+struct TransactionNotification {
+    QString title;
+    QString body;
+};
+
+// Use one net wallet impact per transaction, even for multiple recipients.
+// Keep addresses, labels, transaction IDs and payment messages off the desktop.
+TransactionNotification FormatTransactionNotification(const interfaces::WalletTx& tx, int display_unit, const QString& wallet_name)
+{
+    const auto activity = TransactionActivity::fromWalletTx(tx);
+    if (!activity || !activity->replaced_by_txid.isEmpty()) return {};
+
+    using Type = TransactionActivity::Type;
+    QString title;
+    switch (activity->type) {
+    case Type::Mined:
+        //: Desktop notification for a new mining reward, which may still be immature.
+        title = WalletQmlModel::tr("Mined transaction");
+        break;
+    case Type::Consolidation:
+    case Type::Split:
+    case Type::InternalTransfer:
+        //: Desktop notification for a transfer between addresses in the same wallet.
+        title = WalletQmlModel::tr("Internal transfer");
+        break;
+    case Type::Receive:
+        //: Desktop notification for a new incoming wallet payment.
+        title = WalletQmlModel::tr("Incoming transaction");
+        break;
+    case Type::Send:
+        //: Desktop notification for a new outgoing wallet payment.
+        title = WalletQmlModel::tr("Sent transaction");
+        break;
+    case Type::Multiple:
+    case Type::Other:
+        //: Desktop notification for a transaction with several or mixed wallet actions.
+        title = WalletQmlModel::tr("New transaction");
+        break;
+    }
+
+    const auto unit = QmlBitcoinUnits::fromDisplayUnit(display_unit);
+    const auto impact = activity->walletImpact();
+    const QLocale locale;
+    QString body = QmlBitcoinUnits::formatForDisplay(unit, impact, true, locale) + " " + QmlBitcoinUnits::label(unit, impact);
+    if (!wallet_name.isEmpty()) body += "\n" + wallet_name.simplified();
+    body += "\n" + locale.toString(QDateTime::fromSecsSinceEpoch(activity->timestamp), QLocale::ShortFormat);
+    return {title, body};
+}
 
 struct ReceiveRequestPaymentScan {
     std::map<Txid, std::map<QString, CAmount>> payments;
@@ -2237,8 +2288,17 @@ void WalletQmlModel::refreshReceiveRequestPayments()
     Q_EMIT receiveRequestReconciliationPendingChanged();
 }
 
+void WalletQmlModel::setTransactionNotifications(std::optional<int> display_unit, bool include_wallet)
+{
+    if (m_notification_unit == display_unit && m_include_notification_wallet == include_wallet) return;
+    m_notification_unit = display_unit;
+    m_include_notification_wallet = include_wallet;
+    m_notification_generation->fetch_add(1);
+}
+
 void WalletQmlModel::handleReceiveTransactionUpdate(
-    const Txid& id, ChangeType change, std::shared_ptr<std::atomic<int>> pending)
+    const Txid& id, ChangeType change, std::shared_ptr<std::atomic<int>> pending,
+    std::optional<quint64> notification_generation)
 {
     if (m_stopping || !m_session || !m_receive_requests) {
         pending->fetch_sub(1);
@@ -2268,7 +2328,10 @@ void WalletQmlModel::handleReceiveTransactionUpdate(
         }
     }
 
+    const auto notification_unit = notification_generation == m_notification_generation->load() ? m_notification_unit : std::nullopt;
+    const QString notification_wallet = notification_unit && m_include_notification_wallet ? displayName() : QString{};
     struct TxUpdateResult {
+        TransactionNotification notification;
         std::map<QString, CAmount> received;
         std::set<Txid> inactive_related;
         std::vector<QmlRecentRequestEntry> newly_paid_entries;
@@ -2278,7 +2341,8 @@ void WalletQmlModel::handleReceiveTransactionUpdate(
 
     const QPointer<WalletQmlModel> guard{this};
     const bool posted = m_session->postCore(
-        [guard, pending, id, change, request_addresses, active_receiving_address,
+        [guard, pending, id, change, notification_generation, notification_unit, notification_wallet,
+         request_addresses, active_receiving_address,
          txids_by_address, unpaid_entries = std::move(unpaid_entries)](interfaces::Wallet& wallet) mutable {
             TxUpdateResult out;
             try {
@@ -2320,10 +2384,13 @@ void WalletQmlModel::handleReceiveTransactionUpdate(
                             out.inactive_related.insert(rel_id);
                         }
                     }
+                    if (notification_unit) {
+                        out.notification = FormatTransactionNotification(tx, *notification_unit, notification_wallet);
+                    }
                 }
             } catch (...) {
             }
-            guithread::PostToGui([guard, pending, id, change, out = std::move(out)]() mutable {
+            guithread::PostToGui([guard, pending, id, change, notification_generation, out = std::move(out)]() mutable {
                 if (guard && !guard->m_stopping) {
                     guard->removeReceiveRequestPayment(id);
                     for (const Txid& rel_id : out.inactive_related) {
@@ -2356,6 +2423,10 @@ void WalletQmlModel::handleReceiveTransactionUpdate(
                     guard->updateReceivedPaymentRequestAmounts();
                     Q_EMIT guard->transactionChanged(QString::fromStdString(id.ToString()), change);
                     guard->refreshBalance();
+                    if (!out.notification.title.isEmpty() && guard && !guard->m_stopping && guard->available() &&
+                        notification_generation == guard->m_notification_generation->load()) {
+                        Q_EMIT guard->transactionNotification(out.notification.title, out.notification.body);
+                    }
                 }
                 pending->fetch_sub(1);
             });
@@ -4000,12 +4071,22 @@ void WalletQmlModel::subscribeToWalletSignals()
             });
         });
     });
-    m_session->registerHandler([guard, pending](interfaces::Wallet& wallet) {
-        return wallet.handleTransactionChanged([guard, pending](const Txid& id, ChangeType change) {
+    // Sample rescan state at the callback, before a queued delivery can
+    // observe the end of the scan. Payment reconciliation still sees every event.
+    const auto scanning = std::make_shared<std::atomic_bool>(false);
+    m_session->registerHandler([scanning](interfaces::Wallet& wallet) {
+        return wallet.handleShowProgress([scanning](const std::string&, int progress) {
+            scanning->store(progress < 100);
+        });
+    });
+    m_session->registerHandler([guard, pending, scanning, generation = m_notification_generation](interfaces::Wallet& wallet) {
+        return wallet.handleTransactionChanged([guard, pending, scanning, generation](const Txid& id, ChangeType change) {
             pending->fetch_add(1);
-            guithread::PostToGui([guard, pending, id, change] {
+            std::optional<quint64> notification_generation;
+            if (change == CT_NEW && !scanning->load()) notification_generation = generation->load();
+            guithread::PostToGui([guard, pending, id, change, notification_generation] {
                 if (guard && !guard->m_stopping) {
-                    guard->handleReceiveTransactionUpdate(id, change, pending);
+                    guard->handleReceiveTransactionUpdate(id, change, pending, notification_generation);
                 } else {
                     pending->fetch_sub(1);
                 }

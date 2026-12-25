@@ -260,6 +260,7 @@ public:
     QString currentTransactionReviewMessage() const { return m_current_transaction_review_message; }
     QString settingsError() const { return m_settings_error; }
     void setNodeSession(NodeSession* node_session);
+    void setTransactionNotifications(std::optional<int> display_unit, bool include_wallet);
 
 Q_SIGNALS:
     void shutdownFinished();
@@ -303,6 +304,7 @@ Q_SIGNALS:
     // Forwarded on the GUI thread; models must not read wallet state from the
     // Core callback while it holds the wallet lock.
     void transactionChanged(const QString& txid, int change);
+    void transactionNotification(const QString& title, const QString& body);
 
 private:
     enum class CurrentTransactionSource {
@@ -334,7 +336,8 @@ private:
     bool commitPaymentRequestInternal(std::optional<SecureString> passphrase, bool from_receiving);
     void refreshReceiveRequestPayments();
     void removeReceiveRequestPayment(const Txid& txid);
-    void handleReceiveTransactionUpdate(const Txid& id, ChangeType change, std::shared_ptr<std::atomic<int>> pending);
+    void handleReceiveTransactionUpdate(const Txid& id, ChangeType change, std::shared_ptr<std::atomic<int>> pending,
+                                        std::optional<quint64> notification_generation);
     void pollUnconfirmedReceiveRequestPayments();
     void updateReceivePaymentPollTimer();
     CAmount receivedPaymentRequestAmount(const QString& address) const;
@@ -418,6 +421,11 @@ private:
     bool m_transaction_needs_unlock{false};
     QString m_settings_error;
     QString m_display_name;
+    // Core callbacks can precede both GUI dispatch and wallet-strand completion.
+    // Invalidate queued notifications whenever the presentation policy changes.
+    std::shared_ptr<std::atomic<quint64>> m_notification_generation{std::make_shared<std::atomic<quint64>>(0)};
+    std::optional<int> m_notification_unit;
+    bool m_include_notification_wallet{false};
     std::shared_ptr<std::atomic<bool>> m_unload_requested{std::make_shared<std::atomic<bool>>(false)};
     int m_display_unit{0};
     PsbtQmlModel* m_imported_psbt_model{nullptr};
