@@ -26,6 +26,16 @@
 
 #include <atomic>
 
+namespace {
+void DrainNodeStrand(NodeSession& session)
+{
+    std::atomic_bool done{false};
+    session.nodeStrand().post([&done] { done.store(true, std::memory_order_release); });
+    [[maybe_unused]] const bool drained = QTest::qWaitFor([&] { return done.load(std::memory_order_acquire); }, 5'000);
+    QCoreApplication::processEvents();
+}
+} // namespace
+
 #ifndef BITCOINQML_NO_TEST_MAIN
 const TranslateFn G_TRANSLATION_FUN{nullptr};
 #endif
@@ -135,6 +145,7 @@ private Q_SLOTS:
         peers.beginShutdown();
         bans.beginShutdown();
         QTRY_COMPARE(drained.size(), 1);
+        DrainNodeStrand(ts.session);
         const int mempool_queries = node.calls.getMempoolSize.load();
         const int peer_queries = node.calls.getNodesStats.load();
         const int ban_queries = node.calls.getBanned.load();
@@ -161,6 +172,7 @@ private Q_SLOTS:
         peers.beginShutdown();
         bans.beginShutdown();
         clock.stop();
+        DrainNodeStrand(ts.session);
         const int peer_queries = node.calls.getNodesStats.load();
         const int ban_queries = node.calls.getBanned.load();
         peers.startAutoRefresh();

@@ -12,10 +12,18 @@
 #include <util/translation.h>
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <utility>
 
 namespace {
+void DrainNodeStrand(NodeSession& session)
+{
+    std::atomic_bool done{false};
+    session.nodeStrand().post([&done] { done.store(true, std::memory_order_release); });
+    [[maybe_unused]] const bool drained = QTest::qWaitFor([&] { return done.load(std::memory_order_acquire); }, 5'000);
+    QCoreApplication::processEvents();
+}
 interfaces::Node::NodesStats MakeStats(std::initializer_list<CNodeStats> node_stats)
 {
     interfaces::Node::NodesStats stats;
@@ -210,6 +218,8 @@ void PeerListModelTests::startStopAutoRefresh()
     QTRY_VERIFY_WITH_TIMEOUT(get_nodes_stats_calls.load() > calls_after_ctor, AUTO_REFRESH_TRIGGER_TIMEOUT);
 
     model.stopAutoRefresh();
+    DrainNodeStrand(ts.session);
+    DrainNodeStrand(ts.session);
     const int calls_after_stop = get_nodes_stats_calls.load();
     QTest::qWait(AUTO_REFRESH_STOP_WAIT);
     QCOMPARE(get_nodes_stats_calls.load(), calls_after_stop);

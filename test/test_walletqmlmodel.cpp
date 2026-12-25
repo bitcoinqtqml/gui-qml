@@ -1300,7 +1300,7 @@ void WalletQmlModelTests::customFeeRateUpdatesEstimatedTarget()
 
     wallet->get_minimum_fee_fn = [](const wallet::CCoinControl&) { return CAmount{1'000}; };
     model->setCustomFeeRate("2");
-    QTest::qWait(50);
+    DrainWalletCoreStrand(*model);
     QCOMPARE(model->feeTargetBlocks(), 50U);
 
     wallet->get_minimum_fee_fn = [](const wallet::CCoinControl&) { return CAmount{0}; };
