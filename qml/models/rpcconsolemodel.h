@@ -32,8 +32,8 @@
  * Each row carries the content twice: contentHtml for rendering and
  * contentPlain for search offsets, accessibility and copying. Rows appended in
  * one batch share an entry id, so a whole reply can be selected and copied.
- * The rows echoing a submitted command also carry it in the command role, and
- * whether secrets were redacted from it, so the view can offer to run it again.
+ * The rows echoing a submitted command also carry the filtered command and
+ * wallet name so the view can recall it into the input field for editing.
  */
 class RpcOutputListModel : public QAbstractListModel
 {
@@ -48,7 +48,6 @@ public:
         CategoryRole,
         EntryRole,
         CommandRole,
-        RedactedRole,
         WalletNameRole,
     };
 
@@ -67,7 +66,6 @@ public:
         int category;
         int entry;
         QString command;
-        bool redacted;
         QString walletName;
     };
 
@@ -87,7 +85,7 @@ public:
 
     /** Append a block of lines as one batch; only its first row is stamped. */
     void appendLines(const QString& timestamp, const QVector<OutputLine>& lines, int category,
-                     const QString& command = {}, bool redacted = false, const QString& wallet_name = {});
+                     const QString& command = {}, const QString& wallet_name = {});
     void resetAll();
 
 Q_SIGNALS:
@@ -127,7 +125,6 @@ public:
     QString recallWarning() const { return m_recall_warning; }
 
     Q_INVOKABLE bool submitCommand(const QString& command, const QString& wallet_name = {});
-    Q_INVOKABLE bool rerunCommandRow(int row, const QString& wallet_name = {});
     Q_INVOKABLE QString recallCommandRow(int row);
     Q_INVOKABLE QString browseHistory(int direction, const QString& currentText);
     Q_INVOKABLE void resetHistoryNavigation();
@@ -155,9 +152,7 @@ private:
     };
 
     void appendFormattedRow(const QString& time, int category, const QString& rawText,
-                            const QString& command = {}, bool redacted = false,
-                            const QString& wallet_name = {});
-    bool submitCommandInternal(const QString& command, const QString& wallet_name, bool clear_draft_confirmation);
+                            const QString& command = {}, const QString& wallet_name = {});
     void setExecuting(bool executing);
     void setRecallWarning(const QString& warning);
 

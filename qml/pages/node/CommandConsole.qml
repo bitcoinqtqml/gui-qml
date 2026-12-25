@@ -166,34 +166,16 @@ Page {
         return outputView.roleValueAt(row, "command") ?? ""
     }
 
-    function canRunAgain(row) {
-        return root.commandAt(row) !== "" && !outputView.roleValueAt(row, "redacted")
-            && !ApplicationModels.rpcConsoleModel.executing
-    }
-
-    function _populateInputWithoutAutocomplete(command) {
-        internal.navigatingHistory = true
-        inputField.text = command
-        internal.navigatingHistory = false
-        inputField.forceActiveFocus()
-        inputField.cursorPosition = command.length
-    }
-
-    function runCommandAt(row) {
-        if (!root.canRunAgain(row)) return
-        const command = root.commandAt(row)
-        if (!ApplicationModels.rpcConsoleModel.rerunCommandRow(row, root.walletName)
-                && ApplicationModels.rpcConsoleModel.recallWarning.length > 0) {
-            root._populateInputWithoutAutocomplete(command)
-        }
-    }
-
     // Like recalling it from history: the text is set without opening the
     // autocomplete menu, and the cursor goes to the end, not a selection.
     function editCommandAt(row) {
         const command = ApplicationModels.rpcConsoleModel.recallCommandRow(row)
         if (command === "") return
-        root._populateInputWithoutAutocomplete(command)
+        internal.navigatingHistory = true
+        inputField.text = command
+        internal.navigatingHistory = false
+        inputField.forceActiveFocus()
+        inputField.cursorPosition = command.length
     }
 
     function openOutputMenu(row, x, y) {
@@ -254,13 +236,6 @@ Page {
             visible: outputMenu.onCommand
         }
         ContextMenuButton {
-            objectName: "consoleMenuRunAgain"
-            visible: outputMenu.onCommand
-            text: qsTr("Run again")
-            enabled: root.canRunAgain(outputMenu.row)
-            onTriggered: root.runCommandAt(outputMenu.row)
-        }
-        ContextMenuButton {
             objectName: "consoleMenuEdit"
             visible: outputMenu.onCommand
             text: qsTr("Edit command")
@@ -306,19 +281,6 @@ Page {
                     ToolTip.delay: 500
                     ToolTip.text: text
                     onCopyRequested: Clipboard.setText(outputView.entryTextAt(hoverActions.row))
-                }
-                IconButton {
-                    objectName: "consoleHoverRunButton"
-                    visible: hoverActions.onCommand
-                    enabled: root.canRunAgain(hoverActions.row)
-                    size: 24
-                    iconSize: 14
-                    iconSource: "qrc:/icons/refresh"
-                    accessibleName: qsTr("Run again")
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 500
-                    ToolTip.text: qsTr("Run again")
-                    onClicked: root.runCommandAt(hoverActions.row)
                 }
                 IconButton {
                     objectName: "consoleHoverEditButton"

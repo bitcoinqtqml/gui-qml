@@ -196,14 +196,14 @@ private Q_SLOTS:
     void jsonReplyPreservesNestedFormatting();
     void renderedTextMatchesPlainContent();
     void rowsOfOneReplyShareAnEntry();
-    void commandRowsCarryTheRunnableCommand();
+    void commandRowsCarryTheFilteredCommand();
     void trimmingDropsWholeEntries();
     void oversizedBlockKeepsItsTimestamp();
     void plainTextAtReadsThePlainContentRole();
     void availableCommandsIncludesHelpVariants();
     void sensitiveCommandsStayRedactedInOutputAndHistoryAfterClear();
     void historyRecallRefusedOnceWhenWalletTargetChanged();
-    void rerunAndRecallCommandRowGuardWalletTargetChange();
+    void recallCommandRowGuardsWalletTargetChange();
 };
 
 void RpcConsoleModelTests::historyNavigationOldestToNewest()
@@ -655,17 +655,15 @@ void RpcConsoleModelTests::rowsOfOneReplyShareAnEntry()
     QCOMPARE(entry(11), entry(7));
 }
 
-void RpcConsoleModelTests::commandRowsCarryTheRunnableCommand()
+void RpcConsoleModelTests::commandRowsCarryTheFilteredCommand()
 {
     RpcTestStubNode mock;
     TestNodeSession ts{mock};
     RpcConsoleModel model{ts.session};
     auto* out = model.outputModel();
     const int command_role = roleForName(out, "command");
-    const int redacted_role = roleForName(out, "redacted");
     const int content_role = roleForName(out, "plainContent");
     QVERIFY(command_role != -1);
-    QVERIFY(redacted_role != -1);
     const auto value = [&](int row, int role) { return out->data(out->index(row, 0), role); };
 
     QVERIFY(model.submitCommand("getblockcount", "w1"));
@@ -674,7 +672,6 @@ void RpcConsoleModelTests::commandRowsCarryTheRunnableCommand()
     QCOMPARE(out->rowCount(), 3);
     QCOMPARE(value(0, command_role).toString(), QString{});
     QCOMPARE(value(1, command_role).toString(), QStringLiteral("getblockcount"));
-    QCOMPARE(value(1, redacted_role).toBool(), false);
     QCOMPARE(value(2, command_role).toString(), QString{});
 
     QVERIFY(model.submitCommand("walletpassphrase hunter2 60", "w1"));
@@ -683,7 +680,6 @@ void RpcConsoleModelTests::commandRowsCarryTheRunnableCommand()
     QVERIFY(!value(echo, content_role).toString().contains("hunter2"));
     QVERIFY(!value(echo, command_role).toString().contains("hunter2"));
     QVERIFY(value(echo, command_role).toString().startsWith("walletpassphrase"));
-    QCOMPARE(value(echo, redacted_role).toBool(), true);
 }
 
 static QVector<RpcOutputListModel::OutputLine> NumberedLines(int count, const QString& prefix)
@@ -842,7 +838,7 @@ void RpcConsoleModelTests::historyRecallRefusedOnceWhenWalletTargetChanged()
     QVERIFY2(model.recallWarning().contains("no wallet"), qPrintable(model.recallWarning()));
 }
 
-void RpcConsoleModelTests::rerunAndRecallCommandRowGuardWalletTargetChange()
+void RpcConsoleModelTests::recallCommandRowGuardsWalletTargetChange()
 {
     UriCapturingNode mock;
     TestNodeSession ts{mock};
@@ -863,21 +859,23 @@ void RpcConsoleModelTests::rerunAndRecallCommandRowGuardWalletTargetChange()
     QVERIFY(command_row >= 0);
     QCOMPARE(out->get(command_row).value(QStringLiteral("walletName")).toString(), QStringLiteral("alpha"));
 
-    // Re-running in the same wallet executes immediately.
-    QVERIFY(model.rerunCommandRow(command_row, QStringLiteral("alpha")));
+    // Recalling in the same wallet executes on the first Enter without warning.
+    QCOMPARE(model.recallCommandRow(command_row), QStringLiteral("getbalance"));
+    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("alpha")));
     QTRY_VERIFY(!model.executing());
     QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/alpha"));
     QVERIFY(model.recallWarning().isEmpty());
 
-    // Re-running in a different wallet warns first and does not execute.
-    QVERIFY(!model.rerunCommandRow(command_row, QStringLiteral("beta")));
+    // Recalling in a different wallet warns on the first Enter and does not execute.
+    QCOMPARE(model.recallCommandRow(command_row), QStringLiteral("getbalance"));
+    QVERIFY(!model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("beta")));
     QVERIFY(!model.executing());
     QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/alpha"));
     QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("\"beta\""),
              qPrintable(model.recallWarning()));
 
-    // Switching to a third wallet C while the warning names B must update the
-    // warning for C instead of executing on the first Enter.
+    // Switching to a third wallet gamma while the warning names beta updates
+    // the warning for gamma on the first Enter instead of executing.
     QVERIFY(!model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("gamma")));
     QVERIFY(!model.executing());
     QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/alpha"));
@@ -890,20 +888,7 @@ void RpcConsoleModelTests::rerunAndRecallCommandRowGuardWalletTargetChange()
     QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/gamma"));
     QVERIFY(model.recallWarning().isEmpty());
 
-    // A second cross-wallet Run again still requires confirming via Enter
-    // (submitCommand) rather than executing behind the input field.
-    QVERIFY(!model.rerunCommandRow(command_row, QStringLiteral("beta")));
-    QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("\"beta\""),
-             qPrintable(model.recallWarning()));
-    QVERIFY(!model.rerunCommandRow(command_row, QStringLiteral("beta")));
-    QVERIFY(!model.executing());
-    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/gamma"));
-    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("beta")));
-    QTRY_VERIFY(!model.executing());
-    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/beta"));
-    QVERIFY(model.recallWarning().isEmpty());
-
-    // Recalling the row for editing preserves the original wallet context too.
+    // Recalling when no wallet is selected is guarded too.
     QCOMPARE(model.recallCommandRow(command_row), QStringLiteral("getbalance"));
     QVERIFY(!model.submitCommand(QStringLiteral("getbalance"), QString{}));
     QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("no wallet"),
@@ -911,34 +896,6 @@ void RpcConsoleModelTests::rerunAndRecallCommandRowGuardWalletTargetChange()
     QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QString{}));
     QTRY_VERIFY(!model.executing());
     QCOMPARE(mock.lastUri(), QString{});
-
-    // An unrelated same-wallet Run again must not clear wallet protection on
-    // an existing edited draft from another wallet.
-    QVERIFY(model.submitCommand(QStringLiteral("getblockcount"), QStringLiteral("beta")));
-    QTRY_VERIFY(!model.executing());
-    int beta_row = -1;
-    for (int row = out->rowCount() - 1; row >= 0; --row) {
-        if (out->get(row).value(QStringLiteral("command")).toString() == QLatin1String("getblockcount")) {
-            beta_row = row;
-            break;
-        }
-    }
-    QVERIFY(beta_row >= 0);
-
-    // Edit alpha's command while beta is selected, then Run again beta's command.
-    QCOMPARE(model.recallCommandRow(command_row), QStringLiteral("getbalance"));
-    QVERIFY(model.rerunCommandRow(beta_row, QStringLiteral("beta")));
-    QTRY_VERIFY(!model.executing());
-    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/beta"));
-
-    // Pressing Enter on the original draft still warns before executing in beta.
-    QVERIFY(!model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("beta")));
-    QVERIFY(!model.executing());
-    QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("\"beta\""),
-             qPrintable(model.recallWarning()));
-    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("beta")));
-    QTRY_VERIFY(!model.executing());
-    QVERIFY(model.recallWarning().isEmpty());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

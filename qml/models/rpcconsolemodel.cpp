@@ -51,7 +51,6 @@ QVariant RpcOutputListModel::data(const QModelIndex& index, int role) const
     case CategoryRole:     return r.category;
     case EntryRole:        return r.entry;
     case CommandRole:      return r.command;
-    case RedactedRole:     return r.redacted;
     case WalletNameRole:   return r.walletName;
     }
     return {};
@@ -66,7 +65,6 @@ QHash<int, QByteArray> RpcOutputListModel::roleNames() const
         {CategoryRole,     "category"},
         {EntryRole,        "entry"},
         {CommandRole,      "command"},
-        {RedactedRole,     "redacted"},
         {WalletNameRole,   "walletName"},
     };
 }
@@ -82,7 +80,6 @@ QVariantMap RpcOutputListModel::get(int row) const
         {QStringLiteral("category"),     r.category},
         {QStringLiteral("entry"),        r.entry},
         {QStringLiteral("command"),      r.command},
-        {QStringLiteral("redacted"),     r.redacted},
         {QStringLiteral("walletName"),   r.walletName},
     };
 }
@@ -103,7 +100,6 @@ void RpcOutputListModel::appendLines(const QString& timestamp,
                                      const QVector<OutputLine>& lines,
                                      int category,
                                      const QString& command,
-                                     bool redacted,
                                      const QString& wallet_name)
 {
     if (lines.isEmpty()) return;
@@ -132,7 +128,7 @@ void RpcOutputListModel::appendLines(const QString& timestamp,
     for (int i = skipped; i < lines.size(); ++i) {
         m_rows.append(Row{i == skipped ? timestamp : QString{},
                           lines.at(i).html, lines.at(i).plain, category, entry,
-                          command, redacted, wallet_name});
+                          command, wallet_name});
     }
     endInsertRows();
     Q_EMIT countChanged();
@@ -404,18 +400,12 @@ RpcConsoleModel::~RpcConsoleModel()
 }
 
 void RpcConsoleModel::appendFormattedRow(const QString& time, int category, const QString& rawText,
-                                         const QString& command, bool redacted,
-                                         const QString& wallet_name)
+                                         const QString& command, const QString& wallet_name)
 {
-    m_output_model.appendLines(time, EscapeToLines(rawText), category, command, redacted, wallet_name);
+    m_output_model.appendLines(time, EscapeToLines(rawText), category, command, wallet_name);
 }
 
 bool RpcConsoleModel::submitCommand(const QString& command, const QString& wallet_name)
-{
-    return submitCommandInternal(command, wallet_name, /*clear_draft_confirmation=*/true);
-}
-
-bool RpcConsoleModel::submitCommandInternal(const QString& command, const QString& wallet_name, bool clear_draft_confirmation)
 {
     if (m_stopping) return false;
     const QString trimmed_command = command.trimmed();
@@ -442,29 +432,27 @@ bool RpcConsoleModel::submitCommandInternal(const QString& command, const QStrin
 
     if (m_executing) return false;
 
-    if (clear_draft_confirmation) {
-        if (m_pending_wallet_confirmation.has_value()
-            && m_pending_wallet_confirmation->command == filtered_cmd
-            && m_pending_wallet_confirmation->original_wallet != wallet_name
-            && m_pending_wallet_confirmation->warned_target_wallet != wallet_name) {
-            const QString previous_wallet = m_pending_wallet_confirmation->original_wallet;
-            m_pending_wallet_confirmation->warned_target_wallet = wallet_name;
-            if (wallet_name.isEmpty()) {
-                setRecallWarning(tr("Recalled command last ran in \"%1\", but no wallet is selected. Press Enter again to run without a wallet.")
-                                     .arg(previous_wallet));
-            } else if (previous_wallet.isEmpty()) {
-                setRecallWarning(tr("Recalled command last ran without a wallet, but \"%1\" is selected. Press Enter again to run in \"%1\".")
-                                     .arg(wallet_name));
-            } else {
-                setRecallWarning(tr("Recalled command last ran in \"%1\", not \"%2\". Press Enter again to run in \"%2\".")
-                                     .arg(previous_wallet, wallet_name));
-            }
-            return false;
+    if (m_pending_wallet_confirmation.has_value()
+        && m_pending_wallet_confirmation->command == filtered_cmd
+        && m_pending_wallet_confirmation->original_wallet != wallet_name
+        && m_pending_wallet_confirmation->warned_target_wallet != wallet_name) {
+        const QString previous_wallet = m_pending_wallet_confirmation->original_wallet;
+        m_pending_wallet_confirmation->warned_target_wallet = wallet_name;
+        if (wallet_name.isEmpty()) {
+            setRecallWarning(tr("Recalled command last ran in \"%1\", but no wallet is selected. Press Enter again to run without a wallet.")
+                                 .arg(previous_wallet));
+        } else if (previous_wallet.isEmpty()) {
+            setRecallWarning(tr("Recalled command last ran without a wallet, but \"%1\" is selected. Press Enter again to run in \"%1\".")
+                                 .arg(wallet_name));
+        } else {
+            setRecallWarning(tr("Recalled command last ran in \"%1\", not \"%2\". Press Enter again to run in \"%2\".")
+                                 .arg(previous_wallet, wallet_name));
         }
-
-        setRecallWarning(QString{});
-        m_pending_wallet_confirmation.reset();
+        return false;
     }
+
+    setRecallWarning(QString{});
+    m_pending_wallet_confirmation.reset();
 
     if (m_history.isEmpty() || m_history.last().command != filtered_cmd || m_history.last().wallet_name != wallet_name) {
         m_history.append(HistoryEntry{filtered_cmd, wallet_name});
@@ -485,7 +473,7 @@ bool RpcConsoleModel::submitCommandInternal(const QString& command, const QStrin
         m_last_wallet_name = wallet_name;
     }
 
-    appendFormattedRow(time, CMD_REQUEST, filtered_cmd, filtered_cmd, filtered_cmd != trimmed_command, wallet_name);
+    appendFormattedRow(time, CMD_REQUEST, filtered_cmd, filtered_cmd, wallet_name);
     setExecuting(true);
 
     const QString key_color_hex = m_key_color.name();
@@ -507,27 +495,6 @@ bool RpcConsoleModel::submitCommandInternal(const QString& command, const QStrin
         return false;
     }
     return true;
-}
-
-bool RpcConsoleModel::rerunCommandRow(int row, const QString& wallet_name)
-{
-    if (m_stopping || m_executing) return false;
-    const auto* entry = m_output_model.rowAt(row);
-    if (!entry || entry->command.isEmpty() || entry->redacted) return false;
-
-    const QString command = entry->command;
-    const QString original_wallet = entry->walletName;
-
-    if (original_wallet != wallet_name) {
-        // Cross-wallet reruns always warn and stage the command in the input
-        // field so the user confirms with Enter (which also clears the input).
-        m_pending_wallet_confirmation = PendingWalletConfirmation{command, original_wallet, std::nullopt};
-        return submitCommandInternal(command, wallet_name, /*clear_draft_confirmation=*/true);
-    }
-
-    // Re-running a row from the current wallet does not touch the input field,
-    // so preserve any pending wallet confirmation on an existing draft.
-    return submitCommandInternal(command, wallet_name, /*clear_draft_confirmation=*/false);
 }
 
 QString RpcConsoleModel::recallCommandRow(int row)
