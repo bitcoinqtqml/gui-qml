@@ -907,6 +907,34 @@ void RpcConsoleModelTests::rerunAndRecallCommandRowGuardWalletTargetChange()
     QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QString{}));
     QTRY_VERIFY(!model.executing());
     QCOMPARE(mock.lastUri(), QString{});
+
+    // An unrelated same-wallet Run again must not clear wallet protection on
+    // an existing edited draft from another wallet.
+    QVERIFY(model.submitCommand(QStringLiteral("getblockcount"), QStringLiteral("beta")));
+    QTRY_VERIFY(!model.executing());
+    int beta_row = -1;
+    for (int row = out->rowCount() - 1; row >= 0; --row) {
+        if (out->get(row).value(QStringLiteral("command")).toString() == QLatin1String("getblockcount")) {
+            beta_row = row;
+            break;
+        }
+    }
+    QVERIFY(beta_row >= 0);
+
+    // Edit alpha's command while beta is selected, then Run again beta's command.
+    QCOMPARE(model.recallCommandRow(command_row), QStringLiteral("getbalance"));
+    QVERIFY(model.rerunCommandRow(beta_row, QStringLiteral("beta")));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/beta"));
+
+    // Pressing Enter on the original draft still warns before executing in beta.
+    QVERIFY(!model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("beta")));
+    QVERIFY(!model.executing());
+    QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("\"beta\""),
+             qPrintable(model.recallWarning()));
+    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("beta")));
+    QTRY_VERIFY(!model.executing());
+    QVERIFY(model.recallWarning().isEmpty());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

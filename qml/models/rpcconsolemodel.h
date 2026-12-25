@@ -157,6 +157,7 @@ private:
     void appendFormattedRow(const QString& time, int category, const QString& rawText,
                             const QString& command = {}, bool redacted = false,
                             const QString& wallet_name = {});
+    bool submitCommandInternal(const QString& command, const QString& wallet_name, bool clear_draft_confirmation);
     void setExecuting(bool executing);
     void setRecallWarning(const QString& warning);
 
