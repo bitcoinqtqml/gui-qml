@@ -40,6 +40,7 @@ TestCase {
             windowUnderTest.close()
             windowUnderTest.destroy()
             windowUnderTest = null
+            wait(0)
         }
         nodeModel.fatalException = false
         nodeModel.setStartupErrorForTest("")
