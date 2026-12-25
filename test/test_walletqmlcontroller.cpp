@@ -13,6 +13,7 @@
 #include <outputtype.h>
 #include <qml/walletqmlcontroller.h>
 #include <scheduler.h>
+#include <test/mocks/fakeurlopener.h>
 #include <test/mocks/mocknode.h>
 #include <test/mocks/testsession.h>
 #include <util/translation.h>
@@ -38,6 +39,7 @@ namespace {
 
 struct ControllerSessionBase {
     TestNodeSession test_session;
+    FakeUrlOpener url_opener;
     explicit ControllerSessionBase(interfaces::Node& node) : test_session(node) {}
 };
 
@@ -46,7 +48,7 @@ class DrainingWalletController : private ControllerSessionBase, public WalletQml
 public:
     explicit DrainingWalletController(interfaces::Node& node)
         : ControllerSessionBase(node)
-        , WalletQmlController(test_session.session, test_session.preferences)
+        , WalletQmlController(test_session.session, test_session.preferences, url_opener)
     {
         connect(this, &WalletQmlController::walletsDrained, this, [this] { m_drained = true; });
     }
@@ -59,6 +61,7 @@ public:
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
     TestNodeSession& testSession() { return test_session; }
+    FakeUrlOpener& urlOpener() { return url_opener; }
     void initialize()
     {
         WalletQmlController::initialize();
@@ -1613,14 +1616,9 @@ void WalletQmlControllerTests::openWalletLocationOpensWalletDirectory()
     DrainingWalletController controller(node);
     controller.initialize();
 
-    QString opened_path;
-    controller.setOpenLocalPathFnForTesting([&](const QString& path) {
-        opened_path = path;
-        return true;
-    });
-
     QVERIFY(controller.openWalletLocation(controller.selectedWallet()));
-    QCOMPARE(opened_path, QFileInfo{wallet_dir.filePath("created_wallet")}.absoluteFilePath());
+    QCOMPARE(controller.urlOpener().openedUrls().size(), 1);
+    QCOMPARE(controller.urlOpener().lastOpenedUrl().toLocalFile(), QFileInfo{wallet_dir.filePath("created_wallet")}.absoluteFilePath());
     QVERIFY(controller.walletLocationOpenError().isEmpty());
 }
 
@@ -1643,15 +1641,11 @@ void WalletQmlControllerTests::openWalletLocationReportsOpenFailure()
 
     DrainingWalletController controller(node);
     controller.initialize();
-
-    QString opened_path;
-    controller.setOpenLocalPathFnForTesting([&](const QString& path) {
-        opened_path = path;
-        return false;
-    });
+    controller.urlOpener().setOpenResult(false);
 
     QVERIFY(!controller.openWalletLocation(controller.selectedWallet()));
-    QCOMPARE(opened_path, QFileInfo{wallet_dir.filePath("created_wallet")}.absoluteFilePath());
+    QCOMPARE(controller.urlOpener().openedUrls().size(), 1);
+    QCOMPARE(controller.urlOpener().lastOpenedUrl().toLocalFile(), QFileInfo{wallet_dir.filePath("created_wallet")}.absoluteFilePath());
     QCOMPARE(controller.walletLocationOpenError(), QString{"Could not open wallet file location."});
 }
 
@@ -1674,14 +1668,8 @@ void WalletQmlControllerTests::openWalletLocationReportsMissingWalletPath()
     DrainingWalletController controller(node);
     controller.initialize();
 
-    bool opened{false};
-    controller.setOpenLocalPathFnForTesting([&](const QString&) {
-        opened = true;
-        return true;
-    });
-
     QVERIFY(!controller.openWalletLocation(controller.selectedWallet()));
-    QVERIFY(!opened);
+    QVERIFY(controller.urlOpener().openedUrls().isEmpty());
     QCOMPARE(controller.walletLocationOpenError(), QString{"Wallet file not found: %1"}.arg(QFileInfo{wallet_dir.filePath("missing_wallet")}.absoluteFilePath()));
 }
 
