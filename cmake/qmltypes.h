@@ -16,6 +16,7 @@
 #include <qml/clipboard.h>
 #include <qml/components/blockclockdial.h>
 #include <qml/controls/linegraph.h>
+#include <qml/datelocale.h>
 #include <qml/models/activityfilterproxymodel.h>
 #include <qml/models/addresslistmodel.h>
 #include <qml/models/banlistmodel.h>
@@ -353,6 +354,13 @@ struct QmlAppLocaleForeign {
     Q_GADGET
     QML_FOREIGN(QmlAppLocale)
     QML_NAMED_ELEMENT(AppLocale)
+    QML_SINGLETON
+};
+
+struct DateLocaleForeign {
+    Q_GADGET
+    QML_FOREIGN(DateLocale)
+    QML_NAMED_ELEMENT(DateLocale)
     QML_SINGLETON
 };
 
