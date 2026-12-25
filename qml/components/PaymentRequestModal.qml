@@ -17,6 +17,46 @@ DialogPopup {
     property string repeatRequestId: ""
     readonly property alias card: card
 
+    property bool closeAfterUpdate: false
+    busy: card.pendingUpdateId !== ""
+    // Outside presses must never throw away an edit. Handle Escape in the sheet.
+    dismissible: !card.modified
+
+    function requestClose() {
+        if (busy || closePrompt.visible || !opened) return
+        if (card.modified) closePrompt.open()
+        else close()
+    }
+
+    property AlertPopup closePrompt: AlertPopup {
+        objectName: "paymentRequestClosePrompt"
+        parent: root.parent
+        title: qsTr("Save changes before closing?")
+        message: qsTr("If you discard your changes, the saved payment request will stay the same.")
+
+        AlertAction {
+            text: qsTr("Keep editing")
+            role: AlertAction.Cancel
+            buttonObjectName: "paymentRequestKeepEditingButton"
+        }
+        AlertAction {
+            text: qsTr("Discard")
+            role: AlertAction.Neutral
+            buttonObjectName: "paymentRequestDiscardButton"
+            onTriggered: root.close()
+        }
+        AlertAction {
+            text: qsTr("Save")
+            buttonObjectName: "paymentRequestSaveCloseButton"
+            enabled: card.canUpdate
+            onTriggered: {
+                // Submission can fail immediately or complete on the wallet strand.
+                root.closeAfterUpdate = true
+                if (!card.saveFields()) root.closeAfterUpdate = false
+            }
+        }
+    }
+
     title: qsTr("Payment request")
     sheet: true
     implicitWidth: 560
@@ -30,6 +70,7 @@ DialogPopup {
     exitOffset: 0
 
     function openRequest(requestId, fromY) {
+        if (busy || (visible && card.modified)) return false
         if (!wallet || !wallet.loadPaymentRequestDetail(requestId)) return false
         originY = fromY === undefined ? -1 : fromY
         card.resetFields()
@@ -38,6 +79,10 @@ DialogPopup {
         return true
     }
     onAboutToShow: if (scroll.contentItem) scroll.contentItem.contentY = 0
+    onAboutToHide: {
+        closePrompt.close()
+        closeAfterUpdate = false
+    }
     onClosed: {
         if (wallet && deletedRequestId) {
             for (const request of [wallet.currentPaymentRequest, wallet.detailPaymentRequest]) {
@@ -62,12 +107,17 @@ DialogPopup {
     onWalletChanged: {
         if (openedWallet && wallet !== openedWallet) {
             repeatRequestId = ""
+            card.pendingUpdateId = ""
             close()
         }
     }
 
     contentItem: ScrollView {
         id: scroll
+        Keys.onEscapePressed: function(event) {
+            event.accepted = true
+            if (!event.isAutoRepeat) root.requestClose()
+        }
         clip: true
         contentWidth: availableWidth
         contentHeight: card.implicitHeight
@@ -79,7 +129,14 @@ DialogPopup {
             wallet: root.wallet
             request: root.wallet ? root.wallet.detailPaymentRequest : null
             modalView: true
-            onCloseRequested: root.close()
+            enabled: !root.busy
+            onCloseRequested: root.requestClose()
+            onModifiedChanged: if (!modified && root.closePrompt) root.closePrompt.close()
+            onUpdateFinished: function(success) {
+                if (!root.closeAfterUpdate) return
+                root.closeAfterUpdate = false
+                if (success) root.close()
+            }
             onRequestAgain: function(requestId) {
                 root.repeatRequestId = requestId
                 root.close()

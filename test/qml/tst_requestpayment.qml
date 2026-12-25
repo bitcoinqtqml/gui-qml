@@ -94,6 +94,7 @@ TestCase {
         testWalletModel.lastTemplateRequestId = ""
         testWalletModel.lastRemovedRequestId = ""
         testWalletModel.removeReceiveRequestResult = true
+        testWalletModel.deferPaymentRequestUpdate = false
         testWalletModel.updatePaymentRequestResult = true
         testWalletModel.ensureReceivingAddressResult = true
         testWalletModel.receiveRequestReconciliationPending = false
@@ -904,14 +905,108 @@ TestCase {
         compare(card.request.address, address)
     }
 
-    function test_closing_modal_discards_unsaved_field() {
+    function openClosePrompt(modal) {
+        findChild(modal.card, "paymentRequestModalClose").clicked()
+        tryCompare(modal.closePrompt, "opened", true)
+        return modal.closePrompt
+    }
+
+    function test_clean_and_reverted_requests_close_without_prompt() {
         const page = createPage()
         const card = createRequest(page)
-        editField(card, "requestPaymentMessageInput", "Saved on close")
-        const request = card.request
-        page.requestModal.close()
+        editField(card, "requestPaymentMessageInput", "Draft")
+        editField(card, "requestPaymentMessageInput", "")
+        findChild(card, "paymentRequestModalClose").clicked()
         tryCompare(page.requestModal, "visible", false)
-        compare(request.message, "")
+        verify(!page.requestModal.closePrompt.visible)
+    }
+
+    function test_escape_and_keep_editing_preserve_changes_until_discard() {
+        const page = createPage()
+        const card = createRequest(page)
+        const modal = page.requestModal
+        const input = editField(card, "requestPaymentMessageInput", "Draft")
+        compare(modal.closePolicy, Popup.NoAutoClose)
+        keyClick(Qt.Key_Escape)
+        tryCompare(modal.closePrompt, "opened", true)
+        keyClick(Qt.Key_Escape)
+        tryCompare(modal.closePrompt, "visible", false)
+        verify(modal.opened)
+        compare(input.text, "Draft")
+        const prompt = openClosePrompt(modal)
+        findChild(prompt.contentItem, "paymentRequestKeepEditingButton").clicked()
+        tryCompare(prompt, "visible", false)
+        compare(input.text, "Draft")
+        verify(!modal.openRequest(card.request.id))
+        openClosePrompt(modal)
+        findChild(prompt.contentItem, "paymentRequestDiscardButton").clicked()
+        tryCompare(modal, "visible", false)
+        compare(card.request.message, "")
+        verify(!card.modified)
+    }
+
+    function test_save_on_close_keeps_invalid_amount_for_correction() {
+        const page = createPage()
+        const card = createRequest(page)
+        const amount = editField(card, "requestPaymentAmountInput", ".")
+        const prompt = openClosePrompt(page.requestModal)
+        findChild(prompt.contentItem, "paymentRequestSaveCloseButton").clicked()
+        tryCompare(prompt, "visible", false)
+        verify(page.requestModal.opened)
+        verify(!page.requestModal.busy)
+        verify(card.amountErrorText !== "")
+        compare(amount.text, ".")
+        compare(card.request.amount.satoshi, 0)
+    }
+
+    function test_save_on_close_retries_after_failure() {
+        const page = createPage()
+        const card = createRequest(page)
+        const input = editField(card, "requestPaymentMessageInput", "Invoice 15")
+        const prompt = openClosePrompt(page.requestModal)
+        const save = findChild(prompt.contentItem, "paymentRequestSaveCloseButton")
+        testWalletModel.receiveRequestReconciliationPending = true
+        verify(!save.enabled)
+        testWalletModel.receiveRequestReconciliationPending = false
+        verify(save.enabled)
+        testWalletModel.updatePaymentRequestResult = false
+        save.clicked()
+        tryCompare(prompt, "visible", false)
+        verify(page.requestModal.opened)
+        verify(card.errorText !== "")
+        compare(input.text, "Invoice 15")
+        compare(card.request.message, "")
+        testWalletModel.updatePaymentRequestResult = true
+        openClosePrompt(page.requestModal)
+        save.clicked()
+        tryCompare(page.requestModal, "visible", false)
+        compare(card.request.message, "Invoice 15")
+    }
+
+    function test_save_on_close_waits_for_matching_update() {
+        const page = createPage()
+        const card = createRequest(page)
+        const modal = page.requestModal
+        card.request.paymentReceived = true
+        const note = editField(card, "requestPaymentNoteSelfInput", "Private")
+        testWalletModel.deferPaymentRequestUpdate = true
+        const prompt = openClosePrompt(modal)
+        findChild(prompt.contentItem, "paymentRequestSaveCloseButton").clicked()
+        tryCompare(prompt, "visible", false)
+        testWalletModel.paymentRequestUpdated("other", true)
+        verify(modal.opened && modal.busy)
+        verify(!note.enabled)
+        verify(!card.saveFields())
+        testWalletModel.paymentRequestUpdated(card.request.id, false)
+        verify(modal.opened && !modal.busy)
+        compare(note.text, "Private")
+        verify(note.enabled)
+        verify(card.errorText !== "")
+        // A normal Update after a failed Save must not close the editor.
+        testWalletModel.deferPaymentRequestUpdate = false
+        verify(card.saveFields())
+        compare(card.request.noteSelf, "Private")
+        verify(modal.opened)
     }
 
     function test_received_payment_freezes_fields_and_hides_sharing() {

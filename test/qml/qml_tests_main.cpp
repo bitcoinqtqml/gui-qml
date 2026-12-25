@@ -1264,6 +1264,7 @@ class MockWalletQmlModel : public QObject
     Q_PROPERTY(QString lastTemplateRequestId MEMBER m_last_template_request_id NOTIFY lastTemplateRequestIdChanged)
     Q_PROPERTY(QString lastRemovedRequestId MEMBER m_last_removed_request_id NOTIFY lastRemovedRequestIdChanged)
     Q_PROPERTY(bool removeReceiveRequestResult MEMBER m_remove_receive_request_result NOTIFY removeReceiveRequestResultChanged)
+    Q_PROPERTY(bool deferPaymentRequestUpdate MEMBER m_defer_payment_request_update)
     Q_PROPERTY(bool updatePaymentRequestResult MEMBER m_update_payment_request_result NOTIFY updatePaymentRequestResultChanged)
 
 public:
@@ -1297,6 +1298,7 @@ public:
     QString m_last_template_request_id;
     QString m_last_removed_request_id;
     bool m_remove_receive_request_result{true};
+    bool m_defer_payment_request_update{false};
     bool m_update_payment_request_result{true};
     bool m_receive_request_reconciliation_pending{false};
     QString m_saved_payment_request_label;
@@ -1673,6 +1675,7 @@ public:
     Q_INVOKABLE bool updatePaymentRequest(const QString& id, qint64 amount, const QString& label, const QString& message, const QString& note)
     {
         auto* request = &m_detail_payment_request;
+        if (m_defer_payment_request_update) return true;
         if (!m_update_payment_request_result || request->m_id != id) {
             Q_EMIT paymentRequestUpdated(id, false);
             return false;
