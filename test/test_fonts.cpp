@@ -9,6 +9,7 @@
 #include <QFont>
 #include <QFontDatabase>
 #include <QGlyphRun>
+#include <QGuiApplication>
 #include <QRawFont>
 #include <QSet>
 #include <QTextLayout>
@@ -55,9 +56,11 @@ void FontsTests::initTestCase()
 // A skip in initTestCase() leaves later classes in the shared runner with 0 tests.
 void FontsTests::init()
 {
-    if (!QFontDatabase::families().contains(QStringLiteral("BitcoinCoreSans"))) {
-        QSKIP("Platform has no application font support; run with -platform offscreen");
+    if (QGuiApplication::platformName() == QLatin1String("minimal")) {
+        QSKIP("Minimal platform has no application font support; run with -platform offscreen");
     }
+    QVERIFY2(QFontDatabase::families().contains(QStringLiteral("BitcoinCoreSans")),
+             "Bundled BitcoinCoreSans font failed to load");
 }
 
 void FontsTests::latinTextUsesBitcoinCoreSans()

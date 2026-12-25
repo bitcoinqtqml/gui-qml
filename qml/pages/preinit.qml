@@ -17,7 +17,7 @@ ApplicationWindow {
     width: minimumWidth
     height: minimumHeight
     color: Theme.color.background
-    LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
+    LayoutMirroring.enabled: AppLocale.layoutDirection === Qt.RightToLeft
     LayoutMirroring.childrenInherit: true
     palette.highlight: Theme.color.selection
     palette.highlightedText: Theme.color.selectedText

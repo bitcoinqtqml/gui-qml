@@ -573,9 +573,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     const auto install_language = [&](const QString& lang) {
         translations.install(lang);
         LocaleFormat::setLanguage(QmlLocaleName(QmlNamesLocale()));
-        const bool rtl = !lang.isEmpty() && QLocale(lang).textDirection() == Qt::RightToLeft;
-        const bool reverse = gArgs.GetBoolArg("-reverselayout", false);
-        QGuiApplication::setLayoutDirection(rtl != reverse ? Qt::RightToLeft : Qt::LeftToRight);
+        QGuiApplication::setLayoutDirection(translations.layoutDirection(gArgs.GetBoolArg("-reverselayout", false)));
     };
 
     // Parse command-line options. We do this after qt in order to show an error if there are problems parsing these.

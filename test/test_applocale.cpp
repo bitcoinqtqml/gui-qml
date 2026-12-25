@@ -8,8 +8,10 @@
 
 #include <QCoreApplication>
 #include <QFile>
+#include <QGuiApplication>
 #include <QLocale>
 #include <QScopeGuard>
+#include <QSignalSpy>
 
 class AppLocaleTests : public QObject
 {
@@ -27,6 +29,7 @@ private Q_SLOTS:
     void wordDatesDropWordsFromAnotherLanguagePattern();
     void missingScriptFallsBackToEnglish();
     void untranslatedLanguageNamesFallBackToEnglish();
+    void layoutDirectionFollowsLoadedQmlTranslation();
 };
 
 void AppLocaleTests::systemDefaultInstallsSystemLanguageTranslations()
@@ -196,6 +199,49 @@ void AppLocaleTests::missingScriptFallsBackToEnglish()
 
     translations.install(QStringLiteral("kk@latin"));
     QCOMPARE(QmlNamesLocale().monthName(1), QStringLiteral("January"));
+}
+
+void AppLocaleTests::layoutDirectionFollowsLoadedQmlTranslation()
+{
+    QVERIFY(QFile::exists(QStringLiteral(":/translations/bitcoin_qml_ar.qm")));
+    QVERIFY(!QFile::exists(QStringLiteral(":/translations/bitcoin_qml_he.qm")));
+
+    QmlTranslations translations;
+    const auto restore = qScopeGuard([&] { translations.install(QString{}); });
+
+    translations.install(QStringLiteral("ar"));
+    QVERIFY(translations.hasQmlTranslation());
+    QCOMPARE(translations.layoutDirection(), Qt::RightToLeft);
+    QCOMPARE(translations.layoutDirection(/*reverse=*/true), Qt::LeftToRight);
+
+    // System default with an Arabic locale or UI language also enables RTL.
+    const QLocale arabic_system{QStringLiteral("ar_EG")};
+    translations.install(QString{}, arabic_system);
+    QVERIFY(translations.hasQmlTranslation());
+    QCOMPARE(translations.layoutDirection(), Qt::RightToLeft);
+
+    const QLocale english_system{QStringLiteral("en_US")};
+    translations.install(QString{}, english_system, {QStringLiteral("ar")});
+    QVERIFY(translations.hasQmlTranslation());
+    QCOMPARE(translations.layoutDirection(), Qt::RightToLeft);
+
+    // Untranslated RTL languages fall back to English QML text, so keep LTR.
+    translations.install(QStringLiteral("he"));
+    QVERIFY(!translations.hasQmlTranslation());
+    QCOMPARE(translations.layoutDirection(), Qt::LeftToRight);
+    QCOMPARE(translations.layoutDirection(/*reverse=*/true), Qt::RightToLeft);
+
+    const Qt::LayoutDirection original_direction{QGuiApplication::layoutDirection()};
+    const auto restore_direction = qScopeGuard([original_direction] {
+        QGuiApplication::setLayoutDirection(original_direction);
+    });
+    QGuiApplication::setLayoutDirection(Qt::LeftToRight);
+    QmlAppLocale app_locale;
+    QSignalSpy direction_spy(&app_locale, &QmlAppLocale::layoutDirectionChanged);
+    QCOMPARE(app_locale.layoutDirection(), Qt::LeftToRight);
+    QGuiApplication::setLayoutDirection(Qt::RightToLeft);
+    QCOMPARE(app_locale.layoutDirection(), Qt::RightToLeft);
+    QCOMPARE(direction_spy.count(), 1);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

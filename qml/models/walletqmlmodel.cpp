@@ -8,6 +8,7 @@
 
 #include <common/messages.h>
 #include <qml/bitcoinamount.h>
+#include <qml/localeformat.h>
 #include <qml/models/addresslistmodel.h>
 #include <qml/models/paymentrequest.h>
 #include <qml/models/preferencesstore.h>
@@ -130,7 +131,7 @@ TransactionNotification FormatTransactionNotification(const interfaces::WalletTx
     const QLocale locale;
     QString body = QmlBitcoinUnits::formatForDisplay(unit, impact, true, locale) + " " + QmlBitcoinUnits::label(unit, impact);
     if (!wallet_name.isEmpty()) body += "\n" + wallet_name.simplified();
-    body += "\n" + locale.toString(QDateTime::fromSecsSinceEpoch(activity->timestamp), QLocale::ShortFormat);
+    body += "\n" + LocaleFormat::formatShortDateTime(QDateTime::fromSecsSinceEpoch(activity->timestamp));
     return {title, body};
 }
 

@@ -6,6 +6,7 @@
 #include <qml/datelocale.h>
 
 #include <QCoreApplication>
+#include <QGuiApplication>
 #include <QRegularExpression>
 #include <QSet>
 
@@ -173,6 +174,19 @@ QString QmlWordDateFormat(QmlWordDate kind, const QLocale& names, const QLocale&
         : QStringLiteral("MMMM yyyy");
 }
 
+QmlAppLocale::QmlAppLocale(QObject* parent)
+    : QObject(parent)
+{
+    if (auto* app = qGuiApp) {
+        connect(app, &QGuiApplication::layoutDirectionChanged, this, &QmlAppLocale::layoutDirectionChanged);
+    }
+}
+
+Qt::LayoutDirection QmlAppLocale::layoutDirection() const
+{
+    return QGuiApplication::layoutDirection();
+}
+
 QString QmlAppLocale::wordDateFormat(const QString& names_locale, bool month_year) const
 {
     return QmlWordDateFormat(month_year ? QmlWordDate::MonthYear : QmlWordDate::Long,
@@ -219,4 +233,12 @@ void QmlTranslations::install(const QString& language, const QLocale& system_loc
     };
     replace(m_app_translator, std::move(app_translator));
     replace(m_qml_translator, std::move(qml_translator));
+}
+
+Qt::LayoutDirection QmlTranslations::layoutDirection(bool reverse) const
+{
+    // Mirror only when an RTL QML catalog is actually active, so untranslated
+    // RTL tags do not mirror the English interface backwards.
+    const bool rtl = hasQmlTranslation() && QmlNamesLocale().textDirection() == Qt::RightToLeft;
+    return rtl != reverse ? Qt::RightToLeft : Qt::LeftToRight;
 }

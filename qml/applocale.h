@@ -18,6 +18,8 @@ public:
     void install(const QString& language, const QLocale& system_locale = QLocale::system());
     // The UI languages can differ from the regional locale, such as LANGUAGE=es with LANG=en_US.
     void install(const QString& language, const QLocale& system_locale, const QStringList& ui_languages);
+    bool hasQmlTranslation() const { return m_qml_translator != nullptr; }
+    Qt::LayoutDirection layoutDirection(bool reverse = false) const;
 
 private:
     std::unique_ptr<QTranslator> m_app_translator;
@@ -35,10 +37,15 @@ QString QmlWordDateFormat(QmlWordDate kind, const QLocale& names, const QLocale&
 class QmlAppLocale : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(Qt::LayoutDirection layoutDirection READ layoutDirection NOTIFY layoutDirectionChanged)
 
 public:
-    using QObject::QObject;
+    explicit QmlAppLocale(QObject* parent = nullptr);
+    Qt::LayoutDirection layoutDirection() const;
     Q_INVOKABLE QString wordDateFormat(const QString& names_locale, bool month_year) const;
+
+Q_SIGNALS:
+    void layoutDirectionChanged();
 };
 
 QString QmlLocaleName(const QLocale& locale);
