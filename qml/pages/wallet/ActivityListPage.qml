@@ -85,30 +85,16 @@ Page {
             : qsTr("The Activity CSV could not be saved. Check the file path and try again.")
     }
 
-    function normalizeLocalPath(path) {
-        var value = String(path)
-        if (value.indexOf("file:///") === 0) {
-            if (Qt.platform.os === "windows") {
-                return decodeURIComponent(value.substring(8))
-            }
-            return decodeURIComponent(value.substring(7))
-        }
-        if (value.indexOf("file://") === 0) {
-            return decodeURIComponent(value.substring(7))
-        }
-        return value
-    }
-
     // Folder of the last accepted export, so the next one starts there.
-    property url exportFolder: ApplicationModels.walletController.homeFolderUrl()
+    property url exportFolder: FilePaths.homeFolderUrl
 
     function defaultExportFileUrl() {
         const stamp = Qt.formatDateTime(new Date(), "yyyy-MM-dd-HHmm")
-        return ApplicationModels.walletController.fileUrlInFolder(root.exportFolder, "activity-" + stamp + ".csv")
+        return FilePaths.fileUrlInFolder(root.exportFolder, "activity-" + stamp + ".csv")
     }
 
     function exportActivity(path) {
-        const ok = activityFilterProxy.exportCsv(normalizeLocalPath(path))
+        const ok = activityFilterProxy.exportCsv(path)
         exportSucceeded = ok
         exportResultPopup.open()
     }
@@ -188,7 +174,7 @@ Page {
         currentFile: root.defaultExportFileUrl()
         nameFilters: [qsTr("Comma separated file (*.csv)")]
         onAccepted: {
-            const folder = ApplicationModels.walletController.folderUrlOfFile(exportDialog.selectedFile)
+            const folder = FilePaths.folderUrlOfFile(exportDialog.selectedFile)
             if (folder.toString().length > 0) root.exportFolder = folder
             root.exportActivity(exportDialog.selectedFile.toString())
         }

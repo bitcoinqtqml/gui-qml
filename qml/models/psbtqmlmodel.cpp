@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <qml/filepaths.h>
 #include <qml/guithread.h>
 #include <qml/models/psbtqmlmodel.h>
 
@@ -35,7 +36,6 @@
 #include <QIODevice>
 #include <QPointer>
 #include <QSaveFile>
-#include <QUrl>
 
 namespace {
 
@@ -127,18 +127,9 @@ QStringList BuildPsbtSummary(const PartiallySignedTransaction& psbt, interfaces:
 
 } // namespace
 
-QString PsbtQmlModel::LocalFilePath(const QString& path)
-{
-    const QUrl url(path);
-    if (url.isLocalFile()) {
-        return url.toLocalFile();
-    }
-    return path;
-}
-
 QString PsbtQmlModel::LoadPsbtFromFile(const QString& path, PartiallySignedTransaction& psbt)
 {
-    QFile file(LocalFilePath(path));
+    QFile file(FilePaths::LocalFilePath(path));
     if (!file.open(QIODevice::ReadOnly)) {
         return tr("Could not open PSBT file: %1").arg(file.errorString());
     }
@@ -180,7 +171,7 @@ QString PsbtQmlModel::PsbtErrorText(common::PSBTError error)
 
 QString PsbtQmlModel::SavePsbtToFile(const PartiallySignedTransaction& psbt, const QString& path)
 {
-    QSaveFile file(LocalFilePath(path));
+    QSaveFile file(FilePaths::LocalFilePath(path));
     if (!file.open(QIODevice::WriteOnly)) {
         return tr("Could not save PSBT: %1").arg(file.errorString());
     }

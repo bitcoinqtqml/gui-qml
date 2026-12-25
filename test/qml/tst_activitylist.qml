@@ -845,7 +845,6 @@ TestCase {
     }
 
     function test_export_dialog_suggests_a_file_in_the_home_folder() {
-        walletController.homeDirectory = "/tmp/a#b%c"
         const page = createPage()
         const dialog = findChild(page, "activityExportDialog")
         openMore(page)
@@ -871,12 +870,20 @@ TestCase {
         openMore(page)
         mouseClick(findChild(findChild(page, "activityMoreMenu").contentItem, "activityExportButton"))
         compare(dialog.openCalls, 2)
-        verify(/^file:\/\/\/tmp\/activity-\d{4}-\d{2}-\d{2}-\d{4}\.csv$/
+        verify(/^file:\/\/\/tmp\/a%23b%25c\/activity-\d{4}-\d{2}-\d{2}-\d{4}\.csv$/
             .test(dialog.currentFile.toString()), dialog.currentFile.toString())
     }
 
+    function test_export_preserves_network_share_and_escaping() {
+        const page = createPage()
+        const dialog = findChild(page, "activityExportDialog")
+        const url = "file://server/share/activity%231%2520.csv"
+        dialog.selectAndAccept(url)
+        compare(findChild(page, "activityFilterProxyModel").lastExportPath, url)
+        compare(dialog.currentFolder.toString(), "file://server/share")
+    }
+
     function test_export_dialog_remembers_the_last_export_folder() {
-        walletController.homeDirectory = "/tmp/a#b%c"
         const page = createPage()
         const dialog = findChild(page, "activityExportDialog")
         openMore(page)

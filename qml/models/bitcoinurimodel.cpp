@@ -2,12 +2,12 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <qml/filepaths.h>
 #include <qml/models/bitcoinurimodel.h>
 
 #include <qml/models/bitcoinuri.h>
 
 #include <QFile>
-#include <QUrl>
 #include <QVariantMap>
 
 namespace {
@@ -43,19 +43,10 @@ QVariantMap BitcoinUriModel::parseBitcoinUriFromFile(const QString& source_path)
 {
     constexpr qint64 MAX_FILE_SIZE = 1024 * 1024; // 1 MiB
 
-    // Accept either a local file path or a file:// URL (e.g. from a DropArea).
-    // QUrl::toLocalFile() handles the platform-specific conversion correctly,
-    // including the extra leading slash in file:///C:/path on Windows.
-    QString local_path = source_path;
-    const QUrl url(source_path);
-    if (url.isLocalFile()) {
-        local_path = url.toLocalFile();
-    }
-
     // File is read synchronously on the GUI thread. For local storage the
     // 1 MiB guard makes this acceptable; see issue #541 for async file I/O
     // on network-mounted paths (NFS, SMB).
-    QFile file(local_path);
+    QFile file(FilePaths::LocalFilePath(source_path));
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         BitcoinUriParseResult err;
         err.error = tr("Cannot open file: %1").arg(file.errorString());

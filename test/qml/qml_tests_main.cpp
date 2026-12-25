@@ -50,6 +50,7 @@
 #include <qml/buttonkeyactivation.h>
 #include <qml/components/blockclockdial.h>
 #include <qml/controls/linegraph.h>
+#include <qml/filepaths.h>
 #include <qml/globalsettings.h>
 #include <qml/motionpreference.h>
 #include <qml/qrimageprovider.h>
@@ -2057,7 +2058,6 @@ class MockWalletController : public QObject
     Q_PROPERTY(int openReceiveRequests MEMBER m_open_receive_requests NOTIFY openReceiveRequestsChanged)
     Q_PROPERTY(QString walletLocationOpenError READ walletLocationOpenError NOTIFY walletLocationOpenErrorChanged)
     Q_PROPERTY(int openWalletLocationCalls READ openWalletLocationCalls NOTIFY openWalletLocationCallsChanged)
-    Q_PROPERTY(QString homeDirectory MEMBER m_home_directory)
 
 public:
     bool m_initialized{true};
@@ -2098,18 +2098,6 @@ public:
     QString walletImportErrorTitle() const { return m_wallet_load_error.isEmpty() ? QString{} : QStringLiteral("Failed to load wallet"); }
     QString walletImportErrorDescription() const { return m_wallet_load_error; }
     QString walletImportErrorHelpText() const { return QString{}; }
-    QString m_home_directory{QStringLiteral("/tmp")};
-    Q_INVOKABLE QString homePath() const { return m_home_directory; }
-    Q_INVOKABLE QUrl homeFolderUrl() const { return QUrl::fromLocalFile(m_home_directory); }
-    Q_INVOKABLE QUrl fileUrlInFolder(const QUrl& folder, const QString& file_name) const
-    {
-        return QUrl::fromLocalFile(QDir(folder.toLocalFile()).filePath(file_name));
-    }
-    Q_INVOKABLE QUrl folderUrlOfFile(const QUrl& file) const
-    {
-        if (!file.isLocalFile()) return {};
-        return QUrl::fromLocalFile(QFileInfo(file.toLocalFile()).absolutePath());
-    }
     Q_INVOKABLE QString normalizeWalletPath(const QString& path) const { return path; }
     Q_INVOKABLE bool walletPathExists(const QString&) const { return false; }
     Q_INVOKABLE QString walletNameAvailabilityError(const QString&) const { return QString{}; }
@@ -2229,7 +2217,6 @@ public:
         m_open_wallet_location_calls = 0;
         m_open_wallet_location_result = true;
         m_open_wallet_location_error.clear();
-        m_home_directory = QStringLiteral("/tmp");
         clearWalletLocationOpenError();
         clearWalletLoadStatus();
         clearWalletCreateStatus();
@@ -3791,6 +3778,7 @@ private:
 class MockActivityFilterProxyModel : public QSortFilterProxyModel
 {
     Q_OBJECT
+    Q_PROPERTY(QString lastExportPath MEMBER lastExportPath)
     Q_PROPERTY(QString searchText READ searchText WRITE setSearchText NOTIFY searchTextChanged)
     Q_PROPERTY(DateFilter dateFilter READ dateFilter WRITE setDateFilter NOTIFY dateFilterChanged)
     Q_PROPERTY(TypeFilter typeFilter READ typeFilter WRITE setTypeFilter NOTIFY typeFilterChanged)
@@ -4074,9 +4062,10 @@ public:
 
     int count() const { return rowCount(); }
 
-    Q_INVOKABLE bool exportCsv(const QString& path) const
+    QString lastExportPath;
+    Q_INVOKABLE bool exportCsv(const QString& path)
     {
-        Q_UNUSED(path);
+        lastExportPath = path;
         return true;
     }
 
@@ -4893,6 +4882,9 @@ public Q_SLOTS:
         qmlRegisterSingletonInstance<MockAppMode>("org.bitcoincore.qt", 1, 0, "AppMode", &app_mode);
         qmlRegisterSingletonInstance<MockBuildInfo>("org.bitcoincore.qt", 1, 0, "BuildInfo", &build_info);
         qmlRegisterSingletonInstance<MockUrlOpener>("org.bitcoincore.qt", 1, 0, "UrlOpener", &url_opener);
+        qmlRegisterSingletonType<FilePaths>("org.bitcoincore.qt", 1, 0, "FilePaths", [](QQmlEngine*, QJSEngine*) -> QObject* {
+            return new FilePaths{QStringLiteral("/tmp/a#b%c")};
+        });
         qmlRegisterSingletonType<GlobalSettings>("org.bitcoincore.qt", 1, 0, "GlobalSettings", [](QQmlEngine*, QJSEngine*) -> QObject* {
             return new GlobalSettings(QCoreApplication::applicationName());
         });

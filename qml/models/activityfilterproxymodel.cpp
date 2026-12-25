@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <qml/filepaths.h>
 #include <qml/models/activityfilterproxymodel.h>
 
 #include <qml/bitcoinunits.h>
@@ -17,7 +18,6 @@
 #include <QStringList>
 #include <QTextStream>
 #include <QTime>
-#include <QUrl>
 
 namespace {
 void WriteCsvValue(QTextStream& stream, QString value)
@@ -596,18 +596,9 @@ bool ActivityFilterProxyModel::dateMatches(qint64 timestamp) const
     return row_time >= start_of_range && row_time < end_of_range;
 }
 
-QString ActivityFilterProxyModel::normalizedExportPath(const QString& path) const
-{
-    const QUrl url{path};
-    if (url.isLocalFile()) {
-        return url.toLocalFile();
-    }
-    return path;
-}
-
 bool ActivityFilterProxyModel::exportCsv(const QString& path) const
 {
-    const QString filename = normalizedExportPath(path);
+    const QString filename = FilePaths::LocalFilePath(path);
     if (filename.isEmpty()) return false;
 
     QFile file(filename);

@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <qml/filepaths.h>
 #include <qml/models/options_model.h>
 
 #include <common/args.h>
@@ -35,13 +36,7 @@
 namespace {
 QString NormalizeCommandPath(const QString& path)
 {
-    const QString trimmed = path.trimmed();
-    if (trimmed.isEmpty()) {
-        return {};
-    }
-
-    const QUrl url(trimmed);
-    return url.isLocalFile() ? url.toLocalFile() : trimmed;
+    return FilePaths::LocalFilePath(path.trimmed());
 }
 
 QString FirstCommandToken(const QString& command)

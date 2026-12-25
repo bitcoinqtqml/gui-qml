@@ -4,6 +4,7 @@
 
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 
+#include <qml/filepaths.h>
 #include <qml/walletqmlcontroller.h>
 #include <qml/models/externalsignermodel.h>
 
@@ -71,8 +72,8 @@ QString NormalizeWalletPathHelper(const QString& path)
         return {};
     }
 
-    const QUrl url(path);
-    QString normalized = url.isLocalFile() ? url.toLocalFile() : path;
+    const QString normalized = FilePaths::LocalFilePath(path);
+    if (normalized.isEmpty()) return {};
     return QFileInfo(normalized).absoluteFilePath();
 }
 
@@ -311,32 +312,6 @@ void WalletQmlController::subscribeWalletInfo(WalletQmlModel* wallet_model)
                      this, [this, wallet_model]() {
                          publishWalletInfo(wallet_model);
                      });
-}
-
-QString WalletQmlController::homePath() const
-{
-    return QDir::homePath();
-}
-
-QUrl WalletQmlController::homeFolderUrl() const
-{
-    return localFileUrl(QDir::homePath());
-}
-
-QUrl WalletQmlController::fileUrlInFolder(const QUrl& folder, const QString& file_name) const
-{
-    return localFileUrl(folder.toLocalFile(), file_name);
-}
-
-QUrl WalletQmlController::folderUrlOfFile(const QUrl& file) const
-{
-    if (!file.isLocalFile()) return {};
-    return localFileUrl(QFileInfo(file.toLocalFile()).absolutePath());
-}
-
-QUrl WalletQmlController::localFileUrl(const QString& folder, const QString& file_name)
-{
-    return QUrl::fromLocalFile(file_name.isEmpty() ? folder : QDir(folder).filePath(file_name));
 }
 
 QString WalletQmlController::walletLocationPath(const WalletQmlModel* wallet) const

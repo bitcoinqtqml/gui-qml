@@ -4,6 +4,8 @@
 
 #include <qml/models/backupio.h>
 
+#include <qml/filepaths.h>
+
 #include <util/fs.h>
 #include <util/fs_helpers.h>
 
@@ -11,7 +13,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
-#include <QUrl>
 
 #include <system_error>
 
@@ -75,11 +76,10 @@ backup::Proposal backup::Inspect(const QString& raw, const QString& wallet_name)
         return {{}, false, false, Error::InvalidPath};
     }
     if (path.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive)) {
-        const QUrl url{path, QUrl::TolerantMode};
-        if (!url.isValid() || !QDir::isAbsolutePath(url.toLocalFile())) {
+        path = FilePaths::LocalFilePath(path);
+        if (path.isEmpty() || !QDir::isAbsolutePath(path)) {
             return {{}, false, false, Error::InvalidPath};
         }
-        path = url.toLocalFile();
     } else if (path.contains(QStringLiteral("://"))) {
         return {{}, false, false, Error::InvalidPath};
     }

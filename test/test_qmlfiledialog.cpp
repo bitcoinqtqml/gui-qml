@@ -4,6 +4,7 @@
 
 #include <QtTest/QtTest>
 
+#include <qml/filepaths.h>
 #include <qml/qmlfiledialog.h>
 
 #include <QApplication>
@@ -30,6 +31,11 @@ class QmlFileDialogTests : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
+    void localFileUrlEncodesThePath_data();
+    void localFileUrlEncodesThePath();
+    void homeUrlsPointIntoTheHomeDirectory();
+    void folderUrlsRoundTripThroughFiles();
+    void localPathsDecodeOnlyFileUrls();
     void saveModeAsksToSaveNotToOpen();
     void openModeRequiresAnExistingFile();
     void directoryModeShowsDirectoriesOnly();
@@ -39,6 +45,79 @@ private Q_SLOTS:
     void chooserAdmissionRejectsOverlapAndReentry();
     void cancellingChooserReleasesAdmission();
 };
+
+void QmlFileDialogTests::localFileUrlEncodesThePath_data()
+{
+    QTest::addColumn<QString>("folder");
+    QTest::addColumn<QString>("file_name");
+    QTest::addColumn<QString>("expected");
+
+    QTest::newRow("unix") << "/home/alice" << "activity.csv" << "file:///home/alice/activity.csv";
+    QTest::newRow("drive letter") << "C:/Users/alice" << "activity.csv" << "file:///C:/Users/alice/activity.csv";
+    QTest::newRow("drive letter folder") << "C:/Users/alice" << "" << "file:///C:/Users/alice";
+    QTest::newRow("hash") << "/home/a#b" << "activity.csv" << "file:///home/a%23b/activity.csv";
+    QTest::newRow("percent") << "/home/100%" << "activity.csv" << "file:///home/100%25/activity.csv";
+    QTest::newRow("question mark") << "/home/a?b" << "" << "file:///home/a%3Fb";
+}
+
+void QmlFileDialogTests::localFileUrlEncodesThePath()
+{
+    QFETCH(QString, folder);
+    QFETCH(QString, file_name);
+    QFETCH(QString, expected);
+
+    const FilePaths paths{folder};
+    const QUrl home{paths.homeFolderUrl()};
+    const QUrl url{file_name.isEmpty() ? home : paths.fileUrlInFolder(home, file_name)};
+    QCOMPARE(url.toString(QUrl::FullyEncoded), expected);
+    QVERIFY(url.isLocalFile());
+    QVERIFY(url.host().isEmpty());
+    QVERIFY(!url.hasFragment());
+    QVERIFY(!url.hasQuery());
+}
+
+void QmlFileDialogTests::homeUrlsPointIntoTheHomeDirectory()
+{
+    const FilePaths paths;
+    QCOMPARE(paths.homeFolderUrl().toLocalFile(), QDir::homePath());
+}
+
+void QmlFileDialogTests::folderUrlsRoundTripThroughFiles()
+{
+    const FilePaths paths;
+    const QUrl folder{QUrl::fromLocalFile("/home/a#b")};
+    const QUrl file{paths.fileUrlInFolder(folder, "activity.csv")};
+    QCOMPARE(file.toString(QUrl::FullyEncoded), QString{"file:///home/a%23b/activity.csv"});
+    QCOMPARE(paths.folderUrlOfFile(file), folder);
+
+    const QUrl share{"file://server/share"};
+    const QUrl csv{paths.fileUrlInFolder(share, "activity #1%20.csv")};
+    QCOMPARE(csv.toString(QUrl::FullyEncoded), QString{"file://server/share/activity%20%231%2520.csv"});
+    QCOMPARE(paths.folderUrlOfFile(csv), share);
+    QCOMPARE(FilePaths::LocalFilePath(csv.toString()), QString{"//server/share/activity #1%20.csv"});
+
+    const QUrl remote{"https://example.com/activity.csv"};
+    QVERIFY(paths.folderUrlOfFile(remote).isEmpty());
+    QVERIFY(paths.fileUrlInFolder(remote, "activity.csv").isEmpty());
+    QVERIFY(paths.fileUrlInFolder(QUrl{}, "activity.csv").isEmpty());
+}
+
+void QmlFileDialogTests::localPathsDecodeOnlyFileUrls()
+{
+    const QString native{QStringLiteral("C:/Users/Alice/钱包 #1%20.psbt")};
+    QCOMPARE(FilePaths::LocalFilePath(native), native);
+    const QString content{QStringLiteral("content://provider/tree/primary%3ADownload")};
+    QCOMPARE(FilePaths::LocalFilePath(content), content);
+    const QString name{QStringLiteral("/tmp/钱包 #1%20.bak")};
+    QCOMPARE(FilePaths::LocalFilePath(QUrl::fromLocalFile(name).toString()), name);
+    QVERIFY(FilePaths::LocalFilePath("file://[invalid/path").isEmpty());
+#ifdef Q_OS_WIN
+    const FilePaths paths;
+    const QUrl root{"file:///C:/"};
+    QCOMPARE(paths.folderUrlOfFile(paths.fileUrlInFolder(root, "activity.csv")), root);
+    QCOMPARE(FilePaths::LocalFilePath("file:///C:/Users/Alice/a%23b.psbt"), QString{"C:/Users/Alice/a#b.psbt"});
+#endif
+}
 
 void QmlFileDialogTests::saveModeAsksToSaveNotToOpen()
 {

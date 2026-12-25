@@ -8,6 +8,7 @@
 #include <common/args.h>
 #include <common/settings.h>
 #include <common/system.h>
+#include <qml/filepaths.h>
 #include <qml/legacy_settings_migration.h>
 #include <qml/models/settings_keys.h>
 #include <univalue.h>
@@ -17,7 +18,6 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QSettings>
-#include <QUrl>
 
 #include <string>
 #include <vector>
@@ -51,9 +51,8 @@ QString NormalizeLocalPath(QString path)
 #ifdef __ANDROID__
     if (path.startsWith(QStringLiteral("content://"))) return path;
 #endif
-    const QUrl url(path);
-    if (url.isLocalFile()) path = url.toLocalFile();
-    return QDir(path).absolutePath();
+    const QString local = FilePaths::LocalFilePath(path);
+    return local.isEmpty() ? QString{} : QDir(local).absolutePath();
 }
 
 fs::path QStringToPath(const QString& path)
