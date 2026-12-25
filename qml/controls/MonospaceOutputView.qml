@@ -23,9 +23,7 @@ import org.bitcoincore.qt 1.0
 // delegate's TextEdit only paints its own slice. On touch devices the TextEdits
 // keep their own per-row selection and the list flicks as usual.
 //
-// Supports two optional side columns around the main content column:
-//   Console:   [timestamp] | [content]
-//   Debug log: [line#]     | [content] | [relative time]
+// Supports an optional timestamp column on the left of the main content column.
 
 Item {
     id: root
@@ -34,21 +32,17 @@ Item {
     Accessible.name: accessibleName
 
     // ── Model ────────────────────────────────────────────────────────────
+    //
+    // Expected row roles:
+    //   content      (string, required) — rendered line text
+    //   plainContent (string, optional) — plain text matching content for search/copy
+    //   timestamp    (string, optional) — shown when showTimestamp is true
+    //   category     (int, optional)    — 0 = request, 2 = error, other = default
+    //   entry        (var, optional)    — groups multi-line entries for selection/hover
+    // Models may also expose plainTextAt(row) to avoid allocating a role map per row.
 
     property var listModel: null
-    property string contentRole: "content"
-    // Role holding the plain-text rendering of contentRole, if the model has
-    // one. Search offsets are in the rendered document's coordinates, so
-    // without it the view has to strip the markup itself (see _plainTextOf).
-    // A model can also offer plainTextAt(row) for that role: search reads
-    // every row, and get() builds all of a row's roles.
-    property string plainContentRole: ""
-    property string leftColumnRole: ""
-    property string rightColumnRole: ""
-    property string categoryRole: ""
-    // Role whose value is shared by the rows of one entry (e.g. one RPC reply).
-    // Without it every row is an entry of its own.
-    property string entryRole: ""
+    property bool showTimestamp: false
 
     // ── Style ────────────────────────────────────────────────────────────
 
@@ -58,17 +52,10 @@ Item {
     property int   textLineHeight:   0
     property int   contentTextFormat: Text.PlainText
     property color contentColor:     Theme.color.neutral9
-    property color leftColumnColor:  Theme.color.neutral5
-    property color rightColumnColor: Theme.color.neutral5
-    property int   requestCategory:  0
-    property int   replyCategory:    1
-    property int   errorCategory:    2
-    property color requestContentColor: contentColor
-    property color replyContentColor: contentColor
-    property color errorContentColor: contentColor
-    property color requestLeftColumnColor: leftColumnColor
-    property color replyLeftColumnColor: leftColumnColor
-    property color errorLeftColumnColor: leftColumnColor
+    property color timestampColor:   Theme.color.neutral5
+    property color requestColor:     contentColor
+    property color errorColor:       contentColor
+    property color requestTimestampColor: timestampColor
     property color selectionColor:    Theme.color.selection
     property color selectedTextColor: Theme.color.selectedText
     property color hoverColor:        Theme.color.neutral2
@@ -109,8 +96,8 @@ Item {
     property int bottomPadding: Theme.space.l
     property int rowSpacing: Theme.space.xxs
     property int columnSpacing: Theme.space.m
-    property int leftColumnWidth: 0
-    property int rightColumnWidth: 0
+    property int timestampWidth: 0
+    property string timestampSample: "[00:00:00]"
 
     // ── Accessibility ────────────────────────────────────────────────────
 
@@ -122,15 +109,6 @@ Item {
     // Cleared when the user scrolls away from the bottom, so a relayout (font
     // or width change) only re-pins the view if it was pinned before.
     property bool _followingTail: true
-
-    // ── Header ───────────────────────────────────────────────────────────
-
-    property Component header: null
-
-    // ── Column-width samples ─────────────────────────────────────────────
-
-    property string leftColumnSample:  "[00:00:00]"
-    property string rightColumnSample: "99 hr ago"
 
     // ── Read-only scroll state ────────────────────────────────────────────
 
@@ -168,15 +146,16 @@ Item {
     }
 
     function _entryAt(row) {
-        return root.entryRole !== "" ? root.roleValueAt(row, root.entryRole) : row
+        const entry = root.roleValueAt(row, "entry")
+        return entry !== undefined ? entry : row
     }
 
     // An entry's rows are contiguous, so gallop out from `row` and bisect the
     // boundary: O(log n) lookups even for a reply tens of thousands of lines long.
     function _entryBounds(row) {
-        if (root.entryRole === "") return { first: row, last: row }
-        const entry = root._entryAt(row)
-        const inEntry = function(r) { return root._entryAt(r) === entry }
+        const entry = root.roleValueAt(row, "entry")
+        if (entry === undefined) return { first: row, last: row }
+        const inEntry = function(r) { return root.roleValueAt(r, "entry") === entry }
         const edge = function(direction, limit) {
             let inside = row
             let step = 1
@@ -352,27 +331,16 @@ Item {
         searchRefreshTimer.restart()
     }
 
-    // Plain text of row `index`, in the coordinates the delegate's TextEdit
-    // reports. Falls back to undoing the markup when the model has no plain role.
+    // Plain text of row `index`, in the coordinates the delegate's TextEdit reports.
     function _plainTextOf(index) {
         if (!root.listModel) return ""
-        if (root.plainContentRole !== "" && typeof root.listModel.plainTextAt === "function")
+        if (typeof root.listModel.plainTextAt === "function")
             return root.listModel.plainTextAt(index)
         if (typeof root.listModel.get !== "function") return ""
         const data = root.listModel.get(index)
         if (!data) return ""
-        if (root.plainContentRole !== "" && data[root.plainContentRole] !== undefined)
-            return String(data[root.plainContentRole])
-        const markup = String(data[root.contentRole] ?? "")
-        if (root.contentTextFormat === Text.PlainText) return markup
-        return markup.replace(/<br\s*\/?>/gi, "\n")
-                     .replace(/<[^>]*>/g, "")
-                     .replace(/&nbsp;/g, " ")
-                     .replace(/&lt;/g, "<")
-                     .replace(/&gt;/g, ">")
-                     .replace(/&quot;/g, "\"")
-                     .replace(/&#39;/g, "'")
-                     .replace(/&amp;/g, "&")
+        if (data.plainContent !== undefined) return String(data.plainContent)
+        return String(data.content ?? "")
     }
 
     function rebuildSearchMatches(resetCurrent) {
@@ -553,35 +521,14 @@ Item {
     // ── Font metrics (shared across all delegates) ───────────────────────
 
     TextMetrics {
-        id: leftMetrics
+        id: timestampMetrics
         font.family: root.fontFamily
         font.weight: root.fontWeight
         font.pixelSize: root.fontPixelSize
-        text: root.leftColumnSample
-    }
-    TextMetrics {
-        id: rightMetrics
-        font.family: root.fontFamily
-        font.weight: root.fontWeight
-        font.pixelSize: root.fontPixelSize
-        text: root.rightColumnSample
+        text: root.timestampSample
     }
 
     // ── Layout ───────────────────────────────────────────────────────────
-
-    Component {
-        id: headerWrapper
-        Item {
-            width: listView.width
-            height: headerLoader.height
-            Loader {
-                id: headerLoader
-                x: root.horizontalPadding
-                width: listView.width - (root.horizontalPadding * 2)
-                sourceComponent: root.header
-            }
-        }
-    }
 
     ListView {
         id: listView
@@ -593,7 +540,6 @@ Item {
         topMargin: root.topPadding
         bottomMargin: root.bottomPadding
         boundsBehavior: Flickable.StopAtBounds
-        header: root.header ? headerWrapper : null
 
         reuseItems: true
         cacheBuffer: Math.max(400, height)
@@ -616,34 +562,19 @@ Item {
             id: rowRoot
 
             // `model` is the delegate's implicit context property; marking it
-            // required pins the reference so model[roleName] resolves reliably.
+            // required pins the reference so optional role lookups resolve safely.
             required property var model
             required property int index
-            readonly property string rowContent: rowRoot.model[root.contentRole] ?? ""
-            readonly property int rowCategory: root.categoryRole !== ""
-                                               ? Number(rowRoot.model[root.categoryRole] ?? -1)
-                                               : -1
-            readonly property bool useCategoryColors: root.categoryRole !== ""
-            readonly property color effectiveContentColor: !useCategoryColors
-                                                          ? root.contentColor
-                                                          : rowCategory === root.requestCategory
-                                                            ? root.requestContentColor
-                                                            : rowCategory === root.errorCategory
-                                                              ? root.errorContentColor
-                                                              : rowCategory === root.replyCategory
-                                                                ? root.replyContentColor
-                                                                : root.contentColor
-            readonly property color effectiveLeftColumnColor: !useCategoryColors
-                                                            ? root.leftColumnColor
-                                                            : rowCategory === root.requestCategory
-                                                              ? root.requestLeftColumnColor
-                                                              : rowCategory === root.errorCategory
-                                                                ? root.errorLeftColumnColor
-                                                                : rowCategory === root.replyCategory
-                                                                  ? root.replyLeftColumnColor
-                                                                  : root.leftColumnColor
-            readonly property var rowEntry: root.entryRole !== ""
-                                            ? rowRoot.model[root.entryRole] : rowRoot.index
+            readonly property string rowContent: rowRoot.model["content"] ?? ""
+            readonly property int rowCategory: Number(rowRoot.model["category"] ?? -1)
+            readonly property color effectiveContentColor: rowCategory === 0
+                                                          ? root.requestColor
+                                                          : rowCategory === 2
+                                                            ? root.errorColor
+                                                            : root.contentColor
+            readonly property color effectiveTimestampColor: rowCategory === 0
+                                                            ? root.requestTimestampColor
+                                                            : root.timestampColor
             property alias contentEditor: contentTextEditor
 
             objectName: root.objectName.length > 0 ? root.objectName + "_row_" + index : ""
@@ -652,9 +583,7 @@ Item {
             spacing: root.columnSpacing
 
             Accessible.role: Accessible.ListItem
-            Accessible.name: root.plainContentRole !== ""
-                             ? (rowRoot.model[root.plainContentRole] ?? "")
-                             : rowRoot.rowContent
+            Accessible.name: rowRoot.model["plainContent"] ?? rowRoot.rowContent
 
             // Driven from the view rather than applied to a captured editor:
             // the row may not exist when the selection or match is made, and
@@ -685,20 +614,19 @@ Item {
                 rowRoot._syncingSelection = false
             }
 
-            // Left column (optional)
+            // Timestamp column (optional)
             Text {
                 objectName: root.objectName.length > 0 ? root.objectName + "_left_" + rowRoot.index : ""
-                visible: root.leftColumnRole !== ""
-                text: root.leftColumnRole !== ""
-                      ? (rowRoot.model[root.leftColumnRole] ?? "") : ""
+                visible: root.showTimestamp
+                text: root.showTimestamp ? (rowRoot.model["timestamp"] ?? "") : ""
                 font.family: root.fontFamily
                 font.weight: root.fontWeight
                 font.pixelSize: root.fontPixelSize
                 lineHeight: root.textLineHeight > 0 ? root.textLineHeight : 1.0
                 lineHeightMode: root.textLineHeight > 0 ? Text.FixedHeight : Text.ProportionalHeight
-                color: rowRoot.effectiveLeftColumnColor
-                Layout.minimumWidth: Math.ceil(Math.max(leftMetrics.width, implicitWidth))
-                Layout.preferredWidth: Math.max(root.leftColumnWidth, Layout.minimumWidth)
+                color: rowRoot.effectiveTimestampColor
+                Layout.minimumWidth: Math.ceil(Math.max(timestampMetrics.width, implicitWidth))
+                Layout.preferredWidth: Math.max(root.timestampWidth, Layout.minimumWidth)
                 Layout.alignment: Qt.AlignTop
                 wrapMode: Text.NoWrap
             }
@@ -726,24 +654,6 @@ Item {
 
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignTop
-            }
-
-            // Right column (optional)
-            Text {
-                objectName: root.objectName.length > 0 ? root.objectName + "_right_" + rowRoot.index : ""
-                visible: root.rightColumnRole !== ""
-                text: root.rightColumnRole !== ""
-                      ? (rowRoot.model[root.rightColumnRole] ?? "") : ""
-                font.family: root.fontFamily
-                font.weight: root.fontWeight
-                font.pixelSize: root.fontPixelSize
-                lineHeight: root.textLineHeight > 0 ? root.textLineHeight : 1.0
-                lineHeightMode: root.textLineHeight > 0 ? Text.FixedHeight : Text.ProportionalHeight
-                color: root.rightColumnColor
-                Layout.preferredWidth: root.rightColumnWidth > 0 ? root.rightColumnWidth : rightMetrics.width
-                Layout.alignment: Qt.AlignTop
-                horizontalAlignment: Text.AlignRight
-                wrapMode: Text.NoWrap
             }
         }
 

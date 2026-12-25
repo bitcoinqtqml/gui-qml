@@ -41,9 +41,6 @@ PageStack {
         : (feeBalanceErrorText.length > 0 ? feeBalanceErrorText : prepareTransactionErrorText)
 
     signal viewTransactionInActivity(string txid)
-    signal paymentRequestOutcome(string outcome)
-    // Something that held the form is gone, so a waiting request can be offered again.
-    signal paymentRequestAcceptable()
 
     function confirmTransactionReview() {
         if (!root.wallet) return
@@ -56,6 +53,15 @@ PageStack {
 
     property bool pendingPrepare: false
     property bool pendingPreparePassphrase: false
+    property bool pendingPsbtImport: false
+
+    function startPsbtImport(wallet, path) {
+        if (!wallet || wallet !== root.wallet) return
+        root.pendingPsbtImport = true
+        if (wallet.importPsbtFromFile(path) === false) {
+            root.pendingPsbtImport = false
+        }
+    }
 
     function prepareTransactionForReview() {
         if (!root.wallet) return
@@ -94,6 +100,7 @@ PageStack {
             }
         }
         function onPsbtImportFinished(result) {
+            root.pendingPsbtImport = false
             sendPage.handlePsbtImportResult(result)
         }
     }
@@ -146,18 +153,21 @@ PageStack {
 
     // A delivered request reports its outcome once. A clipboard paste reports
     // none, so it cannot complete a queued request.
-    function finishIncomingPaymentRequest(outcome) {
+    function finishIncomingPaymentRequest(interrupted, waitForSend) {
         if (!sendPage.m_incomingPaymentRequest) return
         sendPage.m_incomingPaymentRequest = false
-        root.paymentRequestOutcome(outcome)
+        if (interrupted) ApplicationModels.paymentUriHandler.reportDeliveryInterrupted(waitForSend === true)
+        else ApplicationModels.paymentUriHandler.reportDeliveryResolved()
     }
 
     // A delivered request whose Send page is no longer shown, before or during
     // its review, is reported as interrupted, so it is offered again. It is
     // reported now: the page may be destroyed before the popup emits closed.
-    function interruptPaymentRequest() {
-        root.finishIncomingPaymentRequest("interrupted")
+    function interruptPaymentRequest(waitForSend) {
+        root.finishIncomingPaymentRequest(true, waitForSend === true)
     }
+
+    Component.onDestruction: root.interruptPaymentRequest(false)
 
     function applyPaymentRequest(uri, source) {
         sendPage.m_incomingPaymentRequest = true
@@ -167,7 +177,7 @@ PageStack {
         Qt.callLater(function() {
             if (!page || !page.m_incomingPaymentRequest) return
             // The wallet can be unloaded, or the form taken, before this runs.
-            if (!root.canAcceptPaymentRequest()) {
+            if (!root.paymentRequestReady) {
                 root.interruptPaymentRequest()
                 return
             }
@@ -175,24 +185,22 @@ PageStack {
         })
     }
 
-    // Coin selection and an open review both own the form; a request waits.
-    function canAcceptPaymentRequest() {
-        return root.wallet !== null
-            && root.recipient !== null
-            && root.depth === 1
-            && !paymentRequestReviewPopup.visible
-            && !paymentUriOverwritePopup.visible
-            && !sendUriImportPopup.visible
-            && !psbtOpenDialog.visible
-            && !unsupportedPsbtPopup.visible
-            && !knownPsbtTxPopup.visible
-            && !transactionReviewPopup.visible
-            && !coinSelectionPopup.visible
-            && !reviewSweepAlert.visible
-            && !reviewPassphrasePopup.visible
-    }
-
-    onDepthChanged: if (root.depth === 1) root.paymentRequestAcceptable()
+    // Coin selection, async imports/prepares and open reviews own the form; a request waits.
+    readonly property bool paymentRequestReady: root.wallet !== null
+        && root.recipient !== null
+        && root.depth === 1
+        && !root.pendingPrepare
+        && !root.pendingPsbtImport
+        && !paymentRequestReviewPopup.visible
+        && !paymentUriOverwritePopup.visible
+        && !sendUriImportPopup.visible
+        && !psbtOpenDialog.visible
+        && !unsupportedPsbtPopup.visible
+        && !knownPsbtTxPopup.visible
+        && !transactionReviewPopup.visible
+        && !coinSelectionPopup.visible
+        && !reviewSweepAlert.visible
+        && !reviewPassphrasePopup.visible
 
     function clearPrepareTransactionError() {
         if (prepareTransactionErrorText.length > 0) {
@@ -241,15 +249,20 @@ PageStack {
     onVisibleChanged: {
         if (visible) {
             sendPage.checkClipboard()
-            root.paymentRequestAcceptable()
         } else {
             root.hiddenCount++
             reviewSweepAlert.close()
-            root.interruptPaymentRequest()
+            const stayedOnWallet = root.wallet !== null
+                && ApplicationModels.walletController !== null
+                && ApplicationModels.walletController.selectedWallet === root.wallet
+            root.interruptPaymentRequest(stayedOnWallet)
         }
     }
     onWalletChanged: {
         reviewSweepAlert.close()
+        root.pendingPrepare = false
+        root.pendingPreparePassphrase = false
+        root.pendingPsbtImport = false
         if (transactionReviewPopup.opened) {
             transactionReviewPopup.close()
         }
@@ -496,7 +509,6 @@ PageStack {
                 if (wallet && wasImported) {
                     wallet.discardCurrentTransaction()
                 }
-                root.paymentRequestAcceptable()
             }
 
             background: null
@@ -561,12 +573,9 @@ PageStack {
             onAccepted: {
                 const wallet = targetWallet
                 targetWallet = null
-                if (wallet && wallet === root.wallet) {
-                    wallet.importPsbtFromFile(selectedFile.toString())
-                }
+                root.startPsbtImport(wallet, selectedFile.toString())
             }
             onRejected: targetWallet = null
-            onVisibleChanged: if (!visible) root.paymentRequestAcceptable()
         }
 
         // Kept hidden so functional tests can inject a PSBT path until the
@@ -586,7 +595,6 @@ PageStack {
 
             onClosed: {
                 root.wallet.importedPsbt.clear()
-                root.paymentRequestAcceptable()
             }
 
             AlertAction {
@@ -607,7 +615,6 @@ PageStack {
 
             onClosed: {
                 root.wallet.importedPsbt.clear()
-                root.paymentRequestAcceptable()
             }
 
             AlertAction {
@@ -704,9 +711,12 @@ PageStack {
             m_pendingPastedRecipient = null
         }
 
-        function applyPastedPaymentRequest(result, text, source) {
+        function applyPaymentRequestResult(result, text, source) {
             applyParsedPaymentRequest(result, source)
-            if (result.success && Clipboard.text() === text) {
+            // If the applied URI matches what's on the clipboard, treat it like
+            // the Fill button: soft-suppress the banner so it stays hidden while
+            // the form still reflects what the URI specified.
+            if (result.success && text && Clipboard.text() === text) {
                 m_filledUri = text
                 showClipboardUriBanner = false
             }
@@ -719,7 +729,7 @@ PageStack {
                 //: Error below the Send form when an incoming payment request is rejected. %1 is its source, such as "command line"; %2 is the reason.
                 paymentRequestStatus = qsTr("Payment request from %1 rejected: %2").arg(source).arg(result.error)
                 paymentRequestIsError = true
-                root.finishIncomingPaymentRequest("rejected")
+                root.finishIncomingPaymentRequest(false)
                 return
             }
             m_pendingPastedPaymentRequest = result
@@ -754,7 +764,7 @@ PageStack {
                 paymentUriOverwritePopup.open()
                 return
             }
-            applyPastedPaymentRequest(result, text, source)
+            applyPaymentRequestResult(result, text, source)
         }
 
         function handleClipboardPaste(field, editor) {
@@ -793,11 +803,10 @@ PageStack {
             // field the URI specified still matches its current form value.
             // As soon as any field diverges the banner re-appears automatically.
             if (text === m_filledUri) {
-                const filled = BitcoinUri.parseBitcoinUri(m_filledUri)
                 const formMatches =
-                    root.recipient.address.address === filled.address
-                    && (!filled.hasAmount || root.recipient.amount.satoshi === filled.amountSats)
-                    && (!filled.hasLabel  || root.recipient.paymentRequestLabel === filled.label)
+                    root.recipient.address.address === parsed.address
+                    && (!parsed.hasAmount || root.recipient.amount.satoshi === parsed.amountSats)
+                    && (!parsed.hasLabel  || root.recipient.paymentRequestLabel === parsed.label)
                 if (formMatches) {
                     showClipboardUriBanner = false
                     return
@@ -842,15 +851,7 @@ PageStack {
 
         // Parse a URI from text and apply to form.
         function applyPaymentRequestFromText(text, source) {
-            const result = BitcoinUri.parseBitcoinUri(text)
-            applyParsedPaymentRequest(result, source)
-            // If the applied URI matches what's on the clipboard, treat it like
-            // the Fill button: soft-suppress the banner so it stays hidden while
-            // the form still reflects what the URI specified.
-            if (result.success && Clipboard.text() === text) {
-                m_filledUri = text
-                showClipboardUriBanner = false
-            }
+            applyPaymentRequestResult(BitcoinUri.parseBitcoinUri(text), text, source)
         }
 
         // Parse a URI from a file path and apply to form.
@@ -872,12 +873,9 @@ PageStack {
                 const source = sendPage.m_pendingPastedPaymentRequestSource
                 sendPage.clearPendingPaymentUriPaste()
                 if (accept && result) {
-                    sendPage.applyPastedPaymentRequest(result, text, source)
+                    sendPage.applyPaymentRequestResult(result, text, source)
                 }
-                root.finishIncomingPaymentRequest("resolved")
-                // A request interrupted while this review was closing waits
-                // for the form to be released.
-                root.paymentRequestAcceptable()
+                root.finishIncomingPaymentRequest(false)
             }
         }
 
@@ -889,12 +887,7 @@ PageStack {
             message: qsTr("The payment request from the clipboard contains information that differs from the currently populated values. Pasting will replace the values.")
             messageObjectName: "sendPaymentUriOverwriteMessage"
 
-            // Escape and a press outside close the popup without going through
-            // an action, so the form is released here.
-            onClosed: {
-                sendPage.clearPendingPaymentUriPaste()
-                root.paymentRequestAcceptable()
-            }
+            onClosed: sendPage.clearPendingPaymentUriPaste()
 
             AlertAction {
                 text: qsTr("Cancel")
@@ -914,7 +907,7 @@ PageStack {
                     const source = sendPage.m_pendingPastedPaymentRequestSource
                     const target = sendPage.m_pendingPastedRecipient
                     paymentUriOverwritePopup.close()
-                    if (result && target === root.recipient) sendPage.applyPastedPaymentRequest(result, text, source)
+                    if (result && target === root.recipient) sendPage.applyPaymentRequestResult(result, text, source)
                 }
             }
         }
@@ -972,7 +965,6 @@ PageStack {
             title: qsTr("Open payment request")
             initialFocusItem: uriImportInput.field
             implicitWidth: Math.max(420, horizontalActionsWidth + 40)
-            onClosed: root.paymentRequestAcceptable()
 
             content: LabeledTextField {
                 id: uriImportInput
@@ -1104,7 +1096,7 @@ PageStack {
                                     if (psbtAutomationPathField.text.length > 0) {
                                         const automatedPath = psbtAutomationPathField.text
                                         psbtAutomationPathField.text = ""
-                                        root.wallet.importPsbtFromFile(automatedPath)
+                                        root.startPsbtImport(root.wallet, automatedPath)
                                     } else sendPage.openPsbtFileImport()
                                 }
                             }
@@ -1303,14 +1295,12 @@ PageStack {
                 if (reviewSweepAlert.draftRevision === root.draftRevision) root.prepareTransactionForReview()
             }
         }
-        onClosed: root.paymentRequestAcceptable()
     }
 
     SendCoinSelection {
         id: coinSelectionPopup
         parent: Overlay.overlay
         wallet: root.wallet
-        onClosed: root.paymentRequestAcceptable()
     }
 
     WalletPassphrasePopup {
@@ -1325,7 +1315,6 @@ PageStack {
         descriptionText: qsTr("Enter your wallet password to prepare this transaction for review.")
         confirmText: qsTr("Unlock and continue")
         busyConfirmText: qsTr("Unlocking…")
-        onClosed: root.paymentRequestAcceptable()
         onSubmitted: (passphrase) => {
             reviewPassphrasePopup.busy = true
             root.pendingPrepare = true

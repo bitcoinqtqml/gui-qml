@@ -54,10 +54,7 @@ Page {
     }
 
     function _pushPalette() {
-        ApplicationModels.rpcConsoleModel.requestColor = consoleRequestColor
-        ApplicationModels.rpcConsoleModel.replyColor   = consoleReplyColor
-        ApplicationModels.rpcConsoleModel.errorColor   = Theme.color.dangerText
-        ApplicationModels.rpcConsoleModel.keyColor     = consoleKeyColor
+        ApplicationModels.rpcConsoleModel.keyColor = consoleKeyColor
     }
     // Focus the command input when the console becomes the active view, so the
     // user can type immediately. Mirrors Core's RPCConsole, which focuses its
@@ -141,24 +138,16 @@ Page {
         }
 
         listModel: ApplicationModels.rpcConsoleModel.outputModel
-        contentRole: "content"
-        plainContentRole: "plainContent"
-        entryRole: "entry"
+        showTimestamp: true
         contentTextFormat: Text.RichText
-        leftColumnRole: "timestamp"
-        leftColumnSample: "00:00:00"
-        rightColumnRole: ""
-        categoryRole: "category"
+        timestampSample: "00:00:00"
         fontPixelSize: root.outputFontPixelSize
         textLineHeight: Math.round(root.outputFontPixelSize * 1.4)
-        contentColor: Theme.color.neutral9
-        leftColumnColor: root.consoleTimeColor
-        requestContentColor: root.consoleRequestColor
-        replyContentColor: root.consoleReplyColor
-        errorContentColor: Theme.color.dangerText
-        requestLeftColumnColor: root.consoleRequestColor
-        replyLeftColumnColor: root.consoleTimeColor
-        errorLeftColumnColor: root.consoleTimeColor
+        contentColor: root.consoleReplyColor
+        timestampColor: root.consoleTimeColor
+        requestColor: root.consoleRequestColor
+        errorColor: Theme.color.dangerText
+        requestTimestampColor: root.consoleRequestColor
         accessibleName: qsTr("Console output")
         autoScrollToBottom: true
         searchText: root.searchText
@@ -168,7 +157,7 @@ Page {
         // Rows are single lines, so this is line spacing, not entry spacing.
         rowSpacing: 0
         columnSpacing: 20
-        leftColumnWidth: 60
+        timestampWidth: 60
         hoverActions: hoverActionsComponent
         onContextMenuRequested: (row, x, y) => root.openOutputMenu(row, x, y)
     }
@@ -182,20 +171,29 @@ Page {
             && !ApplicationModels.rpcConsoleModel.executing
     }
 
-    function runCommandAt(row) {
-        if (root.canRunAgain(row)) ApplicationModels.rpcConsoleModel.submitCommand(root.commandAt(row), root.walletName)
-    }
-
-    // Like recalling it from history: the text is set without opening the
-    // autocomplete menu, and the cursor goes to the end, not a selection.
-    function editCommandAt(row) {
-        const command = root.commandAt(row)
-        if (command === "") return
+    function _populateInputWithoutAutocomplete(command) {
         internal.navigatingHistory = true
         inputField.text = command
         internal.navigatingHistory = false
         inputField.forceActiveFocus()
         inputField.cursorPosition = command.length
+    }
+
+    function runCommandAt(row) {
+        if (!root.canRunAgain(row)) return
+        const command = root.commandAt(row)
+        if (!ApplicationModels.rpcConsoleModel.rerunCommandRow(row, root.walletName)
+                && ApplicationModels.rpcConsoleModel.recallWarning.length > 0) {
+            root._populateInputWithoutAutocomplete(command)
+        }
+    }
+
+    // Like recalling it from history: the text is set without opening the
+    // autocomplete menu, and the cursor goes to the end, not a selection.
+    function editCommandAt(row) {
+        const command = ApplicationModels.rpcConsoleModel.recallCommandRow(row)
+        if (command === "") return
+        root._populateInputWithoutAutocomplete(command)
     }
 
     function openOutputMenu(row, x, y) {
@@ -416,11 +414,11 @@ Page {
         CoreText {
             id: recallWarningText
             anchors {
-                fill: parent
+                left: parent.left
+                right: parent.right
+                verticalCenter: parent.verticalCenter
                 leftMargin: 16
                 rightMargin: 16
-                topMargin: 6
-                bottomMargin: 6
             }
             text: ApplicationModels.rpcConsoleModel ? ApplicationModels.rpcConsoleModel.recallWarning : ""
             textStyle: Theme.text.caption

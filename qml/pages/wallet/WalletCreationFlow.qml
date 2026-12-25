@@ -178,11 +178,12 @@ Item {
         function onWalletLoadErrorChanged() {
             if (root.creatingWallet && ApplicationModels.walletController.walletLoadError.length > 0)
                 root.creatingWallet = false
-            if (root.importingWallet && ApplicationModels.walletController.walletLoadError.length > 0) {
-                root.importingWallet = false
-                root.pendingImportResult = "error"
-                root.showImportResult()
-            }
+        }
+        function onWalletImportFailed() {
+            if (!root.importingWallet) return
+            root.importingWallet = false
+            root.pendingImportResult = "error"
+            root.showImportResult()
         }
         function onWalletImportSucceeded(wallet) {
             if (!root.importingWallet) return

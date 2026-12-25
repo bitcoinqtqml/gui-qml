@@ -1255,6 +1255,15 @@ public:
 class MockWalletQmlModel : public QObject
 {
     Q_OBJECT
+public:
+    enum PsbtImportResult {
+        WalletCanSign = 0,
+        WalletCannotSign,
+        TransactionAlreadyKnown,
+        PsbtUnsupported,
+    };
+    Q_ENUM(PsbtImportResult)
+private:
     Q_PROPERTY(qint64 estimatedFeeSatoshi READ estimatedFeeSatoshi NOTIFY feeEstimateRevisionChanged)
     Q_PROPERTY(QString estimatedFeeRate READ estimatedFeeRate NOTIFY feeEstimateRevisionChanged)
     Q_PROPERTY(int estimatedInputCount READ estimatedInputCount NOTIFY feeEstimateRevisionChanged)
@@ -1818,6 +1827,7 @@ public:
         Q_EMIT request->isEditingChanged();
         Q_EMIT request->m_amount.displayChanged();
     }
+    Q_INVOKABLE bool importPsbtFromFile(const QString&) { return true; }
     Q_INVOKABLE bool removeReceiveRequest(const QString& request_id)
     {
         if (!m_remove_receive_request_result) {
@@ -4685,10 +4695,7 @@ class TestPaymentUriHandler : public PaymentUriHandler
 
 public:
     Q_INVOKABLE void queueForTest(const QString& uri) { queueRequest(uri); }
-    Q_INVOKABLE void clearForTest()
-    {
-        while (hasPendingRequest()) completePendingRequest();
-    }
+    Q_INVOKABLE void clearForTest() { resetState(); }
 };
 
 class MockRpcOutputModel : public QAbstractListModel
@@ -4705,6 +4712,7 @@ public:
         EntryRole,
         CommandRole,
         RedactedRole,
+        WalletNameRole,
     };
 
     int count() const { return m_rows.size(); }
@@ -4729,6 +4737,7 @@ public:
             {EntryRole, "entry"},
             {CommandRole, "command"},
             {RedactedRole, "redacted"},
+            {WalletNameRole, "walletName"},
         };
     }
 
@@ -4743,7 +4752,8 @@ public:
         return get(row).value(QStringLiteral("plainContent")).toString();
     }
 
-    void appendEntry(int category, const QString& text, const QString& command, bool redacted)
+    void appendEntry(int category, const QString& text, const QString& command, bool redacted,
+                     const QString& wallet_name = {})
     {
         const QStringList lines = text.split(QLatin1Char('\n'));
         beginInsertRows({}, count(), count() + lines.size() - 1);
@@ -4756,6 +4766,7 @@ public:
                 {QStringLiteral("entry"), m_next_entry},
                 {QStringLiteral("command"), command},
                 {QStringLiteral("redacted"), redacted},
+                {QStringLiteral("walletName"), wallet_name},
             });
         }
         ++m_next_entry;
@@ -4794,11 +4805,8 @@ class MockRpcConsoleModel : public QObject
     Q_OBJECT
     Q_PROPERTY(bool executing MEMBER m_executing NOTIFY executingChanged)
     Q_PROPERTY(QStringList availableCommands READ availableCommands CONSTANT)
-    Q_PROPERTY(QString recallWarning READ recallWarning CONSTANT)
+    Q_PROPERTY(QString recallWarning READ recallWarning NOTIFY recallWarningChanged)
     Q_PROPERTY(QAbstractListModel* outputModel READ outputModel CONSTANT)
-    Q_PROPERTY(QColor requestColor MEMBER m_request_color)
-    Q_PROPERTY(QColor replyColor MEMBER m_reply_color)
-    Q_PROPERTY(QColor errorColor MEMBER m_error_color)
     Q_PROPERTY(QColor keyColor MEMBER m_key_color)
     Q_PROPERTY(QString lastSubmittedCommand MEMBER m_last_submitted NOTIFY testStateChanged)
     Q_PROPERTY(QString lastSubmittedWallet MEMBER m_last_wallet NOTIFY testStateChanged)
@@ -4811,13 +4819,24 @@ public:
     {
         return {QStringLiteral("getblockcount"), QStringLiteral("getblockchaininfo"), QStringLiteral("help")};
     }
-    QString recallWarning() const { return {}; }
+    QString recallWarning() const { return m_recall_warning; }
     QAbstractListModel* outputModel() { return &m_output; }
     QStringList submittedCommands() const { return m_submitted_commands; }
 
     Q_INVOKABLE bool submitCommand(const QString& command, const QString& wallet_name = {})
     {
         if (!m_accept_commands) return false;
+        if (m_recalled_wallet_name.has_value() && *m_recalled_wallet_name != wallet_name) {
+            const QString previous = *m_recalled_wallet_name;
+            m_recalled_wallet_name.reset();
+            setRecallWarning(QStringLiteral("Recalled command last ran in \"%1\", not \"%2\". Press Enter again to run in \"%2\".")
+                                 .arg(previous, wallet_name));
+            return false;
+        }
+        setRecallWarning({});
+        m_recalled_wallet_name.reset();
+        m_warned_rerun_entry.reset();
+        m_warned_rerun_wallet.clear();
         m_last_submitted = command;
         m_last_wallet = wallet_name;
         m_submitted_commands.append(command);
@@ -4825,11 +4844,55 @@ public:
         Q_EMIT testStateChanged();
         return true;
     }
+    Q_INVOKABLE bool rerunCommandRow(int row, const QString& wallet_name = {})
+    {
+        if (m_executing) return false;
+        const QVariantMap data = m_output.get(row);
+        const QString command = data.value(QStringLiteral("command")).toString();
+        if (command.isEmpty() || data.value(QStringLiteral("redacted")).toBool()) return false;
+        const QString original_wallet = data.value(QStringLiteral("walletName")).toString();
+        const int entry_id = data.value(QStringLiteral("entry")).toInt();
+        if (original_wallet != wallet_name) {
+            if (m_warned_rerun_entry == entry_id && m_warned_rerun_wallet == wallet_name) {
+                m_warned_rerun_entry.reset();
+                m_warned_rerun_wallet.clear();
+                m_recalled_wallet_name.reset();
+                return submitCommand(command, wallet_name);
+            }
+            m_warned_rerun_entry = entry_id;
+            m_warned_rerun_wallet = wallet_name;
+            m_recalled_wallet_name = original_wallet;
+            return submitCommand(command, wallet_name);
+        }
+        m_warned_rerun_entry.reset();
+        m_warned_rerun_wallet.clear();
+        m_recalled_wallet_name.reset();
+        return submitCommand(command, wallet_name);
+    }
+    Q_INVOKABLE QString recallCommandRow(int row)
+    {
+        const QVariantMap data = m_output.get(row);
+        QString command = data.value(QStringLiteral("command")).toString();
+        if (command.isEmpty()) return {};
+        m_warned_rerun_entry.reset();
+        m_warned_rerun_wallet.clear();
+        m_recalled_wallet_name = data.value(QStringLiteral("walletName")).toString();
+        setRecallWarning({});
+        return command;
+    }
     Q_INVOKABLE QString browseHistory(int, const QString& current) { return current; }
-    Q_INVOKABLE void resetHistoryNavigation() {}
+    Q_INVOKABLE void resetHistoryNavigation()
+    {
+        m_recalled_wallet_name.reset();
+        m_warned_rerun_entry.reset();
+        m_warned_rerun_wallet.clear();
+        setRecallWarning({});
+    }
     Q_INVOKABLE void clear()
     {
         ++m_clear_calls;
+        m_warned_rerun_entry.reset();
+        m_warned_rerun_wallet.clear();
         m_output.clear();
         Q_EMIT testStateChanged();
     }
@@ -4837,9 +4900,10 @@ public:
     Q_INVOKABLE void setAcceptCommands(bool accept) { m_accept_commands = accept; }
 
     Q_INVOKABLE void appendForTest(int category, const QString& text,
-                                   const QString& command = {}, bool redacted = false)
+                                   const QString& command = {}, bool redacted = false,
+                                   const QString& wallet_name = {})
     {
-        m_output.appendEntry(category, text, command, redacted);
+        m_output.appendEntry(category, text, command, redacted, wallet_name);
     }
 
     Q_INVOKABLE void trimForTest(int count) { m_output.removeFront(count); }
@@ -4849,6 +4913,10 @@ public:
         m_output.clear();
         m_executing = false;
         m_accept_commands = true;
+        m_recalled_wallet_name.reset();
+        m_warned_rerun_entry.reset();
+        m_warned_rerun_wallet.clear();
+        setRecallWarning({});
         m_last_submitted.clear();
         m_last_wallet.clear();
         m_submitted_commands.clear();
@@ -4860,15 +4928,25 @@ public:
 
 Q_SIGNALS:
     void executingChanged();
+    void recallWarningChanged();
     void testStateChanged();
 
 private:
+    void setRecallWarning(const QString& warning)
+    {
+        if (m_recall_warning != warning) {
+            m_recall_warning = warning;
+            Q_EMIT recallWarningChanged();
+        }
+    }
+
     MockRpcOutputModel m_output;
     bool m_executing{false};
     bool m_accept_commands{true};
-    QColor m_request_color;
-    QColor m_reply_color;
-    QColor m_error_color;
+    std::optional<QString> m_recalled_wallet_name;
+    std::optional<int> m_warned_rerun_entry;
+    QString m_warned_rerun_wallet;
+    QString m_recall_warning;
     QColor m_key_color;
     QString m_last_submitted;
     QString m_last_wallet;

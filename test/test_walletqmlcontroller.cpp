@@ -778,9 +778,11 @@ void WalletQmlControllerTests::importWalletBeforeInitializationSetsLoadError()
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     DrainingWalletController controller(node);
+    QSignalSpy failed_spy(&controller, &WalletQmlController::walletImportFailed);
 
     controller.importWallet("/tmp/test_wallet.dat");
-    QCOMPARE(controller.walletLoadError(), QString{NOT_INITIALIZED_ERROR});
+    QCOMPARE(failed_spy.count(), 1);
+    QVERIFY(controller.walletLoadError().isEmpty());
     QCOMPARE(controller.walletImportErrorHelpText(), QString{NOT_INITIALIZED_ERROR});
 }
 
@@ -1063,13 +1065,14 @@ void WalletQmlControllerTests::importWalletFailureEmitsImportFailed()
     QTRY_COMPARE_WITH_TIMEOUT(failed_spy.count(), 1, 5000);
     QCOMPARE(progress_spy.count(), 2);
     QVERIFY(!controller.walletImportInProgress());
-    QCOMPARE(controller.walletLoadError(), QString{"Rescan failed"});
-    QCOMPARE(controller.walletImportErrorHelpText(), QString{"Rescan failed"});
-
-    // Another wallet action replaces the load error, not the import failure.
-    controller.clearWalletLoadStatus();
     QVERIFY(controller.walletLoadError().isEmpty());
     QCOMPARE(controller.walletImportErrorHelpText(), QString{"Rescan failed"});
+
+    // Synchronous validation failures also emit walletImportFailed without touching walletLoadError.
+    controller.importWallet("/nonexistent/path/missing.dat");
+    QCOMPARE(failed_spy.count(), 2);
+    QVERIFY(controller.walletLoadError().isEmpty());
+    QCOMPARE(controller.walletImportErrorHelpText(), QString{"The selected wallet path does not exist."});
 }
 
 void WalletQmlControllerTests::importWalletFailureDuringShutdownIsNotReported()

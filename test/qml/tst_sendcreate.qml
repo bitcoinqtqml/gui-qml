@@ -32,15 +32,28 @@ TestCase {
 
     function cleanup() {
         Theme.motion.mode = motionMode
+        paymentUriHandler.clearForTest()
     }
 
-    Component {
-        id: outcomeSpyComponent
-        SignalSpy {}
+    function beginTrackedDelivery(page, uri) {
+        paymentUriHandler.clearForTest()
+        paymentUriHandler.uiReady = true
+        paymentUriHandler.walletAvailable = true
+        paymentUriHandler.shellReady = true
+        paymentUriHandler.walletLoaded = true
+        paymentUriHandler.activeWallet = page.wallet
+        paymentUriHandler.openWallets = page.wallet ? [page.wallet] : []
+        paymentUriHandler.sendPageVisible = page.visible
+        paymentUriHandler.sendPageReady = page.paymentRequestReady
+        paymentUriHandler.queueForTest(uri)
+        tryCompare(paymentUriHandler, "deliveryInFlight", true)
+        paymentUriHandler.uiReady = false
+        page.applyPaymentRequest(uri, "command line")
     }
 
     function init() {
         motionMode = Theme.motion.mode
+        paymentUriHandler.clearForTest()
         walletController.setSelectedWallet("send-create-test-wallet")
         testWalletModel.sendDraftSweepsWallet = false
         testWalletModel.currentTransactionSweepsWallet = false
@@ -194,15 +207,15 @@ TestCase {
         const review = findChild(page, "sendPaymentRequestReviewPopup")
         verify(review !== null)
 
-        compare(page.canAcceptPaymentRequest(), true)
+        compare(page.paymentRequestReady, true)
 
         page.applyPaymentRequest("bitcoin:bcrt1qreviewaddress?label=Alice", "command line")
         tryCompare(review, "opened", true)
-        compare(page.canAcceptPaymentRequest(), false)
+        compare(page.paymentRequestReady, false)
 
         findChild(review, "paymentRequestReviewDiscardButton").clicked()
         tryCompare(review, "opened", false)
-        compare(page.canAcceptPaymentRequest(), true)
+        compare(page.paymentRequestReady, true)
     }
 
     function test_review_with_a_long_message_keeps_its_actions_reachable() {
@@ -309,42 +322,31 @@ TestCase {
         const review = findChild(page, "sendPaymentRequestReviewPopup")
         verify(review !== null)
 
-        const outcomeSpy = createTemporaryObject(outcomeSpyComponent, testCase, {
-            "target": page,
-            "signalName": "paymentRequestOutcome"
-        })
-        verify(outcomeSpy !== null)
-
-        page.applyPaymentRequest("bitcoin:bcrt1qreviewaddress?label=Alice", "command line")
+        beginTrackedDelivery(page, "bitcoin:bcrt1qreviewaddress?label=Alice")
         tryCompare(review, "opened", true)
 
         page.wallet = testSecondWalletModel
         tryCompare(review, "opened", false)
 
-        tryVerify(function() { return outcomeSpy.count > 0 })
-        compare(outcomeSpy.signalArguments[outcomeSpy.count - 1][0], "interrupted")
+        compare(paymentUriHandler.deliveryInFlight, false)
+        compare(paymentUriHandler.hasPendingRequest, true)
         compare(testSendRecipient.address.address, "bcrt1qsendtoaddress")
     }
 
     function test_hiding_send_during_review_reports_the_request_as_interrupted() {
         const page = makeVisibleSendPage()
         const review = findChild(page, "sendPaymentRequestReviewPopup")
-        const outcomeSpy = createTemporaryObject(outcomeSpyComponent, testCase, {
-            "target": page,
-            "signalName": "paymentRequestOutcome"
-        })
         verify(review !== null)
-        verify(outcomeSpy !== null)
 
-        page.applyPaymentRequest("bitcoin:bcrt1qreviewaddress?label=Alice", "command line")
+        beginTrackedDelivery(page, "bitcoin:bcrt1qreviewaddress?label=Alice")
         tryCompare(review, "opened", true)
 
         page.visible = false
-        compare(outcomeSpy.count, 1)
-        compare(outcomeSpy.signalArguments[0][0], "interrupted")
+        compare(paymentUriHandler.deliveryInFlight, false)
+        compare(paymentUriHandler.hasPendingRequest, true)
         review.close()
         tryCompare(review, "opened", false)
-        compare(outcomeSpy.count, 1)
+        compare(paymentUriHandler.hasPendingRequest, true)
         compare(testSendRecipient.address.address, "bcrt1qsendtoaddress")
     }
 
@@ -352,14 +354,9 @@ TestCase {
         Theme.motion.mode = "full"
         const page = makeVisibleSendPage()
         const review = findChild(page, "sendPaymentRequestReviewPopup")
-        const outcomeSpy = createTemporaryObject(outcomeSpyComponent, testCase, {
-            "target": page,
-            "signalName": "paymentRequestOutcome"
-        })
         verify(review !== null)
-        verify(outcomeSpy !== null)
 
-        page.applyPaymentRequest("bitcoin:bcrt1qreviewaddress?amount=0.02000000&label=Alice", "command line")
+        beginTrackedDelivery(page, "bitcoin:bcrt1qreviewaddress?amount=0.02000000&label=Alice")
         tryCompare(review, "opened", true)
 
         findChild(review, "paymentRequestReviewApplyButton").clicked()
@@ -367,8 +364,8 @@ TestCase {
         page.visible = false
         tryCompare(review, "visible", false)
 
-        compare(outcomeSpy.count, 1)
-        compare(outcomeSpy.signalArguments[0][0], "interrupted")
+        compare(paymentUriHandler.deliveryInFlight, false)
+        compare(paymentUriHandler.hasPendingRequest, true)
         compare(testSendRecipient.address.address, "bcrt1qsendtoaddress")
         compare(testSendRecipient.paymentRequestLabel, "")
     }
@@ -400,7 +397,7 @@ TestCase {
         mouseClick(page, 2, 2)
         wait(50)
         compare(review.opened, true)
-        compare(page.canAcceptPaymentRequest(), false)
+        compare(page.paymentRequestReady, false)
     }
 
     function test_review_warns_before_replacing_an_earlier_request() {
@@ -1738,15 +1735,14 @@ TestCase {
         const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem,
             {width: testCase.width, height: testCase.height, visible: true})
         verify(page !== null)
-        const outcomeSpy = createTemporaryObject(outcomeSpyComponent, testCase, {target: page, signalName: "paymentRequestOutcome"})
 
-        page.applyPaymentRequest("bitcoin:bcrt1qdeferredaddress", "command line")
+        beginTrackedDelivery(page, "bitcoin:bcrt1qdeferredaddress")
         page.wallet = null
 
-        tryCompare(outcomeSpy, "count", 1)
-        compare(outcomeSpy.signalArguments[0][0], "interrupted")
+        compare(paymentUriHandler.deliveryInFlight, false)
+        compare(paymentUriHandler.hasPendingRequest, true)
         wait(0)
-        compare(outcomeSpy.count, 1)
+        compare(paymentUriHandler.hasPendingRequest, true)
         compare(testSendRecipient.address.address, "bcrt1qsendtoaddress")
     }
 
@@ -1757,7 +1753,7 @@ TestCase {
         verify(page !== null)
         const sendPage = findChild(page, "walletSendPage")
         const popup = findChild(page, "sendPaymentUriOverwritePopup")
-        const outcomeSpy = createTemporaryObject(outcomeSpyComponent, testCase, {target: page, signalName: "paymentRequestOutcome"})
+        paymentUriHandler.queueForTest("bitcoin:bcrt1qqueuedaddress")
 
         sendPage.handlePaymentUriPaste("bitcoin:bcrt1qclipboardaddress", "address")
         compare(testSendRecipient.address.address, "bcrt1qclipboardaddress")
@@ -1767,7 +1763,8 @@ TestCase {
         findChild(popup.contentItem, "sendPaymentUriOverwriteCancelButton").clicked()
         tryCompare(popup, "opened", false)
 
-        compare(outcomeSpy.count, 0)
+        compare(paymentUriHandler.hasPendingRequest, true)
+        compare(paymentUriHandler.pendingRequest(), "bitcoin:bcrt1qqueuedaddress")
     }
 
     function test_review_shows_the_amount_a_request_without_one_keeps() {
@@ -1919,38 +1916,60 @@ TestCase {
         const review = findChild(page, "sendPaymentRequestReviewPopup")
         const transactionReview = findChild(page, "transactionReviewPopup")
         verify(transactionReview !== null)
-        const outcomeSpy = createTemporaryObject(outcomeSpyComponent, testCase, {target: page, signalName: "paymentRequestOutcome"})
-        const acceptableSpy = createTemporaryObject(outcomeSpyComponent, testCase, {target: page, signalName: "paymentRequestAcceptable"})
 
         // Delivered, then the form is taken before the review would open.
-        page.applyPaymentRequest("bitcoin:bcrt1qreviewaddress", "command line")
+        beginTrackedDelivery(page, "bitcoin:bcrt1qreviewaddress")
         page.openTransactionReview()
         tryCompare(transactionReview, "opened", true)
-        tryCompare(outcomeSpy, "count", 1)
-        compare(outcomeSpy.signalArguments[0][0], "interrupted")
+        tryCompare(paymentUriHandler, "deliveryInFlight", false)
+        compare(paymentUriHandler.hasPendingRequest, true)
         compare(review.opened, false)
-        compare(page.canAcceptPaymentRequest(), false)
+        compare(page.paymentRequestReady, false)
 
         transactionReview.close()
         tryCompare(transactionReview, "opened", false)
-        tryVerify(function() { return acceptableSpy.count > 0 })
-        compare(page.canAcceptPaymentRequest(), true)
+        compare(page.paymentRequestReady, true)
+    }
+
+    function test_async_psbt_import_holds_a_request_until_it_finishes() {
+        const page = makeVisibleSendPage()
+        const psbtDialog = findChild(page, "sendPsbtOpenDialog")
+        const transactionReview = findChild(page, "transactionReviewPopup")
+        verify(psbtDialog !== null)
+        verify(transactionReview !== null)
+
+        compare(page.paymentRequestReady, true)
+        page.openPsbtFileImport()
+        tryCompare(psbtDialog, "visible", true)
+        compare(page.paymentRequestReady, false)
+
+        psbtDialog.selectAndAccept("file:///tmp/delayed.psbt")
+        tryCompare(psbtDialog, "visible", false)
+        compare(page.pendingPsbtImport, true)
+        compare(page.paymentRequestReady, false)
+
+        testWalletModel.psbtImportFinished(WalletQmlModel.WalletCanSign)
+        compare(page.pendingPsbtImport, false)
+        tryCompare(transactionReview, "opened", true)
+        compare(page.paymentRequestReady, false)
+
+        transactionReview.close()
+        tryCompare(transactionReview, "visible", false)
+        compare(page.paymentRequestReady, true)
     }
 
     function holdsRequestUntilClosed(alertName) {
         const page = makeVisibleSendPage()
         const alert = findChild(page, alertName)
         verify(alert !== null)
-        const acceptableSpy = createTemporaryObject(outcomeSpyComponent, testCase, {target: page, signalName: "paymentRequestAcceptable"})
 
         alert.open()
         tryCompare(alert, "opened", true)
-        compare(page.canAcceptPaymentRequest(), false)
+        compare(page.paymentRequestReady, false)
 
         alert.close()
         tryCompare(alert, "visible", false)
-        compare(acceptableSpy.count, 1)
-        compare(page.canAcceptPaymentRequest(), true)
+        compare(page.paymentRequestReady, true)
     }
 
     function test_unsupported_psbt_alert_holds_a_request_until_it_closes() {
@@ -1964,52 +1983,44 @@ TestCase {
     function test_review_closed_after_an_interruption_releases_the_form() {
         const page = makeVisibleSendPage()
         const review = findChild(page, "sendPaymentRequestReviewPopup")
-        const acceptableSpy = createTemporaryObject(outcomeSpyComponent, testCase, {target: page, signalName: "paymentRequestAcceptable"})
 
         page.applyPaymentRequest("bitcoin:bcrt1qreviewaddress", "command line")
         tryCompare(review, "opened", true)
         page.visible = false
         page.visible = true
-        compare(page.canAcceptPaymentRequest(), false)
-        acceptableSpy.clear()
+        compare(page.paymentRequestReady, false)
 
         review.close()
         tryCompare(review, "visible", false)
-        tryVerify(function() { return acceptableSpy.count > 0 })
-        compare(page.canAcceptPaymentRequest(), true)
+        compare(page.paymentRequestReady, true)
     }
 
     function test_coin_selection_holds_a_request_until_it_closes() {
         const page = makeVisibleSendPage()
         const popup = findChild(page, "coinSelectionPopup")
-        const acceptableSpy = createTemporaryObject(outcomeSpyComponent, testCase, {target: page, signalName: "paymentRequestAcceptable"})
 
         popup.open()
         tryCompare(popup, "opened", true)
-        compare(page.canAcceptPaymentRequest(), false)
+        compare(page.paymentRequestReady, false)
 
         popup.close()
         tryCompare(popup, "visible", false)
-        tryVerify(function() { return acceptableSpy.count > 0 })
-        compare(page.canAcceptPaymentRequest(), true)
+        compare(page.paymentRequestReady, true)
     }
 
     function test_sweep_and_password_prompts_hold_a_request_until_they_close() {
         const page = makeVisibleSendPage()
-        const acceptableSpy = createTemporaryObject(outcomeSpyComponent, testCase, {target: page, signalName: "paymentRequestAcceptable"})
         const prompts = [findChild(page, "sendReviewSweepAlert"), findChild(page, "reviewPassphrasePopup")]
 
         for (const prompt of prompts) {
             verify(prompt !== null)
-            acceptableSpy.clear()
             prompt.open()
             tryCompare(prompt, "opened", true)
-            compare(page.canAcceptPaymentRequest(), false)
+            compare(page.paymentRequestReady, false)
 
             prompt.close()
             tryCompare(prompt, "visible", false)
-            tryVerify(function() { return acceptableSpy.count > 0 })
-            compare(page.canAcceptPaymentRequest(), true)
+            compare(page.paymentRequestReady, true)
         }
     }
 
@@ -2018,14 +2029,13 @@ TestCase {
         const page = makeVisibleSendPage()
         const sendPage = findChild(page, "walletSendPage")
         const popup = findChild(page, "sendPaymentUriOverwritePopup")
-        const acceptableSpy = createTemporaryObject(outcomeSpyComponent, testCase, {target: page, signalName: "paymentRequestAcceptable"})
 
         sendPage.handlePaymentUriPaste("bitcoin:bcrt1qotheraddress?message=Other", "label")
         tryCompare(popup, "opened", true)
-        compare(page.canAcceptPaymentRequest(), false)
+        compare(page.paymentRequestReady, false)
 
         findChild(popup.contentItem, "sendPaymentUriOverwriteCancelButton").clicked()
-        tryCompare(acceptableSpy, "count", 1)
-        compare(page.canAcceptPaymentRequest(), true)
+        tryCompare(popup, "visible", false)
+        compare(page.paymentRequestReady, true)
     }
 }

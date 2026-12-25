@@ -42,8 +42,6 @@ Item {
     signal tabRequested(int tab)
     signal settingsRequested()
     signal walletSelectionRequested()
-    signal paymentRequestOutcome(string outcome)
-    signal paymentRequestAcceptable()
 
     function requestTab(tab) {
         root.currentTab = tab
@@ -209,8 +207,6 @@ Item {
                 root.pageHidden(sendPage)
             }
             onViewTransactionInActivity: (txid) => root.navigateToTransaction(txid)
-            onPaymentRequestOutcome: (outcome) => root.paymentRequestOutcome(outcome)
-            onPaymentRequestAcceptable: root.paymentRequestAcceptable()
         }
         ReceivePage {
             id: receivePage

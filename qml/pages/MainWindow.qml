@@ -49,11 +49,8 @@ ApplicationWindow {
     property bool postOnboardingWalletRouteResolved: false
     property bool shutdownInProgress: false
     property string lastImportingWalletName: ""
-    property bool paymentUriDeliveryInFlight: false
-    property bool paymentUriAnnounced: false
-    // A request interrupted by leaving Send waits for Send; one interrupted by a wallet change does not.
-    property bool paymentUriInterrupted: false
-    property var paymentUriDeliveredWallet: null
+    readonly property DesktopWallets activeDesktopShell: main.depth === 1 ? main.currentItem as DesktopWallets : null
+    readonly property WalletView activeWalletView: activeDesktopShell ? activeDesktopShell.activeView : null
     readonly property var menuEditTarget: appWindow.editTarget(appWindow.activeFocusItem)
     readonly property var menuWalletController: appWindow.desktopWalletMode ? ApplicationModels.walletController : null
     readonly property bool menuNavigationEnabled: main.depth === 1
@@ -151,77 +148,6 @@ ApplicationWindow {
         walletCreationModal.open()
     }
 
-    // Raised once per request. The flag is cleared when the queue moves on, so
-    // a repeated URI is announced again while a retry is not.
-    function announcePendingPaymentUri(popup) {
-        if (appWindow.paymentUriAnnounced) {
-            return
-        }
-        appWindow.paymentUriAnnounced = true
-        popup.open()
-    }
-
-    function discardPendingPaymentUri() {
-        ApplicationModels.paymentUriHandler.completePendingRequest()
-    }
-
-    // A queued request that cannot be delivered now is retried on wallet changes.
-    function deliverPendingPaymentUri() {
-        if (appWindow.paymentUriDeliveryInFlight || !ApplicationModels.paymentUriHandler.hasPendingRequest) {
-            return
-        }
-        // Wallet creation covers the shell without changing the stack depth.
-        if (walletCreationModal.visible) {
-            return
-        }
-        if (!appWindow.walletAvailableForUi) {
-            appWindow.announcePendingPaymentUri(paymentUriWalletDisabledPopup)
-            return
-        }
-        if (!appWindow.desktopWalletMode || !ApplicationModels.walletController.initialized) {
-            return
-        }
-        const shell = main.depth === 1 ? main.currentItem as DesktopWallets : null
-        if (!shell) {
-            return
-        }
-        // selectedWallet is never null: an empty model stands in until a wallet
-        // is open. Every swap before initialization resets the Send form.
-        if (!ApplicationModels.walletController.isWalletLoaded) {
-            if (!ApplicationModels.walletController.walletLoadInProgress && !shell.walletSelectionOpen()) {
-                appWindow.announcePendingPaymentUri(paymentUriNoWalletPopup)
-            }
-            return
-        }
-        paymentUriNoWalletPopup.close()
-        appWindow.paymentUriAnnounced = false
-        const waitForSend = appWindow.paymentUriInterrupted
-            && shell.viewForWallet(appWindow.paymentUriDeliveredWallet) !== null
-        if (!shell.canAcceptPaymentUri(waitForSend)) {
-            return
-        }
-        appWindow.paymentUriDeliveredWallet = ApplicationModels.walletController.selectedWallet
-        //: Source of a payment request passed on the command line, inserted as %1 in messages such as "Payment request imported from %1".
-        const source = qsTr("command line")
-        appWindow.paymentUriDeliveryInFlight = true
-        if (!shell.applyIncomingPaymentUri(ApplicationModels.paymentUriHandler.pendingRequest(), source)) {
-            appWindow.paymentUriDeliveryInFlight = false
-        }
-    }
-
-    function finishPendingPaymentUri(outcome) {
-        if (!appWindow.paymentUriDeliveryInFlight) {
-            return
-        }
-        appWindow.paymentUriDeliveryInFlight = false
-        appWindow.paymentUriInterrupted = outcome === "interrupted"
-            && appWindow.paymentUriDeliveredWallet === ApplicationModels.walletController.selectedWallet
-        if (outcome !== "interrupted") {
-            ApplicationModels.paymentUriHandler.completePendingRequest()
-        }
-        Qt.callLater(appWindow.deliverPendingPaymentUri)
-    }
-
     function resolvePostOnboardingWalletRoute() {
         if (appWindow.postOnboardingWalletRouteResolved) {
             return
@@ -232,13 +158,11 @@ ApplicationWindow {
         if (!ApplicationModels.walletController.initialized || !ApplicationModels.walletListModel.walletDirLoaded) {
             return
         }
-        appWindow.postOnboardingWalletRouteResolved = true
         if (ApplicationModels.walletController.noWalletsFound) {
             (main.currentItem as DesktopWallets).openNode()
             Qt.callLater(walletCreationModal.openForOnboarding)
-        } else {
-            Qt.callLater(appWindow.deliverPendingPaymentUri)
         }
+        appWindow.postOnboardingWalletRouteResolved = true
     }
 
     AppSettings {
@@ -480,7 +404,7 @@ ApplicationWindow {
             text: qsTr("Discard")
             role: AlertAction.Cancel
             buttonObjectName: "paymentUriNoWalletDiscardButton"
-            onTriggered: appWindow.discardPendingPaymentUri()
+            onTriggered: ApplicationModels.paymentUriHandler.completePendingRequest()
         }
 
         AlertAction {
@@ -488,7 +412,7 @@ ApplicationWindow {
             text: qsTr("Open wallet")
             buttonObjectName: "paymentUriNoWalletOpenButton"
             onTriggered: {
-                appWindow.paymentUriAnnounced = false
+                ApplicationModels.paymentUriHandler.dismissNotice()
                 appWindow.routeToShell("toggleWalletSelection")
             }
         }
@@ -498,7 +422,7 @@ ApplicationWindow {
             text: qsTr("Create wallet")
             buttonObjectName: "paymentUriNoWalletCreateButton"
             onTriggered: {
-                appWindow.paymentUriAnnounced = false
+                ApplicationModels.paymentUriHandler.dismissNotice()
                 appWindow.openWalletCreation()
             }
         }
@@ -520,7 +444,7 @@ ApplicationWindow {
             // Escape goes through this action too, so the next request is reported.
             role: AlertAction.Neutral
             buttonObjectName: "paymentUriWalletDisabledOkButton"
-            onTriggered: appWindow.discardPendingPaymentUri()
+            onTriggered: ApplicationModels.paymentUriHandler.completePendingRequest()
         }
     }
 
@@ -562,31 +486,92 @@ ApplicationWindow {
         target: appWindow.desktopWalletMode ? ApplicationModels.walletController : null
         function onInitializedChanged() {
             appWindow.resolvePostOnboardingWalletRoute()
-            Qt.callLater(appWindow.deliverPendingPaymentUri)
         }
         function onNoWalletsFoundChanged() {
             appWindow.resolvePostOnboardingWalletRoute()
         }
-        function onSelectedWalletChanged() {
-            Qt.callLater(appWindow.deliverPendingPaymentUri)
-        }
-        function onIsWalletLoadedChanged() {
-            Qt.callLater(appWindow.deliverPendingPaymentUri)
-        }
-        function onWalletLoadInProgressChanged() {
-            Qt.callLater(appWindow.deliverPendingPaymentUri)
-        }
-        function onWalletMigrationInProgressChanged() {
-            Qt.callLater(appWindow.deliverPendingPaymentUri)
-        }
+    }
+
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "uiReady"
+        value: true
+    }
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "walletAvailable"
+        value: appWindow.walletAvailableForUi
+    }
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "blockedByModal"
+        value: walletCreationModal.visible
+            || (appWindow.waitForPostOnboardingWalletRoute && !appWindow.postOnboardingWalletRouteResolved)
+    }
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "shellReady"
+        value: appWindow.desktopWalletMode
+            && ApplicationModels.walletController.initialized
+            && appWindow.activeDesktopShell !== null
+    }
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "walletLoaded"
+        value: appWindow.desktopWalletMode
+            && ApplicationModels.walletController.isWalletLoaded
+    }
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "walletBusy"
+        value: appWindow.desktopWalletMode
+            && (ApplicationModels.walletController.walletLoadInProgress
+                || (appWindow.activeDesktopShell !== null && appWindow.activeDesktopShell.walletSelectionOpen))
+    }
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "activeWallet"
+        value: appWindow.desktopWalletMode && ApplicationModels.walletController.isWalletLoaded
+            ? ApplicationModels.walletController.selectedWallet : null
+    }
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "openWallets"
+        value: appWindow.desktopWalletMode ? ApplicationModels.walletController.openWallets : []
+    }
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "sendPageVisible"
+        value: appWindow.activeWalletView !== null && appWindow.activeWalletView.sendPage.visible
+    }
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "sendPageReady"
+        value: appWindow.activeWalletView !== null && appWindow.activeWalletView.sendPage.paymentRequestReady
     }
 
     Connections {
         target: ApplicationModels.paymentUriHandler
-        function onPendingRequestChanged() {
-            appWindow.paymentUriAnnounced = false
-            appWindow.paymentUriInterrupted = false
-            Qt.callLater(appWindow.deliverPendingPaymentUri)
+        function onShowNoWalletNoticeChanged() {
+            if (ApplicationModels.paymentUriHandler.showNoWalletNotice) {
+                paymentUriNoWalletPopup.open()
+            } else {
+                paymentUriNoWalletPopup.close()
+            }
+        }
+        function onShowWalletDisabledNoticeChanged() {
+            if (ApplicationModels.paymentUriHandler.showWalletDisabledNotice) {
+                paymentUriWalletDisabledPopup.open()
+            } else {
+                paymentUriWalletDisabledPopup.close()
+            }
+        }
+        function onDeliveryRequested(uri) {
+            const shell = appWindow.activeDesktopShell
+            //: Source of a payment request passed on the command line, inserted as %1 in messages such as "Payment request imported from %1".
+            if (!shell || !shell.applyIncomingPaymentUri(uri, qsTr("command line"))) {
+                ApplicationModels.paymentUriHandler.reportDeliveryInterrupted()
+            }
         }
     }
 
@@ -602,10 +587,6 @@ ApplicationWindow {
         DesktopWallets {
             objectName: "desktopWalletsPage"
             onAddWallet: appWindow.openWalletCreation()
-            onPaymentRequestOutcome: (outcome) => appWindow.finishPendingPaymentUri(outcome)
-            onPaymentRequestAcceptable: Qt.callLater(appWindow.deliverPendingPaymentUri)
-            onActiveViewChanged: Qt.callLater(appWindow.deliverPendingPaymentUri)
-            onWalletSelectionClosed: Qt.callLater(appWindow.deliverPendingPaymentUri)
         }
     }
 
@@ -615,11 +596,6 @@ ApplicationWindow {
         onFinished: function(openActivity, wallet) {
             if (openActivity) appWindow.routeToShell("openWallet", wallet)
         }
-        onAboutToShow: {
-            paymentUriNoWalletPopup.close()
-            appWindow.paymentUriAnnounced = false
-        }
-        onClosed: Qt.callLater(appWindow.deliverPendingPaymentUri)
     }
 
     Connections {
@@ -768,7 +744,6 @@ ApplicationWindow {
                 Qt.callLater(appWindow.resolvePostOnboardingWalletRoute)
             }
         }
-        Qt.callLater(appWindow.deliverPendingPaymentUri)
     }
 
     Component {

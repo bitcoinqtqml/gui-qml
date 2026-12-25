@@ -419,7 +419,6 @@ TestCase {
         tryCompare(successToast, "visible", true)
 
         walletController.walletImportError = "Import failed"
-        walletController.walletLoadError = "Import failed"
         walletController.walletImportFailed()
         tryCompare(findChild(window, "walletImportFailedToast"), "visible", true)
         tryCompare(successToast, "visible", false)
@@ -563,7 +562,6 @@ TestCase {
         walletController.walletImportInProgress = false
         walletController.importingWalletName = ""
         walletController.walletImportError = "Failed to rescan the wallet during initialization"
-        walletController.walletLoadError = "Failed to rescan the wallet during initialization"
         walletController.walletImportFailed()
 
         const toast = findChild(window, "walletImportFailedToast")
@@ -581,7 +579,6 @@ TestCase {
     function test_newer_import_error_hides_import_failure_toast() {
         const window = createMain(true)
         walletController.walletImportError = "Import failed"
-        walletController.walletLoadError = "Import failed"
         walletController.walletImportFailed()
         const toast = findChild(window, "walletImportFailedToast")
         tryCompare(toast, "visible", true)
@@ -592,7 +589,6 @@ TestCase {
     function test_wallet_switch_keeps_import_failure_details() {
         const window = createMain(true)
         walletController.walletImportError = "Import failed"
-        walletController.walletLoadError = "Import failed"
         walletController.walletImportFailed()
         const toast = findChild(window, "walletImportFailedToast")
         tryCompare(toast, "visible", true)
@@ -626,7 +622,7 @@ TestCase {
         findChild(review, "paymentRequestReviewApplyButton").clicked()
         tryCompare(paymentUriHandler, "hasPendingRequest", false)
         compare(testSendRecipient.address.address, "bcrt1qroutingaddress")
-        compare(window.paymentUriDeliveryInFlight, false)
+        compare(paymentUriHandler.deliveryInFlight, false)
     }
 
     function test_payment_uri_kept_when_its_wallet_view_closes() {
@@ -634,12 +630,12 @@ TestCase {
         paymentUris = ["bitcoin:bcrt1qroutingaddress"]
         const window = createMain(true)
         // The review holds the request.
-        tryCompare(window, "paymentUriDeliveryInFlight", true)
+        tryCompare(paymentUriHandler, "deliveryInFlight", true)
         wait(50)
-        compare(window.paymentUriDeliveryInFlight, true)
+        compare(paymentUriHandler.deliveryInFlight, true)
 
         walletController.setOpenWallets([])
-        tryCompare(window, "paymentUriDeliveryInFlight", false)
+        tryCompare(paymentUriHandler, "deliveryInFlight", false)
         compare(paymentUriHandler.hasPendingRequest, true)
         compare(paymentUriHandler.pendingRequest(), "bitcoin:bcrt1qroutingaddress")
         compare(testSendRecipient.address.address, "bcrt1qexistingaddress")
@@ -781,6 +777,51 @@ TestCase {
         psbtOpen.close()
         tryCompare(psbtOpen, "visible", false)
         tryCompare(review, "opened", true)
+        findChild(review, "paymentRequestReviewDiscardButton").clicked()
+        tryCompare(paymentUriHandler, "hasPendingRequest", false)
+    }
+
+    function test_payment_uri_waits_for_async_psbt_import_completion() {
+        testSendRecipient.address.setAddress("")
+        paymentUris = ["bitcoin:bcrt1qroutingaddress"]
+        const window = createMain(true)
+        const wallets = findChild(window, "desktopWalletsPage")
+        tryVerify(function() { return wallets.activeView !== null })
+        const sendPage = wallets.activeView.sendPage
+        const review = findChild(sendPage, "sendPaymentRequestReviewPopup")
+        const psbtOpen = findChild(sendPage, "sendPsbtOpenDialog")
+        const txReview = findChild(sendPage, "transactionReviewPopup")
+        verify(review !== null)
+        verify(psbtOpen !== null)
+        verify(txReview !== null)
+        tryCompare(review, "opened", true)
+        wallets.openReceive()
+        tryCompare(review, "visible", false)
+
+        wallets.openPsbtImporter()
+        tryCompare(psbtOpen, "visible", true)
+        psbtOpen.selectAndAccept("file:///tmp/delayed.psbt")
+        tryCompare(psbtOpen, "visible", false)
+
+        // Dialog closed, but the async PSBT import has not finished yet.
+        compare(sendPage.pendingPsbtImport, true)
+        compare(sendPage.paymentRequestReady, false)
+        wait(50)
+        compare(review.visible, false)
+        compare(paymentUriHandler.hasPendingRequest, true)
+
+        // When the PSBT import finishes and opens transaction review, the URI
+        // continues waiting until transaction review closes.
+        testWalletModel.psbtImportFinished(WalletQmlModel.WalletCanSign)
+        compare(sendPage.pendingPsbtImport, false)
+        tryCompare(txReview, "opened", true)
+        wait(50)
+        compare(review.visible, false)
+
+        txReview.close()
+        tryCompare(txReview, "visible", false)
+        tryCompare(review, "opened", true)
+        compare(review.address, "bcrt1qroutingaddress")
         findChild(review, "paymentRequestReviewDiscardButton").clicked()
         tryCompare(paymentUriHandler, "hasPendingRequest", false)
     }

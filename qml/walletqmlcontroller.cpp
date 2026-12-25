@@ -878,7 +878,7 @@ void WalletQmlController::createWatchOnlyWallet(const QString &name, const QStri
 void WalletQmlController::importWallet(const QString& path)
 {
     if (!m_initialized) {
-        setWalletImportError(tr("Wallets are still loading. Try again in a moment."));
+        failWalletImport(tr("Wallets are still loading. Try again in a moment."));
         return;
     }
     if (walletWorkerBusy()) {
@@ -1103,18 +1103,18 @@ void WalletQmlController::startWalletImport(const QString& path)
     setWalletImportError(QString());
 
     if (normalized_path.isEmpty()) {
-        setWalletImportError(tr("Choose a wallet backup file."));
+        failWalletImport(tr("Choose a wallet backup file."));
         return;
     }
 
     if (!QFileInfo::exists(normalized_path)) {
-        setWalletImportError(tr("The selected wallet path does not exist."));
+        failWalletImport(tr("The selected wallet path does not exist."));
         return;
     }
 
     const QString restore_wallet_name = inferRestoreWalletName(normalized_path);
     if (restore_wallet_name.isEmpty()) {
-        setWalletImportError(tr("Choose a wallet backup file."));
+        failWalletImport(tr("Choose a wallet backup file."));
         return;
     }
 
@@ -1518,8 +1518,6 @@ void WalletQmlController::setWalletImportError(const QString& error)
         m_wallet_import_error = error;
         Q_EMIT walletImportErrorChanged();
     }
-    // The import flow still follows the shared load error.
-    if (!error.isEmpty()) setWalletLoadError(error);
 }
 
 void WalletQmlController::setWalletLoadWarnings(const QString& warnings)

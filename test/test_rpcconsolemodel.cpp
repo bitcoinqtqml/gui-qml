@@ -203,6 +203,7 @@ private Q_SLOTS:
     void availableCommandsIncludesHelpVariants();
     void sensitiveCommandsStayRedactedInOutputAndHistoryAfterClear();
     void historyRecallRefusedOnceWhenWalletTargetChanged();
+    void rerunAndRecallCommandRowGuardWalletTargetChange();
 };
 
 void RpcConsoleModelTests::historyNavigationOldestToNewest()
@@ -839,6 +840,56 @@ void RpcConsoleModelTests::historyRecallRefusedOnceWhenWalletTargetChanged()
     QCOMPARE(model.browseHistory(1, {}), QStringLiteral("getbalance"));
     QVERIFY(!model.submitCommand(QStringLiteral("getbalance"), QString{}));
     QVERIFY2(model.recallWarning().contains("no wallet"), qPrintable(model.recallWarning()));
+}
+
+void RpcConsoleModelTests::rerunAndRecallCommandRowGuardWalletTargetChange()
+{
+    UriCapturingNode mock;
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
+
+    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("alpha")));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/alpha"));
+
+    auto* out = model.outputModel();
+    int command_row = -1;
+    for (int row = 0; row < out->rowCount(); ++row) {
+        if (out->get(row).value(QStringLiteral("command")).toString() == QLatin1String("getbalance")) {
+            command_row = row;
+            break;
+        }
+    }
+    QVERIFY(command_row >= 0);
+    QCOMPARE(out->get(command_row).value(QStringLiteral("walletName")).toString(), QStringLiteral("alpha"));
+
+    // Re-running in the same wallet executes immediately.
+    QVERIFY(model.rerunCommandRow(command_row, QStringLiteral("alpha")));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/alpha"));
+    QVERIFY(model.recallWarning().isEmpty());
+
+    // Re-running in a different wallet warns first and does not execute.
+    QVERIFY(!model.rerunCommandRow(command_row, QStringLiteral("beta")));
+    QVERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/alpha"));
+    QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("\"beta\""),
+             qPrintable(model.recallWarning()));
+
+    // A second Run again on the same row confirms execution in beta.
+    QVERIFY(model.rerunCommandRow(command_row, QStringLiteral("beta")));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/beta"));
+    QVERIFY(model.recallWarning().isEmpty());
+
+    // Recalling the row for editing preserves the original wallet context too.
+    QCOMPARE(model.recallCommandRow(command_row), QStringLiteral("getbalance"));
+    QVERIFY(!model.submitCommand(QStringLiteral("getbalance"), QString{}));
+    QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("no wallet"),
+             qPrintable(model.recallWarning()));
+    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QString{}));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QString{});
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

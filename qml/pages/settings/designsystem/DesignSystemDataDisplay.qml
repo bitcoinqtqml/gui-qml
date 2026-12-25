@@ -263,7 +263,7 @@ DesignSystemSection {
 
         DesignSystemState {
             width: parent.width
-            label: "contentRole, leftColumnRole, categoryRole"
+            label: "showTimestamp, errorColor"
             MonospaceOutputView {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 140
@@ -273,10 +273,8 @@ DesignSystemSection {
                     ListElement { timestamp: "10:13"; content: "870000"; category: 1 }
                     ListElement { timestamp: "10:14"; content: "Method not found (code -32601)"; category: 2 }
                 }
-                contentRole: "content"
-                leftColumnRole: "timestamp"
-                categoryRole: "category"
-                errorContentColor: Theme.color.dangerText
+                showTimestamp: true
+                errorColor: Theme.color.dangerText
             }
         }
     }

@@ -731,8 +731,14 @@ TestCase {
     function test_import_choice_uses_onboarding_error_and_complete_pages() {
         const flow = createFlow()
         flow.importingWallet = true
+        // An unrelated wallet load error must not be treated as an import failure.
+        walletController.walletLoadError = "Unrelated load error"
+        compare(flow.importingWallet, true)
+        compare(findChild(flow, "walletImportErrorPage"), null)
+        walletController.walletLoadError = ""
+
         walletController.walletImportError = "Data is not in recognized format."
-        walletController.walletLoadError = "Data is not in recognized format."
+        walletController.walletImportFailed()
         tryVerify(function() { return findChild(flow, "walletImportErrorPage") !== null })
         const errorPage = findChild(flow, "walletImportErrorPage")
         compare(findChild(errorPage, "importWalletErrorView").visible, true)
@@ -779,7 +785,6 @@ TestCase {
 
     function test_import_error_entry_opens_error_page() {
         walletController.walletImportError = "Data is not in recognized format."
-        walletController.walletLoadError = "Data is not in recognized format."
         const modal = createTemporaryObject(modalComponent, this)
         modal.openForImportError()
         tryVerify(function() { return modal.flow !== null && findChild(modal.flow, "walletImportErrorPage") !== null })
@@ -792,7 +797,6 @@ TestCase {
 
     function test_import_retry_shows_progress_instead_of_the_error() {
         walletController.walletImportError = "Data is not in recognized format."
-        walletController.walletLoadError = "Data is not in recognized format."
         const modal = createTemporaryObject(modalComponent, this)
         modal.openForImportError()
         tryVerify(function() { return modal.flow !== null && findChild(modal.flow, "walletImportErrorPage") !== null })
@@ -810,7 +814,6 @@ TestCase {
 
     function test_import_retry_waits_while_a_wallet_loads() {
         walletController.walletImportError = "Data is not in recognized format."
-        walletController.walletLoadError = "Data is not in recognized format."
         const modal = createTemporaryObject(modalComponent, this)
         modal.openForImportError()
         tryVerify(function() { return modal.flow !== null && findChild(modal.flow, "walletImportErrorPage") !== null })
@@ -831,7 +834,6 @@ TestCase {
         // The error must arrive while the exit transition still runs.
         Theme.motion.mode = "full"
         walletController.walletImportError = "Data is not in recognized format."
-        walletController.walletLoadError = "Data is not in recognized format."
         const modal = createTemporaryObject(modalComponent, this)
         modal.open()
         tryCompare(modal, "opened", true)

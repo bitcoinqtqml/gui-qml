@@ -49,6 +49,7 @@ public:
         EntryRole,
         CommandRole,
         RedactedRole,
+        WalletNameRole,
     };
 
     /** Counts lines, not characters: one line can hold a whole long reply. */
@@ -57,6 +58,17 @@ public:
     struct OutputLine {
         QString html;
         QString plain;
+    };
+
+    struct Row {
+        QString timestamp;
+        QString contentHtml;
+        QString contentPlain;
+        int category;
+        int entry;
+        QString command;
+        bool redacted;
+        QString walletName;
     };
 
     explicit RpcOutputListModel(execution::Executor* drop_executor = nullptr, QObject* parent = nullptr);
@@ -71,24 +83,17 @@ public:
     /** The plainContent role of @p row, without building the whole get() map. */
     Q_INVOKABLE QString plainTextAt(int row) const;
 
+    const Row* rowAt(int row) const;
+
     /** Append a block of lines as one batch; only its first row is stamped. */
     void appendLines(const QString& timestamp, const QVector<OutputLine>& lines, int category,
-                     const QString& command = {}, bool redacted = false);
+                     const QString& command = {}, bool redacted = false, const QString& wallet_name = {});
     void resetAll();
 
 Q_SIGNALS:
     void countChanged();
 
 private:
-    struct Row {
-        QString timestamp;
-        QString contentHtml;
-        QString contentPlain;
-        int category;
-        int entry;
-        QString command;
-        bool redacted;
-    };
     execution::Executor* m_drop_executor{nullptr};
     QVector<Row> m_rows;
     int m_next_entry{0};
@@ -102,10 +107,7 @@ class RpcConsoleModel : public QObject
     Q_PROPERTY(QStringList availableCommands READ availableCommands NOTIFY availableCommandsChanged)
     Q_PROPERTY(RpcOutputListModel* outputModel READ outputModel CONSTANT)
     Q_PROPERTY(QString recallWarning READ recallWarning NOTIFY recallWarningChanged)
-    Q_PROPERTY(QColor requestColor MEMBER m_request_color)
-    Q_PROPERTY(QColor replyColor   MEMBER m_reply_color)
-    Q_PROPERTY(QColor errorColor   MEMBER m_error_color)
-    Q_PROPERTY(QColor keyColor     MEMBER m_key_color)
+    Q_PROPERTY(QColor keyColor MEMBER m_key_color)
 
 public:
     enum MessageCategory {
@@ -125,6 +127,8 @@ public:
     QString recallWarning() const { return m_recall_warning; }
 
     Q_INVOKABLE bool submitCommand(const QString& command, const QString& wallet_name = {});
+    Q_INVOKABLE bool rerunCommandRow(int row, const QString& wallet_name = {});
+    Q_INVOKABLE QString recallCommandRow(int row);
     Q_INVOKABLE QString browseHistory(int direction, const QString& currentText);
     Q_INVOKABLE void resetHistoryNavigation();
     Q_INVOKABLE void clear();
@@ -145,7 +149,8 @@ private:
     };
 
     void appendFormattedRow(const QString& time, int category, const QString& rawText,
-                            const QString& command = {}, bool redacted = false);
+                            const QString& command = {}, bool redacted = false,
+                            const QString& wallet_name = {});
     void setExecuting(bool executing);
     void setRecallWarning(const QString& warning);
 
@@ -160,13 +165,12 @@ private:
     int m_history_idx{-1};
     QString m_pending_text;
     std::optional<QString> m_recalled_wallet_name;
+    std::optional<int> m_warned_rerun_entry;
+    QString m_warned_rerun_wallet;
     QString m_recall_warning;
     QString m_last_wallet_name;
     bool m_executing{false};
     bool m_stopping{false};
-    QColor m_request_color{QStringLiteral("#3B82F6")};
-    QColor m_reply_color{QStringLiteral("#E5E7EB")};
-    QColor m_error_color{QStringLiteral("#EF4444")};
     QColor m_key_color{QStringLiteral("#93C5FD")};
 };
 

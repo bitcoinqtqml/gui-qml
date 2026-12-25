@@ -25,9 +25,9 @@ TestCase {
     ListModel {
         id: outputModel
 
-        ListElement { content: "alpha beta" }
-        ListElement { content: "<b>ALPHA</b> reply" }
-        ListElement { content: "none alpha alpha" }
+        ListElement { content: "alpha beta"; plainContent: "alpha beta" }
+        ListElement { content: "<b>ALPHA</b> reply"; plainContent: "ALPHA reply" }
+        ListElement { content: "none alpha alpha"; plainContent: "none alpha alpha" }
     }
 
     ListModel {
@@ -35,6 +35,7 @@ TestCase {
 
         ListElement {
             content: "first line<br>second line<br>third line<br>fourth line<br>final omega"
+            plainContent: "first line\nsecond line\nthird line\nfourth line\nfinal omega"
         }
     }
 
@@ -164,8 +165,7 @@ TestCase {
         model.append({ content: "echo needle", plainContent: "echo needle" })
         model.append({ content: "\"two&nbsp; spaces needle\"", plainContent: "\"two  spaces needle\"" })
         const output = createTemporaryObject(outputComponent, testWindow.contentItem, {
-            listModel: model,
-            plainContentRole: "plainContent"
+            listModel: model
         })
         verify(output !== null)
         tryCompare(output, "count", 2)
@@ -319,7 +319,6 @@ TestCase {
         model.append({ content: "next", entry: 2 })
         const output = createTemporaryObject(outputComponent, testWindow.contentItem, {
             listModel: model,
-            entryRole: "entry",
             autoScrollToBottom: true
         })
         verify(output !== null)
@@ -356,7 +355,7 @@ TestCase {
         const model = createTemporaryObject(regressionModelComponent, testWindow.contentItem)
         verify(model !== null)
         for (let i = 0; i < rows.length; ++i) model.append(rows[i])
-        const props = Object.assign({ listModel: model, entryRole: "entry", height: 300 },
+        const props = Object.assign({ listModel: model, height: 300 },
                                     properties || {})
         const output = createTemporaryObject(outputComponent, testWindow.contentItem, props)
         verify(output !== null)

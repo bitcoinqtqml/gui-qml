@@ -52,6 +52,7 @@ QVariant RpcOutputListModel::data(const QModelIndex& index, int role) const
     case EntryRole:        return r.entry;
     case CommandRole:      return r.command;
     case RedactedRole:     return r.redacted;
+    case WalletNameRole:   return r.walletName;
     }
     return {};
 }
@@ -66,6 +67,7 @@ QHash<int, QByteArray> RpcOutputListModel::roleNames() const
         {EntryRole,        "entry"},
         {CommandRole,      "command"},
         {RedactedRole,     "redacted"},
+        {WalletNameRole,   "walletName"},
     };
 }
 
@@ -81,6 +83,7 @@ QVariantMap RpcOutputListModel::get(int row) const
         {QStringLiteral("entry"),        r.entry},
         {QStringLiteral("command"),      r.command},
         {QStringLiteral("redacted"),     r.redacted},
+        {QStringLiteral("walletName"),   r.walletName},
     };
 }
 
@@ -90,11 +93,18 @@ QString RpcOutputListModel::plainTextAt(int row) const
     return m_rows.at(row).contentPlain;
 }
 
+const RpcOutputListModel::Row* RpcOutputListModel::rowAt(int row) const
+{
+    if (row < 0 || row >= m_rows.size()) return nullptr;
+    return &m_rows.at(row);
+}
+
 void RpcOutputListModel::appendLines(const QString& timestamp,
                                      const QVector<OutputLine>& lines,
                                      int category,
                                      const QString& command,
-                                     bool redacted)
+                                     bool redacted,
+                                     const QString& wallet_name)
 {
     if (lines.isEmpty()) return;
 
@@ -122,7 +132,7 @@ void RpcOutputListModel::appendLines(const QString& timestamp,
     for (int i = skipped; i < lines.size(); ++i) {
         m_rows.append(Row{i == skipped ? timestamp : QString{},
                           lines.at(i).html, lines.at(i).plain, category, entry,
-                          command, redacted});
+                          command, redacted, wallet_name});
     }
     endInsertRows();
     Q_EMIT countChanged();
@@ -394,20 +404,10 @@ RpcConsoleModel::~RpcConsoleModel()
 }
 
 void RpcConsoleModel::appendFormattedRow(const QString& time, int category, const QString& rawText,
-                                         const QString& command, bool redacted)
+                                         const QString& command, bool redacted,
+                                         const QString& wallet_name)
 {
-    QVector<RpcOutputListModel::OutputLine> lines;
-    switch (category) {
-    case CMD_REPLY:
-        lines = FormatJsonReply(rawText.toStdString(), m_key_color.name());
-        break;
-    case CMD_REQUEST:
-    case CMD_ERROR:
-    default:
-        lines = EscapeToLines(rawText);
-        break;
-    }
-    m_output_model.appendLines(time, lines, category, command, redacted);
+    m_output_model.appendLines(time, EscapeToLines(rawText), category, command, redacted, wallet_name);
 }
 
 bool RpcConsoleModel::submitCommand(const QString& command, const QString& wallet_name)
@@ -455,6 +455,8 @@ bool RpcConsoleModel::submitCommand(const QString& command, const QString& walle
 
     setRecallWarning(QString{});
     m_recalled_wallet_name.reset();
+    m_warned_rerun_entry.reset();
+    m_warned_rerun_wallet.clear();
 
     if (m_history.isEmpty() || m_history.last().command != filtered_cmd || m_history.last().wallet_name != wallet_name) {
         m_history.append(HistoryEntry{filtered_cmd, wallet_name});
@@ -475,7 +477,7 @@ bool RpcConsoleModel::submitCommand(const QString& command, const QString& walle
         m_last_wallet_name = wallet_name;
     }
 
-    appendFormattedRow(time, CMD_REQUEST, filtered_cmd, filtered_cmd, filtered_cmd != trimmed_command);
+    appendFormattedRow(time, CMD_REQUEST, filtered_cmd, filtered_cmd, filtered_cmd != trimmed_command, wallet_name);
     setExecuting(true);
 
     const QString key_color_hex = m_key_color.name();
@@ -499,6 +501,48 @@ bool RpcConsoleModel::submitCommand(const QString& command, const QString& walle
     return true;
 }
 
+bool RpcConsoleModel::rerunCommandRow(int row, const QString& wallet_name)
+{
+    if (m_stopping || m_executing) return false;
+    const auto* entry = m_output_model.rowAt(row);
+    if (!entry || entry->command.isEmpty() || entry->redacted) return false;
+
+    const QString command = entry->command;
+    const QString original_wallet = entry->walletName;
+    const int entry_id = entry->entry;
+
+    if (original_wallet != wallet_name) {
+        if (m_warned_rerun_entry == entry_id && m_warned_rerun_wallet == wallet_name) {
+            m_warned_rerun_entry.reset();
+            m_warned_rerun_wallet.clear();
+            m_recalled_wallet_name.reset();
+            return submitCommand(command, wallet_name);
+        }
+        m_warned_rerun_entry = entry_id;
+        m_warned_rerun_wallet = wallet_name;
+        m_recalled_wallet_name = original_wallet;
+        return submitCommand(command, wallet_name);
+    }
+
+    m_warned_rerun_entry.reset();
+    m_warned_rerun_wallet.clear();
+    m_recalled_wallet_name.reset();
+    return submitCommand(command, wallet_name);
+}
+
+QString RpcConsoleModel::recallCommandRow(int row)
+{
+    const auto* entry = m_output_model.rowAt(row);
+    if (!entry || entry->command.isEmpty()) return {};
+    m_history_idx = -1;
+    m_pending_text.clear();
+    m_warned_rerun_entry.reset();
+    m_warned_rerun_wallet.clear();
+    m_recalled_wallet_name = entry->walletName;
+    setRecallWarning(QString{});
+    return entry->command;
+}
+
 QString RpcConsoleModel::browseHistory(int direction, const QString& currentText)
 {
     if (m_history.isEmpty()) return currentText;
@@ -511,6 +555,8 @@ QString RpcConsoleModel::browseHistory(int direction, const QString& currentText
     if (new_idx < 0) {
         m_history_idx = -1;
         m_recalled_wallet_name.reset();
+        m_warned_rerun_entry.reset();
+        m_warned_rerun_wallet.clear();
         setRecallWarning(QString{});
         return m_pending_text;
     }
@@ -520,6 +566,8 @@ QString RpcConsoleModel::browseHistory(int direction, const QString& currentText
     m_history_idx = new_idx;
     const HistoryEntry& entry = m_history.at(m_history.size() - 1 - m_history_idx);
     m_recalled_wallet_name = entry.wallet_name;
+    m_warned_rerun_entry.reset();
+    m_warned_rerun_wallet.clear();
     setRecallWarning(QString{});
     return entry.command;
 }
@@ -529,11 +577,15 @@ void RpcConsoleModel::resetHistoryNavigation()
     m_history_idx = -1;
     m_pending_text.clear();
     m_recalled_wallet_name.reset();
+    m_warned_rerun_entry.reset();
+    m_warned_rerun_wallet.clear();
     setRecallWarning(QString{});
 }
 
 void RpcConsoleModel::clear()
 {
+    m_warned_rerun_entry.reset();
+    m_warned_rerun_wallet.clear();
     m_output_model.resetAll();
 }
 

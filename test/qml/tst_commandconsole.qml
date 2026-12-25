@@ -45,9 +45,9 @@ TestCase {
 
     function createPage() {
         rpcConsoleModel.appendForTest(requestCategory, "Executing command using \"w1\" wallet")
-        rpcConsoleModel.appendForTest(requestCategory, "getblockcount", "getblockcount", false)
+        rpcConsoleModel.appendForTest(requestCategory, "getblockcount", "getblockcount", false, "w1")
         rpcConsoleModel.appendForTest(replyCategory, "{\n  \"blocks\": 7\n}")
-        rpcConsoleModel.appendForTest(requestCategory, "walletpassphrase (…)", "walletpassphrase (…)", true)
+        rpcConsoleModel.appendForTest(requestCategory, "walletpassphrase (…)", "walletpassphrase (…)", true, "w1")
         const page = createTemporaryObject(consoleComponent, testWindow.contentItem)
         verify(page !== null)
         const output = findChild(page, "consoleOutputArea")
@@ -85,6 +85,47 @@ TestCase {
         compare(rpcConsoleModel.lastSubmittedCommand, "getblockcount")
         compare(rpcConsoleModel.lastSubmittedWallet, "w1")
         tryCompare(menu, "opened", false)
+    }
+
+    function test_run_again_warns_before_running_in_different_wallet() {
+        const page = createPage()
+        page.walletName = "w2"
+        const menu = openMenuAt(page, 1)
+        findChild(menu, "consoleMenuRunAgain").clicked()
+        compare(rpcConsoleModel.submitCalls, 0)
+        verify(rpcConsoleModel.recallWarning.indexOf("\"w1\"") >= 0)
+        verify(rpcConsoleModel.recallWarning.indexOf("\"w2\"") >= 0)
+        const warningBar = findChild(page, "consoleRecallWarning")
+        verify(warningBar.visible)
+        const input = findChild(page, "consoleInput")
+        compare(input.text, "getblockcount")
+        verify(input.activeFocus)
+
+        // Pressing Enter confirms execution in the new wallet and clears the warning.
+        keyClick(Qt.Key_Return)
+        compare(rpcConsoleModel.submitCalls, 1)
+        compare(rpcConsoleModel.lastSubmittedCommand, "getblockcount")
+        compare(rpcConsoleModel.lastSubmittedWallet, "w2")
+        compare(rpcConsoleModel.recallWarning, "")
+    }
+
+    function test_edit_command_warns_before_running_in_different_wallet() {
+        const page = createPage()
+        page.walletName = "w2"
+        const menu = openMenuAt(page, 1)
+        findChild(menu, "consoleMenuEdit").clicked()
+        const input = findChild(page, "consoleInput")
+        compare(input.text, "getblockcount")
+        verify(input.activeFocus)
+
+        keyClick(Qt.Key_Return)
+        compare(rpcConsoleModel.submitCalls, 0)
+        verify(rpcConsoleModel.recallWarning.indexOf("\"w1\"") >= 0)
+        verify(rpcConsoleModel.recallWarning.indexOf("\"w2\"") >= 0)
+
+        keyClick(Qt.Key_Return)
+        compare(rpcConsoleModel.submitCalls, 1)
+        compare(rpcConsoleModel.lastSubmittedWallet, "w2")
     }
 
     function test_edit_puts_the_command_in_the_input_without_autocomplete() {
