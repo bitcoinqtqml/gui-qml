@@ -8,6 +8,7 @@
 #include <qml/filepaths.h>
 #include <qml/globalsettings.h>
 #include <qml/motionpreference.h>
+#include <qml/applocale.h>
 #include <qml/appmode.h>
 #include <qml/applicationmodels.h>
 #include <qml/bitcoinamount.h>
@@ -345,6 +346,13 @@ struct MotionPreferenceForeign {
     Q_GADGET
     QML_FOREIGN(MotionPreference)
     QML_NAMED_ELEMENT(MotionPreference)
+    QML_SINGLETON
+};
+
+struct QmlAppLocaleForeign {
+    Q_GADGET
+    QML_FOREIGN(QmlAppLocale)
+    QML_NAMED_ELEMENT(AppLocale)
     QML_SINGLETON
 };
 

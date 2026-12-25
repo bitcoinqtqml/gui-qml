@@ -4,6 +4,7 @@
 
 #include <QtTest/QtTest>
 
+#include <qml/applocale.h>
 #include <qml/models/activityfilterproxymodel.h>
 #include <qml/models/transactionactivitymodel.h>
 #include <qml/models/transaction.h>
@@ -11,11 +12,17 @@
 #include <QAbstractListModel>
 #include <QDateTime>
 #include <QFile>
+#include <QLocale>
 #include <QScopeGuard>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QUrl>
 
 #include <ctime>
+
+#ifdef Q_OS_DARWIN
+#include <CoreFoundation/CFTimeZone.h>
+#endif
 
 namespace {
 struct ActivityRow {
@@ -142,6 +149,11 @@ void TzSet()
     _tzset();
 #else
     tzset();
+#ifdef Q_OS_DARWIN
+    // Reset CoreFoundation's cached system time zone so later QSystemLocale
+    // queries in the shared test binary do not keep an earlier TZ override.
+    CFTimeZoneResetSystem();
+#endif
 #endif
 }
 
@@ -193,6 +205,7 @@ private Q_SLOTS:
     void refiltersWhenSourceAmountChanges();
     void availableMaximumUsesUnfilteredTransactionsAndUpdates();
     void sortsByTimestampDescending();
+    void languageChangeReformatsDateLabels();
     void exportsCurrentFilteredRowsToCsv();
     void exportsCsvUsingDisplayUnit();
     void exportsCsvEscapesSignedRowsAndHandlesFailures();
@@ -354,6 +367,43 @@ void ActivityFilterProxyModelTests::sortsByTimestampDescending()
     QCOMPARE(proxy.index(2, 0).data(TransactionActivityModel::LabelRole).toString(), QString{"Old"});
 }
 
+void ActivityFilterProxyModelTests::languageChangeReformatsDateLabels()
+{
+    const QLocale previous_default;
+    QmlTranslations translations;
+    auto restore = qScopeGuard([&] {
+        translations.install(QString{});
+        QLocale::setDefault(previous_default);
+    });
+    const QLocale swiss{QStringLiteral("de_CH")};
+    QLocale::setDefault(swiss);
+    translations.install(QStringLiteral("es"), swiss);
+
+    const QDateTime date(QDate(2026, 1, 15), QTime(14, 30));
+    TestActivityModel source;
+    source.setRows({MakeRow("January", Transaction::RecvWithAddress, date.toSecsSinceEpoch())});
+    ActivityFilterProxyModel proxy;
+    proxy.setSourceModel(&source);
+    const auto label = [&](int role) { return proxy.index(0, 0).data(role).toString(); };
+    QCOMPARE(label(ActivityFilterProxyModel::SectionLabelRole), QStringLiteral("enero 2026"));
+    QCOMPARE(label(ActivityFilterProxyModel::DateTimeLabelRole), swiss.toString(date, QLocale::ShortFormat));
+
+    QSignalSpy data_spy(&proxy, &QAbstractItemModel::dataChanged);
+    translations.install(QStringLiteral("en"), swiss);
+    QVERIFY(data_spy.count() > 0);
+    QVERIFY(data_spy.last().at(2).value<QList<int>>().contains(ActivityFilterProxyModel::SectionLabelRole));
+    QCOMPARE(label(ActivityFilterProxyModel::SectionLabelRole), QStringLiteral("January 2026"));
+
+    proxy.setGroupBy(ActivityFilterProxyModel::Day);
+    QCOMPARE(label(ActivityFilterProxyModel::SectionLabelRole), QStringLiteral("Thursday, 15. January 2026"));
+    QCOMPARE(label(ActivityFilterProxyModel::DateTimeLabelRole), QStringLiteral("14:30"));
+
+    QLocale::setDefault(QLocale{QStringLiteral("fr_CA")});
+    QCOMPARE(label(ActivityFilterProxyModel::DateTimeLabelRole), QStringLiteral("14 h 30"));
+    QLocale::setDefault(QLocale{QStringLiteral("ja_JP")});
+    QCOMPARE(label(ActivityFilterProxyModel::SectionLabelRole), QStringLiteral("2026 January 15 Thursday"));
+}
+
 void ActivityFilterProxyModelTests::exportsCurrentFilteredRowsToCsv()
 {
     const qint64 timestamp = TimestampForLocalDate(QDate::currentDate());
@@ -484,13 +534,14 @@ void ActivityFilterProxyModelTests::customRangeHandlesDstGapDayBoundaries()
     // date's startOfDay() is the correct first instant. In a zone without
     // the gap this degenerates to an ordinary range check and still passes.
     const QByteArray previous_tz = qgetenv("TZ");
+    const bool had_tz = qEnvironmentVariableIsSet("TZ");
     qputenv("TZ", "America/Sao_Paulo");
     TzSet();
-    const auto restore_tz = qScopeGuard([&previous_tz] {
-        if (previous_tz.isEmpty()) {
-            qunsetenv("TZ");
-        } else {
+    const auto restore_tz = qScopeGuard([&previous_tz, had_tz] {
+        if (had_tz) {
             qputenv("TZ", previous_tz);
+        } else {
+            qunsetenv("TZ");
         }
         TzSet();
     });
