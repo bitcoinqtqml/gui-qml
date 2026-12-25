@@ -519,13 +519,9 @@ bool RpcConsoleModel::rerunCommandRow(int row, const QString& wallet_name)
     const QString original_wallet = entry->walletName;
 
     if (original_wallet != wallet_name) {
-        const bool already_warned = m_pending_wallet_confirmation.has_value()
-            && m_pending_wallet_confirmation->command == command
-            && m_pending_wallet_confirmation->original_wallet == original_wallet
-            && m_pending_wallet_confirmation->warned_target_wallet == wallet_name;
-        if (!already_warned) {
-            m_pending_wallet_confirmation = PendingWalletConfirmation{command, original_wallet, std::nullopt};
-        }
+        // Cross-wallet reruns always warn and stage the command in the input
+        // field so the user confirms with Enter (which also clears the input).
+        m_pending_wallet_confirmation = PendingWalletConfirmation{command, original_wallet, std::nullopt};
         return submitCommandInternal(command, wallet_name, /*clear_draft_confirmation=*/true);
     }
 

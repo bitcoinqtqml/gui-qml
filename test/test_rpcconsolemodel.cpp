@@ -890,11 +890,15 @@ void RpcConsoleModelTests::rerunAndRecallCommandRowGuardWalletTargetChange()
     QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/gamma"));
     QVERIFY(model.recallWarning().isEmpty());
 
-    // A second Run again on the same row confirms execution in beta too.
+    // A second cross-wallet Run again still requires confirming via Enter
+    // (submitCommand) rather than executing behind the input field.
     QVERIFY(!model.rerunCommandRow(command_row, QStringLiteral("beta")));
     QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("\"beta\""),
              qPrintable(model.recallWarning()));
-    QVERIFY(model.rerunCommandRow(command_row, QStringLiteral("beta")));
+    QVERIFY(!model.rerunCommandRow(command_row, QStringLiteral("beta")));
+    QVERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/gamma"));
+    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("beta")));
     QTRY_VERIFY(!model.executing());
     QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/beta"));
     QVERIFY(model.recallWarning().isEmpty());
