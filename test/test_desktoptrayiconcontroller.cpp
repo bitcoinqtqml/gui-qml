@@ -18,6 +18,7 @@ class DesktopTrayIconControllerTests : public QObject
 private Q_SLOTS:
     void initiallyNotVisible();
     void notificationsRequireVisibleTrayAndClicksShowWindow();
+    void notificationClickRestoresMinimizedWindow();
     void destroysMenuWithController();
     void setVisibleFalseWhenAlreadyHidden_noSignal();
     void showWithoutSystemTrayStaysHidden();
@@ -44,6 +45,27 @@ void DesktopTrayIconControllerTests::notificationsRequireVisibleTrayAndClicksSho
     QVERIFY(QMetaObject::invokeMethod(tray, "messageClicked"));
     QCOMPARE(show.count(), 1);
     QCOMPARE(hide.count(), 0);
+}
+
+void DesktopTrayIconControllerTests::notificationClickRestoresMinimizedWindow()
+{
+    DesktopTrayIconController controller;
+    QWindow window;
+    controller.setMainWindow(&window);
+    // Mirror MainWindow.qml's onShowRequested handler without a native tray.
+    connect(&controller, &DesktopTrayIconController::showRequested,
+            &controller, &DesktopTrayIconController::showMainWindow);
+    auto* tray = controller.findChild<QSystemTrayIcon*>();
+    QVERIFY(tray);
+
+    window.show();
+    window.showMinimized();
+    QTRY_VERIFY(window.windowStates().testFlag(Qt::WindowMinimized));
+    QVERIFY(window.isVisible());
+
+    QVERIFY(QMetaObject::invokeMethod(tray, "messageClicked"));
+    QTRY_VERIFY(!window.windowStates().testFlag(Qt::WindowMinimized));
+    QVERIFY(window.isVisible());
 }
 
 void DesktopTrayIconControllerTests::destroysMenuWithController()

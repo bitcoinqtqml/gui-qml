@@ -118,6 +118,11 @@ void DesktopTrayIconController::showMainWindow()
     if (target.isValid()) {
         m_main_window->setGeometry(target);
     }
+    // A minimized window can already be visible. Preserve its other states
+    // so a maximized window returns maximized.
+    auto states = m_main_window->windowStates();
+    states.setFlag(Qt::WindowMinimized, false);
+    m_main_window->setWindowStates(states);
     m_main_window->show();
     if (target.isValid()) {
         m_main_window->resize(target.size());
