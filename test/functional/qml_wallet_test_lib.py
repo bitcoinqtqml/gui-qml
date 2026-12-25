@@ -234,8 +234,14 @@ class WalletFlowHarness:
                 self.source_process.wait()
         self.source_process = None
 
-    def start_gui(self, reset_gui_settings=False, start_onboarded=True, extra_args=None, cwd=None):
+    def start_gui(self, reset_gui_settings=False, start_onboarded=True, extra_args=None, cwd=None, extra_env=None):
         env = dict(os.environ)
+        if extra_env:
+            for key, value in extra_env.items():
+                if value is None:
+                    env.pop(key, None)
+                else:
+                    env[key] = value
         env["QT_QPA_PLATFORM"] = qml_qpa_platform()
         settings_args = qsettings_sandbox_args(env, self.config_home)
         extra_args = extra_args or []

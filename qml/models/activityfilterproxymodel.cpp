@@ -20,7 +20,6 @@
 #include <QLocale>
 #include <QStringList>
 #include <QTextStream>
-#include <QTime>
 
 namespace {
 void WriteCsvValue(QTextStream& stream, QString value)
@@ -119,8 +118,9 @@ QVariant ActivityFilterProxyModel::data(const QModelIndex& index, int role) cons
         const bool pending = QSortFilterProxyModel::data(index, TransactionActivityModel::IsPendingRole).toBool();
         const auto date = QDateTime::fromSecsSinceEpoch(QSortFilterProxyModel::data(index, TransactionActivityModel::TimestampRole).toLongLong());
         if (role == DateTimeLabelRole) {
-            if (m_group_by == Day && !pending) return QLocale().toString(date.time(), QLocale::ShortFormat);
-            return QLocale().toString(date, QLocale::ShortFormat);
+            const QLocale locale;
+            if (m_group_by == Day && !pending) return locale.toString(date, locale.timeFormat(QLocale::ShortFormat));
+            return locale.toString(date, QLocale::ShortFormat);
         }
         if (role == SectionKeyRole) return pending ? QStringLiteral("pending") : date.toString(m_group_by == Day ? "yyyy-MM-dd" : "yyyy-MM");
         if (pending) return tr("Pending");

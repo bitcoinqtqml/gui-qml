@@ -28,10 +28,17 @@ bool LoadSystemLanguage(QTranslator& translator, const QString& ui_language, con
     return translator.load(locale, name, QStringLiteral("_"), directory);
 }
 
+// Construct a concrete locale so a system locale with a different LC_TIME
+// cannot supply month names, weekday names, or patterns from another language.
+QLocale ConcreteLocale(const QLocale& locale)
+{
+    return QLocale(locale.language(), locale.script(), locale.territory());
+}
+
 // Only the GUI thread reads or writes it, unlike QLocale::setDefault().
 QLocale& NamesLocale()
 {
-    static QLocale locale = QLocale::system();
+    static QLocale locale = ConcreteLocale(QLocale::system());
     return locale;
 }
 
@@ -78,25 +85,49 @@ QString WithoutWords(const QString& pattern)
     return result;
 }
 
-bool WordsInNamesScripts(const QString& pattern, const QLocale& names)
+QSet<QString> PatternWords(const QString& pattern)
 {
-    QSet<QChar::Script> scripts;
-    const auto add = [&](const QString& name) {
-        for (const QChar c : name) {
-            if (c.isLetter()) scripts.insert(c.script());
-        }
-    };
-    for (int month = 1; month <= 12; ++month) add(names.monthName(month));
-    for (int day = 1; day <= 7; ++day) add(names.dayName(day));
-
+    QSet<QString> words;
+    QString current;
     bool quoted = false;
-    for (const QChar c : pattern) {
+    for (qsizetype i = 0; i < pattern.size(); ++i) {
+        const QChar c = pattern.at(i);
         if (c == QLatin1Char('\'')) {
+            if (i + 1 < pattern.size() && pattern.at(i + 1) == QLatin1Char('\'')) {
+                ++i;
+                if (!current.isEmpty()) {
+                    words.insert(current);
+                    current.clear();
+                }
+                continue;
+            }
             quoted = !quoted;
+            if (!quoted && !current.isEmpty()) {
+                words.insert(current);
+                current.clear();
+            }
             continue;
         }
         const bool field = !quoted && (c == QLatin1Char('d') || c == QLatin1Char('M') || c == QLatin1Char('y'));
-        if (!field && c.isLetter() && !scripts.contains(c.script())) return false;
+        if (!field && c.isLetter()) {
+            current += c;
+        } else if (!current.isEmpty()) {
+            words.insert(current);
+            current.clear();
+        }
+    }
+    if (!current.isEmpty()) words.insert(current);
+    return words;
+}
+
+bool WordsInNamesPatterns(const QString& pattern, const QString& region_pattern, const QString& names_pattern)
+{
+    const QSet<QString> pattern_words = PatternWords(pattern);
+    if (pattern_words.isEmpty()) return true;
+    QSet<QString> allowed = PatternWords(region_pattern);
+    allowed.unite(PatternWords(names_pattern));
+    for (const QString& word : pattern_words) {
+        if (!allowed.contains(word)) return false;
     }
     return true;
 }
@@ -107,7 +138,7 @@ QLocale SystemNamesLocale(const QLocale& system_locale, const QTranslator* trans
     if (!translator) return QLocale(QLocale::English);
     const QLocale translated = LanguageLocale(translator->language());
     const bool same_language = translated.language() == system_locale.language() && translated.script() == system_locale.script();
-    return same_language ? system_locale : translated;
+    return same_language ? ConcreteLocale(system_locale) : translated;
 }
 } // namespace
 
@@ -133,11 +164,14 @@ QString QmlWordDateFormat(QmlWordDate kind, const QLocale& names, const QLocale&
     const QString fields = WithoutWords(regional_format);
     if (kind == QmlWordDate::Long) {
         // The system can report one language and take its date pattern from another, such as
-        // LANG=es_ES with LC_TIME=ja_JP, so a customized pattern keeps its words only when they
-        // are written in the script of the names language.
+        // LANG=es_ES with LC_TIME=ja_JP or LANG=en_US with LC_TIME=es_ES, so a customized
+        // pattern keeps its words only when they appear in the names language's own patterns.
+        const QLocale names_concrete = ConcreteLocale(names);
         const QLocale names_in_region(names.language(), names.script(), regional.territory());
-        const bool own_pattern = regional_format == names_in_region.dateFormat(QLocale::LongFormat)
-            || (regional.language() == names.language() && WordsInNamesScripts(regional_format, names));
+        const QString region_pattern = names_in_region.dateFormat(QLocale::LongFormat);
+        const bool own_pattern = regional_format == region_pattern
+            || (regional.language() == names.language()
+                && WordsInNamesPatterns(regional_format, region_pattern, names_concrete.dateFormat(QLocale::LongFormat)));
         return own_pattern ? regional_format : fields;
     }
     return fields.indexOf(QLatin1Char('y')) < fields.indexOf(QLatin1Char('M'))
@@ -148,7 +182,7 @@ QString QmlWordDateFormat(QmlWordDate kind, const QLocale& names, const QLocale&
 QString QmlAppLocale::wordDateFormat(const QString& names_locale, bool month_year) const
 {
     return QmlWordDateFormat(month_year ? QmlWordDate::MonthYear : QmlWordDate::Long,
-                             names_locale.isEmpty() ? QLocale() : QLocale(names_locale));
+                             names_locale.isEmpty() ? QmlNamesLocale() : QLocale(names_locale));
 }
 
 void QmlTranslations::install(const QString& language, const QLocale& system_locale)

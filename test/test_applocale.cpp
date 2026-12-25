@@ -175,6 +175,18 @@ void AppLocaleTests::wordDatesDropWordsFromAnotherLanguagePattern()
     QCOMPARE(spanish.toString(date, QmlWordDateFormat(QmlWordDate::Long, spanish, spanish, customized_spanish)), QStringLiteral("15 de enero de 2026"));
     const QLocale english{QStringLiteral("en_US")};
     QCOMPARE(english.toString(date, QmlWordDateFormat(QmlWordDate::Long, english, spanish, customized_spanish)), QStringLiteral("15 January 2026"));
+
+    // Same-script foreign literals (e.g. LANG=en_US with LC_TIME=es_ES) must be stripped even when regional reports the same language.
+    const QString spanish_pattern = spanish.dateFormat(QLocale::LongFormat);
+    QCOMPARE(english.toString(date, QmlWordDateFormat(QmlWordDate::Long, english, english, spanish_pattern)),
+             QStringLiteral("Thursday, 15 January 2026"));
+    const QLocale explicit_english{QLocale::English};
+    QCOMPARE(explicit_english.toString(date, QmlWordDateFormat(QmlWordDate::Long, explicit_english, english, spanish_pattern)),
+             QStringLiteral("Thursday, 15 January 2026"));
+
+    const QString danish_pattern = QLocale{QStringLiteral("da_DK")}.dateFormat(QLocale::LongFormat);
+    QCOMPARE(spanish.toString(date, QmlWordDateFormat(QmlWordDate::Long, spanish, spanish, danish_pattern)),
+             QStringLiteral("jueves 15. enero 2026"));
 }
 
 void AppLocaleTests::missingScriptFallsBackToEnglish()

@@ -4,7 +4,11 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Sign, browse addresses, receive a payment and reopen its receipt after restart."""
 
+from datetime import datetime
 from pathlib import Path
+import sys
+from urllib.parse import urlparse
+
 from qml_scenarios import run_scenarios
 from qml_smoke_lib import (
     create_request,
@@ -19,7 +23,6 @@ from qml_wallet_test_lib import (
     open_wallet_selector,
     rpc_call,
 )
-from urllib.parse import urlparse
 
 
 def receive_smoke(harness, checkpoint):
@@ -299,8 +302,87 @@ def hide_amounts_privacy_mask(harness, checkpoint):
     stop_gui_checked(harness)
 
 
+def mixed_locale_activity_headers(harness, checkpoint):
+    """Verify mixed LANG=en_US + LC_TIME=es_ES keeps English headers without Spanish literals."""
+    mixed_env = {
+        "LC_ALL": None,
+        "LANGUAGE": None,
+        "LANG": "en_US.UTF-8",
+        "LC_TIME": "es_ES.UTF-8",
+    }
+    target_timestamp = int(datetime(2026, 1, 15, 12, 0).timestamp())
+    expected_day_header = "Thursday, 15 January 2026" if sys.platform.startswith("linux") else "January"
+
+    def stop_gui_allowing_missing_locale_notice():
+        from qml_process_checks import check_gui_exit
+        import re
+
+        process = harness.gui_process
+        harness.stop_gui()
+        stderr = harness.process_output(process)
+        # Hosts without es_ES.UTF-8 generated in glibc emit Qt's C-locale fallback notice.
+        stderr = re.sub(
+            r'Detected locale "C" with character encoding "[^"]+", which is not UTF-8\.\n'
+            r'Qt depends on a UTF-8 locale, and has switched to "C\.UTF-8" instead\.\n'
+            r'If this causes problems, reconfigure your locale\. See the locale\(1\) manual\n'
+            r'for more information\.\n?',
+            "",
+            stderr,
+        )
+        check_gui_exit(process.returncode, stderr, socket_path=harness.socket_path)
+
+    def set_activity_grouping(gui, object_name):
+        gui.click("activityMoreButton")
+        gui.wait_for_property("activityMoreMenu", "opened", True, timeout_ms=10000)
+        gui.click(object_name)
+        gui.wait_for_property("activityMoreMenu", "visible", False, timeout_ms=10000)
+
+    def assert_english_headers(gui, mode_label):
+        gui.click("activityTabButton")
+        gui.wait_for_property("activityMoreButton", "visible", True, timeout_ms=15000)
+        gui.wait_for_property("activityListView", "count", lambda count: count > 0, timeout_ms=30000)
+        set_activity_grouping(gui, "activityGroupMonth")
+        gui.wait_for_property("activitySectionTitle", "text", "January 2026", timeout_ms=15000)
+        assert not gui.text_locations("enero", rendered_only=True), f"Unexpected Spanish month under {mode_label}"
+
+        set_activity_grouping(gui, "activityGroupDay")
+        gui.wait_for_property(
+            "activitySectionTitle",
+            "text",
+            lambda text: expected_day_header in text,
+            timeout_ms=15000,
+        )
+        day_header = gui.get_property("activitySectionTitle", "text")
+        if sys.platform.startswith("linux"):
+            assert day_header == expected_day_header, f"Expected {expected_day_header!r} under {mode_label}, got {day_header!r}"
+        for forbidden in ("enero", "jueves", " de "):
+            assert forbidden not in day_header, f"Unexpected Spanish literal {forbidden!r} in {day_header!r} under {mode_label}"
+
+    harness.start_gui(extra_env=mixed_env)
+    gui = harness.driver
+    gui.wait_for_property("walletBadge", "loading", False, timeout_ms=30000)
+    rpc_call(harness.gui_rpc_port, "setmocktime", [target_timestamp])
+    rpc_call(harness.gui_rpc_port, "createwallet", {"wallet_name": "locale_wallet", "load_on_startup": True})
+    gui.wait_for_property("walletBadge", "text", "locale_wallet", timeout_ms=30000)
+    mining_address = rpc_call(harness.gui_rpc_port, "getnewaddress", wallet="locale_wallet")
+    rpc_call(harness.gui_rpc_port, "generatetoaddress", [1, mining_address])
+
+    assert_english_headers(gui, "System default")
+    checkpoint("System default kept English headers under mixed LC_TIME")
+
+    stop_gui_allowing_missing_locale_notice()
+    harness.start_gui(extra_args=["-lang=en"], extra_env=mixed_env)
+    gui = harness.driver
+    gui.wait_for_property("walletBadge", "text", "locale_wallet", timeout_ms=30000)
+
+    assert_english_headers(gui, "explicit -lang=en")
+    checkpoint("explicit English kept English headers under mixed LC_TIME")
+    stop_gui_allowing_missing_locale_notice()
+
+
 if __name__ == "__main__":
     raise SystemExit(run_scenarios('Wallet Activity and native export process journey', [
         wallet_scenario("request-receipt-restart-and-dialog", 5, receive_smoke),
         wallet_scenario("hide-amounts-privacy-mask", 5, hide_amounts_privacy_mask),
+        wallet_scenario("mixed-locale-activity-headers", 5, mixed_locale_activity_headers),
     ]))
