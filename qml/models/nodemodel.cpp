@@ -1086,14 +1086,3 @@ void NodeModel::answerRuntimeDialog(unsigned int button)
     m_runtime_dialog_visible = false;
     Q_EMIT runtimeDialogChanged();
 }
-
-#ifdef ENABLE_TEST_AUTOMATION
-void NodeModel::showRuntimeDialogForTest(const QString& message, unsigned int style, bool question)
-{
-    auto request{std::make_shared<RuntimeDialogRequest>()};
-    request->message = message;
-    request->style = style;
-    request->question = question;
-    enqueueRuntimeDialogOnGui(request);
-}
-#endif

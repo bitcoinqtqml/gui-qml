@@ -923,11 +923,6 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     }
 #endif
     engine->rootContext()->setContextProperty("optionsModel", &options_model);
-#ifdef ENABLE_TEST_AUTOMATION
-    engine->rootContext()->setContextProperty("testAutomationEnabled", true);
-#else
-    engine->rootContext()->setContextProperty("testAutomationEnabled", false);
-#endif
     // Keep the startup language until the settings snapshot is ready.
     if (options_model.settingsReady()) install_language(options_model.language());
 
