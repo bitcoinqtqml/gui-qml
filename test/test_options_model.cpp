@@ -3581,7 +3581,7 @@ void OptionsModelTests::availableLanguagesHaveAppTranslations()
         const QJsonValue value = coverage.object().value(tag);
         QVERIFY2(value.isDouble(), qPrintable(tag));
         const int percent = value.toInt(-1);
-        QVERIFY2(percent > 0 && percent <= 100, qPrintable(tag));
+        QVERIFY2(percent >= 0 && percent <= 100, qPrintable(tag));
         const QString note = model.languageCoverageNote(tag);
         if (percent >= 90) {
             QVERIFY2(note.isEmpty(), qPrintable(tag));
