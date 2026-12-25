@@ -271,7 +271,7 @@ ColumnLayout {
                         onClicked: {
                             coinRow.suppressNextRowClick = true
                             root.toggleRow(coinRow.index, coinRow.coinId, coinRow.locked, coinRow.marked)
-                            Qt.callLater(function() { coinRow.suppressNextRowClick = false })
+                            Qt.callLater(function() { if (coinRow) coinRow.suppressNextRowClick = false })
                         }
                     }
                 }

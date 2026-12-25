@@ -84,7 +84,7 @@ Item {
         if (route === "backup") {
             const hiddenCount = root.hiddenCount
             Qt.callLater(function() {
-                if (root.active && hiddenCount === root.hiddenCount) settingsStack.startBackup()
+                if (root && root.active && hiddenCount === root.hiddenCount) settingsStack.startBackup()
             })
         }
     }

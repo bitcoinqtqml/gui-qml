@@ -119,7 +119,7 @@ ApplicationWindow {
         appWindow.postOnboardingWalletRouteResolved = true
         if (ApplicationModels.walletController.noWalletsFound) {
             (main.currentItem as DesktopWallets).openNode()
-            Qt.callLater(function() { walletCreationModal.openForOnboarding() })
+            Qt.callLater(walletCreationModal.openForOnboarding)
         }
     }
 

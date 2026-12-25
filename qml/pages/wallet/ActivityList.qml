@@ -64,13 +64,15 @@ PageStack {
         for (const key in details) page[key] = details[key]
     }
 
+    function clearStaleTransactionDetails() {
+        if (stackView && stackView.currentItem && stackView.currentItem.objectName === "activityPage" && stackView.wallet)
+            stackView.wallet.transactionActivityModel.requestTransactionDetails("")
+    }
+
     onCurrentItemChanged: {
         refreshOpenDetails()
         // Navigation can briefly pop to the list before pushing a new detail.
-        Qt.callLater(function() {
-            if (currentItem && currentItem.objectName === "activityPage" && wallet)
-                wallet.transactionActivityModel.requestTransactionDetails("")
-        })
+        Qt.callLater(stackView.clearStaleTransactionDetails)
     }
 
     onWalletChanged: { paymentRequestModal.close(); stackView.pop(null) }

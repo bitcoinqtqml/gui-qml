@@ -46,26 +46,34 @@ Page {
         }
     }
 
+    property bool pendingCardReset: false
+
     function prepareReceivingAddress() {
         const type = root.request && !root.request.id && root.wallet && root.wallet.receivingAddress.address === ""
             ? root.request.addressType.toLowerCase() : ""
         root.ensureReceivingAddress(false, type)
     }
 
+    function syncVisibleState() {
+        if (!root) return
+        if (root.pendingCardReset) {
+            root.pendingCardReset = false
+            card.resetFields()
+        }
+        if (!root.visible) return
+        root.prepareReceivingAddress()
+        if (root.request && root.request.id && !requestModal.visible) {
+            root.presentedRequest = root.request
+            requestModal.openRequest(root.request.id)
+        }
+    }
+
     // The Addresses page may bring an existing request into Receive.
     // Saved requests always use the same modal, including this entry point.
     onVisibleChanged: {
-        if (visible) Qt.callLater(function() {
-            if (root.visible) root.prepareReceivingAddress()
-            if (root.visible && root.request && root.request.id && !requestModal.visible) {
-                root.presentedRequest = root.request
-                requestModal.openRequest(root.request.id)
-            }
-        })
+        if (visible) Qt.callLater(root.syncVisibleState)
     }
-    Component.onCompleted: Qt.callLater(function() {
-        if (root.visible) root.prepareReceivingAddress()
-    })
+    Component.onCompleted: Qt.callLater(root.syncVisibleState)
 
     Item {
         objectName: "requestHistoryCount"
@@ -219,7 +227,7 @@ Page {
         target: root.wallet ? root.wallet.receivingAddress : null
         function onPaymentReceivedChanged() {
             if (root.wallet.receivingAddress.paymentReceived) {
-                Qt.callLater(function() { if (root.visible) root.ensureReceivingAddress(false, "") })
+                Qt.callLater(root.syncVisibleState)
             }
         }
     }
@@ -273,18 +281,17 @@ Page {
         target: ApplicationModels.walletController
         function onOpenReceiveRequested(wallet) {
             if (wallet !== root.wallet) return
-            Qt.callLater(function() {
-                card.resetFields()
-                if (root.visible) root.prepareReceivingAddress()
-            })
+            root.pendingCardReset = true
+            Qt.callLater(root.syncVisibleState)
         }
     }
     onWalletChanged: {
         root.addressErrorText = ""
+        root.pendingCardReset = false
         passphrasePopup.close()
         requestModal.close()
         if (root.request) root.request.clear()
         card.resetFields()
-        Qt.callLater(function() { if (root.visible) root.ensureReceivingAddress(false, "") })
+        Qt.callLater(root.syncVisibleState)
     }
 }
