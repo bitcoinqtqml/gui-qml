@@ -8,6 +8,7 @@
 
 #include <common/messages.h>
 #include <qml/bitcoinamount.h>
+#include <qml/localeformat.h>
 #include <qml/models/addresslistmodel.h>
 #include <qml/models/paymentrequest.h>
 #include <qml/models/preferencesstore.h>
@@ -130,7 +131,7 @@ TransactionNotification FormatTransactionNotification(const interfaces::WalletTx
     const QLocale locale;
     QString body = QmlBitcoinUnits::formatForDisplay(unit, impact, true, locale) + " " + QmlBitcoinUnits::label(unit, impact);
     if (!wallet_name.isEmpty()) body += "\n" + wallet_name.simplified();
-    body += "\n" + locale.toString(QDateTime::fromSecsSinceEpoch(activity->timestamp), QLocale::ShortFormat);
+    body += "\n" + LocaleFormat::formatShortDateTime(QDateTime::fromSecsSinceEpoch(activity->timestamp));
     return {title, body};
 }
 
@@ -304,14 +305,15 @@ CAmount MinimumCustomFeeRatePerKvB(const WalletSession* session)
 
 std::optional<CAmount> ParseCustomFeeRatePerKvB(const QString& custom_fee_rate, CAmount minimum_fee_rate_per_kvb)
 {
-    const QString trimmed = custom_fee_rate.trimmed();
+    QString trimmed = custom_fee_rate.trimmed();
+    if (QLocale().decimalPoint() == QLatin1String(",")) trimmed.replace(QLatin1Char(','), QLatin1Char('.'));
     if (trimmed.isEmpty() || !CUSTOM_FEE_RATE_PATTERN.match(trimmed).hasMatch()) {
         return std::nullopt;
     }
 
     const QStringList parts = trimmed.split('.');
-    bool whole_ok{false};
-    const CAmount whole_part{parts.at(0).isEmpty() ? (whole_ok = true, CAmount{0}) : parts.at(0).toLongLong(&whole_ok)};
+    bool whole_ok{parts.at(0).isEmpty()};
+    const CAmount whole_part{whole_ok ? 0 : parts.at(0).toLongLong(&whole_ok)};
     if (!whole_ok || whole_part < 0) {
         return std::nullopt;
     }

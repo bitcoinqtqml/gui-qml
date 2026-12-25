@@ -22,6 +22,8 @@ ApplicationWindow {
     minimumWidth: 500
     minimumHeight: 250
     color: Theme.color.background
+    LayoutMirroring.enabled: AppLocale.layoutDirection === Qt.RightToLeft
+    LayoutMirroring.childrenInherit: true
 
     AlertPopup {
         id: errorAlert

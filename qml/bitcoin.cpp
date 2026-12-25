@@ -31,13 +31,16 @@
 #include <qml/threadpool.h>
 #include <qml/bitcoinamount.h>
 #include <qml/buildinfo.h>
+#include <qml/datelocale.h>
 #include <qml/clipboard.h>
 #include <qml/datadir.h>
 #include <qml/filepaths.h>
 #include <qml/globalsettings.h>
 #include <qml/motionpreference.h>
+#include <qml/fonts.h>
 #include <qml/guiargs.h>
 #include <qml/legacy_settings_migration.h>
+#include <qml/localeformat.h>
 #include <qml/onboarding_settings.h>
 #include <qml/urlopener.h>
 #ifdef __ANDROID__
@@ -106,12 +109,12 @@
 #include <QDebug>
 #include <QEvent>
 #include <QEventLoop>
-#include <QFontDatabase>
 #include <QIcon>
 #include <QMetaObject>
 #include <QPixmap>
 #include <QGuiApplication>
 #include <QJSEngine>
+#include <QLocale>
 #include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -285,13 +288,6 @@ void setupChainQSettings(QGuiApplication* app, const QString& chain)
     app->setApplicationName(ChainQSettingsName(chain));
 }
 
-void LoadFontResource(const QString& path)
-{
-    if (QFontDatabase::addApplicationFont(path) < 0) {
-        qWarning() << "Failed to load font resource:" << path;
-    }
-}
-
 #ifdef ENABLE_TEST_AUTOMATION
 void ApplyTestSettingsDir()
 {
@@ -339,6 +335,9 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
         QQmlEngine::setObjectOwnership(build_info_instance, QQmlEngine::CppOwnership);
         return build_info_instance;
     });
+    qmlRegisterSingletonType<DateLocale>("org.bitcoincore.qt", 1, 0, "DateLocale", [](QQmlEngine*, QJSEngine*) -> QObject* {
+        return new DateLocale;
+    });
     qmlRegisterSingletonType<Clipboard>("org.bitcoincore.qt", 1, 0, "Clipboard", [](QQmlEngine*, QJSEngine*) -> QObject* {
         QQmlEngine::setObjectOwnership(clipboard_instance, QQmlEngine::CppOwnership);
         return clipboard_instance;
@@ -364,6 +363,7 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
         return new QmlAppLocale;
     });
     qmlRegisterType<QmlFileDialog>("org.bitcoincore.qt", 1, 0, "AppFileDialog");
+    qmlRegisterSingletonInstance<LocaleFormat>("org.bitcoincore.qt", 1, 0, "LocaleFormat", &LocaleFormat::instance());
     qmlRegisterType<BlockClockDial>("org.bitcoincore.qt", 1, 0, "BlockClockDial");
     qmlRegisterType<LineGraph>("org.bitcoincore.qt", 1, 0, "LineGraph");
     qmlRegisterUncreatableType<PeerDetailsModel>("org.bitcoincore.qt", 1, 0, "PeerDetailsModel", "");
@@ -570,6 +570,11 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     app.setApplicationName(QAPP_APP_NAME_DEFAULT);
 
     QmlTranslations translations;
+    const auto install_language = [&](const QString& lang) {
+        translations.install(lang);
+        LocaleFormat::setLanguage(QmlLocaleName(QmlNamesLocale()));
+        QGuiApplication::setLayoutDirection(translations.layoutDirection(gArgs.GetBoolArg("-reverselayout", false)));
+    };
 
     // Parse command-line options. We do this after qt in order to show an error if there are problems parsing these.
     SetupServerArgs(gArgs, init->canListenIpc());
@@ -595,9 +600,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         }
     }
 
-    LoadFontResource(":/fonts/bitcoincoresans/regular");
-    LoadFontResource(":/fonts/bitcoincoresans/semibold");
-    LoadFontResource(":/fonts/robotomono/regular");
+    LoadBundledFonts();
 
     AppMode app_mode = SetupAppMode();
     BuildInfo build_info;
@@ -611,7 +614,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         ? QSettings().value(SettingsKeys::LANGUAGE, QmlLegacySettings::ReadLegacyGuiLanguage(QString::fromStdString(gArgs.GetChainTypeString()))).toString()
         : cli_lang;
     if (quit_handler.isQuitRequested()) return EXIT_SUCCESS;
-    translations.install(startup_language);
+    install_language(startup_language);
 
     std::vector<std::string> command_line_args;
     command_line_args.reserve(argc);
@@ -908,12 +911,12 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     engine->rootContext()->setContextProperty("testAutomationEnabled", false);
 #endif
     // Keep the startup language until the settings snapshot is ready.
-    if (options_model.settingsReady()) translations.install(options_model.language());
+    if (options_model.settingsReady()) install_language(options_model.language());
     engine->setUiLanguage(QmlLocaleName(QmlNamesLocale()));
 
     // Retranslate the QML UI immediately when the user picks a new language.
     QObject::connect(&options_model, &OptionsQmlModel::languageChanged, [&]() {
-        translations.install(options_model.language());
+        install_language(options_model.language());
         engine->setUiLanguage(QmlLocaleName(QmlNamesLocale()));
         engine->retranslate();
     });

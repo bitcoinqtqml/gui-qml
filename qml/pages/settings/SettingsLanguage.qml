@@ -62,9 +62,12 @@ SettingsPage {
                     objectName: "language_" + delegate.modelData
                     width: parent.width
                     title: ApplicationModels.optionsModel.languageLabel(delegate.modelData)
+                    description: ApplicationModels.optionsModel.languageCoverageNote(delegate.modelData)
                     enabled: root.languageStatus.canEdit !== false
                     showDivider: delegate.index < root.languages.length - 1
-                    Accessible.description: delegate.current ? qsTr("Selected") : ""
+                    Accessible.description: delegate.current
+                        ? [delegate.description, qsTr("Selected")].filter(text => text.length > 0).join(", ")
+                        : delegate.description
                     trailingItem: Icon {
                         visible: delegate.current
                         source: "image://images/check"
@@ -73,8 +76,11 @@ SettingsPage {
                     }
 
                     onClicked: {
-                        ApplicationModels.optionsModel.language = delegate.modelData
+                        // Retranslating rebuilds this list and destroys the delegate,
+                        // so leave the page before changing the language.
+                        const language = delegate.modelData
                         root.back()
+                        ApplicationModels.optionsModel.language = language
                     }
                 }
             }

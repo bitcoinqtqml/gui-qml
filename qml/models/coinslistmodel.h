@@ -94,6 +94,8 @@ Q_SIGNALS:
     void selectedCoinsCountChanged();
     void coinCountChanged();
     void viewChanged();
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
 private:
     friend struct listdiff::ModelAccess;
     struct Coin {

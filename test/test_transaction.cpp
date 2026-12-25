@@ -3,6 +3,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/transaction.h>
+#include <qml/datelocale.h>
+
+#include <qml/localeformat.h>
 
 #include <chainparams.h>
 #include <interfaces/wallet.h>
@@ -11,6 +14,7 @@
 #include <uint256.h>
 #include <wallet/types.h>
 
+#include <QScopeGuard>
 #include <QtTest/QtTest>
 
 namespace {
@@ -70,6 +74,10 @@ private Q_SLOTS:
     void dateTimeString_usedAddressRequestKeepsDate();
     void updateStatus_setsCountsForBalance();
     void dateTimeString_localizesMonthNames();
+    void gregorianLocale_keepsScriptAndTerritory();
+    void gregorianLocale_followsTheTimeLocale();
+    void dateTimeString_followsAppLanguageWithLatinDigits();
+    void dateTimeString_followsLanguageScriptModifier();
 };
 
 void TransactionTests::initTestCase()
@@ -196,6 +204,82 @@ void TransactionTests::dateTimeString_localizesMonthNames()
 
     QVERIFY(localized.contains(QStringLiteral("März")));
     QVERIFY(localized.contains(QStringLiteral("2000")));
+}
+
+void TransactionTests::gregorianLocale_keepsScriptAndTerritory()
+{
+    const QDate date{2026, 11, 10};
+    const QLocale serbian_latin{QmlUtil::GregorianLocale(QLocale{QLocale::Serbian, QLocale::LatinScript, QLocale::Serbia})};
+    QCOMPARE(serbian_latin.script(), QLocale::LatinScript);
+    QCOMPARE(serbian_latin.toString(date, "MMMM yyyy"), QStringLiteral("novembar 2026"));
+    QCOMPARE(QmlUtil::GregorianLocale(QLocale::c()).toString(date, "MMMM d, yyyy"), QStringLiteral("November 10, 2026"));
+}
+
+void TransactionTests::gregorianLocale_followsTheTimeLocale()
+{
+#if defined(Q_OS_UNIX) && !defined(Q_OS_DARWIN) && !defined(Q_OS_ANDROID)
+    const QLocale previous;
+    QLocale::setDefault(QLocale::system());
+    QHash<QByteArray, QByteArray> saved;
+    for (const char* variable : {"LC_ALL", "LC_TIME", "LANG"}) saved.insert(variable, qgetenv(variable));
+    const auto restore = qScopeGuard([&] {
+        for (auto it = saved.cbegin(); it != saved.cend(); ++it) {
+            if (it.value().isNull()) {
+                qunsetenv(it.key().constData());
+            } else {
+                qputenv(it.key().constData(), it.value());
+            }
+        }
+        QLocale::setDefault(previous);
+    });
+    const QDate date{2026, 11, 10};
+    const auto month = [&](const char* lc_time) {
+        qputenv("LC_ALL", "");
+        qputenv("LC_TIME", lc_time);
+        qputenv("LANG", "en_US.UTF-8");
+        return QmlUtil::GregorianLocale().toString(date, "MMMM");
+    };
+
+    QCOMPARE(month("es_ES.UTF-8"), QStringLiteral("noviembre"));
+    QCOMPARE(month("sr_RS.UTF-8@latin"), QStringLiteral("novembar"));
+    QCOMPARE(month("sr_Latn_RS.UTF-8"), QStringLiteral("novembar"));
+    QCOMPARE(month(""), QStringLiteral("November"));
+#else
+    QSKIP("Only Linux takes month names from LC_TIME.");
+#endif
+}
+
+void TransactionTests::dateTimeString_followsAppLanguageWithLatinDigits()
+{
+    const QDateTime past{QDate{2000, 3, 15}, QTime{12, 0}};
+    Transaction tx{uint256{1}, past.toSecsSinceEpoch()};
+
+    LocaleFormat::setLanguage(QStringLiteral("ar"));
+    const QString localized{tx.dateTimeString()};
+    LocaleFormat::setLanguage(QString{});
+
+    QVERIFY(localized.contains(QLocale{QLocale::Arabic}.monthName(3)));
+    QVERIFY(localized.contains(QStringLiteral("15")));
+    QVERIFY(localized.contains(QStringLiteral("2000")));
+}
+
+void TransactionTests::dateTimeString_followsLanguageScriptModifier()
+{
+    const QDateTime past{QDate{2000, 3, 15}, QTime{12, 0}};
+    Transaction tx{uint256{1}, past.toSecsSinceEpoch()};
+    const auto restore = qScopeGuard([] { LocaleFormat::setLanguage(QString{}); });
+
+    for (const QString& tag : {QStringLiteral("sr@latin"), QStringLiteral("sr@ijekavianlatin")}) {
+        LocaleFormat::setLanguage(tag);
+        QVERIFY(tx.dateTimeString().contains(QLocale{QLocale::Serbian, QLocale::LatinScript, QLocale::Serbia}.monthName(3)));
+        QCOMPARE(QLocale{LocaleFormat::instance().name()}.script(), QLocale::LatinScript);
+    }
+
+    LocaleFormat::setLanguage(QStringLiteral("uz@Cyrl"));
+    QCOMPARE(LocaleFormat::locale().script(), QLocale::CyrillicScript);
+
+    LocaleFormat::setLanguage(QStringLiteral("kk@latin"));
+    QCOMPARE(LocaleFormat::locale().language(), QLocale::Kazakh);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

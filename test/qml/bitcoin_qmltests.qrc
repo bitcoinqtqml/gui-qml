@@ -3,6 +3,7 @@
         <file>warning_probe.qml</file>
         <file>tst_transactionflow.qml</file>
         <file>tst_transactiondetail.qml</file>
+        <file>tst_activitycalendar.qml</file>
         <file>tst_activitylist.qml</file>
         <file>tst_address_components.qml</file>
         <file>tst_blockclock.qml</file>
@@ -25,6 +26,7 @@
         <file>tst_externalsignerpathsection.qml</file>
         <file>tst_externalsignerreviewactions.qml</file>
         <file>tst_formcontrols.qml</file>
+        <file>tst_layoutmirroring.qml</file>
         <file>tst_linktext.qml</file>
         <file>tst_mainrouting.qml</file>
         <file>tst_mempoolsettingspage.qml</file>
@@ -52,6 +54,7 @@
         <file>tst_thememotion.qml</file>
         <file>tst_themepalettes.qml</file>
         <file>tst_toastbanner.qml</file>
+        <file>tst_bitcoinamountinputfield.qml</file>
         <file>tst_tooltip.qml</file>
         <file>tst_utils.qml</file>
         <file>tst_walletpassphrasepopup.qml</file>

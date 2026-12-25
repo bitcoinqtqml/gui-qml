@@ -7,8 +7,10 @@
 
 #include <qml/applocale.h>
 #include <qml/bitcoinunits.h>
+#include <qml/localeformat.h>
 #include <qml/models/transaction.h>
 #include <qml/models/transactionactivitymodel.h>
+#include <qml/datelocale.h>
 
 #include <algorithm>
 
@@ -17,7 +19,6 @@
 #include <QDateTime>
 #include <QEvent>
 #include <QFile>
-#include <QLocale>
 #include <QStringList>
 #include <QTextStream>
 
@@ -97,9 +98,11 @@ ActivityFilterProxyModel::ActivityFilterProxyModel(QObject* parent)
                 || roles.contains(TransactionActivityModel::NetAmountSatRole) || roles.contains(TransactionActivityModel::IsPendingRequestRole)) invalidatePendingBalance();
         });
     connect(this, &ActivityFilterProxyModel::displayUnitChanged, this, &ActivityFilterProxyModel::pendingBalanceChanged);
-
     m_midnight_timer.setSingleShot(true);
     connect(&m_midnight_timer, &QTimer::timeout, this, &ActivityFilterProxyModel::refreshRelativeDateFilter);
+    connect(&LocaleFormat::instance(), &LocaleFormat::localeChanged, this, [this] {
+        refreshDateLabels();
+    });
 }
 
 QHash<int, QByteArray> ActivityFilterProxyModel::roleNames() const
@@ -118,14 +121,20 @@ QVariant ActivityFilterProxyModel::data(const QModelIndex& index, int role) cons
         const bool pending = QSortFilterProxyModel::data(index, TransactionActivityModel::IsPendingRole).toBool();
         const auto date = QDateTime::fromSecsSinceEpoch(QSortFilterProxyModel::data(index, TransactionActivityModel::TimestampRole).toLongLong());
         if (role == DateTimeLabelRole) {
-            const QLocale locale;
-            if (m_group_by == Day && !pending) return locale.toString(date, locale.timeFormat(QLocale::ShortFormat));
-            return locale.toString(date, QLocale::ShortFormat);
+            if (m_group_by == Day && !pending) {
+                const QLocale regional;
+                return LocaleFormat::latinDigits(regional.toString(date, regional.timeFormat(QLocale::ShortFormat)), regional);
+            }
+            return LocaleFormat::formatShortDateTime(date);
         }
         if (role == SectionKeyRole) return pending ? QStringLiteral("pending") : date.toString(m_group_by == Day ? "yyyy-MM-dd" : "yyyy-MM");
         if (pending) return tr("Pending");
-        const QLocale names = QmlNamesLocale();
-        return names.toString(date.date(), QmlWordDateFormat(m_group_by == Month ? QmlWordDate::MonthYear : QmlWordDate::Long, names));
+        const QLocale names = LocaleFormat::instance().hasLanguage()
+            ? LocaleFormat::locale()
+            : QmlUtil::GregorianLocale(QmlNamesLocale());
+        return LocaleFormat::latinDigits(
+            names.toString(date.date(), QmlWordDateFormat(m_group_by == Month ? QmlWordDate::MonthYear : QmlWordDate::Long, names)),
+            names);
     }
     return QSortFilterProxyModel::data(index, role);
 }

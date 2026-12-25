@@ -8,6 +8,7 @@ import QtQuick.Layouts 1.15
 import org.bitcoincore.qt 1.0
 import "../controls"
 import "../pages/wallet"
+import "../controls/utils.js" as Utils
 
 Pane {
     id: root
@@ -121,7 +122,9 @@ Pane {
 
     function saveField(name, field) {
         if (!request || saved || !field.modified) return true
-        const value = name === "amount" ? displayAmount.parseDisplayToSatoshi(field.text) : field.text
+        const value = name === "amount"
+            ? displayAmount.parseDisplayToSatoshi(Utils.normalizeDecimalInput(field.text, amountInput.decimalPoint))
+            : field.text
         if (name === "amount" && value < 0) {
             amountErrorText = amountUnit === BitcoinAmount.SAT
                 ? qsTr("Enter a whole number of sats, up to 2,100,000,000,000,000.")
@@ -137,7 +140,9 @@ Pane {
     function saveFields() {
         if (saved) {
             if (!canUpdate) return false
-            const amount = paymentReceived ? request.amount.satoshi : displayAmount.parseDisplayToSatoshi(amountInput.text)
+            const amount = paymentReceived
+                ? request.amount.satoshi
+                : displayAmount.parseDisplayToSatoshi(Utils.normalizeDecimalInput(amountInput.text, amountInput.decimalPoint))
             if (amount < 0) { amountErrorText = qsTr("Enter a valid amount."); return false }
             amountErrorText = ""
             actionErrorText = ""
@@ -322,7 +327,7 @@ Pane {
             ContextMenu {
                 id: fieldsMenu
                 objectName: "requestPaymentFieldsMenu"
-                x: customizeButton.width - width
+                x: customizeButton.mirrored ? 0 : customizeButton.width - width
                 y: customizeButton.height + 6
                 modal: true
                 dim: false
@@ -393,7 +398,7 @@ Pane {
                 PaymentRequestActionsMenu {
                     id: moreMenu
                     objectName: "paymentRequestMoreMenu"
-                    x: moreButton.width - width
+                    x: moreButton.mirrored ? 0 : moreButton.width - width
                     y: moreButton.height + 8
                     showsQrActions: !root.paymentReceived
                     qrActionsEnabled: root.sharing
@@ -477,7 +482,7 @@ Pane {
                     acceptedButtons: Qt.RightButton
                     enabled: root.sharing
                     onClicked: function(mouse) {
-                        qrMenu.x = mouse.x
+                        qrMenu.x = LayoutMirroring.enabled ? mouse.x - qrMenu.width : mouse.x
                         qrMenu.y = mouse.y
                         qrMenu.open()
                     }
@@ -504,7 +509,7 @@ Pane {
                 visible: root.saved && !!root.request.createdIso
                 Layout.fillWidth: true
                 Layout.topMargin: root.sharing || root.publicDetailsEdited ? 4 : 0
-                text: visible ? qsTr("Created %1").arg(new Date(root.request.createdIso).toLocaleString(Qt.locale(), Locale.ShortFormat)) : ""
+                text: visible ? qsTr("Created %1").arg(LocaleFormat.formatShortDateTime(new Date(root.request.createdIso))) : ""
                 textStyle: Theme.text.caption
                 color: Theme.color.neutral7
                 horizontalAlignment: Text.AlignHCenter
@@ -522,6 +527,8 @@ Pane {
                 objectName: "requestPaymentAddressText"
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.space.m
+                LayoutMirroring.enabled: false
+                LayoutMirroring.childrenInherit: true
                 address: root.request ? root.request.address : ""
                 textStyle: Theme.text.monoDescription
                 interactive: !root.saved || root.addressShareable
@@ -573,8 +580,10 @@ Pane {
                         fieldTextStyle: Theme.text.monoDescription
                         inputMethodHints: Qt.ImhFormattedNumbersOnly
                         maximumLength: 32
-                        validator: RegularExpressionValidator { regularExpression: /^0*\d{0,16}([.,]\d{0,8})?$/ }
-                        onTextChanged: if (displayAmount.parseDisplayToSatoshi(text) >= 0) root.amountErrorText = ""
+                        validator: RegularExpressionValidator {
+                            regularExpression: new RegExp("^0*\\d{0,16}(" + Utils.decimalSeparatorPattern(amountInput.decimalPoint) + "\\d{0,8})?$")
+                        }
+                        onTextChanged: if (displayAmount.parseDisplayToSatoshi(Utils.normalizeDecimalInput(text, amountInput.decimalPoint)) >= 0) root.amountErrorText = ""
                         onEditingFinished: if (!root.saved) root.saveField("amount", this)
                         unitControl: AmountUnitButton {
                             id: unitButton

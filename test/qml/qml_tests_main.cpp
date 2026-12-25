@@ -51,10 +51,19 @@
 #include <qml/buttonkeyactivation.h>
 #include <qml/components/blockclockdial.h>
 #include <qml/controls/linegraph.h>
+#include <qml/datelocale.h>
 #include <qml/filepaths.h>
 #include <qml/globalsettings.h>
+#include <qml/localeformat.h>
 #include <qml/motionpreference.h>
 #include <qml/qrimageprovider.h>
+
+class TestLocale : public QObject
+{
+    Q_OBJECT
+public:
+    Q_INVOKABLE void setLanguage(const QString& language) { LocaleFormat::setLanguage(language); }
+};
 
 class MockAppMode : public QObject
 {
@@ -1447,9 +1456,10 @@ public:
     bool customFeeRateValid() const
     {
         static const QRegularExpression pattern{
-            QStringLiteral(R"(^[0-9]+(?:\.[0-9]{0,3})?$)")
+            QStringLiteral(R"(^(?:[0-9]+(?:\.[0-9]{0,3})?|\.[0-9]{1,3})$)")
         };
-        return pattern.match(m_custom_fee_rate).hasMatch() && m_custom_fee_rate.toDouble() >= m_minimum_custom_fee_rate;
+        const QString rate = QString{m_custom_fee_rate}.replace(QLatin1Char(','), QLatin1Char('.'));
+        return pattern.match(rate).hasMatch() && rate.toDouble() >= m_minimum_custom_fee_rate;
     }
     double m_minimum_custom_fee_rate{0.1};
     int prepareTransactionCalls() const { return m_prepare_transaction_calls; }
@@ -2867,6 +2877,9 @@ public:
         if (tag == "es") return "Español — Spanish";
         if (tag == "fr") return "Français — French";
         return tag;
+    }
+    Q_INVOKABLE QString languageCoverageNote(const QString& tag) const {
+        return tag == "es" ? QStringLiteral("Partially translated (34%)") : QString();
     }
 
     void syncCoreSettingsFromDocument() {
@@ -4827,6 +4840,7 @@ public Q_SLOTS:
         static TestImage test_image;
         static TestResources test_resources;
         static MockBuildInfo build_info;
+        static DateLocale date_locale;
         static MockOptionsModel options_model;
         static MockChainModel chain_model;
         static MockBlockClockModel block_clock_model;
@@ -4888,6 +4902,7 @@ public Q_SLOTS:
             [](QQmlEngine* qml_engine, QJSEngine*) -> QObject* { return new MockApplicationModels(qml_engine); });
         qmlRegisterSingletonInstance<MockAppMode>("org.bitcoincore.qt", 1, 0, "AppMode", &app_mode);
         qmlRegisterSingletonInstance<MockBuildInfo>("org.bitcoincore.qt", 1, 0, "BuildInfo", &build_info);
+        qmlRegisterSingletonInstance<DateLocale>("org.bitcoincore.qt", 1, 0, "DateLocale", &date_locale);
         qmlRegisterSingletonInstance<MockUrlOpener>("org.bitcoincore.qt", 1, 0, "UrlOpener", &url_opener);
         qmlRegisterSingletonType<FilePaths>("org.bitcoincore.qt", 1, 0, "FilePaths", [](QQmlEngine*, QJSEngine*) -> QObject* {
             return new FilePaths{QStringLiteral("/tmp/a#b%c")};
@@ -4901,6 +4916,7 @@ public Q_SLOTS:
         qmlRegisterSingletonType<QmlAppLocale>("org.bitcoincore.qt", 1, 0, "AppLocale", [](QQmlEngine*, QJSEngine*) -> QObject* {
             return new QmlAppLocale;
         });
+        qmlRegisterSingletonInstance<LocaleFormat>("org.bitcoincore.qt", 1, 0, "LocaleFormat", &LocaleFormat::instance());
         qmlRegisterUncreatableType<MockPeerDetailsModel>(
             "org.bitcoincore.qt",
             1,
@@ -4971,6 +4987,8 @@ public Q_SLOTS:
         engine->rootContext()->setContextProperty(QStringLiteral("testImage"), &test_image);
         engine->rootContext()->setContextProperty(QStringLiteral("testResources"), &test_resources);
         engine->rootContext()->setContextProperty(QStringLiteral("testDebugLogModel"), &debug_log_model);
+        static TestLocale test_locale;
+        engine->rootContext()->setContextProperty(QStringLiteral("testLocale"), &test_locale);
         engine->addImportPath(QStringLiteral(BITCOINQML_QML_SOURCE_DIR));
     }
 

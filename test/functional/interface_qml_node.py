@@ -95,11 +95,20 @@ def node_smoke(harness, checkpoint):
     gui.settle()
     # The row stays disabled until the node reports whether the language can be edited.
     gui.wait_for_property("displayLanguageRow", "enabled", True)
+    assert gui.get_property("displayLanguageRow", "mirrored") is False
+    gui.click("displayLanguageRow")
+    gui.wait_for_page("settingsLanguagePage")
+    gui.set_text("languageSearch", "arabic")
+    gui.wait_for_page("language_ar")
+    gui.click("language_ar")
+    gui.wait_for_property("displayLanguageRow", "mirrored", True)
+    gui.wait_for_property("displayLanguageRow", "title", "اللغة")
     gui.click("displayLanguageRow")
     gui.wait_for_page("settingsLanguagePage")
     gui.set_text("languageSearch", "español")
     gui.wait_for_page("language_es")
     gui.click("language_es")
+    gui.wait_for_property("displayLanguageRow", "mirrored", False)
     gui.wait_for_property("displayLanguageRow", "title", "Idioma")
     checkpoint("display theme and language selected")
 
