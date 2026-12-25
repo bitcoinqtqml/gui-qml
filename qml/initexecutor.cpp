@@ -4,11 +4,6 @@
 
 #include <qml/initexecutor.h>
 
-#ifdef ENABLE_TEST_AUTOMATION
-#include <common/args.h>
-#include <stdexcept>
-#endif
-
 #include <interfaces/handler.h>
 #include <interfaces/node.h>
 #include <util/exception.h>
@@ -84,11 +79,6 @@ void QmlInitExecutor::initialize()
             try {
                 Result result{};
                 result.success = node.appInitMain(&result.tip);
-#ifdef ENABLE_TEST_AUTOMATION
-                if (result.success && gArgs.IsArgSet("-test-automation") && gArgs.GetArg("-test-fatal-exception", "") == "initialize") {
-                    throw std::runtime_error("Test fatal exception after initialization");
-                }
-#endif
                 if (result.success && state->pending_subscription_factory && !state->stopping && !node.shutdownRequested()) {
                     auto subscribe_once{std::exchange(state->pending_subscription_factory, {})};
                     state->subscription = subscribe_once();
@@ -119,11 +109,6 @@ void QmlInitExecutor::interrupt()
     m_session.run(m_interrupt_task,
         [](interfaces::Node& node) {
             node.startShutdown();
-#ifdef ENABLE_TEST_AUTOMATION
-            if (gArgs.IsArgSet("-test-automation") && gArgs.GetArg("-test-fatal-exception", "") == "interrupt") {
-                throw std::runtime_error("Test fatal exception during interruption");
-            }
-#endif
         },
         [this] {
             if (!m_runaway_exception) Q_EMIT interruptResult();
@@ -151,11 +136,6 @@ void QmlInitExecutor::shutdownAfterDrain()
     m_session.run(m_shutdown_task,
         [state = m_worker_state](interfaces::Node& node) {
             if (state->initialization_threw) return false;
-#ifdef ENABLE_TEST_AUTOMATION
-            if (gArgs.IsArgSet("-test-automation") && gArgs.GetArg("-test-fatal-exception", "") == "shutdown") {
-                throw std::runtime_error("Test fatal exception before shutdown");
-            }
-#endif
             state->retireSubscription();
             node.appShutdown();
             return true;

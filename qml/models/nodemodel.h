@@ -172,6 +172,7 @@ Q_SIGNALS:
     void remainingSyncTimeChanged();
     void requestedInitialize();
     void requestedShutdown();
+    void fatalExitRequested(int exit_code);
     void verificationProgressChanged();
     void initialSyncCompleteChanged();
     void blockSyncActiveChanged();

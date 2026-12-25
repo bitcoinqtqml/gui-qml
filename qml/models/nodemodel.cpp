@@ -678,7 +678,8 @@ void NodeModel::startNodeInitializionThread()
 void NodeModel::requestShutdown()
 {
     if (m_fatal_exception) {
-        std::_Exit(EXIT_FAILURE);
+        Q_EMIT fatalExitRequested(EXIT_FAILURE);
+        return;
     }
     if (m_shutdown_requested) {
         return;

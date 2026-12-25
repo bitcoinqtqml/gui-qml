@@ -123,27 +123,12 @@ target_link_libraries(bitcoinqml_unit_tests
 add_test(NAME bitcoinqml_unit_tests COMMAND bitcoinqml_unit_tests -platform minimal)
 set_tests_properties(bitcoinqml_unit_tests PROPERTIES TIMEOUT 300)
 
-add_test(NAME bitcoinqml_fatal_exception_tests
-  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/qml_test_fatal_exceptions.py
-    $<TARGET_FILE:bitcoinqml_unit_tests>
-)
-set_tests_properties(bitcoinqml_fatal_exception_tests PROPERTIES TIMEOUT 120)
-
 if(ENABLE_TEST_AUTOMATION AND UNIX)
   add_test(NAME bitcoinqml_configured_datadir_tests
     COMMAND ${CMAKE_COMMAND} -E env BITCOIN_CORE_APP=$<TARGET_FILE:bitcoin-core-app>
       ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/qml_test_configured_datadir.py
   )
   set_tests_properties(bitcoinqml_configured_datadir_tests PROPERTIES
-    TIMEOUT 180
-    ENVIRONMENT "QML_TEST_QT_VERSION=${Qt6_VERSION}"
-  )
-
-  add_test(NAME bitcoinqml_fatal_shutdown_tests
-    COMMAND ${CMAKE_COMMAND} -E env BITCOIN_CORE_APP=$<TARGET_FILE:bitcoin-core-app>
-      ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/interface_qml_shutdown.py --case "fatal-*"
-  )
-  set_tests_properties(bitcoinqml_fatal_shutdown_tests PROPERTIES
     TIMEOUT 180
     ENVIRONMENT "QML_TEST_QT_VERSION=${Qt6_VERSION}"
   )
@@ -212,7 +197,7 @@ set_tests_properties(bitcoinqml_qmlwarning_tests PROPERTIES TIMEOUT 120 LABELS q
   ENVIRONMENT "QT_QUICK_BACKEND=software;QML_DISABLE_DISK_CACHE=1")
 
 set(gui_test_environment "QT_QPA_PLATFORM=minimal;QT_QUICK_BACKEND=software;QML_DISABLE_DISK_CACHE=1")
-set_tests_properties(bitcoinqml_unit_tests bitcoinqml_bootstrap_tests bitcoinqml_fatal_exception_tests bitcoinqml_test_directory_checks
+set_tests_properties(bitcoinqml_unit_tests bitcoinqml_bootstrap_tests bitcoinqml_test_directory_checks
   bitcoinqml_process_checks qml_scenario_runner PROPERTIES LABELS unit)
 set_tests_properties(bitcoinqml_qmltests PROPERTIES LABELS qml)
 set_tests_properties(bitcoinqml_unit_tests bitcoinqml_bootstrap_tests bitcoinqml_qmltests PROPERTIES

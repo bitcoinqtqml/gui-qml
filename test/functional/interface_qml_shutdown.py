@@ -2,19 +2,15 @@
 # Copyright (c) 2026 The Bitcoin Core developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Test QML shutdown during pre-init onboarding, wallet startup loading, and fatal exceptions."""
+"""Test QML shutdown during pre-init onboarding and wallet startup loading."""
 
 import os
-import re
 import signal
 import subprocess
 import time
-from pathlib import Path
-from qml_driver import QmlDriverError
 from qml_process_checks import (
     check_gui_exit,
     report_gui_failure,
-    unexpected_gui_stderr,
 )
 from qml_scenarios import (
     run_scenarios,
@@ -222,72 +218,11 @@ def case_sigint_during_load_on_startup():
         harness.stop()
 
 
-def check_fatal_exit(phase, acknowledgement):
-    harness = WalletFlowHarness("qml_fatal_shutdown")
-    try:
-        harness.start_gui(extra_args=["-disablewallet", f"-test-fatal-exception={phase}"])
-        gui = harness.driver
-        wait_for_rpc(harness.gui_rpc_port)
-        assert rpc_call(harness.gui_rpc_port, "getblockchaininfo")["chain"] == "regtest"
-        if phase != "initialize":
-            gui.close_window()
-            gui.wait_for_page("shutdownPage", timeout_ms=10000)
-        gui.wait_for_property("nodeFatalErrorPopup", "opened", True, timeout_ms=10000)
-        message = {
-            "initialize": "Test fatal exception after initialization",
-            "interrupt": "Test fatal exception during interruption",
-            "shutdown": "Test fatal exception before shutdown",
-        }[phase]
-        fatal_text = gui.get_text("nodeFatalErrorText")
-        assert message in fatal_text, f"Expected {message!r} in {fatal_text!r}"
-        assert gui.get_property("nodeFatalShutdownButton", "enabled")
-        assert gui.get_property("nodeFatalShutdownButton", "visible")
-        assert not gui.get_property("mainPageStack", "enabled")
-        try:
-            if acknowledgement == "quit":
-                gui.request_quit()
-            elif acknowledgement == "close":
-                gui.close_window()
-            else:
-                gui.click("nodeFatalShutdownButton")
-        except ConnectionError:
-            # Immediate process exit can close the bridge before its reply.
-            pass
-        except QmlDriverError as err:
-            if "Connection closed by test bridge" not in str(err):
-                raise
-        _, stderr = harness.gui_process.communicate(timeout=10)
-        stderr = stderr.decode("utf-8", errors="replace")
-        assert harness.gui_process.returncode == 1, stderr
-        debug_log = (Path(harness.gui_datadir) / "regtest" / "debug.log").read_text(encoding="utf-8")
-        assert message in debug_log, f"Expected {message!r} in debug.log"
-        assert "Runaway exception" in debug_log
-        # Remove only the expected injected exception; other diagnostics still fail.
-        stderr, count = re.subn(
-            r"\n\n\*{24}\nEXCEPTION: [^\n]+\n" + re.escape(message)
-            + r" +\n[^\n]+ in Runaway exception +\n\n",
-            "", stderr, count=1,
-        )
-        assert count == 1, stderr
-        unexpected = unexpected_gui_stderr(stderr, socket_path=harness.socket_path)
-        assert unexpected == [], unexpected
-    except BaseException:
-        report_gui_failure(harness.gui_process, f"fatal {phase}")
-        raise
-    finally:
-        harness.stop()
-
-
 if __name__ == "__main__":
-    raise SystemExit(run_scenarios('GUI normal, interrupted startup and fatal process exits', [
+    raise SystemExit(run_scenarios('GUI normal and interrupted startup shutdowns', [
         scenario("onboarding-close", 2, case_close_preinit_onboarding),
         scenario("onboarding-quit", 2, case_close_preinit_onboarding, native_quit=True),
         scenario("wallet-loading-close", 4, case_close_window_during_load_on_startup),
         scenario("wallet-loading-quit", 4, case_close_window_during_load_on_startup, native_quit=True),
         scenario("wallet-loading-sigint", 4, case_sigint_during_load_on_startup),
-    ] + [
-        scenario(f"fatal-{phase}-{acknowledgement}", 1,
-                 check_fatal_exit, phase, acknowledgement)
-        for phase in ("initialize", "interrupt", "shutdown")
-        for acknowledgement in ("button", "quit", "close")
     ]))

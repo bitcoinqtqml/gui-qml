@@ -93,6 +93,7 @@
 
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -769,6 +770,9 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     QObject::connect(&node_model, &NodeModel::requestedInitialize, &init_executor, &QmlInitExecutor::initialize);
     QObject::connect(&node_model, &NodeModel::requestedShutdown,
                      &shutdown_coordinator, &QmlShutdownCoordinator::requestShutdown);
+    QObject::connect(&node_model, &NodeModel::fatalExitRequested, &app, [](int exit_code) {
+        std::_Exit(exit_code);
+    });
     QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted, &node_model, [&] {
         shutdown_requested = true;
         // Stop settings persistence before disabling windows so focus loss on
