@@ -464,7 +464,7 @@ void PsbtQmlModel::refreshState(const QString& status_override)
         complete = !fill_error && FinalizeAndExtractPSBT(verification, tx);
         if (complete) out.broadcast_tx = MakeTransactionRef(std::move(tx));
         out.could_sign = static_cast<int>(could_sign);
-        out.unsigned_inputs = static_cast<int>(CountPSBTUnsignedInputs(out.psbt));
+        out.unsigned_inputs = static_cast<int>(CountPSBTUnsignedInputs(verification));
         out.can_sign = !complete && !wallet.privateKeysDisabled() && could_sign > 0;
         out.summary = BuildPsbtSummary(verification, &wallet);
         if (!status_override.isEmpty()) {
