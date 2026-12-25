@@ -97,6 +97,7 @@
 
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -755,6 +756,9 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     QObject::connect(&node_model, &NodeModel::requestedInitialize, &init_executor, &QmlInitExecutor::initialize);
     QObject::connect(&node_model, &NodeModel::requestedShutdown,
                      &shutdown_coordinator, &QmlShutdownCoordinator::requestShutdown);
+    QObject::connect(&node_model, &NodeModel::fatalExitRequested, &app, [](int exit_code) {
+        std::_Exit(exit_code);
+    });
     QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted, &node_model, [&] {
         shutdown_requested = true;
         // Stop settings persistence before disabling windows so focus loss on
@@ -905,11 +909,6 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     }
 #endif
     engine->rootContext()->setContextProperty("optionsModel", &options_model);
-#ifdef ENABLE_TEST_AUTOMATION
-    engine->rootContext()->setContextProperty("testAutomationEnabled", true);
-#else
-    engine->rootContext()->setContextProperty("testAutomationEnabled", false);
-#endif
     // Keep the startup language until the settings snapshot is ready.
     if (options_model.settingsReady()) install_language(options_model.language());
     engine->setUiLanguage(QmlLocaleName(QmlNamesLocale()));

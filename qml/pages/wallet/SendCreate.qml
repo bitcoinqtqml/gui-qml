@@ -1148,66 +1148,6 @@ PageStack {
             }
         }
 
-        // Automation-only hooks for functional tests. Only loaded when the app
-        // is built with -DENABLE_TEST_AUTOMATION=ON (testAutomationEnabled is a
-        // C++ context property set at startup). In production builds the Loader
-        // is inactive and no hook items exist in the QML object tree.
-        Loader {
-            active: ApplicationModels.testAutomationEnabled
-            anchors.fill: parent
-            sourceComponent: Component {
-                Item {
-                    anchors.fill: parent
-
-                    TextField {
-                        id: fileImportPathInput
-                        objectName: "sendImportPaymentRequestFilePathInput"
-                        visible: false
-                    }
-
-                    Button {
-                        objectName: "sendApplyPaymentRequestFilePathButton"
-                        visible: false
-                        onClicked: sendPage.applyPaymentRequestFromFile(fileImportPathInput.text)
-                    }
-
-                    TextField {
-                        id: dropUriInput
-                        objectName: "sendDropUriInput"
-                        visible: false
-                    }
-
-                    Button {
-                        objectName: "sendApplyDropUriButton"
-                        visible: false
-                        onClicked: sendPage.applyPaymentRequestFromText(dropUriInput.text, qsTr("drag and drop"))
-                    }
-
-                    // Exercises the DropArea hasUrls + file:// branch.
-                    // Passes the raw URL to applyPaymentRequestFromFile so C++
-                    // handles the platform-correct toLocalFile() conversion.
-                    TextField {
-                        id: dropFileUrlInput
-                        objectName: "sendDropFileUrlInput"
-                        visible: false
-                    }
-
-                    Button {
-                        objectName: "sendApplyDropFileUrlButton"
-                        visible: false
-                        onClicked: {
-                            const url = dropFileUrlInput.text
-                            if (url.startsWith("file://")) {
-                                sendPage.applyPaymentRequestFromFile(url)
-                            } else {
-                                sendPage.applyPaymentRequestFromText(url, qsTr("drag and drop"))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
     }
 
     AlertPopup {

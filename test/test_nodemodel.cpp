@@ -5,6 +5,7 @@
 #include <QtTest/QtTest>
 #include <test/mocks/testsession.h>
 
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/mocknode.h>
 #include <test/qt_test_registry.h>
 
@@ -185,6 +186,8 @@ private Q_SLOTS:
     void runawayExceptionSetsFatalStartupError();
     void fatalExceptionExitsWithoutDraining_data();
     void fatalExceptionExitsWithoutDraining();
+    void fatalExceptionIgnoresStaleShutdownPollReply_data();
+    void fatalExceptionIgnoresStaleShutdownPollReply();
     void nodeInformationRowsAvoidChainmanBeforeInitialization();
     void nodeInformationRowsExposeDiagnostics();
     void nodeInformationRowsReadCachedStateWhileStatusRefreshIsBlocked();
@@ -1810,7 +1813,7 @@ void NodeModelTests::fatalExceptionExitsWithoutDraining_data()
 {
     QTest::addColumn<QString>("phase");
     QTest::addColumn<bool>("native_quit");
-    for (const auto* phase : {"initialize", "interrupt", "shutdown", "unknown", "empty", "pending-poll"}) {
+    for (const auto* phase : {"initialize", "interrupt", "shutdown", "unknown", "empty"}) {
         for (const bool native_quit : {false, true}) {
             const QByteArray tag = QByteArray{phase} + (native_quit ? "-quit" : "-dialog");
             QTest::newRow(tag.constData()) << QString::fromLatin1(phase) << native_quit;
@@ -1822,10 +1825,6 @@ void NodeModelTests::fatalExceptionExitsWithoutDraining()
 {
     QFETCH(QString, phase);
     QFETCH(bool, native_quit);
-    if (!qEnvironmentVariableIsSet("BITCOIN_QML_FATAL_EXCEPTION_CHILD")) {
-        QSKIP("Executed by bitcoinqml_fatal_exception_tests in child processes.");
-    }
-    QCOMPARE(std::atexit([] { std::_Exit(93); }), 0);
 
     MockNode node;
     ConfigureNodeModelDefaults(node);
@@ -1838,17 +1837,21 @@ void NodeModelTests::fatalExceptionExitsWithoutDraining()
     node.app_init_main_fn = [&](interfaces::BlockAndHeaderTipInfo*) -> bool { fail(); return false; };
     node.start_shutdown_fn = [&] { if (phase == "interrupt") fail(); };
     node.app_shutdown_fn = [&] { if (phase == "shutdown") fail(); };
-    QSemaphore poll_entered, release_poll;
-    node.shutdown_requested_fn = [&] {
-        if (phase == "pending-poll") {
-            poll_entered.release();
-            release_poll.acquire();
-        }
-        return core_shutdown.load();
-    };
+    node.shutdown_requested_fn = [&] { return core_shutdown.load(); };
 
+    // Declare semaphores before TestNodeSession so workers join before they are destroyed.
+    QSemaphore entered, release;
     const bool backend_ready{false};
     TestNodeSession ts{node};
+    bool worker_released{false};
+    const auto release_worker = [&] {
+        if (!worker_released) {
+            worker_released = true;
+            release.release();
+        }
+    };
+    const auto unblock_worker = qScopeGuard(release_worker);
+
     NodeModel model{ts.session, backend_ready};
     QmlInitExecutor executor{ts.session};
     QmlShutdownCoordinator coordinator{executor};
@@ -1856,48 +1859,104 @@ void NodeModelTests::fatalExceptionExitsWithoutDraining()
     connect(&quit_handler, &QmlQuitHandler::quitRequested, &model, &NodeModel::requestShutdown);
     connect(&model, &NodeModel::requestedShutdown, &coordinator, &QmlShutdownCoordinator::requestShutdown);
     connect(&executor, &QmlInitExecutor::runawayException, &model, &NodeModel::handleRunawayException);
-    connect(&coordinator, &QmlShutdownCoordinator::finished, this, [] { std::_Exit(86); });
 
-    QSemaphore entered, release;
+    QSignalSpy startup_error_spy(&model, &NodeModel::startupErrorChanged);
+    QSignalSpy fatal_exit_spy(&model, &NodeModel::fatalExitRequested);
+    QSignalSpy finished_spy(&coordinator, &QmlShutdownCoordinator::finished);
+
     ts.pool.post([&] { entered.release(); release.acquire(); });
-    if (!entered.tryAcquire(1, 5'000)) std::_Exit(87);
+    QVERIFY(entered.tryAcquire(1, ASYNC_TIMEOUT_MS));
+
     const auto request_quit = [] {
         QEvent quit{QEvent::Quit};
         QCoreApplication::sendEvent(QCoreApplication::instance(), &quit);
     };
-    connect(&model, &NodeModel::startupErrorChanged, this, [&] {
-        const QString detail = phase == "unknown" ? QStringLiteral("Unknown exception")
-            : phase == "empty" ? QString{} : QStringLiteral("fatal test exception");
-        if (!model.fatalException() || !model.errorState()
-            || !model.startupError().contains(QStringLiteral("can no longer continue safely"))
-            || !model.startupError().contains(detail)) std::_Exit(88);
-        // An in-flight poll must not acknowledge the fatal notification when
-        // its reply arrives after shutdown polling has been stopped.
-        if (phase == "pending-poll") release_poll.release();
-        constexpr int acknowledgement_after_shutdown_poll_ms{300};
-        QTimer::singleShot(acknowledgement_after_shutdown_poll_ms, this, [&] {
-            if (phase == "interrupt" && node.calls.appShutdown.load() != 0) std::_Exit(89);
-            std::puts("fatal notification acknowledged");
-            std::fflush(stdout);
-            if (native_quit) request_quit();
-            else model.requestShutdown();
-            std::_Exit(90);
-        });
-    });
+
     model.startShutdownPolling();
-    if (phase == "pending-poll") {
-        QTRY_VERIFY_WITH_TIMEOUT(poll_entered.available() > 0, ASYNC_TIMEOUT_MS);
-    }
     if (phase == "interrupt" || phase == "shutdown") {
         if (native_quit) request_quit();
         else model.requestShutdown();
     } else {
         executor.initialize();
     }
-    QTimer::singleShot(5'000, this, [] { std::_Exit(91); });
-    QEventLoop loop;
-    loop.exec();
-    std::_Exit(92);
+
+    QTRY_VERIFY_WITH_TIMEOUT(startup_error_spy.count() >= 1, ASYNC_TIMEOUT_MS);
+    const QString detail = phase == "unknown" ? QStringLiteral("Unknown exception")
+        : phase == "empty" ? QString{} : QStringLiteral("fatal test exception");
+    QVERIFY(model.fatalException());
+    QVERIFY(model.errorState());
+    QVERIFY(model.startupError().contains(QStringLiteral("can no longer continue safely")));
+    QVERIFY(model.startupError().contains(detail));
+    QCOMPARE(fatal_exit_spy.count(), 0);
+    if (phase == "interrupt") {
+        QCOMPARE(node.calls.appShutdown.load(), 0);
+    }
+
+    if (native_quit) request_quit();
+    else model.requestShutdown();
+
+    QCOMPARE(fatal_exit_spy.count(), 1);
+    QCOMPARE(fatal_exit_spy.first().at(0).toInt(), EXIT_FAILURE);
+    QCOMPARE(finished_spy.count(), 0);
+    QVERIFY(!worker_released);
+}
+
+void NodeModelTests::fatalExceptionIgnoresStaleShutdownPollReply_data()
+{
+    QTest::addColumn<bool>("native_quit");
+    QTest::newRow("dialog") << false;
+    QTest::newRow("quit") << true;
+}
+
+void NodeModelTests::fatalExceptionIgnoresStaleShutdownPollReply()
+{
+    QFETCH(bool, native_quit);
+
+    MockNode node;
+    ConfigureNodeModelDefaults(node);
+    node.shutdown_requested_fn = [] { return true; };
+
+    ManualExecutor manual_executor;
+    NodeSession session{manual_executor, node};
+    const bool backend_ready{false};
+    NodeModel model{session, backend_ready};
+    QmlInitExecutor init_executor{session};
+    QmlShutdownCoordinator coordinator{init_executor};
+    QmlQuitHandler quit_handler;
+    connect(&quit_handler, &QmlQuitHandler::quitRequested, &model, &NodeModel::requestShutdown);
+    connect(&model, &NodeModel::requestedShutdown, &coordinator, &QmlShutdownCoordinator::requestShutdown);
+
+    QSignalSpy fatal_exit_spy(&model, &NodeModel::fatalExitRequested);
+    QSignalSpy finished_spy(&coordinator, &QmlShutdownCoordinator::finished);
+
+    // Drain handler registration so the next queued task is the shutdown poll.
+    manual_executor.drain();
+
+    model.startShutdownPolling();
+    QTRY_COMPARE_WITH_TIMEOUT(manual_executor.pending(), size_t{1}, ASYNC_TIMEOUT_MS);
+
+    model.handleRunawayException(QStringLiteral("fatal test exception"));
+    QVERIFY(model.fatalException());
+    QVERIFY(model.errorState());
+    QCOMPARE(fatal_exit_spy.count(), 0);
+
+    // Run the in-flight poll and deliver its GUI reply after fatal shutdown
+    // polling was stopped; the stale true reply must not trigger fatal exit.
+    QVERIFY(manual_executor.step());
+    QCoreApplication::sendPostedEvents();
+    QCOMPARE(node.calls.shutdownRequested.load(), 1);
+    QCOMPARE(fatal_exit_spy.count(), 0);
+
+    if (native_quit) {
+        QEvent quit{QEvent::Quit};
+        QCoreApplication::sendEvent(QCoreApplication::instance(), &quit);
+    } else {
+        model.requestShutdown();
+    }
+
+    QCOMPARE(fatal_exit_spy.count(), 1);
+    QCOMPARE(fatal_exit_spy.first().at(0).toInt(), EXIT_FAILURE);
+    QCOMPARE(finished_spy.count(), 0);
 }
 
 void NodeModelTests::nodeInformationRowsAvoidChainmanBeforeInitialization()

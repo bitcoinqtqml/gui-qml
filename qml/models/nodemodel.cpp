@@ -680,7 +680,8 @@ void NodeModel::startNodeInitializionThread()
 void NodeModel::requestShutdown()
 {
     if (m_fatal_exception) {
-        std::_Exit(EXIT_FAILURE);
+        Q_EMIT fatalExitRequested(EXIT_FAILURE);
+        return;
     }
     if (m_shutdown_requested) {
         return;
@@ -1089,14 +1090,3 @@ void NodeModel::answerRuntimeDialog(unsigned int button)
     m_runtime_dialog_visible = false;
     Q_EMIT runtimeDialogChanged();
 }
-
-#ifdef ENABLE_TEST_AUTOMATION
-void NodeModel::showRuntimeDialogForTest(const QString& message, unsigned int style, bool question)
-{
-    auto request{std::make_shared<RuntimeDialogRequest>()};
-    request->message = message;
-    request->style = style;
-    request->question = question;
-    enqueueRuntimeDialogOnGui(request);
-}
-#endif

@@ -149,9 +149,6 @@ public:
     void setRuntimeNotificationHandler(RuntimeNotification handler);
 
     Q_INVOKABLE void answerRuntimeDialog(unsigned int button);
-#ifdef ENABLE_TEST_AUTOMATION
-    Q_INVOKABLE void showRuntimeDialogForTest(const QString& message, unsigned int style, bool question);
-#endif
 
 public Q_SLOTS:
     void initializeResult(bool success, interfaces::BlockAndHeaderTipInfo tip_info, bool initial_block_download = false, bool shutdown_requested = false);
@@ -172,6 +169,7 @@ Q_SIGNALS:
     void remainingSyncTimeChanged();
     void requestedInitialize();
     void requestedShutdown();
+    void fatalExitRequested(int exit_code);
     void verificationProgressChanged();
     void initialSyncCompleteChanged();
     void blockSyncActiveChanged();

@@ -283,25 +283,6 @@ class QmlDriver:
             )
         return resp
 
-    def show_runtime_dialog(self, message, style, question=False):
-        """Open a NodeRuntimeDialog through the test automation bridge."""
-        resp = self._send(
-            {
-                "cmd": "show_runtime_dialog",
-                "message": message,
-                "style": style,
-                "question": question,
-            }
-        )
-        if "error" in resp:
-            raise QmlDriverError(f"show_runtime_dialog failed: {resp['error']}")
-
-    def answer_runtime_dialog(self, button):
-        """Answer the active NodeRuntimeDialog with a Core/QMessageBox button id."""
-        resp = self._send({"cmd": "answer_runtime_dialog", "button": button})
-        if "error" in resp:
-            raise QmlDriverError(f"answer_runtime_dialog({button!r}) failed: {resp['error']}")
-
     def close_window(self):
         """Send a QCloseEvent to the main application window."""
         resp = self._send({"cmd": "close_window"})
