@@ -950,7 +950,10 @@ private Q_SLOTS:
     void saveCurrentTransactionAsPsbt_preservesImportedMetadata();
     void saveReviewOnlyPsbt_preservesOriginalWithoutDerivationMetadata();
     void discardCurrentTransaction_clearsReviewState();
+    void signTaprootWithMissingFinalizedParent();
+    void sendImportedPsbtWithPassphraseSignsOnceAndRelocks_data();
     void sendImportedPsbtWithPassphraseSignsOnceAndRelocks();
+    void externalSignerApprovalSignsImportedPsbtOnlyOnce_data();
     void externalSignerApprovalSignsImportedPsbtOnlyOnce();
     void externalSignerApprovalKeepsIncompleteSignedPsbt();
     void importPsbtFromFile_opensForeignUnsignedPsbtForReviewOnly();
@@ -968,6 +971,7 @@ private Q_SLOTS:
     void receiveStartsFromConfiguredAddressType_data();
     void receiveStartsFromConfiguredAddressType();
     void importPsbtFromFile_rejectsStructurallyInvalidOutputAmounts();
+    void importPsbtFromFile_finalizedLegacyWithoutParent();
     void importPsbtFromFile_blocksUnauthenticatedLegacyWitnessUtxoFee();
     void importPsbtFromFile_acceptsAllWalletOwnedOutputs();
     void customFeeRateAcceptsLeadingDotAndRejectsOverflow();
@@ -3737,16 +3741,69 @@ void WalletQmlModelTests::saveCurrentTransactionAsPsbt_preservesImportedMetadata
     QCOMPARE(saved->outputs[0].unknown, psbt.outputs[0].unknown);
 }
 
+void WalletQmlModelTests::signTaprootWithMissingFinalizedParent()
+{
+    CKey key;
+    key.MakeNewKey(true);
+    FillableSigningProvider provider;
+    QVERIFY(provider.AddKey(key));
+
+    // Input 0 is finalized but its parent is only in the wallet. Input 1
+    // needs a real Taproot signature committing to both spent outputs.
+    const auto base = MakeReviewPsbt();
+    const auto parent = base.inputs[0].non_witness_utxo;
+    auto tx = UnsignedTx(base);
+    tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 1});
+    PartiallySignedTransaction psbt{tx, /*version=*/2};
+    CompleteReviewPsbt(psbt);
+    const WitnessV1Taproot output{XOnlyPubKey{key.GetPubKey()}};
+    psbt.inputs[1].witness_utxo = CTxOut{2'000, GetScriptForDestination(output)};
+
+    auto [wallet, model] = MakePasswordWalletModel();
+    wallet->known_transactions.emplace(parent->GetHash(), parent);
+    wallet->txin_is_mine_fn = [](const CTxIn&) { return true; };
+    wallet->fill_psbt_fn = [&provider](const common::PSBTFillOptions& options, size_t* n_signed,
+                                      PartiallySignedTransaction& doc, bool& complete) {
+        complete = false;
+        if (options.sign) {
+            const auto data = PrecomputePSBTData(doc);
+            complete = data && SignPSBTInput(provider, doc, 1, &*data, options).has_value();
+        }
+        if (n_signed) *n_signed = (!options.sign || complete) ? 1 : 0;
+        return std::nullopt;
+    };
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = WritePsbt(psbt, dir, QStringLiteral("mixed.psbt"));
+    QVERIFY(!path.isEmpty());
+    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::WalletCanSign);
+    QVERIFY(!model->currentTransactionCanBroadcast());
+    QVERIFY(SendTransactionWithPassphraseAndWait(*model, QStringLiteral("secret")));
+    QCOMPARE(wallet->commit_calls, 1);
+    QVERIFY(wallet->locked);
+}
+
+void WalletQmlModelTests::sendImportedPsbtWithPassphraseSignsOnceAndRelocks_data()
+{
+    QTest::addColumn<bool>("omit_parent");
+    QTest::newRow("complete document") << false;
+    QTest::newRow("finalized without parent") << true;
+}
+
 void WalletQmlModelTests::sendImportedPsbtWithPassphraseSignsOnceAndRelocks()
 {
+    QFETCH(bool, omit_parent);
     auto [wallet, model] = MakePasswordWalletModel();
 
     const PartiallySignedTransaction psbt{MakeReviewPsbt()};
+    const auto parent = psbt.inputs[0].non_witness_utxo;
+    if (omit_parent) wallet->known_transactions.emplace(parent->GetHash(), parent);
     const COutPoint owned_outpoint{FirstInputPrevout(psbt)};
     wallet->txin_is_mine_fn = [owned_outpoint](const CTxIn& txin) {
         return txin.prevout == owned_outpoint;
     };
-    wallet->fill_psbt_fn = [wallet](const common::PSBTFillOptions& options,
+    wallet->fill_psbt_fn = [wallet, omit_parent](const common::PSBTFillOptions& options,
                                     size_t* n_signed,
                                     PartiallySignedTransaction& psbt,
                                     bool& complete) {
@@ -3757,8 +3814,9 @@ void WalletQmlModelTests::sendImportedPsbtWithPassphraseSignsOnceAndRelocks()
         }
         if (sign) {
             CompleteReviewPsbt(psbt);
+            if (omit_parent) psbt.inputs[0].non_witness_utxo.reset();
         }
-        complete = sign;
+        complete = sign && !omit_parent;
         return std::nullopt;
     };
 
@@ -3781,19 +3839,29 @@ void WalletQmlModelTests::sendImportedPsbtWithPassphraseSignsOnceAndRelocks()
     QCOMPARE(std::count(wallet->fill_psbt_sign_args.begin(), wallet->fill_psbt_sign_args.end(), true), 1);
 }
 
+void WalletQmlModelTests::externalSignerApprovalSignsImportedPsbtOnlyOnce_data()
+{
+    QTest::addColumn<bool>("omit_parent");
+    QTest::newRow("complete document") << false;
+    QTest::newRow("finalized without parent") << true;
+}
+
 void WalletQmlModelTests::externalSignerApprovalSignsImportedPsbtOnlyOnce()
 {
+    QFETCH(bool, omit_parent);
     auto [wallet, model] = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
         w.private_keys_disabled = true;
         w.external_signer = true;
     });
 
     const PartiallySignedTransaction psbt{MakeReviewPsbt()};
+    const auto parent = psbt.inputs[0].non_witness_utxo;
+    if (omit_parent) wallet->known_transactions.emplace(parent->GetHash(), parent);
     const COutPoint owned_outpoint{FirstInputPrevout(psbt)};
     wallet->txin_is_mine_fn = [owned_outpoint](const CTxIn& txin) {
         return txin.prevout == owned_outpoint;
     };
-    wallet->fill_psbt_fn = [wallet](const common::PSBTFillOptions& options,
+    wallet->fill_psbt_fn = [wallet, omit_parent](const common::PSBTFillOptions& options,
                                     size_t* n_signed,
                                     PartiallySignedTransaction& psbt,
                                     bool& complete) {
@@ -3804,6 +3872,7 @@ void WalletQmlModelTests::externalSignerApprovalSignsImportedPsbtOnlyOnce()
         }
         if (sign) {
             CompleteReviewPsbt(psbt);
+            if (omit_parent) psbt.inputs[0].non_witness_utxo.reset();
         }
         complete = false;
         return std::nullopt;
@@ -4535,6 +4604,42 @@ void WalletQmlModelTests::importPsbtFromFile_rejectsStructurallyInvalidOutputAmo
 
     QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::PsbtUnsupported);
     QVERIFY(!model->importedPsbt()->error().isEmpty());
+}
+
+void WalletQmlModelTests::importPsbtFromFile_finalizedLegacyWithoutParent()
+{
+    MockNode node;
+    auto [wallet, model] = MakePasswordWalletModel(&node);
+    auto psbt = MakeReviewPsbt();
+    CompleteReviewPsbt(psbt);
+    const auto parent = psbt.inputs[0].non_witness_utxo;
+    CMutableTransaction expected;
+    QVERIFY(FinalizeAndExtractPSBT(psbt, expected));
+    psbt.inputs[0].non_witness_utxo.reset();
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = WritePsbt(psbt, dir, QStringLiteral("finalized.psbt"));
+    QVERIFY(!path.isEmpty());
+    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
+    QVERIFY(!model->currentTransactionCanBroadcast());
+
+    wallet->known_transactions.emplace(parent->GetHash(), parent);
+    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
+    QVERIFY(model->currentTransactionCanBroadcast());
+    const QString saved_path = dir.filePath(QStringLiteral("saved.psbt"));
+    QCOMPARE(SaveCurrentTransactionAsPsbtAndWait(*model, saved_path), QString{});
+    auto saved = MakeReviewPsbt();
+    QCOMPARE(PsbtQmlModel::LoadPsbtFromFile(saved_path, saved), QString{});
+    QCOMPARE(PsbtQmlModel::SerializePsbtRaw(saved), PsbtQmlModel::SerializePsbtRaw(psbt));
+
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    node.broadcast_transaction_fn = [txid = expected.GetHash()](CTransactionRef tx, CAmount, CFeeRate, std::string&) {
+        return tx->GetHash() == txid ? node::TransactionError::OK : node::TransactionError::MEMPOOL_REJECTED;
+    };
+    node.ExpectExactly(node.calls.broadcastTransaction, 1);
+    QVERIFY(BroadcastCurrentTransactionAndWait(*model));
+    QVERIFY(!model->currentTransactionCanBroadcast());
 }
 
 void WalletQmlModelTests::importPsbtFromFile_blocksUnauthenticatedLegacyWitnessUtxoFee()

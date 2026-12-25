@@ -11,12 +11,15 @@
 #include <test/mocks/mockwallet.h>
 #include <test/mocks/testsession.h>
 
+#include <addresstype.h>
 #include <chainparams.h>
+#include <key.h>
 #include <key_io.h>
 #include <node/types.h>
 #include <primitives/transaction.h>
 #include <psbt.h>
 #include <script/script.h>
+#include <script/signingprovider.h>
 
 #include <QCoreApplication>
 #include <QFile>
@@ -35,19 +38,32 @@ const auto VALID_MAINNET_ADDRESS = QStringLiteral("1BoatSLRHtKNngkdXEeobR76b53LE
 class PsbtTestWallet : public StubWallet
 {
 public:
+    CTransactionRef parent_tx;
+    CTransactionRef getTx(const Txid& txid) override
+    {
+        if (QThread::currentThread() == QCoreApplication::instance()->thread()) saw_gui_thread.store(true);
+        return parent_tx && parent_tx->GetHash() == txid ? parent_tx : nullptr;
+    }
+
+    bool external_signer{false};
+    bool hasExternalSigner() override { return external_signer; }
+    std::atomic<bool> saw_parent_when_signing{false};
     bool private_keys_disabled{false};
     std::vector<bool> sign_args;
     std::atomic<bool> saw_gui_thread{false};
 
     std::optional<common::PSBTError> fillPSBT(const common::PSBTFillOptions& options,
                                               size_t* n_signed,
-                                              PartiallySignedTransaction&,
+                                              PartiallySignedTransaction& psbt,
                                               bool& complete) override
     {
         if (QThread::currentThread() == QCoreApplication::instance()->thread()) {
             saw_gui_thread.store(true);
         }
         sign_args.push_back(options.sign);
+        if (options.sign && !psbt.inputs.empty()) {
+            saw_parent_when_signing.store(psbt.inputs[0].non_witness_utxo != nullptr);
+        }
         if (n_signed) {
             *n_signed = 1;
         }
@@ -118,6 +134,10 @@ private Q_SLOTS:
     void signUsesInjectedWallet();
     void savePreservesPsbtMetadata();
     void broadcastsCompletePsbt();
+    void verifiesMissingParentWithoutChangingDocument();
+    void unsignedCountUsesVerifiedInputs();
+    void recoveredParentsStayLocal_data();
+    void recoveredParentsStayLocal();
 };
 
 void PsbtQmlModelTests::initTestCase()
@@ -222,6 +242,114 @@ void PsbtQmlModelTests::savePreservesPsbtMetadata()
     QCOMPARE(saved->unknown, psbt.unknown);
     QCOMPARE(saved->inputs[0].unknown, psbt.inputs[0].unknown);
     QCOMPARE(saved->outputs[0].unknown, psbt.outputs[0].unknown);
+}
+
+void PsbtQmlModelTests::verifiesMissingParentWithoutChangingDocument()
+{
+    execution::ThreadPool pool;
+    auto wallet = std::make_unique<PsbtTestWallet>();
+    auto* observed = wallet.get();
+    auto psbt = MakeCompletePsbt();
+    wallet->parent_tx = std::move(psbt.inputs[0].non_witness_utxo);
+    auto session = WalletSession::Create(pool, std::move(wallet));
+    PsbtQmlModel model{session, nullptr};
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("finalized.psbt"));
+    QCOMPARE(PsbtQmlModel::SavePsbtToFile(psbt, path), QString{});
+    QCOMPARE(model.loadFromFile(path), QString{});
+    QTRY_VERIFY(model.complete());
+    QVERIFY(!observed->saw_gui_thread.load());
+    QCOMPARE(PsbtQmlModel::SerializePsbtRaw(*model.psbt()), PsbtQmlModel::SerializePsbtRaw(psbt));
+    model.clear();
+    QVERIFY(!model.canBroadcast());
+    model.detachWallet();
+    session->close();
+}
+
+void PsbtQmlModelTests::unsignedCountUsesVerifiedInputs()
+{
+    ECC_Context ecc;
+    CKey key;
+    key.MakeNewKey(true);
+    FillableSigningProvider provider;
+    QVERIFY(provider.AddKey(key));
+
+    // Sign with both prevouts available, leaving the Taproot input unfinalized.
+    const auto base = MakeCompletePsbt();
+    auto tx = *base.GetUnsignedTx();
+    tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 1});
+    PartiallySignedTransaction psbt{tx, /*version=*/2};
+    psbt.inputs[0] = base.inputs[0];
+    const WitnessV1Taproot output{XOnlyPubKey{key.GetPubKey()}};
+    psbt.inputs[1].witness_utxo = CTxOut{2'000, GetScriptForDestination(output)};
+    const auto data = PrecomputePSBTData(psbt);
+    QVERIFY(data.has_value());
+    QVERIFY(SignPSBTInput(provider, psbt, 1, &*data, {.finalize = false}).has_value());
+    QVERIFY(!psbt.inputs[1].m_tap_key_sig.empty());
+    QVERIFY(psbt.inputs[1].final_script_witness.IsNull());
+
+    // Only the verification copy can finalize input 1 after parent recovery.
+    execution::ThreadPool pool;
+    auto wallet = std::make_unique<PsbtTestWallet>();
+    wallet->parent_tx = std::move(psbt.inputs[0].non_witness_utxo);
+    auto session = WalletSession::Create(pool, std::move(wallet));
+    PsbtQmlModel model{session, nullptr};
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("mixed.psbt"));
+    QCOMPARE(PsbtQmlModel::SavePsbtToFile(psbt, path), QString{});
+    QCOMPARE(model.loadFromFile(path), QString{});
+    QTRY_VERIFY(model.complete());
+    QCOMPARE(model.unsignedInputCount(), 0);
+    QCOMPARE(CountPSBTUnsignedInputs(*model.psbt()), size_t{1});
+    QVERIFY(!model.psbt()->inputs[0].non_witness_utxo);
+    model.detachWallet();
+    session->close();
+}
+
+void PsbtQmlModelTests::recoveredParentsStayLocal_data()
+{
+    QTest::addColumn<bool>("external");
+    QTest::newRow("local") << false;
+    QTest::newRow("external") << true;
+}
+
+void PsbtQmlModelTests::recoveredParentsStayLocal()
+{
+    QFETCH(bool, external);
+    execution::ThreadPool pool;
+    auto wallet = std::make_unique<PsbtTestWallet>();
+    auto* observed = wallet.get();
+    wallet->external_signer = external;
+    const auto base = MakeCompletePsbt();
+    wallet->parent_tx = base.inputs[0].non_witness_utxo;
+    auto tx = *base.GetUnsignedTx();
+    tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 1});
+    PartiallySignedTransaction psbt{tx, /*version=*/2};
+    psbt.inputs[0].final_script_sig = base.inputs[0].final_script_sig;
+    psbt.inputs[1].witness_utxo = CTxOut{2'000, CScript{}};
+
+    auto session = WalletSession::Create(pool, std::move(wallet));
+    PsbtQmlModel model{session, nullptr};
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("partial.psbt"));
+    QCOMPARE(PsbtQmlModel::SavePsbtToFile(psbt, path), QString{});
+    QCOMPARE(model.loadFromFile(path), QString{});
+    QTRY_VERIFY(model.canSign());
+    model.sign();
+    QTRY_VERIFY(model.status().contains(QStringLiteral("Signed 1 input")));
+    QCOMPARE(observed->saw_parent_when_signing.load(), !external);
+    QVERIFY(!observed->saw_gui_thread.load());
+    QVERIFY(!model.psbt()->inputs[0].non_witness_utxo);
+    QVERIFY(model.psbt()->inputs[0].witness_utxo.IsNull());
+    QCOMPARE(model.saveToFile(path), QString{});
+    const auto saved = DecodeRawPsbt(path);
+    QVERIFY(saved.has_value());
+    QCOMPARE(PsbtQmlModel::SerializePsbtRaw(*saved), PsbtQmlModel::SerializePsbtRaw(psbt));
+    model.detachWallet();
+    session->close();
 }
 
 void PsbtQmlModelTests::broadcastsCompletePsbt()

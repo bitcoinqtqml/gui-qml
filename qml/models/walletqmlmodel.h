@@ -256,7 +256,7 @@ public:
     QString transactionError() const { return m_transaction_error; }
     bool transactionNeedsUnlock() const { return m_transaction_needs_unlock; }
     bool currentTransactionCanSend() const { return m_current_transaction && m_current_transaction_can_send; }
-    bool currentTransactionCanBroadcast() const { return m_current_transaction && m_current_transaction_can_broadcast; }
+    bool currentTransactionCanBroadcast() const { return m_current_transaction && m_broadcast_tx; }
     QString currentTransactionReviewMessage() const { return m_current_transaction_review_message; }
     QString settingsError() const { return m_settings_error; }
     void setNodeSession(NodeSession* node_session);
@@ -404,7 +404,7 @@ private:
     CurrentTransactionSource m_current_transaction_source{CurrentTransactionSource::None};
     bool m_current_transaction_can_send{false};
     bool m_current_transaction_sweeps_wallet{false};
-    bool m_current_transaction_can_broadcast{false};
+    CTransactionRef m_broadcast_tx;
     QString m_current_transaction_review_message;
     QTimer* m_fee_estimation_timer{nullptr};
     QHash<unsigned int, SendFeePreview> m_fee_estimates;
