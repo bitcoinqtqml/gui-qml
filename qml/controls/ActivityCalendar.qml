@@ -114,7 +114,7 @@ ColumnLayout {
         if (!date || isNaN(date.getTime())) {
             return ""
         }
-        return LocaleFormat.latinDigits(date.toLocaleDateString(root.dateLocale, Locale.ShortFormat))
+        return LocaleFormat.latinDigits(date.toLocaleDateString(root.dateLocale, Locale.ShortFormat), root.dateLocale)
     }
 
     function isoDate(date) {
@@ -259,7 +259,7 @@ ColumnLayout {
     // selection state, so the state is announced to a screen reader and not
     // conveyed by color alone.
     function dayCellAccessibleName(cell) {
-        var base = LocaleFormat.latinDigits(cell.modelData.toLocaleDateString(root.namesLocale, AppLocale.wordDateFormat(root.namesLocaleName, false)))
+        var base = LocaleFormat.latinDigits(cell.modelData.toLocaleDateString(root.namesLocale, AppLocale.wordDateFormat(root.namesLocaleName, false)), root.namesLocale)
         if (cell.endpoint) {
             //: Screen reader label for a chosen start or end day in the Activity custom date range calendar. %1 is the date.
             return qsTr("%1, selected range endpoint").arg(base)
@@ -331,7 +331,7 @@ ColumnLayout {
             objectName: "calendarMonthLabel"
             Layout.fillWidth: true
             // toLocaleDateString localizes the month name; a Qt.formatDate format string would render C-locale English.
-            text: LocaleFormat.latinDigits(root.civilDate(root.calYear, root.calMonth, 1).toLocaleDateString(root.namesLocale, AppLocale.wordDateFormat(root.namesLocaleName, true)))
+            text: LocaleFormat.latinDigits(root.civilDate(root.calYear, root.calMonth, 1).toLocaleDateString(root.namesLocale, AppLocale.wordDateFormat(root.namesLocaleName, true)), root.namesLocale)
             horizontalAlignment: Text.AlignHCenter
             color: Theme.color.neutral9
             textStyle: Theme.text.subheading
@@ -399,7 +399,7 @@ ColumnLayout {
         //: Screen reader name of the day grid in the Activity custom date range calendar.
         Accessible.name: qsTr("Calendar")
         Accessible.description: root.calendarFocusDate
-            ? LocaleFormat.latinDigits(root.calendarFocusDate.toLocaleDateString(root.namesLocale, AppLocale.wordDateFormat(root.namesLocaleName, false))) : ""
+            ? LocaleFormat.latinDigits(root.calendarFocusDate.toLocaleDateString(root.namesLocale, AppLocale.wordDateFormat(root.namesLocaleName, false)), root.namesLocale) : ""
         onActiveFocusChanged: {
             if (activeFocus) {
                 root.ensureCalendarFocusDate()

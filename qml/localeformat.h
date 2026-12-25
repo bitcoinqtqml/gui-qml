@@ -9,6 +9,7 @@
 #include <QLocale>
 #include <QObject>
 #include <QString>
+#include <QVariant>
 
 // Dates use the in-app language for month and day names but always Latin
 // digits, matching amounts, addresses and heights.
@@ -40,7 +41,7 @@ public:
         return format(date_time, pattern);
     }
     Q_INVOKABLE QString formatShortDateTime(const QVariant& date_time) const;
-    Q_INVOKABLE QString latinDigits(const QString& text) const;
+    Q_INVOKABLE QString latinDigits(const QString& text, const QVariant& locale = {}) const;
 
 Q_SIGNALS:
     void localeChanged();

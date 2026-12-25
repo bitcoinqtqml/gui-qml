@@ -69,8 +69,11 @@ QString LocaleFormat::latinDigits(QString text, const QLocale& locale)
     return text;
 }
 
-QString LocaleFormat::latinDigits(const QString& text) const
+QString LocaleFormat::latinDigits(const QString& text, const QVariant& formatting_locale) const
 {
+    if (formatting_locale.isValid() && formatting_locale.canConvert<QLocale>()) {
+        return latinDigits(text, formatting_locale.value<QLocale>());
+    }
     return latinDigits(latinDigits(text, locale()), QmlNamesLocale());
 }
 

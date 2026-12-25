@@ -53,4 +53,20 @@ TestCase {
         for (let day = 1; day <= 7; ++day)
             verify(names.indexOf(locale.dayName(day, Locale.ShortFormat)) >= 0, names.join(" "))
     }
+
+    function test_english_ui_with_arabic_regional_dates_uses_latin_digits() {
+        testLocale.setLanguage("en")
+        try {
+            const arabicLocale = Qt.locale("ar_EG")
+            const calendar = createCalendar({ dateLocale: arabicLocale, calYear: 2026, calMonth: 10 })
+            const day = new Date(2026, 10, 10)
+            const raw = day.toLocaleDateString(arabicLocale, Locale.ShortFormat)
+            verify(/[\u0660-\u0669]/.test(raw), raw)
+            const formatted = calendar.formatRangeDate(day)
+            verify(!/[\u0660-\u0669]/.test(formatted), formatted)
+            verify(formatted.indexOf("10") >= 0 && formatted.indexOf("11") >= 0 && formatted.indexOf("26") >= 0, formatted)
+        } finally {
+            testLocale.setLanguage("")
+        }
+    }
 }
