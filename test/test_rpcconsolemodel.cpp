@@ -876,7 +876,24 @@ void RpcConsoleModelTests::rerunAndRecallCommandRowGuardWalletTargetChange()
     QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("\"beta\""),
              qPrintable(model.recallWarning()));
 
-    // A second Run again on the same row confirms execution in beta.
+    // Switching to a third wallet C while the warning names B must update the
+    // warning for C instead of executing on the first Enter.
+    QVERIFY(!model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("gamma")));
+    QVERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/alpha"));
+    QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("\"gamma\""),
+             qPrintable(model.recallWarning()));
+
+    // Pressing Enter again in gamma confirms execution in gamma and clears the warning.
+    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("gamma")));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/gamma"));
+    QVERIFY(model.recallWarning().isEmpty());
+
+    // A second Run again on the same row confirms execution in beta too.
+    QVERIFY(!model.rerunCommandRow(command_row, QStringLiteral("beta")));
+    QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("\"beta\""),
+             qPrintable(model.recallWarning()));
     QVERIFY(model.rerunCommandRow(command_row, QStringLiteral("beta")));
     QTRY_VERIFY(!model.executing());
     QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/beta"));

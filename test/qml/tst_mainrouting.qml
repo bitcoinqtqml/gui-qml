@@ -800,13 +800,27 @@ TestCase {
 
         wallets.openPsbtImporter()
         tryCompare(psbtOpen, "visible", true)
+        testWalletModel.importPsbtCalls = 0
         psbtOpen.selectAndAccept("file:///tmp/delayed.psbt")
         tryCompare(psbtOpen, "visible", false)
 
         // Dialog closed, but the async PSBT import has not finished yet.
+        compare(testWalletModel.importPsbtCalls, 1)
         compare(sendPage.pendingPsbtImport, true)
         compare(sendPage.paymentRequestReady, false)
         wait(50)
+        compare(review.visible, false)
+        compare(paymentUriHandler.hasPendingRequest, true)
+
+        // A second PSBT import attempt while the first is in flight is ignored
+        // so it cannot clear pendingPsbtImport or let the URI race ahead.
+        wallets.openPsbtImporter()
+        sendPage.startPsbtImport(testWalletModel, "file:///tmp/overlapping.psbt")
+        wait(50)
+        compare(testWalletModel.importPsbtCalls, 1)
+        compare(psbtOpen.visible, false)
+        compare(sendPage.pendingPsbtImport, true)
+        compare(sendPage.paymentRequestReady, false)
         compare(review.visible, false)
         compare(paymentUriHandler.hasPendingRequest, true)
 

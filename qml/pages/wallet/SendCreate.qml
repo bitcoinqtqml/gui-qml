@@ -56,7 +56,7 @@ PageStack {
     property bool pendingPsbtImport: false
 
     function startPsbtImport(wallet, path) {
-        if (!wallet || wallet !== root.wallet) return
+        if (!wallet || wallet !== root.wallet || root.pendingPsbtImport) return
         root.pendingPsbtImport = true
         if (wallet.importPsbtFromFile(path) === false) {
             root.pendingPsbtImport = false
@@ -125,7 +125,7 @@ PageStack {
     }
 
     function openPsbtFileImport() {
-        if (paymentRequestReviewPopup.visible) return
+        if (paymentRequestReviewPopup.visible || root.pendingPsbtImport) return
         root.returnToSendForm()
         root.openWhileShown(sendPage.openPsbtFileImport)
     }
@@ -419,6 +419,7 @@ PageStack {
 
         function openPsbtFileImport() {
             sendOptionsPopup.close()
+            if (root.pendingPsbtImport) return
             psbtOpenDialog.targetWallet = root.wallet
             psbtOpenDialog.open()
         }

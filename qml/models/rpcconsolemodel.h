@@ -148,6 +148,12 @@ private:
         QString wallet_name;
     };
 
+    struct PendingWalletConfirmation {
+        QString command;
+        QString original_wallet;
+        std::optional<QString> warned_target_wallet;
+    };
+
     void appendFormattedRow(const QString& time, int category, const QString& rawText,
                             const QString& command = {}, bool redacted = false,
                             const QString& wallet_name = {});
@@ -164,9 +170,7 @@ private:
     QVector<HistoryEntry> m_history;
     int m_history_idx{-1};
     QString m_pending_text;
-    std::optional<QString> m_recalled_wallet_name;
-    std::optional<int> m_warned_rerun_entry;
-    QString m_warned_rerun_wallet;
+    std::optional<PendingWalletConfirmation> m_pending_wallet_confirmation;
     QString m_recall_warning;
     QString m_last_wallet_name;
     bool m_executing{false};

@@ -90,18 +90,20 @@ TestCase {
     function test_run_again_warns_before_running_in_different_wallet() {
         const page = createPage()
         page.walletName = "w2"
+        rpcConsoleModel.setNextWarningForTest("Recalled command last ran in \"w1\", not \"w2\". Press Enter again to run in \"w2\".")
         const menu = openMenuAt(page, 1)
         findChild(menu, "consoleMenuRunAgain").clicked()
+        compare(rpcConsoleModel.lastRerunRow, 1)
+        compare(rpcConsoleModel.lastRerunWallet, "w2")
         compare(rpcConsoleModel.submitCalls, 0)
-        verify(rpcConsoleModel.recallWarning.indexOf("\"w1\"") >= 0)
-        verify(rpcConsoleModel.recallWarning.indexOf("\"w2\"") >= 0)
         const warningBar = findChild(page, "consoleRecallWarning")
         verify(warningBar.visible)
         const input = findChild(page, "consoleInput")
         compare(input.text, "getblockcount")
         verify(input.activeFocus)
+        compare(findChild(page, "consoleAutocompletePopup").visible, false)
 
-        // Pressing Enter confirms execution in the new wallet and clears the warning.
+        // Pressing Enter forwards the command with the current wallet and clears the warning.
         keyClick(Qt.Key_Return)
         compare(rpcConsoleModel.submitCalls, 1)
         compare(rpcConsoleModel.lastSubmittedCommand, "getblockcount")
@@ -114,14 +116,15 @@ TestCase {
         page.walletName = "w2"
         const menu = openMenuAt(page, 1)
         findChild(menu, "consoleMenuEdit").clicked()
+        compare(rpcConsoleModel.lastRecalledRow, 1)
         const input = findChild(page, "consoleInput")
         compare(input.text, "getblockcount")
         verify(input.activeFocus)
 
+        rpcConsoleModel.setNextWarningForTest("Recalled command last ran in \"w1\", not \"w2\". Press Enter again to run in \"w2\".")
         keyClick(Qt.Key_Return)
         compare(rpcConsoleModel.submitCalls, 0)
-        verify(rpcConsoleModel.recallWarning.indexOf("\"w1\"") >= 0)
-        verify(rpcConsoleModel.recallWarning.indexOf("\"w2\"") >= 0)
+        verify(findChild(page, "consoleRecallWarning").visible)
 
         keyClick(Qt.Key_Return)
         compare(rpcConsoleModel.submitCalls, 1)
