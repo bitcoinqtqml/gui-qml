@@ -125,6 +125,18 @@ QStringList BuildPsbtSummary(const PartiallySignedTransaction& psbt, interfaces:
     return lines;
 }
 
+// Core skips finalized inputs during fill, but signing another Taproot input
+// still needs the spent output of every input.
+bool RecoverFinalizedParent(interfaces::Wallet& wallet, PSBTInput& input)
+{
+    if (!PSBTInputSigned(input) || input.non_witness_utxo || !input.witness_utxo.IsNull()) return false;
+    const auto prevout = input.GetOutPoint();
+    const auto parent = wallet.getTx(prevout.hash);
+    if (!parent || parent->GetHash() != prevout.hash || prevout.n >= parent->vout.size()) return false;
+    input.non_witness_utxo = parent;
+    return true;
+}
+
 } // namespace
 
 QString PsbtQmlModel::LoadPsbtFromFile(const QString& path, PartiallySignedTransaction& psbt)
@@ -279,17 +291,27 @@ QString PsbtQmlModel::loadFromFile(const QString& path)
 
 PartiallySignedTransaction PsbtQmlModel::VerificationCopy(interfaces::Wallet& wallet, PartiallySignedTransaction psbt)
 {
-    // FillPSBT skips finalized inputs. Recover missing parents only for local
-    // verification, keeping signer and export documents unchanged.
-    for (auto& input : psbt.inputs) {
-        if (!PSBTInputSigned(input) || input.non_witness_utxo || !input.witness_utxo.IsNull()) continue;
-        const auto prevout = input.GetOutPoint();
-        const auto parent = wallet.getTx(prevout.hash);
-        if (parent && parent->GetHash() == prevout.hash && prevout.n < parent->vout.size()) {
-            input.non_witness_utxo = parent;
+    for (auto& input : psbt.inputs) RecoverFinalizedParent(wallet, input);
+    return psbt;
+}
+
+std::optional<common::PSBTError> PsbtQmlModel::SignWithWallet(interfaces::Wallet& wallet, PartiallySignedTransaction& psbt, size_t& signed_inputs)
+{
+    // Only enrich a local signing copy. Never forward wallet history to a
+    // device or retain it in a partially signed document returned for export.
+    std::vector<size_t> recovered;
+    if (!wallet.hasExternalSigner()) {
+        for (size_t i{0}; i < psbt.inputs.size(); ++i) {
+            if (RecoverFinalizedParent(wallet, psbt.inputs[i])) recovered.push_back(i);
         }
     }
-    return psbt;
+    bool complete{false};
+    const auto error = wallet.fillPSBT({.sign = true, .bip32_derivs = true}, &signed_inputs, psbt, complete);
+    for (const auto i : recovered) {
+        psbt.inputs[i].non_witness_utxo.reset();
+        psbt.inputs[i].witness_utxo.SetNull();
+    }
+    return error;
 }
 
 void PsbtQmlModel::sign()
@@ -309,10 +331,8 @@ void PsbtQmlModel::sign()
         if (wallet.privateKeysDisabled()) {
             return {std::move(psbt), tr("This wallet cannot sign transactions because private keys are disabled.")};
         }
-        bool complete{false};
         size_t signed_inputs{0};
-        const std::optional<common::PSBTError> error{
-            wallet.fillPSBT({.sign = true, .bip32_derivs = true}, &signed_inputs, psbt, complete)};
+        const auto error = SignWithWallet(wallet, psbt, signed_inputs);
         QString status;
         if (error) {
             status = tr("Could not sign PSBT: %1").arg(PsbtErrorText(*error));

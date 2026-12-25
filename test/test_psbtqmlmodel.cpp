@@ -42,19 +42,25 @@ public:
         return parent_tx && parent_tx->GetHash() == txid ? parent_tx : nullptr;
     }
 
+    bool external_signer{false};
+    bool hasExternalSigner() override { return external_signer; }
+    std::atomic<bool> saw_parent_when_signing{false};
     bool private_keys_disabled{false};
     std::vector<bool> sign_args;
     std::atomic<bool> saw_gui_thread{false};
 
     std::optional<common::PSBTError> fillPSBT(const common::PSBTFillOptions& options,
                                               size_t* n_signed,
-                                              PartiallySignedTransaction&,
+                                              PartiallySignedTransaction& psbt,
                                               bool& complete) override
     {
         if (QThread::currentThread() == QCoreApplication::instance()->thread()) {
             saw_gui_thread.store(true);
         }
         sign_args.push_back(options.sign);
+        if (options.sign && !psbt.inputs.empty()) {
+            saw_parent_when_signing.store(psbt.inputs[0].non_witness_utxo != nullptr);
+        }
         if (n_signed) {
             *n_signed = 1;
         }
@@ -126,6 +132,8 @@ private Q_SLOTS:
     void savePreservesPsbtMetadata();
     void broadcastsCompletePsbt();
     void verifiesMissingParentWithoutChangingDocument();
+    void recoveredParentsStayLocal_data();
+    void recoveredParentsStayLocal();
 };
 
 void PsbtQmlModelTests::initTestCase()
@@ -251,6 +259,50 @@ void PsbtQmlModelTests::verifiesMissingParentWithoutChangingDocument()
     QCOMPARE(PsbtQmlModel::SerializePsbtRaw(*model.psbt()), PsbtQmlModel::SerializePsbtRaw(psbt));
     model.clear();
     QVERIFY(!model.canBroadcast());
+    model.detachWallet();
+    session->close();
+}
+
+void PsbtQmlModelTests::recoveredParentsStayLocal_data()
+{
+    QTest::addColumn<bool>("external");
+    QTest::newRow("local") << false;
+    QTest::newRow("external") << true;
+}
+
+void PsbtQmlModelTests::recoveredParentsStayLocal()
+{
+    QFETCH(bool, external);
+    execution::ThreadPool pool;
+    auto wallet = std::make_unique<PsbtTestWallet>();
+    auto* observed = wallet.get();
+    wallet->external_signer = external;
+    const auto base = MakeCompletePsbt();
+    wallet->parent_tx = base.inputs[0].non_witness_utxo;
+    auto tx = *base.GetUnsignedTx();
+    tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 1});
+    PartiallySignedTransaction psbt{tx, /*version=*/2};
+    psbt.inputs[0].final_script_sig = base.inputs[0].final_script_sig;
+    psbt.inputs[1].witness_utxo = CTxOut{2'000, CScript{}};
+
+    auto session = WalletSession::Create(pool, std::move(wallet));
+    PsbtQmlModel model{session, nullptr};
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("partial.psbt"));
+    QCOMPARE(PsbtQmlModel::SavePsbtToFile(psbt, path), QString{});
+    QCOMPARE(model.loadFromFile(path), QString{});
+    QTRY_VERIFY(model.canSign());
+    model.sign();
+    QTRY_VERIFY(model.status().contains(QStringLiteral("Signed 1 input")));
+    QCOMPARE(observed->saw_parent_when_signing.load(), !external);
+    QVERIFY(!observed->saw_gui_thread.load());
+    QVERIFY(!model.psbt()->inputs[0].non_witness_utxo);
+    QVERIFY(model.psbt()->inputs[0].witness_utxo.IsNull());
+    QCOMPARE(model.saveToFile(path), QString{});
+    const auto saved = DecodeRawPsbt(path);
+    QVERIFY(saved.has_value());
+    QCOMPARE(PsbtQmlModel::SerializePsbtRaw(*saved), PsbtQmlModel::SerializePsbtRaw(psbt));
     model.detachWallet();
     session->close();
 }

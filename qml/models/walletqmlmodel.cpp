@@ -3271,7 +3271,7 @@ bool WalletQmlModel::sendTransactionInternal(std::optional<SecureString> passphr
                 PartiallySignedTransaction psbt{*psbt_shared};
                 CMutableTransaction mutable_tx;
                 auto finalized_psbt = PsbtQmlModel::VerificationCopy(wallet, psbt);
-                bool complete{FinalizeAndExtractPSBT(finalized_psbt, mutable_tx)};
+                const bool complete{FinalizeAndExtractPSBT(finalized_psbt, mutable_tx)};
 
                 if (!complete) {
                     if (wallet.privateKeysDisabled() && !wallet.hasExternalSigner()) {
@@ -3306,8 +3306,7 @@ bool WalletQmlModel::sendTransactionInternal(std::optional<SecureString> passphr
                     }, relock};
 
                     size_t signed_inputs{0};
-                    const std::optional<common::PSBTError> fill_error{
-                        wallet.fillPSBT({.sign = true, .bip32_derivs = true}, &signed_inputs, psbt, complete)};
+                    const auto fill_error = PsbtQmlModel::SignWithWallet(wallet, psbt, signed_inputs);
                     if (fill_error) {
                         out.error = PsbtQmlModel::PsbtErrorText(*fill_error);
                         return out;

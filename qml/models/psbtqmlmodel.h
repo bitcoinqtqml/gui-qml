@@ -67,6 +67,7 @@ public:
     void refreshState(const QString& status_override = {});
 
     static PartiallySignedTransaction VerificationCopy(interfaces::Wallet& wallet, PartiallySignedTransaction psbt);
+    static std::optional<common::PSBTError> SignWithWallet(interfaces::Wallet& wallet, PartiallySignedTransaction& psbt, size_t& signed_inputs);
     static QString LoadPsbtFromFile(const QString& path, PartiallySignedTransaction& psbt);
     static QByteArray SerializePsbtRaw(const PartiallySignedTransaction& psbt);
     static QString SavePsbtToFile(const PartiallySignedTransaction& psbt, const QString& path);
