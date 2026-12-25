@@ -119,6 +119,7 @@ target_link_libraries(bitcoinqml_unit_tests
     Qt6::Network
     Qt6::Test
     Qt6::Widgets
+    $<$<PLATFORM_ID:Darwin>:-framework\ CoreFoundation>
 )
 
 add_test(NAME bitcoinqml_unit_tests COMMAND bitcoinqml_unit_tests -platform minimal)

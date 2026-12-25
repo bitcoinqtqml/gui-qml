@@ -20,6 +20,10 @@
 
 #include <ctime>
 
+#ifdef Q_OS_DARWIN
+#include <CoreFoundation/CFTimeZone.h>
+#endif
+
 namespace {
 struct ActivityRow {
     QString address;
@@ -145,6 +149,11 @@ void TzSet()
     _tzset();
 #else
     tzset();
+#ifdef Q_OS_DARWIN
+    // Reset CoreFoundation's cached system time zone so later QSystemLocale
+    // queries in the shared test binary do not keep an earlier TZ override.
+    CFTimeZoneResetSystem();
+#endif
 #endif
 }
 
@@ -525,13 +534,14 @@ void ActivityFilterProxyModelTests::customRangeHandlesDstGapDayBoundaries()
     // date's startOfDay() is the correct first instant. In a zone without
     // the gap this degenerates to an ordinary range check and still passes.
     const QByteArray previous_tz = qgetenv("TZ");
+    const bool had_tz = qEnvironmentVariableIsSet("TZ");
     qputenv("TZ", "America/Sao_Paulo");
     TzSet();
-    const auto restore_tz = qScopeGuard([&previous_tz] {
-        if (previous_tz.isEmpty()) {
-            qunsetenv("TZ");
-        } else {
+    const auto restore_tz = qScopeGuard([&previous_tz, had_tz] {
+        if (had_tz) {
             qputenv("TZ", previous_tz);
+        } else {
+            qunsetenv("TZ");
         }
         TzSet();
     });
