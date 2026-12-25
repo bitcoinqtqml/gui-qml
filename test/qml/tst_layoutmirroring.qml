@@ -329,13 +329,14 @@ TestCase {
     function test_pageStackPushesFromTheLeft() {
         const motionMode = Theme.motion.mode
         Theme.motion.mode = "full"
-        const stack = create(pageStackComponent, rtlHost)
-        const ltrStack = create(pageStackComponent, ltrHost)
-        const travel = stack.slideDistance
-        const ltrTravel = ltrStack.slideDistance
-        Theme.motion.mode = motionMode
-        compare(travel, -rtlHost.width)
-        compare(ltrTravel, ltrHost.width)
+        try {
+            const stack = create(pageStackComponent, rtlHost)
+            const ltrStack = create(pageStackComponent, ltrHost)
+            compare(stack.slideDistance, -rtlHost.width)
+            compare(ltrStack.slideDistance, ltrHost.width)
+        } finally {
+            Theme.motion.mode = motionMode
+        }
     }
 
     function test_amountAnimationUsesEffectiveAlignment() {
@@ -454,6 +455,7 @@ TestCase {
     }
 
     function test_calendarFollowsAppLanguageWithLatinDigits() {
+        wait(0)
         testLocale.setLanguage("ar")
         try {
             const calendar = create(calendarComponent, rtlHost)
