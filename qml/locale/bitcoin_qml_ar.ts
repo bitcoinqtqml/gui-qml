@@ -3770,7 +3770,7 @@ Wallet data will be stored locally in your hard drive.</source>
     <message>
         <location filename="../pages/node/PeerDetails.qml" line="175"/>
         <source>Peer #%1</source>
-        <translation>النظير #%1</translation>
+        <translation>النظير ⁦#%1⁩</translation>
     </message>
     <message>
         <location filename="../pages/node/PeerDetails.qml" line="175"/>

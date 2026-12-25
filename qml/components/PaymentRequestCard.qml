@@ -527,6 +527,8 @@ Pane {
                 objectName: "requestPaymentAddressText"
                 Layout.fillWidth: true
                 Layout.topMargin: Theme.space.m
+                LayoutMirroring.enabled: false
+                LayoutMirroring.childrenInherit: true
                 address: root.request ? root.request.address : ""
                 textStyle: Theme.text.monoDescription
                 interactive: !root.saved || root.addressShareable

@@ -8,6 +8,7 @@ import QtTest 1.2
 import org.bitcoincore.qt 1.0
 import "../../qml/controls"
 import "../../qml/components"
+import "../../qml/pages/node" as NodePages
 import "../../qml/pages/wallet"
 
 TestCase {
@@ -182,6 +183,61 @@ TestCase {
                     address: "bcrt1qexampleaddress012345678901234567890", label: "", paymentRequests: [] }],
                 complete: true, feeKnown: true, feeSat: 1000, inputCount: 1, outputCount: 1
             })
+        }
+    }
+
+    Component {
+        id: paymentRequestCardComponent
+        PaymentRequestCard {
+            width: 480
+            wallet: null
+            request: null
+        }
+    }
+
+    Component {
+        id: transactionSummaryComponent
+        TransactionSummary {
+            width: 600
+            amount: "+2.50000000 BTC"
+        }
+    }
+
+    Component {
+        id: flowNodeComponent
+        TransactionFlowNode {
+            width: 360
+            entry: ({
+                id: "input:0",
+                kind: "output",
+                amountSat: 100000,
+                amountKnown: true,
+                ownership: "wallet",
+                address: "bcrt1qexampleaddress012345678901234567890",
+                label: "Savings",
+                paymentRequests: []
+            })
+        }
+    }
+
+    Component {
+        id: trafficGraphComponent
+        NetworkTrafficGraph {
+            width: 480
+            height: 200
+            maxRateBps: 1000
+            maxSamples: 10
+            maxValue: 1000
+            valueList: []
+        }
+    }
+
+    Component {
+        id: commandConsoleComponent
+        NodePages.CommandConsole {
+            width: 640
+            height: 400
+            tabActive: true
         }
     }
 
@@ -421,5 +477,53 @@ TestCase {
         verify(input !== null && output !== null)
         compare(input.LayoutMirroring.enabled, false)
         verify(flow.mapFromItem(input, 0, 0).x < flow.mapFromItem(output, 0, 0).x)
+    }
+
+    function test_paymentRequestAddressStaysLeftToRight() {
+        const card = create(paymentRequestCardComponent, rtlHost)
+        const address = findChild(card, "requestPaymentAddressText")
+        const value = findChild(card, "requestPaymentAddressTextValue")
+        verify(address !== null && value !== null)
+        compare(address.LayoutMirroring.enabled, false)
+        compare(value.effectiveHorizontalAlignment, Text.AlignLeft)
+    }
+
+    function test_transactionSummaryKeepsAmountBeforeUnitInRtl() {
+        const summary = create(transactionSummaryComponent, rtlHost)
+        const value = findChild(summary, "transactionSummaryAmount")
+        const unit = findChild(summary, "transactionSummaryUnit")
+        verify(value !== null && unit !== null)
+        verify(summary.mapFromItem(value, 0, 0).x < summary.mapFromItem(unit, 0, 0).x)
+    }
+
+    function test_transactionFlowNodeTitleAlignsWithAddressInRtl() {
+        const node = create(flowNodeComponent, rtlHost)
+        const title = findChild(node, "transactionFlowTitle")
+        const amount = findChild(node, "transactionFlowAmountWide")
+        const address = findChild(node, "transactionFlowAddress_input:0")
+        verify(title !== null && amount !== null && address !== null)
+        const titleRight = node.mapFromItem(title, title.width, 0).x
+        const addressRight = node.mapFromItem(address, address.width, 0).x
+        fuzzyCompare(titleRight, addressRight, 0.5)
+        const amountRight = node.mapFromItem(amount, amount.width, 0).x
+        const titleLeft = node.mapFromItem(title, 0, 0).x
+        verify(amountRight <= titleLeft, "amountRight=" + amountRight + " titleLeft=" + titleLeft
+            + " amount=(" + amount.x + "," + amount.width + ") title=(" + title.x + "," + title.width + ")")
+    }
+
+    function test_localizedTrafficAxisAndConsolePlaceholderUseProportionalFont() {
+        const graph = create(trafficGraphComponent, rtlHost)
+        const maxLabel = findChild(graph, "networkTrafficMaxRateLabel")
+        const midLabel = findChild(graph, "networkTrafficMidRateLabel")
+        verify(maxLabel !== null && midLabel !== null)
+        compare(maxLabel.font.family, Theme.text.caption.family)
+        compare(midLabel.font.family, Theme.text.caption.family)
+
+        const consolePage = create(commandConsoleComponent, rtlHost)
+        const input = findChild(consolePage, "consoleInput")
+        verify(input !== null)
+        compare(input.font.family, Theme.text.caption.family)
+        input.text = "getblockcount"
+        compare(input.font.family, Theme.text.monoCaption.family)
     }
 }
