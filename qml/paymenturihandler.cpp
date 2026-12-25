@@ -21,7 +21,7 @@ void PaymentUriHandler::queueRequest(const QString& uri)
     if (was_empty) {
         m_notice_announced = false;
         m_waiting_for_send = false;
-        m_delivered_wallet = nullptr;
+        setDeliveredWallet(nullptr);
         Q_EMIT pendingRequestChanged();
         scheduleEvaluation();
     }
@@ -48,7 +48,7 @@ void PaymentUriHandler::completePendingRequest()
     setDeliveryInFlight(false);
     m_notice_announced = false;
     m_waiting_for_send = false;
-    m_delivered_wallet = nullptr;
+    setDeliveredWallet(nullptr);
     setNotices(false, false);
     Q_EMIT pendingRequestChanged();
     scheduleEvaluation();
@@ -153,12 +153,12 @@ void PaymentUriHandler::setActiveWallet(QObject* wallet)
     scheduleEvaluation();
 }
 
-void PaymentUriHandler::setOpenWallets(const QList<QObject*>& wallets)
+void PaymentUriHandler::setDeliveredWalletOpen(bool open)
 {
-    if (m_open_wallets == wallets) {
+    if (m_delivered_wallet_open == open) {
         return;
     }
-    m_open_wallets = wallets;
+    m_delivered_wallet_open = open;
     Q_EMIT environmentChanged();
     scheduleEvaluation();
 }
@@ -191,7 +191,7 @@ void PaymentUriHandler::resetState()
     setNotices(false, false);
     m_notice_announced = false;
     m_waiting_for_send = false;
-    m_delivered_wallet = nullptr;
+    setDeliveredWallet(nullptr);
     m_ui_ready = false;
     m_wallet_available = true;
     m_blocked_by_modal = false;
@@ -199,7 +199,7 @@ void PaymentUriHandler::resetState()
     m_wallet_loaded = false;
     m_wallet_busy = false;
     m_active_wallet = nullptr;
-    m_open_wallets.clear();
+    m_delivered_wallet_open = false;
     m_send_page_visible = false;
     m_send_page_ready = false;
     if (had_pending) {
@@ -255,19 +255,23 @@ void PaymentUriHandler::evaluate()
     m_notice_announced = false;
     setNotices(false, false);
 
-    const bool wait_for_send{m_waiting_for_send && isDeliveredWalletOpen()};
+    const bool wait_for_send{m_waiting_for_send && m_delivered_wallet != nullptr && m_delivered_wallet_open};
     if ((wait_for_send && !m_send_page_visible) || !m_send_page_ready) {
         return;
     }
 
-    m_delivered_wallet = m_active_wallet;
+    setDeliveredWallet(m_active_wallet.data());
     setDeliveryInFlight(true);
     Q_EMIT deliveryRequested(m_requests.head());
 }
 
-bool PaymentUriHandler::isDeliveredWalletOpen() const
+void PaymentUriHandler::setDeliveredWallet(QObject* wallet)
 {
-    return m_delivered_wallet && m_open_wallets.contains(m_delivered_wallet.data());
+    if (m_delivered_wallet.data() == wallet) {
+        return;
+    }
+    m_delivered_wallet = wallet;
+    Q_EMIT deliveredWalletChanged();
 }
 
 void PaymentUriHandler::setDeliveryInFlight(bool in_flight)

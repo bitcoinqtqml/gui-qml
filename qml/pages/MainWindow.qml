@@ -536,8 +536,10 @@ ApplicationWindow {
     }
     Binding {
         target: ApplicationModels.paymentUriHandler
-        property: "openWallets"
-        value: appWindow.desktopWalletMode ? ApplicationModels.walletController.openWallets : []
+        property: "deliveredWalletOpen"
+        value: appWindow.desktopWalletMode
+            && ApplicationModels.paymentUriHandler.deliveredWallet !== null
+            && ApplicationModels.walletController.openWallets.indexOf(ApplicationModels.paymentUriHandler.deliveredWallet) >= 0
     }
     Binding {
         target: ApplicationModels.paymentUriHandler

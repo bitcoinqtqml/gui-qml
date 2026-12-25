@@ -5,7 +5,6 @@
 #ifndef BITCOIN_QML_PAYMENTURIHANDLER_H
 #define BITCOIN_QML_PAYMENTURIHANDLER_H
 
-#include <QList>
 #include <QObject>
 #include <QPointer>
 #include <QQueue>
@@ -28,6 +27,7 @@ class PaymentUriHandler : public QObject
     Q_OBJECT
     Q_PROPERTY(bool hasPendingRequest READ hasPendingRequest NOTIFY pendingRequestChanged)
     Q_PROPERTY(bool deliveryInFlight READ deliveryInFlight NOTIFY deliveryInFlightChanged)
+    Q_PROPERTY(QObject* deliveredWallet READ deliveredWallet NOTIFY deliveredWalletChanged)
     Q_PROPERTY(bool showNoWalletNotice READ showNoWalletNotice NOTIFY showNoWalletNoticeChanged)
     Q_PROPERTY(bool showWalletDisabledNotice READ showWalletDisabledNotice NOTIFY showWalletDisabledNoticeChanged)
 
@@ -38,7 +38,7 @@ class PaymentUriHandler : public QObject
     Q_PROPERTY(bool walletLoaded READ walletLoaded WRITE setWalletLoaded NOTIFY environmentChanged)
     Q_PROPERTY(bool walletBusy READ walletBusy WRITE setWalletBusy NOTIFY environmentChanged)
     Q_PROPERTY(QObject* activeWallet READ activeWallet WRITE setActiveWallet NOTIFY environmentChanged)
-    Q_PROPERTY(QList<QObject*> openWallets READ openWallets WRITE setOpenWallets NOTIFY environmentChanged)
+    Q_PROPERTY(bool deliveredWalletOpen READ deliveredWalletOpen WRITE setDeliveredWalletOpen NOTIFY environmentChanged)
     Q_PROPERTY(bool sendPageVisible READ sendPageVisible WRITE setSendPageVisible NOTIFY environmentChanged)
     Q_PROPERTY(bool sendPageReady READ sendPageReady WRITE setSendPageReady NOTIFY environmentChanged)
 
@@ -51,6 +51,7 @@ public:
 
     bool hasPendingRequest() const { return !m_requests.isEmpty(); }
     bool deliveryInFlight() const { return m_delivery_in_flight; }
+    QObject* deliveredWallet() const { return m_delivered_wallet.data(); }
     bool showNoWalletNotice() const { return m_show_no_wallet_notice; }
     bool showWalletDisabledNotice() const { return m_show_wallet_disabled_notice; }
 
@@ -75,8 +76,8 @@ public:
     QObject* activeWallet() const { return m_active_wallet.data(); }
     void setActiveWallet(QObject* wallet);
 
-    QList<QObject*> openWallets() const { return m_open_wallets; }
-    void setOpenWallets(const QList<QObject*>& wallets);
+    bool deliveredWalletOpen() const { return m_delivered_wallet_open; }
+    void setDeliveredWalletOpen(bool open);
 
     bool sendPageVisible() const { return m_send_page_visible; }
     void setSendPageVisible(bool visible);
@@ -102,6 +103,7 @@ public:
 Q_SIGNALS:
     void pendingRequestChanged();
     void deliveryInFlightChanged();
+    void deliveredWalletChanged();
     void showNoWalletNoticeChanged();
     void showWalletDisabledNoticeChanged();
     void environmentChanged();
@@ -113,8 +115,8 @@ protected:
 private:
     void scheduleEvaluation();
     void evaluate();
-    bool isDeliveredWalletOpen() const;
     void setDeliveryInFlight(bool in_flight);
+    void setDeliveredWallet(QObject* wallet);
     void setNotices(bool no_wallet, bool wallet_disabled);
 
     QQueue<QString> m_requests;
@@ -133,7 +135,7 @@ private:
     bool m_wallet_loaded{false};
     bool m_wallet_busy{false};
     QPointer<QObject> m_active_wallet;
-    QList<QObject*> m_open_wallets;
+    bool m_delivered_wallet_open{false};
     bool m_send_page_visible{false};
     bool m_send_page_ready{false};
 };

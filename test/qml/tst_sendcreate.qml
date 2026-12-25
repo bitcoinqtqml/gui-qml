@@ -42,7 +42,7 @@ TestCase {
         paymentUriHandler.shellReady = true
         paymentUriHandler.walletLoaded = true
         paymentUriHandler.activeWallet = page.wallet
-        paymentUriHandler.openWallets = page.wallet ? [page.wallet] : []
+        paymentUriHandler.deliveredWalletOpen = page.wallet !== null
         paymentUriHandler.sendPageVisible = page.visible
         paymentUriHandler.sendPageReady = page.paymentRequestReady
         paymentUriHandler.queueForTest(uri)

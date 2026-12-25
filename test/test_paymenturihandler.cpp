@@ -86,7 +86,7 @@ void PaymentUriHandlerTests::deliversWhenEnvironmentReadyAndCompletesOnResolve()
     handler.setShellReady(true);
     handler.setWalletLoaded(true);
     handler.setActiveWallet(&wallet);
-    handler.setOpenWallets({&wallet});
+    handler.setDeliveredWalletOpen(true);
     handler.setSendPageReady(true);
 
     QTRY_COMPARE(delivered.count(), 1);
@@ -116,7 +116,7 @@ void PaymentUriHandlerTests::interruptedSameWalletWaitsForSendWhileWalletSwitchD
     handler.setShellReady(true);
     handler.setWalletLoaded(true);
     handler.setActiveWallet(&wallet_a);
-    handler.setOpenWallets({&wallet_a, &wallet_b});
+    handler.setDeliveredWalletOpen(true);
     handler.setSendPageVisible(true);
     handler.setSendPageReady(true);
 

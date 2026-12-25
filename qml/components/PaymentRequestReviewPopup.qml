@@ -167,7 +167,9 @@ DialogPopup {
             objectName: "paymentRequestReviewWarning"
             Layout.fillWidth: true
             Layout.topMargin: Theme.space.l
-            shown: root.replacesValues
+            // The dialog already transitions as a whole; avoid triggering
+            // ToastBanner's hide animation while the popup is closed (Qt 6.2).
+            visible: root.replacesValues
             tone: ToastBanner.Warning
             //: Warning in the payment request review when the Send form already has values that Apply would overwrite.
             text: qsTr("Applying this replaces values already entered in the form.")
