@@ -103,6 +103,7 @@ def node_smoke(harness, checkpoint):
     gui.click("language_ar")
     gui.wait_for_property("displayLanguageRow", "mirrored", True)
     gui.wait_for_property("displayLanguageRow", "title", "اللغة")
+    gui.wait_for_property("displayLanguageRow", "enabled", True)
     gui.click("displayLanguageRow")
     gui.wait_for_page("settingsLanguagePage")
     gui.set_text("languageSearch", "español")
@@ -110,6 +111,7 @@ def node_smoke(harness, checkpoint):
     gui.click("language_es")
     gui.wait_for_property("displayLanguageRow", "mirrored", False)
     gui.wait_for_property("displayLanguageRow", "title", "Idioma")
+    gui.wait_for_property("displayLanguageRow", "enabled", True)
     checkpoint("display theme and language selected")
 
     descriptor = rpc_call(harness.gui_rpc_port, "getdescriptorinfo", ["raw(51)"])["descriptor"]

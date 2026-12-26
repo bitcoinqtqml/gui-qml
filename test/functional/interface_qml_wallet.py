@@ -58,6 +58,7 @@ def wallet_smoke(harness, checkpoint):
     gui.wait_for_property(f"walletSelectItem_{name}", "visible", True)
     gui.click(f"walletSelectItem_{name}")
     gui.wait_for_property("walletBadge", "text", name, timeout_ms=30000)
+    gui.wait_for_property("walletSelectPopup", "visible", False, timeout_ms=5000)
     checkpoint("closed wallet loaded after restart")
 
     close_wallet(harness, name)
