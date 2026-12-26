@@ -13,8 +13,16 @@ import org.bitcoincore.qt 1.0
 // the caller reads startDate/endDate (or startIso/endIso) and valid/hasSelection
 // and drives it with seed()/reset()/refreshToday(). It does not touch the model:
 // applying or clearing the filter is left to the caller.
-ColumnLayout {
+//
+// Use an Item root wrapping an internal ColumnLayout rather than a ColumnLayout
+// root: on Qt 6.2/6.4, destroying a ColumnLayout root that holds nested
+// RowLayouts can recurse through setEffectiveVisibleRecur() into
+// QQuickGridLayoutBase::invalidate() after the layout base is already torn down.
+Item {
     id: root
+    implicitWidth: contentLayout.implicitWidth
+    implicitHeight: contentLayout.implicitHeight
+    property real spacing: Theme.space.m
     readonly property real calendarCellWidth: {
         let width = 36
         for (let day = 1; day <= 7; ++day)
@@ -22,7 +30,6 @@ ColumnLayout {
         return Math.ceil(width)
     }
     property FontMetrics weekdayMetrics: FontMetrics { font: Theme.text.caption.font }
-    spacing: Theme.space.m
 
     // Public interface ------------------------------------------------------
 
@@ -277,231 +284,237 @@ ColumnLayout {
 
     // UI --------------------------------------------------------------------
 
-    // From / To display. The highlighted chip is the endpoint the next calendar
-    // click will set.
-    RowLayout {
-        Layout.fillWidth: true
-        spacing: Theme.space.m
+    ColumnLayout {
+        id: contentLayout
+        anchors.fill: parent
+        spacing: root.spacing
 
-        DateRangeChip {
-            objectName: "activityDateFromChip"
+        // From / To display. The highlighted chip is the endpoint the next calendar
+        // click will set.
+        RowLayout {
             Layout.fillWidth: true
-            //: Label for the start date of the Activity custom date range.
-            label: qsTr("From")
-            value: root.formatRangeDate(root.customFrom)
-            // Lit whenever the next click sets the start: before a range is
-            // picked, and again once both ends are set (the next click then
-            // starts a fresh range).
-            highlighted: !root.pickingEnd
+            spacing: Theme.space.m
+
+            DateRangeChip {
+                objectName: "activityDateFromChip"
+                Layout.fillWidth: true
+                //: Label for the start date of the Activity custom date range.
+                label: qsTr("From")
+                value: root.formatRangeDate(root.customFrom)
+                // Lit whenever the next click sets the start: before a range is
+                // picked, and again once both ends are set (the next click then
+                // starts a fresh range).
+                highlighted: !root.pickingEnd
+            }
+
+            DateRangeChip {
+                objectName: "activityDateToChip"
+                Layout.fillWidth: true
+                //: Label for the end date of the Activity custom date range.
+                label: qsTr("To")
+                value: root.formatRangeDate(root.customTo)
+                highlighted: root.pickingEnd
+            }
         }
 
-        DateRangeChip {
-            objectName: "activityDateToChip"
+        // Month / year navigation: single chevrons step a month, double chevrons
+        // jump a year (to reach distant dates fast).
+        RowLayout {
             Layout.fillWidth: true
-            //: Label for the end date of the Activity custom date range.
-            label: qsTr("To")
-            value: root.formatRangeDate(root.customTo)
-            highlighted: root.pickingEnd
-        }
-    }
+            spacing: Theme.space.xxs
 
-    // Month / year navigation: single chevrons step a month, double chevrons
-    // jump a year (to reach distant dates fast).
-    RowLayout {
-        Layout.fillWidth: true
-        spacing: Theme.space.xxs
+            CalNavButton {
+                objectName: "calendarPrevYear"
+                iconSource: "image://images/caret-left"
+                doubled: true
+                //: Accessibility label for the Activity calendar control that jumps back one year.
+                accessibleName: qsTr("Previous year")
+                onClicked: root.stepCalendarMonth(-12)
+            }
+            CalNavButton {
+                objectName: "calendarPrev"
+                iconSource: "image://images/caret-left"
+                //: Accessibility label for the Activity calendar control that steps back one month.
+                accessibleName: qsTr("Previous month")
+                onClicked: root.stepCalendarMonth(-1)
+            }
 
-        CalNavButton {
-            objectName: "calendarPrevYear"
-            iconSource: "image://images/caret-left"
-            doubled: true
-            //: Accessibility label for the Activity calendar control that jumps back one year.
-            accessibleName: qsTr("Previous year")
-            onClicked: root.stepCalendarMonth(-12)
-        }
-        CalNavButton {
-            objectName: "calendarPrev"
-            iconSource: "image://images/caret-left"
-            //: Accessibility label for the Activity calendar control that steps back one month.
-            accessibleName: qsTr("Previous month")
-            onClicked: root.stepCalendarMonth(-1)
-        }
-
-        CoreText {
-            objectName: "calendarMonthLabel"
-            Layout.fillWidth: true
-            // toLocaleDateString localizes the month name; a Qt.formatDate format string would render C-locale English.
-            text: LocaleFormat.latinDigits(root.civilDate(root.calYear, root.calMonth, 1).toLocaleDateString(root.namesLocale, AppLocale.wordDateFormat(root.namesLocaleName, true)), root.namesLocale)
-            horizontalAlignment: Text.AlignHCenter
-            color: Theme.color.neutral9
-            textStyle: Theme.text.subheading
-        }
-
-        CalNavButton {
-            objectName: "calendarNext"
-            iconSource: "image://images/caret-right"
-            //: Accessibility label for the Activity calendar control that steps forward one month.
-            accessibleName: qsTr("Next month")
-            onClicked: root.stepCalendarMonth(1)
-        }
-        CalNavButton {
-            objectName: "calendarNextYear"
-            iconSource: "image://images/caret-right"
-            doubled: true
-            //: Accessibility label for the Activity calendar control that jumps forward one year.
-            accessibleName: qsTr("Next year")
-            onClicked: root.stepCalendarMonth(12)
-        }
-    }
-
-    // Weekday header, ordered by the locale's first day of week to match the day
-    // grid. Use a Grid positioner, never a Quick Layout: a Repeater inside a
-    // RowLayout/ColumnLayout/GridLayout hits a Qt 6.4 use-after-free that
-    // SIGSEGVs only headed.
-    Grid {
-        objectName: "calendarWeekdays"
-        Layout.alignment: Qt.AlignHCenter
-        columns: 7
-        spacing: 0
-
-        Repeater {
-            model: 7
-            delegate: CoreText {
-                required property int index
-                readonly property int jsDay: (root.weekStart + index) % 7
-                width: root.calendarCellWidth
-                height: Math.max(22, implicitHeight)
-                objectName: "calendarDayName_" + index
-                text: root.namesLocale.dayName(jsDay === 0 ? 7 : jsDay, root.dayNameFormat)
+            CoreText {
+                objectName: "calendarMonthLabel"
+                Layout.fillWidth: true
+                // toLocaleDateString localizes the month name; a Qt.formatDate format string would render C-locale English.
+                text: LocaleFormat.latinDigits(root.civilDate(root.calYear, root.calMonth, 1).toLocaleDateString(root.namesLocale, AppLocale.wordDateFormat(root.namesLocaleName, true)), root.namesLocale)
                 horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-                color: Theme.color.neutral6
-                textStyle: Theme.text.caption
+                color: Theme.color.neutral9
+                textStyle: Theme.text.subheading
+            }
+
+            CalNavButton {
+                objectName: "calendarNext"
+                iconSource: "image://images/caret-right"
+                //: Accessibility label for the Activity calendar control that steps forward one month.
+                accessibleName: qsTr("Next month")
+                onClicked: root.stepCalendarMonth(1)
+            }
+            CalNavButton {
+                objectName: "calendarNextYear"
+                iconSource: "image://images/caret-right"
+                doubled: true
+                //: Accessibility label for the Activity calendar control that jumps forward one year.
+                accessibleName: qsTr("Next year")
+                onClicked: root.stepCalendarMonth(12)
             }
         }
-    }
 
-    // Day grid: one ItemDelegate per cell so each day is independently clickable
-    // (and reachable by the test bridge).
-    Grid {
-        id: dayGrid
-        objectName: "activityCalendarGrid"
-        Layout.alignment: Qt.AlignHCenter
-        columns: 7
-        columnSpacing: 0
-        rowSpacing: Theme.space.xxs
+        // Weekday header, ordered by the locale's first day of week to match the day
+        // grid. Use a Grid positioner, never a Quick Layout: a Repeater inside a
+        // RowLayout/ColumnLayout/GridLayout hits a Qt 6.4 use-after-free that
+        // SIGSEGVs only headed.
+        Grid {
+            objectName: "calendarWeekdays"
+            Layout.alignment: Qt.AlignHCenter
+            columns: 7
+            spacing: 0
 
-        // The grid is a single tab stop; arrows move the focus ring between
-        // days, PageUp/PageDown step a month (with Ctrl, a year), Enter or Space
-        // picks the day.
-        activeFocusOnTab: true
-        Accessible.role: Accessible.Table
-        //: Screen reader name of the day grid in the Activity custom date range calendar.
-        Accessible.name: qsTr("Calendar")
-        Accessible.description: root.calendarFocusDate
-            ? LocaleFormat.latinDigits(root.calendarFocusDate.toLocaleDateString(root.namesLocale, AppLocale.wordDateFormat(root.namesLocaleName, false)), root.namesLocale) : ""
-        onActiveFocusChanged: {
-            if (activeFocus) {
-                root.ensureCalendarFocusDate()
-            }
-        }
-        Keys.onPressed: function(event) {
-            switch (event.key) {
-            case Qt.Key_Left: root.moveCalendarFocus(dayGrid.effectiveLayoutDirection === Qt.RightToLeft ? 1 : -1); break
-            case Qt.Key_Right: root.moveCalendarFocus(dayGrid.effectiveLayoutDirection === Qt.RightToLeft ? -1 : 1); break
-            case Qt.Key_Up: root.moveCalendarFocus(-7); break
-            case Qt.Key_Down: root.moveCalendarFocus(7); break
-            case Qt.Key_PageUp:
-                root.stepCalendarFocusMonth(event.modifiers & Qt.ControlModifier ? -12 : -1)
-                break
-            case Qt.Key_PageDown:
-                root.stepCalendarFocusMonth(event.modifiers & Qt.ControlModifier ? 12 : 1)
-                break
-            case Qt.Key_Return:
-            case Qt.Key_Enter:
-            case Qt.Key_Space:
-                root.ensureCalendarFocusDate()
-                root.selectCalendarDate(root.calendarFocusDate)
-                break
-            default:
-                return
-            }
-            event.accepted = true
-        }
-
-        // Clear the hover preview when the pointer leaves the grid.
-        HoverHandler {
-            enabled: AppMode.isDesktop
-            onHoveredChanged: if (!hovered) root.hoverDate = null
-        }
-
-        Repeater {
-            model: root.calendarCells()
-            delegate: ItemDelegate {
-                id: dayCell
-                required property var modelData
-                width: root.calendarCellWidth
-                height: Math.max(32, implicitContentHeight + Theme.space.s)
-                padding: 0
-                enabled: modelData !== null
-                objectName: modelData ? "calendarDay_" + root.isoDate(modelData) : ""
-                Accessible.role: Accessible.Button
-                Accessible.name: modelData ? root.dayCellAccessibleName(dayCell) : ""
-
-                readonly property bool endpoint: modelData !== null && root.isRangeEndpoint(modelData)
-                readonly property bool ranged: modelData !== null && root.isInRange(modelData)
-                readonly property bool isToday: modelData !== null && root.sameDay(modelData, root.todayDate)
-                readonly property bool keyFocused: modelData !== null && dayGrid.activeFocus
-                    && root.calendarFocusDate !== null && root.sameDay(modelData, root.calendarFocusDate)
-
-                onClicked: {
-                    if (modelData) {
-                        root.selectCalendarDate(modelData)
-                    }
-                }
-
-                HoverHandler {
-                    enabled: AppMode.isDesktop && dayCell.modelData !== null
-                    cursorShape: Qt.PointingHandCursor
-                    onHoveredChanged: if (hovered) root.hoverDate = dayCell.modelData
-                }
-
-                background: Rectangle {
-                    visible: dayCell.modelData !== null
-                    radius: 4
-                    // Hover and press tints mark the day as clickable; the
-                    // range tint wins so the preview stays readable.
-                    color: dayCell.endpoint
-                        ? Theme.color.accent
-                        : dayCell.ranged
-                            ? Theme.color.surfaceSelected
-                            : dayCell.down
-                                ? Theme.color.surfacePressed
-                                : dayCell.hovered
-                                    ? Theme.color.surfaceHover
-                                    : "transparent"
-                    border.width: 1
-                    border.color: dayCell.isToday && !dayCell.endpoint ? Theme.color.accent : "transparent"
-
-                    // The keyboard focus ring covers the 1px orange today
-                    // ring, so the focused day is always identifiable.
-                    FocusBorder {
-                        visible: dayCell.keyFocused
-                        topMargin: 0
-                        bottomMargin: 0
-                        leftMargin: 0
-                        rightMargin: 0
-                        targetRadius: parent.radius
-                    }
-                }
-
-                contentItem: CoreText {
-                    text: dayCell.modelData ? dayCell.modelData.getDate() : ""
+            Repeater {
+                model: 7
+                delegate: CoreText {
+                    required property int index
+                    readonly property int jsDay: (root.weekStart + index) % 7
+                    width: root.calendarCellWidth
+                    height: Math.max(22, implicitHeight)
+                    objectName: "calendarDayName_" + index
+                    text: root.namesLocale.dayName(jsDay === 0 ? 7 : jsDay, root.dayNameFormat)
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
-                    color: dayCell.endpoint ? Theme.color.accentForeground : Theme.color.neutral9
-                    // Mark today by weight too, so it does not rely on the ring color alone.
-                    textStyle: dayCell.isToday ? Theme.text.captionStrong : Theme.text.caption
+                    color: Theme.color.neutral6
+                    textStyle: Theme.text.caption
+                }
+            }
+        }
+
+        // Day grid: one ItemDelegate per cell so each day is independently clickable
+        // (and reachable by the test bridge).
+        Grid {
+            id: dayGrid
+            objectName: "activityCalendarGrid"
+            Layout.alignment: Qt.AlignHCenter
+            columns: 7
+            columnSpacing: 0
+            rowSpacing: Theme.space.xxs
+
+            // The grid is a single tab stop; arrows move the focus ring between
+            // days, PageUp/PageDown step a month (with Ctrl, a year), Enter or Space
+            // picks the day.
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Table
+            //: Screen reader name of the day grid in the Activity custom date range calendar.
+            Accessible.name: qsTr("Calendar")
+            Accessible.description: root.calendarFocusDate
+                ? LocaleFormat.latinDigits(root.calendarFocusDate.toLocaleDateString(root.namesLocale, AppLocale.wordDateFormat(root.namesLocaleName, false)), root.namesLocale) : ""
+            onActiveFocusChanged: {
+                if (activeFocus) {
+                    root.ensureCalendarFocusDate()
+                }
+            }
+            Keys.onPressed: function(event) {
+                switch (event.key) {
+                case Qt.Key_Left: root.moveCalendarFocus(dayGrid.effectiveLayoutDirection === Qt.RightToLeft ? 1 : -1); break
+                case Qt.Key_Right: root.moveCalendarFocus(dayGrid.effectiveLayoutDirection === Qt.RightToLeft ? -1 : 1); break
+                case Qt.Key_Up: root.moveCalendarFocus(-7); break
+                case Qt.Key_Down: root.moveCalendarFocus(7); break
+                case Qt.Key_PageUp:
+                    root.stepCalendarFocusMonth(event.modifiers & Qt.ControlModifier ? -12 : -1)
+                    break
+                case Qt.Key_PageDown:
+                    root.stepCalendarFocusMonth(event.modifiers & Qt.ControlModifier ? 12 : 1)
+                    break
+                case Qt.Key_Return:
+                case Qt.Key_Enter:
+                case Qt.Key_Space:
+                    root.ensureCalendarFocusDate()
+                    root.selectCalendarDate(root.calendarFocusDate)
+                    break
+                default:
+                    return
+                }
+                event.accepted = true
+            }
+
+            // Clear the hover preview when the pointer leaves the grid.
+            HoverHandler {
+                enabled: AppMode.isDesktop
+                onHoveredChanged: if (!hovered) root.hoverDate = null
+            }
+
+            Repeater {
+                model: root.calendarCells()
+                delegate: ItemDelegate {
+                    id: dayCell
+                    required property var modelData
+                    width: root.calendarCellWidth
+                    height: Math.max(32, implicitContentHeight + Theme.space.s)
+                    padding: 0
+                    enabled: modelData !== null
+                    objectName: modelData ? "calendarDay_" + root.isoDate(modelData) : ""
+                    Accessible.role: Accessible.Button
+                    Accessible.name: modelData ? root.dayCellAccessibleName(dayCell) : ""
+
+                    readonly property bool endpoint: modelData !== null && root.isRangeEndpoint(modelData)
+                    readonly property bool ranged: modelData !== null && root.isInRange(modelData)
+                    readonly property bool isToday: modelData !== null && root.sameDay(modelData, root.todayDate)
+                    readonly property bool keyFocused: modelData !== null && dayGrid.activeFocus
+                        && root.calendarFocusDate !== null && root.sameDay(modelData, root.calendarFocusDate)
+
+                    onClicked: {
+                        if (modelData) {
+                            root.selectCalendarDate(modelData)
+                        }
+                    }
+
+                    HoverHandler {
+                        enabled: AppMode.isDesktop && dayCell.modelData !== null
+                        cursorShape: Qt.PointingHandCursor
+                        onHoveredChanged: if (hovered) root.hoverDate = dayCell.modelData
+                    }
+
+                    background: Rectangle {
+                        visible: dayCell.modelData !== null
+                        radius: 4
+                        // Hover and press tints mark the day as clickable; the
+                        // range tint wins so the preview stays readable.
+                        color: dayCell.endpoint
+                            ? Theme.color.accent
+                            : dayCell.ranged
+                                ? Theme.color.surfaceSelected
+                                : dayCell.down
+                                    ? Theme.color.surfacePressed
+                                    : dayCell.hovered
+                                        ? Theme.color.surfaceHover
+                                        : "transparent"
+                        border.width: 1
+                        border.color: dayCell.isToday && !dayCell.endpoint ? Theme.color.accent : "transparent"
+
+                        // The keyboard focus ring covers the 1px orange today
+                        // ring, so the focused day is always identifiable.
+                        FocusBorder {
+                            visible: dayCell.keyFocused
+                            topMargin: 0
+                            bottomMargin: 0
+                            leftMargin: 0
+                            rightMargin: 0
+                            targetRadius: parent.radius
+                        }
+                    }
+
+                    contentItem: CoreText {
+                        text: dayCell.modelData ? dayCell.modelData.getDate() : ""
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        color: dayCell.endpoint ? Theme.color.accentForeground : Theme.color.neutral9
+                        // Mark today by weight too, so it does not rely on the ring color alone.
+                        textStyle: dayCell.isToday ? Theme.text.captionStrong : Theme.text.caption
+                    }
                 }
             }
         }
