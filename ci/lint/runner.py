@@ -45,8 +45,9 @@ def app_lint():
     # from the pinned submodule. Fail visibly if an upstream path changes.
     source = CORE / "test/lint/test_runner"
     checks = ("includes_build_config", "py_lint", "rmtree", "std_filesystem", "remove_all",
-              "boost_assert", "scripted_diff", "commit_msg", "tabs_whitespace",
-              "trailing_whitespace", "trailing_newline", "markdown", "doc_release_note_snippets")
+              "assert_falsy", "boost_assert", "scripted_diff", "commit_msg", "tabs_whitespace",
+              "trailing_whitespace", "trailing_newline", "markdown", "copyright_doc",
+              "doc_release_note_snippets")
     core_only = {"doc", "rpc_assert", "subtree", "all_python_linters"}
     available = set(re.findall(r'name:\s*"([^"]+)"', (source / "src/main.rs").read_text(encoding="utf-8")))
     if available != set(checks) | core_only:
@@ -60,6 +61,7 @@ def app_lint():
         '"test/lint/commit-script-check.sh"': '"bitcoin/test/lint/commit-script-check.sh"',
         'test/functional/test_framework/test_framework.py': 'test/functional/qml_test_harness.py',
         '"./src/"': '"*.cpp", "*.h"',
+        '"src/"': '"*.cpp", "*.h"',
         'md_ignore_paths.push("./doc/README_doxygen.md");': 'md_ignore_paths.push("./doc/README_doxygen.md");\n    md_ignore_paths.push("./bitcoin");',
     }
     counts = {old: 0 for old in replacements}
