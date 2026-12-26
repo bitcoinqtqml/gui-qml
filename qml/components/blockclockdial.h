@@ -69,7 +69,7 @@ public:
     QList<QColor> confirmationColors() const { return m_confirmation_colors; };
     QColor timeTickColor() const { return m_time_tick_color; };
 
-public Q_SLOTS:
+public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void setCurrentTimeFraction(qreal fraction);
     void setBlockTimeFractions(QList<qreal> fractions);
     void setSyncProgress(double progress);

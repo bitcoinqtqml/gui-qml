@@ -59,6 +59,7 @@
         <file>components/TransactionSummary.qml</file>
         <file>components/TransactionDetailsSection.qml</file>
         <file>components/TransactionActionsMenu.qml</file>
+        <file>components/RebroadcastFeedback.qml</file>
         <file>components/TransactionDetailsGrid.qml</file>
         <file>components/TransactionFlowNode.qml</file>
         <file>components/TransactionFlowRibbon.qml</file>
@@ -270,6 +271,7 @@
         <file alias="check-bold">res/icons/check-bold.png</file>
         <file alias="check">res/icons/check.png</file>
         <file alias="copy.svg">res/src/copy.svg</file>
+        <file alias="refresh.svg">res/src/refresh.svg</file>
         <file alias="check.svg">res/src/check.svg</file>
         <file alias="coinbase.svg">res/src/coinbase.svg</file>
         <file alias="coinbase">res/icons/coinbase.png</file>

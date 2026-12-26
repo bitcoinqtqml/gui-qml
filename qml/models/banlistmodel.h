@@ -46,7 +46,7 @@ public:
     Q_INVOKABLE bool unbanAt(int row);
     void beginShutdown();
 
-public Q_SLOTS:
+public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void refresh();
 
 Q_SIGNALS:

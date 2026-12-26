@@ -471,8 +471,13 @@ Page {
                         onContextMenuRequested: function(x, y) {
                             const menu = activityRow.isPendingRequest ? activityRequestMenu : activityRowMenu
                             const point = activityRow.mapToItem(menu.parent, x, y)
-                            if (activityRow.isPendingRequest) activityRequestMenu.requestId = activityRow.requestId
-                            else activityRowMenu.txid = activityRow.txid
+                            if (activityRow.isPendingRequest) {
+                                activityRequestMenu.requestId = activityRow.requestId
+                            } else {
+                                activityRowMenu.txid = activityRow.txid
+                                activityRowMenu.canRebroadcast = root.wallet !== null
+                                    && root.wallet.transactionActivityModel.canRebroadcastTransaction(activityRow.txid)
+                            }
                             menu.x = activityRow.LayoutMirroring.enabled ? point.x - menu.width : point.x
                             menu.y = point.y
                             menu.open()
@@ -531,16 +536,40 @@ Page {
         }
     }
 
+    function syncOpenRowMenu() {
+        if (!activityRowMenu.opened || !root.wallet || activityRowMenu.txid.length === 0) return
+        const model = root.wallet.transactionActivityModel
+        if (!model.hasTransaction(activityRowMenu.txid)) {
+            activityRowMenu.close()
+            return
+        }
+        activityRowMenu.canRebroadcast = model.canRebroadcastTransaction(activityRowMenu.txid)
+    }
+
+    Connections {
+        // Observe activity updates only while the row context menu is open.
+        target: activityRowMenu.opened && root.wallet ? root.wallet.transactionActivityModel : null
+        function onDataChanged() { root.syncOpenRowMenu() }
+        function onModelReset() { root.syncOpenRowMenu() }
+        function onRowsRemoved() { root.syncOpenRowMenu() }
+    }
+
     TransactionActionsMenu {
         id: activityRowMenu
         objectName: "activityRowContextMenu"
         backgroundColor: Theme.color.surface2
         parent: Overlay.overlay
         itemObjectNamePrefix: "activity"
+        rebroadcastPending: root.wallet !== null
+            && txid.length > 0
+            && root.wallet.pendingRebroadcastTxids.indexOf(txid) >= 0
         rawTransaction: function(txid) {
             return root.wallet ? root.wallet.transactionActivityModel.rawTransaction(txid) : ""
         }
         onExplorerLinkRequested: function(url) { explorerLinkPopup.openLink(url) }
+        onRebroadcastRequested: function(txid) {
+            if (root.wallet && txid.length > 0) root.wallet.rebroadcastTransaction(txid)
+        }
     }
 
     PaymentRequestActionsMenu {

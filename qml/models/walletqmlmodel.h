@@ -31,6 +31,7 @@
 #include <wallet/coincontrol.h>
 
 #include <atomic>
+#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
@@ -133,6 +134,12 @@ private:
     Q_PROPERTY(bool currentTransactionCanBroadcast READ currentTransactionCanBroadcast NOTIFY currentTransactionChanged)
     Q_PROPERTY(QString currentTransactionReviewMessage READ currentTransactionReviewMessage NOTIFY currentTransactionChanged)
     Q_PROPERTY(QString settingsError READ settingsError NOTIFY settingsErrorChanged)
+    Q_PROPERTY(QStringList pendingRebroadcastTxids READ pendingRebroadcastTxids NOTIFY pendingRebroadcastTxidsChanged)
+    Q_PROPERTY(bool hasRebroadcastFeedback READ hasRebroadcastFeedback NOTIFY rebroadcastFeedbackChanged)
+    Q_PROPERTY(QString rebroadcastFeedbackTxid READ rebroadcastFeedbackTxid NOTIFY rebroadcastFeedbackChanged)
+    Q_PROPERTY(QString rebroadcastFeedbackError READ rebroadcastFeedbackError NOTIFY rebroadcastFeedbackChanged)
+    Q_PROPERTY(bool rebroadcastFeedbackIsError READ rebroadcastFeedbackIsError NOTIFY rebroadcastFeedbackChanged)
+    Q_PROPERTY(int rebroadcastFeedbackSequence READ rebroadcastFeedbackSequence NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(PsbtQmlModel* importedPsbt READ importedPsbt CONSTANT)
 
 public:
@@ -217,6 +224,15 @@ public:
     Q_INVOKABLE bool importPsbtFromFile(const QString& path);
     Q_INVOKABLE bool saveCurrentTransactionAsPsbt(const QString& path);
     Q_INVOKABLE void discardCurrentTransaction();
+    Q_INVOKABLE void rebroadcastTransaction(const QString& txid);
+    Q_INVOKABLE void dismissRebroadcastFeedback();
+    Q_INVOKABLE void clearRebroadcastFeedback();
+    QStringList pendingRebroadcastTxids() const;
+    bool hasRebroadcastFeedback() const { return !m_rebroadcast_feedback.empty(); }
+    QString rebroadcastFeedbackTxid() const;
+    QString rebroadcastFeedbackError() const;
+    bool rebroadcastFeedbackIsError() const;
+    int rebroadcastFeedbackSequence() const { return m_rebroadcast_feedback_sequence; }
     PsbtQmlModel* importedPsbt() const { return m_imported_psbt_model; }
     std::shared_ptr<WalletSession> walletSession() const { return m_session; }
     NodeSession* nodeSession() const { return m_node_session; }
@@ -306,6 +322,9 @@ Q_SIGNALS:
     // Core callback while it holds the wallet lock.
     void transactionChanged(const QString& txid, int change);
     void transactionNotification(const QString& title, const QString& body);
+    void pendingRebroadcastTxidsChanged();
+    void rebroadcastFeedbackChanged();
+    void transactionRebroadcastFinished(const QString& txid, const QString& error);
 
 private:
     enum class CurrentTransactionSource {
@@ -348,6 +367,8 @@ private:
     void clearTransactionStatus();
     void setTransactionStatus(const QString& error, bool needs_unlock = false);
     void setSettingsError(const QString& error);
+    void clearPendingRebroadcasts();
+    void finishRebroadcastTransaction(const QString& txid, const QString& error);
     QString persistedReceiveAddressTypeKey() const;
     void savePersistedReceiveAddress(const QString& address);
 
@@ -363,7 +384,16 @@ private:
     std::optional<CAmount> m_cached_selected_available_balance;
     quint64 m_selected_balance_revision{0};
     quint64 m_custom_fee_lookup_id{0};
+    struct RebroadcastNotice {
+        QString txid;
+        QString error;
+        bool isError() const { return !error.isEmpty(); }
+    };
+
     bool m_broadcast_pending{false};
+    QSet<QString> m_pending_rebroadcast_txids;
+    std::deque<RebroadcastNotice> m_rebroadcast_feedback;
+    int m_rebroadcast_feedback_sequence{0};
     CFeeRate m_dust_relay_fee{DUST_RELAY_TX_FEE};
     QString m_saved_receive_address_type;
     QString m_persisted_receive_address;

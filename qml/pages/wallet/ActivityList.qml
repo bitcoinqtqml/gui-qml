@@ -75,7 +75,12 @@ PageStack {
         Qt.callLater(stackView.clearStaleTransactionDetails)
     }
 
-    onWalletChanged: { paymentRequestModal.close(); stackView.pop(null) }
+    property alias rebroadcastSuccessDismissSeconds: rebroadcastFeedback.successDismissSeconds
+
+    onWalletChanged: {
+        paymentRequestModal.close()
+        stackView.pop(null)
+    }
 
     Connections {
         target: ApplicationModels.walletController
@@ -95,6 +100,21 @@ PageStack {
     }
 
     PaymentRequestModal { id: paymentRequestModal; parent: Overlay.overlay; wallet: stackView.wallet }
+
+    RebroadcastFeedback {
+        id: rebroadcastFeedback
+        z: 10
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 24
+        width: Math.min(480, parent.width - 32)
+        wallet: stackView.wallet
+        active: stackView.visible
+        currentTxid: {
+            const detail = stackView.currentItem as TransactionDetail
+            return detail !== null && detail.objectName === "activityDetailsPage" ? detail.txid : ""
+        }
+    }
 
     initialItem: ActivityListPage {
         wallet: stackView.wallet

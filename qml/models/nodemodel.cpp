@@ -1028,8 +1028,8 @@ void NodeModel::enqueueRuntimeDialogOnGui(const std::shared_ptr<RuntimeDialogReq
         }
     }
 
-    // Never hand sensitive messages or requests for a response to the OS.
-    constexpr unsigned int in_app = CClientUIInterface::SECURE | CClientUIInterface::MODAL | CClientUIInterface::BTN_MASK;
+    // Never hand modal dialogs or requests for a response to the OS.
+    constexpr unsigned int in_app = CClientUIInterface::MODAL | CClientUIInterface::BTN_MASK;
     if (m_runtime_dialogs_enabled && !request->question && !(request->style & in_app) && m_runtime_notification &&
         m_runtime_notification(RuntimeDialogTitle(request->style), request->message, request->style)) {
         request->resolve(false);

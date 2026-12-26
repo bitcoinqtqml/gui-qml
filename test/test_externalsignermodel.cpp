@@ -173,7 +173,7 @@ void ExternalSignerModelTests::discoverUsesTheCommandLineSigner()
     MockNode node;
     SetSavedSigner(node, "/usr/bin/hwi");
     // Core runs the command-line signer, so a device error names that command.
-    node.list_external_signers_fn = []() -> Signers {
+    node.list_external_signers_fn = [] [[noreturn]] () -> Signers {
         throw std::runtime_error("'/opt/cli/hwi' error: Device is locked");
     };
 

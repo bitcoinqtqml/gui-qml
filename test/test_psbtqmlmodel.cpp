@@ -287,7 +287,7 @@ void PsbtQmlModelTests::unsignedCountUsesVerifiedInputs()
     QVERIFY(data.has_value());
     QVERIFY(SignPSBTInput(provider, psbt, 1, &*data, {.finalize = false}).has_value());
     QVERIFY(!psbt.inputs[1].m_tap_key_sig.empty());
-    QVERIFY(psbt.inputs[1].final_script_witness.IsNull());
+    QVERIFY(psbt.inputs[1].final_script_witness.empty());
 
     // Only the verification copy can finalize input 1 after parent recovery.
     execution::ThreadPool pool;

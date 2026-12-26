@@ -7,7 +7,7 @@
 #include <qml/amountparse.h>
 #include <qml/bitcoinunits.h>
 
-#include <cassert>
+#include <cstdlib>
 #include <limits>
 
 #include <QLocale>
@@ -23,7 +23,7 @@ qint64 UnitFactor(BitcoinAmount::Unit unit)
     case BitcoinAmount::Unit::MicroBTC: return 100;
     case BitcoinAmount::Unit::SAT: return 1;
     }
-    assert(false);
+    std::abort();
 }
 
 int UnitDecimals(BitcoinAmount::Unit unit)
@@ -34,7 +34,7 @@ int UnitDecimals(BitcoinAmount::Unit unit)
     case BitcoinAmount::Unit::MicroBTC: return 2;
     case BitcoinAmount::Unit::SAT: return 0;
     }
-    assert(false);
+    std::abort();
 }
 
 QmlBitcoinUnits::Unit ToQmlUnit(BitcoinAmount::Unit unit)
@@ -45,7 +45,7 @@ QmlBitcoinUnits::Unit ToQmlUnit(BitcoinAmount::Unit unit)
     case BitcoinAmount::Unit::MicroBTC: return QmlBitcoinUnits::Unit::uBTC;
     case BitcoinAmount::Unit::SAT: return QmlBitcoinUnits::Unit::SAT;
     }
-    assert(false);
+    std::abort();
 }
 } // namespace
 

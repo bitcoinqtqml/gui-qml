@@ -275,7 +275,7 @@ void QmlInitExecutorApiTests::initializeEmitsRunawayExceptionOnFailure()
     node.shutdown_requested_fn = [] { return false; };
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
 
-    node.app_init_main_fn = [](interfaces::BlockAndHeaderTipInfo*) -> bool {
+    node.app_init_main_fn = [] [[noreturn]] (interfaces::BlockAndHeaderTipInfo*) -> bool {
         throw std::runtime_error{"init failed"};
     };
 
@@ -335,7 +335,7 @@ void QmlInitExecutorApiTests::shutdownEmitsRunawayExceptionOnFailure()
     node.shutdown_requested_fn = [] { return false; };
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     node.app_init_main_fn = [](interfaces::BlockAndHeaderTipInfo*) { return true; };
-    node.app_shutdown_fn = [] { throw std::runtime_error{"shutdown failed"}; };
+    node.app_shutdown_fn = [] [[noreturn]] () { throw std::runtime_error{"shutdown failed"}; };
 
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     TestNodeSession ts{node};

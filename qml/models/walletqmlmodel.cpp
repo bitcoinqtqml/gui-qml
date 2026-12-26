@@ -274,7 +274,7 @@ void ClearTransactionInputScripts(CMutableTransaction& tx)
 {
     for (CTxIn& input : tx.vin) {
         input.scriptSig.clear();
-        input.scriptWitness.SetNull();
+        input.scriptWitness = {};
     }
 }
 
@@ -1024,6 +1024,8 @@ void WalletQmlModel::beginShutdown(bool remove_wallet)
     m_stopping = true;
     const bool was_available{available()};
     m_unload_requested->store(true);
+    clearPendingRebroadcasts();
+    clearRebroadcastFeedback();
     if (was_available) Q_EMIT availableChanged();
     m_receive_payment_poll_timer.stop();
     if (m_transaction_activity_model) m_transaction_activity_model->stop();
@@ -3895,6 +3897,125 @@ void WalletQmlModel::discardCurrentTransaction()
     }
 }
 
+QStringList WalletQmlModel::pendingRebroadcastTxids() const
+{
+    QStringList txids(m_pending_rebroadcast_txids.cbegin(), m_pending_rebroadcast_txids.cend());
+    txids.sort();
+    return txids;
+}
+
+void WalletQmlModel::clearPendingRebroadcasts()
+{
+    if (m_pending_rebroadcast_txids.isEmpty()) return;
+    m_pending_rebroadcast_txids.clear();
+    Q_EMIT pendingRebroadcastTxidsChanged();
+}
+
+QString WalletQmlModel::rebroadcastFeedbackTxid() const
+{
+    return m_rebroadcast_feedback.empty() ? QString{} : m_rebroadcast_feedback.front().txid;
+}
+
+QString WalletQmlModel::rebroadcastFeedbackError() const
+{
+    return m_rebroadcast_feedback.empty() ? QString{} : m_rebroadcast_feedback.front().error;
+}
+
+bool WalletQmlModel::rebroadcastFeedbackIsError() const
+{
+    return !m_rebroadcast_feedback.empty() && m_rebroadcast_feedback.front().isError();
+}
+
+void WalletQmlModel::dismissRebroadcastFeedback()
+{
+    if (m_rebroadcast_feedback.empty()) return;
+    m_rebroadcast_feedback.pop_front();
+    ++m_rebroadcast_feedback_sequence;
+    Q_EMIT rebroadcastFeedbackChanged();
+}
+
+void WalletQmlModel::clearRebroadcastFeedback()
+{
+    if (m_rebroadcast_feedback.empty()) return;
+    m_rebroadcast_feedback.clear();
+    ++m_rebroadcast_feedback_sequence;
+    Q_EMIT rebroadcastFeedbackChanged();
+}
+
+void WalletQmlModel::finishRebroadcastTransaction(const QString& txid, const QString& error)
+{
+    if (m_pending_rebroadcast_txids.remove(txid)) {
+        Q_EMIT pendingRebroadcastTxidsChanged();
+    }
+    RebroadcastNotice notice{txid, error};
+    if (m_rebroadcast_feedback.empty()) {
+        m_rebroadcast_feedback.push_back(std::move(notice));
+        ++m_rebroadcast_feedback_sequence;
+        Q_EMIT rebroadcastFeedbackChanged();
+    } else if (m_rebroadcast_feedback.front().isError()) {
+        // Keep an active error visible until explicitly dismissed; queue later results behind it.
+        m_rebroadcast_feedback.push_back(std::move(notice));
+    } else {
+        // A newer result replaces a transient success so a newer error is never delayed or
+        // dismissed by the previous success timer, and repeated successes restart the timer.
+        m_rebroadcast_feedback.front() = std::move(notice);
+        ++m_rebroadcast_feedback_sequence;
+        Q_EMIT rebroadcastFeedbackChanged();
+    }
+    Q_EMIT transactionRebroadcastFinished(txid, error);
+}
+
+void WalletQmlModel::rebroadcastTransaction(const QString& txid)
+{
+    if (!available()) {
+        finishRebroadcastTransaction(txid, tr("The wallet is not available."));
+        return;
+    }
+    const auto txid_opt{Txid::FromHex(txid.toStdString())};
+    if (!txid_opt.has_value()) {
+        finishRebroadcastTransaction(txid, tr("Could not parse transaction id: %1").arg(txid));
+        return;
+    }
+
+    const QString canonical_txid{QString::fromStdString(txid_opt->ToString())};
+    if (m_pending_rebroadcast_txids.contains(canonical_txid)) {
+        return;
+    }
+    m_pending_rebroadcast_txids.insert(canonical_txid);
+    Q_EMIT pendingRebroadcastTxidsChanged();
+
+    const QPointer<WalletQmlModel> guard{this};
+    const bool queued = m_session->post([guard, canonical_txid, target = *txid_opt](interfaces::Wallet& wallet) {
+        bool succeeded{false};
+        QString error;
+        try {
+            const auto result{wallet.rebroadcastTransaction(target)};
+            if (result) {
+                succeeded = true;
+            } else {
+                error = LocalizedString(result.error().message);
+                if (error.isEmpty()) {
+                    error = tr("Could not rebroadcast transaction.");
+                }
+            }
+        } catch (const std::exception& e) {
+            error = QString::fromUtf8(e.what());
+            if (error.isEmpty()) {
+                error = tr("Unexpected exception while rebroadcasting the transaction.");
+            }
+        } catch (...) {
+            error = tr("Unexpected exception while rebroadcasting the transaction.");
+        }
+        guithread::PostToGui([guard, canonical_txid, succeeded, error = std::move(error)]() {
+            if (!guard || guard->m_stopping || guard->m_unload_requested->load()) return;
+            guard->finishRebroadcastTransaction(canonical_txid, succeeded ? QString{} : error);
+        });
+    });
+
+    if (!queued) {
+        finishRebroadcastTransaction(canonical_txid, tr("Could not schedule the rebroadcast job in the background."));
+    }
+}
 void WalletQmlModel::selectCoin(const COutPoint& output)
 {
     const bool was_selected{m_coin_control.IsSelected(output)};
@@ -4100,6 +4221,8 @@ void WalletQmlModel::subscribeToWalletSignals()
             unload_requested->store(true);
             guithread::PostToGui([guard] {
                 if (guard && !guard->m_stopping) {
+                    guard->clearPendingRebroadcasts();
+                    guard->clearRebroadcastFeedback();
                     Q_EMIT guard->availableChanged();
                     Q_EMIT guard->walletUnloaded();
                 }

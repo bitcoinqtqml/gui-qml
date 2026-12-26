@@ -74,7 +74,7 @@ public:
     /** Update the scalar clock position. Public to allow deterministic tests. */
     void updateCurrentTime(const QDateTime& current_time);
 
-public Q_SLOTS:
+public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void stop();
 
     /** Consume coalesced block notifications without querying the backend. */
