@@ -531,17 +531,53 @@ Page {
         }
     }
 
+    property int activityModelRevision: 0
+    readonly property var selectedMenuTransaction: {
+        const _rev = root.activityModelRevision
+        if (!root.wallet || activityRowMenu.txid.length === 0) return ({})
+        return root.wallet.transactionActivityModel.transactionDetails(activityRowMenu.txid)
+    }
+
+    Connections {
+        target: root.wallet ? root.wallet.transactionActivityModel : null
+        function onTransactionDetailsChanged() {
+            root.activityModelRevision++
+            if (activityRowMenu.opened && !root.selectedMenuTransaction.txid) {
+                activityRowMenu.close()
+            }
+        }
+        function onDataChanged() { root.activityModelRevision++ }
+        function onModelReset() {
+            root.activityModelRevision++
+            if (activityRowMenu.opened && !root.selectedMenuTransaction.txid) {
+                activityRowMenu.close()
+            }
+        }
+        function onRowsRemoved() {
+            root.activityModelRevision++
+            if (activityRowMenu.opened && !root.selectedMenuTransaction.txid) {
+                activityRowMenu.close()
+            }
+        }
+    }
+
     TransactionActionsMenu {
         id: activityRowMenu
         objectName: "activityRowContextMenu"
         backgroundColor: Theme.color.surface2
         parent: Overlay.overlay
         itemObjectNamePrefix: "activity"
-        wallet: root.wallet
+        canRebroadcast: !!root.selectedMenuTransaction.canRebroadcast
+        rebroadcastPending: root.wallet !== null
+            && txid.length > 0
+            && root.wallet.pendingRebroadcastTxids.indexOf(txid) >= 0
         rawTransaction: function(txid) {
             return root.wallet ? root.wallet.transactionActivityModel.rawTransaction(txid) : ""
         }
         onExplorerLinkRequested: function(url) { explorerLinkPopup.openLink(url) }
+        onRebroadcastRequested: function(txid) {
+            if (root.wallet && txid.length > 0) root.wallet.rebroadcastTransaction(txid)
+        }
     }
 
     PaymentRequestActionsMenu {

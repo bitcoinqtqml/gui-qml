@@ -40,7 +40,7 @@ TestCase {
     function test_activity_svg_resources_load_data() {
         return ["activity-send", "activity-receive", "activity-multiple", "activity-payment-request",
             "activity-consolidation", "activity-split", "activity-internal", "activity-invoice",
-            "coinbase", "file"].map(function(name) { return { tag: name, name: name } })
+            "coinbase", "file", "refresh"].map(function(name) { return { tag: name, name: name } })
     }
 
     function test_activity_svg_resources_load(data) {
@@ -61,7 +61,7 @@ TestCase {
             activityType: TransactionActivityModel.Send, status: Transaction.Confirmed, depth: 12,
             blocksToMaturity: 0, statusKnown: true, isInactive: false, isPending: false,
             isPendingRequest: false, replacedByTxid: "", hasPaymentRequest: false,
-            actions: [], paymentRequests: [], type: Transaction.SendToAddress, canBump: false}
+            actions: [], paymentRequests: [], type: Transaction.SendToAddress, canBump: false, canRebroadcast: false}
         for (const key in overrides) result[key] = overrides[key]
         return result
     }
@@ -122,9 +122,8 @@ TestCase {
         testWalletModel.lastRemovedRequestId = ""
         testWalletModel.removeReceiveRequestResult = true
         testWalletModel.receiveRequestReconciliationPending = false
-        testWalletModel.rebroadcastResponse = ""
-        testWalletModel.lastRebroadcastTxid = ""
-        testWalletModel.rebroadcastTransactionCalls = 0
+        testWalletModel.resetRebroadcastState()
+        optionsModel.thirdPartyTransactionUrls = ""
     }
     function createPage(properties) {
         const page = createTemporaryObject(pageComponent, this, properties || {})
@@ -220,24 +219,49 @@ TestCase {
     }
 
     function _test_rebroadcast(test_broadcast_ok) {
-        if (!test_broadcast_ok) {
-            testWalletModel.rebroadcastResponse = "Broadcast failure xyz."
+        const entries = rows()
+        for (const entry of entries) {
+            if (entry.txid === "single") entry.canRebroadcast = true
         }
+        testTransactionActivityModel.setRows(entries)
+        testWalletModel.deferRebroadcast = true
         const page = createPage()
         const item = findRow(page, "single")
         mouseClick(item, item.width / 2, item.height / 2, Qt.RightButton)
         const menu = findChild(page, "activityRowContextMenu")
         tryCompare(menu, "opened", true)
-        mouseClick(findChild(menu.contentItem, "activityRebroadcastTransaction"))
+        verify(waitForItemPolished(menu.contentItem))
+        const rebroadcastBtn = findChild(menu.contentItem, "activityRebroadcastTransaction")
+        verify(rebroadcastBtn.visible && rebroadcastBtn.enabled)
+        mouseClick(rebroadcastBtn)
         compare(testWalletModel.lastRebroadcastTxid, "single")
         compare(testWalletModel.rebroadcastTransactionCalls, 1)
-        tryCompare(menu, "visible", true)
-        const stat = findChild(menu.contentItem, "activityRebroadcastTransactionStatus")
-        tryCompare(stat, "visible", true)
+        tryCompare(menu, "visible", false)
+
+        // While pending, reopening the menu keeps Rebroadcast disabled.
+        mouseClick(item, item.width / 2, item.height / 2, Qt.RightButton)
+        tryCompare(menu, "opened", true)
+        verify(rebroadcastBtn.visible)
+        verify(!rebroadcastBtn.enabled)
+        menu.close()
+        tryCompare(menu, "visible", false)
+
+        // Deliver async completion and verify shared ToastBanner feedback.
+        const errorText = test_broadcast_ok ? "" : "Broadcast failure xyz."
+        testWalletModel.completeRebroadcast("single", errorText)
+        const toast = findChild(page, "activityRebroadcastToast")
+        const toastText = findChild(page, "activityRebroadcastToastText")
+        tryCompare(toast, "visible", true)
         if (test_broadcast_ok) {
-            compare(stat.text, "Rebroadcast scheduled.")
+            compare(toast.tone, ToastBanner.Success)
+            compare(toast.dismissAfter, 4)
+            compare(toastText.text, "Transaction submitted for rebroadcast.")
         } else {
-            compare(stat.text, testWalletModel.rebroadcastResponse)
+            compare(toast.tone, ToastBanner.Error)
+            compare(toast.dismissAfter, 0)
+            compare(toastText.text, "Could not rebroadcast transaction: Broadcast failure xyz.")
+            mouseClick(findChild(toast, "activityRebroadcastToastCloseButton"))
+            tryCompare(toast, "visible", false)
         }
     }
 
@@ -247,6 +271,181 @@ TestCase {
 
     function test_rebroadcast_action_failure() {
         _test_rebroadcast(false)
+    }
+
+    function test_rebroadcast_dividers_all_combinations_data() {
+        return [
+            {tag: "none", eligible: false, explorers: "", rebroadcastDivider: false, explorerDivider: false},
+            {tag: "rebroadcast_only", eligible: true, explorers: "", rebroadcastDivider: true, explorerDivider: false},
+            {tag: "explorers_only", eligible: false, explorers: "https://example.com/tx/%s", rebroadcastDivider: false, explorerDivider: true},
+            {tag: "both", eligible: true, explorers: "https://example.com/tx/%s", rebroadcastDivider: true, explorerDivider: true}
+        ]
+    }
+    function test_rebroadcast_dividers_all_combinations(data) {
+        const prevUrls = optionsModel.thirdPartyTransactionUrls
+        try {
+            optionsModel.thirdPartyTransactionUrls = data.explorers
+            const entries = rows()
+            for (const entry of entries) {
+                if (entry.txid === "single") entry.canRebroadcast = data.eligible
+            }
+            testTransactionActivityModel.setRows(entries)
+            const page = createPage()
+            const item = findRow(page, "single")
+            mouseClick(item, item.width / 2, item.height / 2, Qt.RightButton)
+            const menu = findChild(page, "activityRowContextMenu")
+            tryCompare(menu, "opened", true)
+            verify(waitForItemPolished(menu.contentItem))
+            compare(findChild(menu.contentItem, "activityRebroadcastDivider").visible, data.rebroadcastDivider)
+            compare(findChild(menu.contentItem, "activityRebroadcastTransaction").visible, data.eligible)
+            compare(findChild(menu.contentItem, "activityExplorerDivider").visible, data.explorerDivider)
+            menu.close()
+            tryCompare(menu, "visible", false)
+        } finally {
+            optionsModel.thirdPartyTransactionUrls = prevUrls
+        }
+    }
+
+    function test_rebroadcast_detail_menu_keyboard_and_live_updates() {
+        const entries = rows()
+        for (const entry of entries) {
+            if (entry.txid === "single") entry.canRebroadcast = true
+            if (entry.txid === "receive") entry.canRebroadcast = true
+        }
+        testTransactionActivityModel.setRows(entries)
+        testWalletModel.deferRebroadcast = true
+        const page = createPage()
+
+        // Rapid switching between eligible and ineligible rows updates the menu target cleanly.
+        const eligibleItem = findRow(page, "single")
+        const ineligibleItem = findRow(page, "batch")
+        const menu = findChild(page, "activityRowContextMenu")
+        mouseClick(eligibleItem, eligibleItem.width / 2, eligibleItem.height / 2, Qt.RightButton)
+        tryCompare(menu, "opened", true)
+        compare(menu.txid, "single")
+        verify(findChild(menu.contentItem, "activityRebroadcastTransaction").visible)
+        menu.close()
+        tryCompare(menu, "visible", false)
+        mouseClick(ineligibleItem, ineligibleItem.width / 2, ineligibleItem.height / 2, Qt.RightButton)
+        tryCompare(menu, "opened", true)
+        compare(menu.txid, "batch")
+        verify(!findChild(menu.contentItem, "activityRebroadcastTransaction").visible)
+        menu.close()
+        tryCompare(menu, "visible", false)
+        mouseClick(eligibleItem, eligibleItem.width / 2, eligibleItem.height / 2, Qt.RightButton)
+        tryCompare(menu, "opened", true)
+        compare(menu.txid, "single")
+        verify(findChild(menu.contentItem, "activityRebroadcastTransaction").visible)
+        // Eligibility changing while open updates the menu live.
+        const updated = rows()
+        for (const entry of updated) {
+            if (entry.txid === "single") entry.canRebroadcast = false
+            if (entry.txid === "receive") entry.canRebroadcast = true
+        }
+        testTransactionActivityModel.setRows(updated)
+        tryCompare(findChild(menu.contentItem, "activityRebroadcastTransaction"), "visible", false)
+        // Removing the targeted transaction while open closes the menu.
+        testTransactionActivityModel.setRows(updated.filter(function(e) { return e.txid !== "single" }))
+        tryCompare(menu, "visible", false)
+
+        // Restore eligible rows and verify keyboard activation from Activity menu.
+        testTransactionActivityModel.setRows(entries)
+        settleActivityList(page)
+        const item = findRow(page, "single")
+        mouseClick(item, item.width / 2, item.height / 2, Qt.RightButton)
+        tryCompare(menu, "opened", true)
+        verify(waitForItemPolished(menu.contentItem))
+        const rebroadcastBtn = findChild(menu.contentItem, "activityRebroadcastTransaction")
+        rebroadcastBtn.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        compare(testWalletModel.lastRebroadcastTxid, "single")
+        compare(testWalletModel.rebroadcastTransactionCalls, 1)
+        tryCompare(menu, "visible", false)
+
+        // Navigate to a different transaction's detail page before completion arrives -> disambiguated copy.
+        page.navigateToTransaction("receive")
+        tryCompare(page, "depth", 2)
+        testWalletModel.completeRebroadcast("single", "")
+        const toast = findChild(page, "activityRebroadcastToast")
+        const toastText = findChild(page, "activityRebroadcastToastText")
+        tryCompare(toast, "visible", true)
+        compare(toastText.text, "Transaction single submitted for rebroadcast.")
+
+        // Trigger rebroadcast from TransactionDetail overflow menu on "receive", then fail and retry.
+        const detailMore = findChild(page.currentItem, "transactionDetailMoreButton")
+        const detailMenu = findChild(page.currentItem, "transactionDetailMoreMenu")
+        mouseClick(detailMore)
+        tryCompare(detailMenu, "opened", true)
+        verify(waitForItemPolished(detailMenu.contentItem))
+        const detailRebroadcast = findChild(detailMenu.contentItem, "transactionRebroadcastTransaction")
+        verify(detailRebroadcast.visible && detailRebroadcast.enabled)
+        mouseClick(detailRebroadcast)
+        compare(testWalletModel.lastRebroadcastTxid, "receive")
+        compare(testWalletModel.rebroadcastTransactionCalls, 2)
+        tryCompare(detailMenu, "visible", false)
+
+        // Pending disables the detail overflow action too.
+        mouseClick(detailMore)
+        tryCompare(detailMenu, "opened", true)
+        verify(!detailRebroadcast.enabled)
+        detailMenu.close()
+        tryCompare(detailMenu, "visible", false)
+
+        // Failure while viewing "receive" replaces prior success without inheriting its timer.
+        testWalletModel.completeRebroadcast("receive", "Node offline")
+        tryCompare(toast, "visible", true)
+        tryCompare(toast, "tone", ToastBanner.Error)
+        compare(toast.dismissAfter, 0)
+        compare(toastText.text, "Could not rebroadcast transaction: Node offline")
+
+        // Retry after failure succeeds cleanly and persists across pop back to list.
+        mouseClick(detailMore)
+        tryCompare(detailMenu, "opened", true)
+        verify(detailRebroadcast.enabled)
+        mouseClick(detailRebroadcast)
+        compare(testWalletModel.rebroadcastTransactionCalls, 3)
+        testWalletModel.completeRebroadcast("receive", "")
+        tryCompare(toast, "visible", true)
+        tryCompare(toast, "tone", ToastBanner.Success)
+        compare(toastText.text, "Transaction submitted for rebroadcast.")
+        page.pop()
+        tryCompare(page, "depth", 1)
+        verify(toast.visible)
+        compare(toastText.text, "Transaction submitted for rebroadcast.")
+    }
+
+    function test_rebroadcast_feedback_tab_visibility_consecutive_and_wallet_switch() {
+        const page = createPage()
+        const toast = findChild(page, "activityRebroadcastToast")
+        const toastText = findChild(page, "activityRebroadcastToastText")
+        page.rebroadcastSuccessDismissSeconds = 1
+
+        // Hidden Activity tab keeps pending feedback and shows it on return.
+        page.visible = false
+        testWalletModel.completeRebroadcast("single", "")
+        compare(toast.visible, false)
+        page.visible = true
+        tryCompare(toast, "visible", true)
+        compare(toast.tone, ToastBanner.Success)
+        compare(toastText.text, "Transaction submitted for rebroadcast.")
+
+        // Repeated identical success restarts cleanly, and an error arriving right after
+        // is not dismissed by the earlier success timer.
+        testWalletModel.completeRebroadcast("single", "")
+        tryCompare(toast, "visible", true)
+        compare(toast.tone, ToastBanner.Success)
+        testWalletModel.completeRebroadcast("single", "Mempool full")
+        tryCompare(toast, "tone", ToastBanner.Error)
+        compare(toast.dismissAfter, 0)
+        compare(toastText.text, "Could not rebroadcast transaction: Mempool full")
+        // Wait past the previous 1s success dismiss interval to confirm error persists.
+        wait(1200)
+        verify(toast.visible)
+        compare(toast.tone, ToastBanner.Error)
+
+        // Wallet switch clears feedback immediately.
+        page.wallet = null
+        tryCompare(toast, "visible", false)
     }
 
     function test_request_copy_waits_for_payment_scan() {

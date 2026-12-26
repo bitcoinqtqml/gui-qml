@@ -1339,6 +1339,7 @@ private:
     Q_PROPERTY(bool deferPaymentRequestUpdate MEMBER m_defer_payment_request_update)
     Q_PROPERTY(bool updatePaymentRequestResult MEMBER m_update_payment_request_result NOTIFY updatePaymentRequestResultChanged)
     Q_PROPERTY(QString rebroadcastResponse MEMBER m_rebroadcast_response NOTIFY walletInfoChanged)
+    Q_PROPERTY(bool deferRebroadcast MEMBER m_defer_rebroadcast)
     Q_PROPERTY(QString lastRebroadcastTxid MEMBER m_last_rebroadcast_txid NOTIFY lastRebroadcastTxidChanged)
     Q_PROPERTY(int rebroadcastTransactionCalls MEMBER m_rebroadcast_transaction_calls NOTIFY rebroadcastTransactionCallsChanged)
     Q_PROPERTY(QStringList pendingRebroadcastTxids READ pendingRebroadcastTxids NOTIFY pendingRebroadcastTxidsChanged)
@@ -1852,17 +1853,45 @@ public:
         Q_EMIT paymentRequestRemoved(request_id, true);
         return true;
     }
+    bool m_defer_rebroadcast{false};
     QStringList m_pending_rebroadcast_txids;
     QStringList pendingRebroadcastTxids() const { return m_pending_rebroadcast_txids; }
-    Q_INVOKABLE void rebroadcastTransaction(const QString& txid)
+    Q_INVOKABLE void resetRebroadcastState()
     {
-        ++m_rebroadcast_transaction_calls;
-        m_last_rebroadcast_txid = txid;
+        m_rebroadcast_response.clear();
+        m_defer_rebroadcast = false;
+        m_last_rebroadcast_txid.clear();
+        m_rebroadcast_transaction_calls = 0;
+        if (!m_pending_rebroadcast_txids.isEmpty()) {
+            m_pending_rebroadcast_txids.clear();
+            Q_EMIT pendingRebroadcastTxidsChanged();
+        }
         Q_EMIT lastRebroadcastTxidChanged();
         Q_EMIT rebroadcastTransactionCallsChanged();
-        QMetaObject::invokeMethod(this, [this, txid, res = m_rebroadcast_response] {
-            Q_EMIT transactionRebroadcastFinished(txid, res);
-        }, Qt::QueuedConnection);
+    }
+    Q_INVOKABLE void completeRebroadcast(const QString& txid, const QString& error = {})
+    {
+        if (m_pending_rebroadcast_txids.removeAll(txid) > 0) {
+            Q_EMIT pendingRebroadcastTxidsChanged();
+        }
+        Q_EMIT transactionRebroadcastFinished(txid, error);
+    }
+    Q_INVOKABLE void rebroadcastTransaction(const QString& txid)
+    {
+        if (m_pending_rebroadcast_txids.contains(txid)) {
+            return;
+        }
+        ++m_rebroadcast_transaction_calls;
+        m_last_rebroadcast_txid = txid;
+        m_pending_rebroadcast_txids.append(txid);
+        Q_EMIT lastRebroadcastTxidChanged();
+        Q_EMIT rebroadcastTransactionCallsChanged();
+        Q_EMIT pendingRebroadcastTxidsChanged();
+        if (!m_defer_rebroadcast) {
+            QMetaObject::invokeMethod(this, [this, txid, res = m_rebroadcast_response] {
+                completeRebroadcast(txid, res);
+            }, Qt::QueuedConnection);
+        }
     }
 
 Q_SIGNALS:
@@ -1920,6 +1949,7 @@ Q_SIGNALS:
     void rebroadcastTransactionCallsChanged();
     void pendingRebroadcastTxidsChanged();
     void transactionRebroadcastFinished(const QString& txid, const QString& error);
+    void walletUnloaded();
 
 private:
     void setTransactionStatus(const QString& error, bool needs_unlock)
@@ -3880,7 +3910,7 @@ public:
         const QList<QByteArray> names{
             "activityId", "activityType", "txid", "requestId", "label", "address", "amount", "netAmountSat", "timestamp",
             "status", "depth", "blocksToMaturity", "statusKnown", "isInactive", "isPending", "isPendingRequest",
-            "replacedByTxid", "hasPaymentRequest", "actions", "type", "paymentRequests", "canBump"};
+            "replacedByTxid", "hasPaymentRequest", "actions", "type", "paymentRequests", "canBump", "canRebroadcast"};
         for (int i = 0; i < names.size(); ++i) roles.insert(Qt::UserRole + 500 + i, names[i]);
         return roles;
     }
