@@ -29,110 +29,57 @@ Rectangle {
     property bool showsCloseButton: false
     property string actionText: ""
     property bool actionEnabled: true
-    // When > 0, auto-emits dismissed() after this many seconds while visible.
+    // When > 0, auto-emits dismissed() after this many seconds while shown.
     property int dismissAfter: 0
     // Bind shown rather than visible, so the banner fades out instead of snapping.
     property bool shown: true
     // The last message, shown while the banner fades out after its text is cleared.
     property string _displayedText: text
+    // Set when dismissAfter expires; cleared when shown becomes true or reset via restartDismissTimer().
+    property bool _expired: false
+    readonly property bool _active: shown && !_expired
 
     signal actionTriggered()
     signal dismissed()
 
+    function restartDismissTimer() {
+        _expired = false
+        if (dismissTimer.running) dismissTimer.restart()
+    }
+
     color: backgroundColor
     radius: Theme.radius.card
     implicitHeight: contentRow.height + 16
-    // Follows the initial visibility instead of always starting transparent.
-    // A banner whose condition already holds when it is built inside an
-    // already visible page never sees visible change, so the fade-in below
-    // would not run and the banner would keep its space in the layout while
-    // drawing nothing. Whether that happens depends on creation order (a page
-    // whose tree becomes visible only after construction still gets the
-    // change), so both orders must draw. The animations assign opacity
-    // directly, which drops this binding once one of them runs.
-    opacity: visible ? 1 : 0
-    visible: shown || hideAnim.running
+    // Initial binding draws immediately when created already shown; Behavior
+    // fades subsequent transitions cleanly in both directions.
+    opacity: _active ? 1 : 0
+    visible: _active || opacity > 0
 
     onTextChanged: if (text.length > 0) _displayedText = text
-    onShownChanged: {
-        if (shown) {
-            // Shown again mid fade-out: visible never went false, so fade back in here.
-            if (hideAnim.running) {
-                hideAnim.stop()
-                fadeInAnim.restart()
-            }
-            return
+    onShownChanged: if (shown) _expired = false
+
+    Behavior on opacity {
+        NumberAnimation {
+            duration: root._active ? Theme.motion.normal : Theme.motion.fast
+            easing.type: root._active ? Theme.motion.easing.enter : Theme.motion.easing.exit
         }
-        fadeInAnim.stop()
-        fadeOutAnim.stop()
-        dismissTimer.stop()
-        hideAnim.restart()
-    }
-
-    onVisibleChanged: {
-        if (visible) {
-            fadeOutAnim.stop()
-            hideAnim.stop()
-            dismissTimer.stop()
-            fadeInAnim.restart()
-        } else {
-            fadeInAnim.stop()
-            fadeOutAnim.stop()
-            dismissTimer.stop()
-            opacity = 0
-        }
-    }
-
-    // Shown outright rather than faded in, so the auto-dismiss countdown that
-    // normally starts when the fade completes has to be started here instead.
-    Component.onCompleted: {
-        if (root.opacity === 1 && root.dismissAfter > 0) dismissTimer.start()
-    }
-
-    NumberAnimation {
-        id: fadeInAnim
-        target: root
-        property: "opacity"
-        to: 1
-        duration: Theme.motion.normal
-        easing.type: Theme.motion.easing.enter
-        onStopped: {
-            if (root.dismissAfter > 0) {
-                dismissTimer.start()
-            }
-        }
-    }
-
-    NumberAnimation {
-        id: fadeOutAnim
-        target: root
-        property: "opacity"
-        to: 0
-        duration: Theme.motion.fast
-        easing.type: Theme.motion.easing.exit
-        onStopped: root.dismissed()
-    }
-
-    NumberAnimation {
-        id: hideAnim
-        target: root
-        property: "opacity"
-        to: 0
-        duration: Theme.motion.fast
-        easing.type: Theme.motion.easing.exit
     }
 
     Timer {
         id: dismissTimer
+        running: root._active && root.visible && root.opacity === 1 && root.dismissAfter > 0
         interval: root.dismissAfter * 1000
-        onTriggered: fadeOutAnim.start()
+        onTriggered: {
+            root._expired = true
+            root.dismissed()
+        }
     }
 
     Item {
         id: contentFrame
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.left: root.left
+        anchors.right: root.right
+        anchors.verticalCenter: root.verticalCenter
         anchors.leftMargin: Theme.space.l
         anchors.rightMargin: Theme.space.l
         height: contentRow.height
@@ -141,7 +88,7 @@ Rectangle {
     RowLayout {
         id: contentRow
         parent: contentFrame
-        width: parent.width
+        width: contentFrame.width
         spacing: Theme.space.m
 
         Icon {
@@ -163,7 +110,7 @@ Rectangle {
                 && !root.showsCloseButton
                 ? 24
                 : 0
-            text: hideAnim.running ? root._displayedText : root.text
+            text: !root._active && root.opacity > 0 ? root._displayedText : root.text
             // Banner text is a message, never markup. Without this the Text
             // default of AutoText would silently upgrade markup-looking
             // strings (an error can interpolate a filesystem path) to rich
