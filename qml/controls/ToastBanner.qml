@@ -124,7 +124,7 @@ Rectangle {
         to: 0
         duration: Theme.motion.fast
         easing.type: Theme.motion.easing.exit
-        onStopped: root.dismissed()
+        onFinished: root.dismissed()
     }
 
     NumberAnimation {

@@ -84,4 +84,31 @@ TestCase {
         mouseClick(button)
         compare(triggered, 1)
     }
+
+    function test_interrupting_fade_out_with_persistent_error_does_not_dismiss() {
+        Theme.motion.mode = "full"
+        const banner = createTemporaryObject(shownBannerComponent, testWindow.contentItem, {
+            tone: ToastBanner.Success,
+            text: "Transaction submitted for rebroadcast.",
+            dismissAfter: 1
+        })
+        let dismissedCount = 0
+        banner.dismissed.connect(function() { ++dismissedCount })
+
+        // Wait until the auto-dismiss fade-out starts before interrupting it with a persistent error.
+        tryVerify(function() { return banner.opacity < 1.0 && banner.opacity > 0.0 }, 3000)
+
+        banner.tone = ToastBanner.Error
+        banner.text = "Could not rebroadcast transaction: Mempool full"
+        banner.dismissAfter = 0
+        banner.restartDismissTimer()
+
+        compare(dismissedCount, 0)
+        compare(banner.opacity, 1)
+        compare(banner.visible, true)
+        wait(Theme.motion.fast * 2)
+        compare(dismissedCount, 0)
+        compare(banner.opacity, 1)
+        compare(banner.visible, true)
+    }
 }
