@@ -109,6 +109,7 @@ Item {
     // Cleared when the user scrolls away from the bottom, so a relayout (font
     // or width change) only re-pins the view if it was pinned before.
     property bool _followingTail: true
+    property bool _scrollingToBottom: false
 
     // ── Read-only scroll state ────────────────────────────────────────────
 
@@ -124,10 +125,15 @@ Item {
     // has to happen first: it creates the end delegates that make contentHeight
     // exact.
     function scrollToBottom() {
+        root._scrollingToBottom = true
         listView.positionViewAtEnd()
         listView.contentY = Math.max(root._minContentY(), root._maxContentY())
+        root._scrollingToBottom = false
     }
     function scrollToTop() {
+        tailTimer.stop()
+        tailSettleTimer.stop()
+        root._followingTail = false
         listView.positionViewAtBeginning()
         listView.contentY = root._minContentY()
     }
@@ -551,12 +557,18 @@ Item {
         }
 
         onContentYChanged: {
-            root._followingTail = atYEnd
+            if (atYEnd) {
+                root._followingTail = true
+            } else if (dragging || flicking || verticalScrollBar.pressed
+                       || (!root._scrollingToBottom && !tailTimer.running && !tailSettleTimer.running)) {
+                root._followingTail = false
+            }
             root._updateHover()
             root.scrolled(contentY)
         }
         onContentHeightChanged: root._onLayoutChanged()
         onHeightChanged: root._onLayoutChanged()
+        onWidthChanged: root._onLayoutChanged()
 
         delegate: RowLayout {
             id: rowRoot

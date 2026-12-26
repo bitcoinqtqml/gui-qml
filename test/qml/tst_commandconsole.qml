@@ -59,8 +59,11 @@ TestCase {
     }
 
     function rowPoint(page, row) {
-        const content = findChild(page, "consoleOutputArea_content_" + row)
-        verify(content !== null)
+        let content = null
+        tryVerify(function() {
+            content = findChild(page, "consoleOutputArea_content_" + row)
+            return content !== null && content.height > 0
+        })
         return content.mapToItem(page, 4, content.height / 2)
     }
 

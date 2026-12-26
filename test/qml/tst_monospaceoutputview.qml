@@ -296,6 +296,7 @@ TestCase {
     function test_narrowing_keeps_tail_in_view() {
         const output = createTailOutput("word word word word word word word word word ")
         output.width = 200
+        wait(50)
         tryCompare(output, "atBottom", true)
         wait(50)
         verify(output.atBottom)
