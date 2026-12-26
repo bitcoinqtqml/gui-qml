@@ -1343,6 +1343,11 @@ private:
     Q_PROPERTY(QString lastRebroadcastTxid MEMBER m_last_rebroadcast_txid NOTIFY lastRebroadcastTxidChanged)
     Q_PROPERTY(int rebroadcastTransactionCalls MEMBER m_rebroadcast_transaction_calls NOTIFY rebroadcastTransactionCallsChanged)
     Q_PROPERTY(QStringList pendingRebroadcastTxids READ pendingRebroadcastTxids NOTIFY pendingRebroadcastTxidsChanged)
+    Q_PROPERTY(bool hasRebroadcastFeedback READ hasRebroadcastFeedback NOTIFY rebroadcastFeedbackChanged)
+    Q_PROPERTY(QString rebroadcastFeedbackTxid READ rebroadcastFeedbackTxid NOTIFY rebroadcastFeedbackChanged)
+    Q_PROPERTY(QString rebroadcastFeedbackError READ rebroadcastFeedbackError NOTIFY rebroadcastFeedbackChanged)
+    Q_PROPERTY(bool rebroadcastFeedbackIsError READ rebroadcastFeedbackIsError NOTIFY rebroadcastFeedbackChanged)
+    Q_PROPERTY(int rebroadcastFeedbackSequence READ rebroadcastFeedbackSequence NOTIFY rebroadcastFeedbackChanged)
 
 public:
     enum class KeyScheme {
@@ -1853,9 +1858,35 @@ public:
         Q_EMIT paymentRequestRemoved(request_id, true);
         return true;
     }
+    struct MockRebroadcastNotice {
+        QString txid;
+        QString error;
+        bool isError() const { return !error.isEmpty(); }
+    };
     bool m_defer_rebroadcast{false};
     QStringList m_pending_rebroadcast_txids;
+    QQueue<MockRebroadcastNotice> m_rebroadcast_feedback;
+    int m_rebroadcast_feedback_sequence{0};
     QStringList pendingRebroadcastTxids() const { return m_pending_rebroadcast_txids; }
+    bool hasRebroadcastFeedback() const { return !m_rebroadcast_feedback.isEmpty(); }
+    QString rebroadcastFeedbackTxid() const { return m_rebroadcast_feedback.isEmpty() ? QString{} : m_rebroadcast_feedback.head().txid; }
+    QString rebroadcastFeedbackError() const { return m_rebroadcast_feedback.isEmpty() ? QString{} : m_rebroadcast_feedback.head().error; }
+    bool rebroadcastFeedbackIsError() const { return !m_rebroadcast_feedback.isEmpty() && m_rebroadcast_feedback.head().isError(); }
+    int rebroadcastFeedbackSequence() const { return m_rebroadcast_feedback_sequence; }
+    Q_INVOKABLE void dismissRebroadcastFeedback()
+    {
+        if (m_rebroadcast_feedback.isEmpty()) return;
+        m_rebroadcast_feedback.dequeue();
+        ++m_rebroadcast_feedback_sequence;
+        Q_EMIT rebroadcastFeedbackChanged();
+    }
+    Q_INVOKABLE void clearRebroadcastFeedback()
+    {
+        if (m_rebroadcast_feedback.isEmpty()) return;
+        m_rebroadcast_feedback.clear();
+        ++m_rebroadcast_feedback_sequence;
+        Q_EMIT rebroadcastFeedbackChanged();
+    }
     Q_INVOKABLE void resetRebroadcastState()
     {
         m_rebroadcast_response.clear();
@@ -1866,6 +1897,7 @@ public:
             m_pending_rebroadcast_txids.clear();
             Q_EMIT pendingRebroadcastTxidsChanged();
         }
+        clearRebroadcastFeedback();
         Q_EMIT lastRebroadcastTxidChanged();
         Q_EMIT rebroadcastTransactionCallsChanged();
     }
@@ -1873,6 +1905,18 @@ public:
     {
         if (m_pending_rebroadcast_txids.removeAll(txid) > 0) {
             Q_EMIT pendingRebroadcastTxidsChanged();
+        }
+        MockRebroadcastNotice notice{txid, error};
+        if (m_rebroadcast_feedback.isEmpty()) {
+            m_rebroadcast_feedback.enqueue(std::move(notice));
+            ++m_rebroadcast_feedback_sequence;
+            Q_EMIT rebroadcastFeedbackChanged();
+        } else if (m_rebroadcast_feedback.head().isError()) {
+            m_rebroadcast_feedback.enqueue(std::move(notice));
+        } else {
+            m_rebroadcast_feedback.head() = std::move(notice);
+            ++m_rebroadcast_feedback_sequence;
+            Q_EMIT rebroadcastFeedbackChanged();
         }
         Q_EMIT transactionRebroadcastFinished(txid, error);
     }
@@ -1948,6 +1992,7 @@ Q_SIGNALS:
     void lastRebroadcastTxidChanged();
     void rebroadcastTransactionCallsChanged();
     void pendingRebroadcastTxidsChanged();
+    void rebroadcastFeedbackChanged();
     void transactionRebroadcastFinished(const QString& txid, const QString& error);
     void walletUnloaded();
 
@@ -3930,6 +3975,28 @@ public:
     Q_INVOKABLE void requestTransactionDetails(const QString& txid) { m_requested_txid = txid; }
     Q_INVOKABLE QString requestedTransaction() const { return m_requested_txid; }
     Q_INVOKABLE QString rawTransaction(const QString& txid) const { return transactionDetails(txid).value("rawTransaction").toString(); }
+    Q_INVOKABLE bool hasTransaction(const QString& txid) const
+    {
+        ++m_menu_lookup_calls;
+        for (const auto& row : m_rows) {
+            const auto map = row.toMap();
+            if (map.value("txid").toString() == txid && !map.value("isPendingRequest").toBool()) return true;
+        }
+        return false;
+    }
+    Q_INVOKABLE bool canRebroadcastTransaction(const QString& txid) const
+    {
+        ++m_menu_lookup_calls;
+        for (const auto& row : m_rows) {
+            const auto map = row.toMap();
+            if (map.value("txid").toString() == txid && !map.value("isPendingRequest").toBool()) {
+                return map.value("canRebroadcast").toBool();
+            }
+        }
+        return false;
+    }
+    Q_INVOKABLE int menuLookupCalls() const { return m_menu_lookup_calls; }
+    Q_INVOKABLE void resetMenuLookupCalls() { m_menu_lookup_calls = 0; }
     Q_INVOKABLE QString paymentRequestUri(const QString& request_id) const
     {
         for (const auto& row : m_rows) if (row.toMap().value("requestId").toString() == request_id) return row.toMap().value("uri").toString();
@@ -3949,6 +4016,7 @@ private:
     bool m_loading{false};
     QString m_load_error;
     QString m_requested_txid;
+    mutable int m_menu_lookup_calls{0};
 };
 
 class MockActivityFilterProxyModel : public QSortFilterProxyModel

@@ -348,9 +348,13 @@ TestCase {
         testTransactionActivityModel.setRows(updated.filter(function(e) { return e.txid !== "single" }))
         tryCompare(menu, "visible", false)
 
-        // Restore eligible rows and verify keyboard activation from Activity menu.
+        // Subsequent model refreshes while the menu is closed do not query menu eligibility.
+        testTransactionActivityModel.resetMenuLookupCalls()
         testTransactionActivityModel.setRows(entries)
         settleActivityList(page)
+        compare(testTransactionActivityModel.menuLookupCalls(), 0)
+
+        // Verify keyboard activation from Activity menu.
         const item = findRow(page, "single")
         mouseClick(item, item.width / 2, item.height / 2, Qt.RightButton)
         tryCompare(menu, "opened", true)
@@ -398,15 +402,19 @@ TestCase {
         compare(toast.dismissAfter, 0)
         compare(toastText.text, "Could not rebroadcast transaction: Node offline")
 
-        // Retry after failure succeeds cleanly and persists across pop back to list.
+        // Retry after failure keeps the active error visible until dismissed, then shows the queued success.
         mouseClick(detailMore)
         tryCompare(detailMenu, "opened", true)
         verify(detailRebroadcast.enabled)
         mouseClick(detailRebroadcast)
         compare(testWalletModel.rebroadcastTransactionCalls, 3)
         testWalletModel.completeRebroadcast("receive", "")
-        tryCompare(toast, "visible", true)
+        compare(toast.visible, true)
+        compare(toast.tone, ToastBanner.Error)
+        compare(toastText.text, "Could not rebroadcast transaction: Node offline")
+        mouseClick(findChild(toast, "activityRebroadcastToastCloseButton"))
         tryCompare(toast, "tone", ToastBanner.Success)
+        verify(toast.visible)
         compare(toastText.text, "Transaction submitted for rebroadcast.")
         page.pop()
         tryCompare(page, "depth", 1)
@@ -443,9 +451,23 @@ TestCase {
         verify(toast.visible)
         compare(toast.tone, ToastBanner.Error)
 
-        // Wallet switch clears feedback immediately.
+        // A subsequent success arriving while an error is displayed does not dismiss the error;
+        // it queues behind the error and appears once the user dismisses the error.
+        testWalletModel.completeRebroadcast("receive", "")
+        verify(toast.visible)
+        compare(toast.tone, ToastBanner.Error)
+        compare(toast.dismissAfter, 0)
+        compare(toastText.text, "Could not rebroadcast transaction: Mempool full")
+        mouseClick(findChild(toast, "activityRebroadcastToastCloseButton"))
+        tryCompare(toast, "tone", ToastBanner.Success)
+        verify(toast.visible)
+        compare(toast.dismissAfter, 1)
+        compare(toastText.text, "Transaction submitted for rebroadcast.")
+
+        // Wallet switch clears the departing wallet's feedback immediately.
         page.wallet = null
         tryCompare(toast, "visible", false)
+        compare(testWalletModel.hasRebroadcastFeedback, false)
     }
 
     function test_request_copy_waits_for_payment_scan() {

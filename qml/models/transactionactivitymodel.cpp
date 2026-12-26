@@ -531,9 +531,10 @@ void TransactionActivityModel::rebuildRows()
         const QVariantMap first = single ? actions.first().toMap() : QVariantMap{};
         const QString label = single ? first.value("label").toString() : QString{};
         search << label;
-        // UI policy: hide rebroadcast for originals marked as replaced while
-        // their replacement is active. Depth-0 NotAccepted transactions remain
-        // eligible even though they are inactive.
+        // UI policy: hide rebroadcast for any unconfirmed transaction marked as
+        // replaced (replaced_by_txid set and depth <= 0), matching the existing
+        // replaced/inactive UI state. Depth-0 NotAccepted transactions without
+        // replacement metadata remain eligible even though they are inactive.
         const bool can_rebroadcast = record.status_known && record.can_rebroadcast && !replaced;
         const QString id = QStringLiteral("tx:") + tx.txid;
         rows.insert(id, {
@@ -706,6 +707,20 @@ QString TransactionActivityModel::rawTransaction(const QString& txid) const
     const auto it = m_transactions.constFind(txid);
     return it != m_transactions.cend() && it->transaction
         ? QString::fromStdString(EncodeHexTx(*it->transaction)) : QString{};
+}
+
+bool TransactionActivityModel::hasTransaction(const QString& txid) const
+{
+    return m_transactions.contains(txid);
+}
+
+bool TransactionActivityModel::canRebroadcastTransaction(const QString& txid) const
+{
+    const auto it = m_transactions.constFind(txid);
+    if (it == m_transactions.cend()) return false;
+    const auto& record = it.value();
+    const bool replaced = !record.activity.replaced_by_txid.isEmpty() && (!record.status_known || record.depth <= 0);
+    return record.status_known && record.can_rebroadcast && !replaced;
 }
 
 QString TransactionActivityModel::paymentRequestUri(const QString& request_id) const

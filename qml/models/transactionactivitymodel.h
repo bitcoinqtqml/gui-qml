@@ -102,6 +102,8 @@ public:
     int requestCount() const { return rowCount() - transactionCount(); }
 
     Q_INVOKABLE QString rawTransaction(const QString& txid) const;
+    Q_INVOKABLE bool hasTransaction(const QString& txid) const;
+    Q_INVOKABLE bool canRebroadcastTransaction(const QString& txid) const;
     Q_INVOKABLE QString paymentRequestUri(const QString& request_id) const;
     Q_INVOKABLE void reload();
     // Status reads are cached. A busy wallet never changes a row to failed.
