@@ -1631,8 +1631,14 @@ void TransactionActivityModelTests::rebroadcastEligibilityHidesReplacedOriginalW
     auto* source = f.model();
     QCOMPARE(Find(*source, Id(original)).data(Model::CanRebroadcastRole).toBool(), false);
     QCOMPARE(source->transactionDetails(Id(original), true).value("canRebroadcast").toBool(), false);
+    QVERIFY(source->hasTransaction(Id(original)));
+    QCOMPARE(source->canRebroadcastTransaction(Id(original)), false);
     QCOMPARE(Find(*source, Id(replacement)).data(Model::CanRebroadcastRole).toBool(), true);
     QCOMPARE(source->transactionDetails(Id(replacement), true).value("canRebroadcast").toBool(), true);
+    QVERIFY(source->hasTransaction(Id(replacement)));
+    QCOMPARE(source->canRebroadcastTransaction(Id(replacement)), true);
+    QVERIFY(!source->hasTransaction(QStringLiteral("unknown-txid")));
+    QCOMPARE(source->canRebroadcastTransaction(QStringLiteral("unknown-txid")), false);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

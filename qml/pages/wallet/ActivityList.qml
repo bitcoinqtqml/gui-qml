@@ -75,107 +75,11 @@ PageStack {
         Qt.callLater(stackView.clearStaleTransactionDetails)
     }
 
-    property var activeRebroadcastFeedback: null
-    property var displayedRebroadcastFeedback: null
-    property var pendingRebroadcastFeedback: []
-    property int rebroadcastSuccessDismissSeconds: 4
-
-    onActiveRebroadcastFeedbackChanged: {
-        if (activeRebroadcastFeedback) {
-            displayedRebroadcastFeedback = activeRebroadcastFeedback
-        } else if (!rebroadcastFeedbackToast.visible) {
-            displayedRebroadcastFeedback = null
-        }
-    }
-
-    function shortTxid(txid) {
-        return txid.length > 16 ? txid.substring(0, 8) + "…" + txid.slice(-8) : txid
-    }
-
-    function rebroadcastMessageFor(entry) {
-        if (!entry) return ""
-        const detail = stackView.currentItem as TransactionDetail
-        const otherOpenDetail = detail !== null
-            && detail.objectName === "activityDetailsPage"
-            && detail.txid.length > 0
-            && entry.txid.length > 0
-            && detail.txid !== entry.txid
-        if (entry.isError) {
-            if (otherOpenDetail) {
-                return entry.error.length > 0
-                    //: Error toast when rebroadcasting a different transaction than the one currently open. %1 is a shortened txid; %2 is the localized reason.
-                    ? qsTr("Could not rebroadcast transaction %1: %2").arg(shortTxid(entry.txid)).arg(entry.error)
-                    //: Error toast when rebroadcasting a different transaction than the one currently open. %1 is a shortened txid.
-                    : qsTr("Could not rebroadcast transaction %1.").arg(shortTxid(entry.txid))
-            }
-            return entry.error.length > 0
-                //: Error toast when rebroadcasting a wallet transaction fails. %1 is the localized reason.
-                ? qsTr("Could not rebroadcast transaction: %1").arg(entry.error)
-                //: Error toast when rebroadcasting a wallet transaction fails without a specific reason.
-                : qsTr("Could not rebroadcast transaction.")
-        }
-        if (otherOpenDetail) {
-            //: Confirmation toast when a different transaction than the one currently open is submitted for rebroadcast. %1 is a shortened txid.
-            return qsTr("Transaction %1 submitted for rebroadcast.").arg(shortTxid(entry.txid))
-        }
-        //: Confirmation toast when a wallet transaction is submitted for rebroadcast.
-        return qsTr("Transaction submitted for rebroadcast.")
-    }
-
-    function clearRebroadcastFeedback() {
-        pendingRebroadcastFeedback = []
-        activeRebroadcastFeedback = null
-        if (!rebroadcastFeedbackToast.visible) {
-            displayedRebroadcastFeedback = null
-        }
-    }
-
-    function enqueueRebroadcastFeedback(txid, error) {
-        const entry = { txid: txid, error: error, isError: error.length > 0 }
-        if (!activeRebroadcastFeedback && !rebroadcastFeedbackToast.visible) {
-            activeRebroadcastFeedback = entry
-            return
-        }
-        const nextQueue = pendingRebroadcastFeedback.slice()
-        nextQueue.push(entry)
-        pendingRebroadcastFeedback = nextQueue
-        // When visible, dismiss the active toast so consecutive results restart
-        // ToastBanner's timer cleanly and an older success timer can never dismiss
-        // a newer error. While hidden, preserve the queue until the tab returns.
-        if (stackView.visible && activeRebroadcastFeedback) {
-            activeRebroadcastFeedback = null
-        }
-    }
-
-    function advanceRebroadcastFeedback() {
-        if (!stackView || !stackView.visible || activeRebroadcastFeedback || rebroadcastFeedbackToast.visible) return
-        if (pendingRebroadcastFeedback.length === 0) return
-        const nextQueue = pendingRebroadcastFeedback.slice()
-        const next = nextQueue.shift()
-        pendingRebroadcastFeedback = nextQueue
-        activeRebroadcastFeedback = next
-    }
-
-    onVisibleChanged: {
-        if (visible && !activeRebroadcastFeedback && pendingRebroadcastFeedback.length > 0) {
-            Qt.callLater(stackView.advanceRebroadcastFeedback)
-        }
-    }
+    property alias rebroadcastSuccessDismissSeconds: rebroadcastFeedback.successDismissSeconds
 
     onWalletChanged: {
         paymentRequestModal.close()
-        clearRebroadcastFeedback()
         stackView.pop(null)
-    }
-
-    Connections {
-        target: stackView.wallet
-        function onTransactionRebroadcastFinished(txid, error) {
-            stackView.enqueueRebroadcastFeedback(txid, error)
-        }
-        function onWalletUnloaded() {
-            stackView.clearRebroadcastFeedback()
-        }
     }
 
     Connections {
@@ -197,43 +101,18 @@ PageStack {
 
     PaymentRequestModal { id: paymentRequestModal; parent: Overlay.overlay; wallet: stackView.wallet }
 
-    Rectangle {
-        visible: rebroadcastFeedbackToast.visible
-        z: 9
-        anchors.fill: rebroadcastFeedbackToast
-        radius: rebroadcastFeedbackToast.radius
-        color: Theme.color.background
-    }
-
-    ToastBanner {
-        id: rebroadcastFeedbackToast
-        objectName: "activityRebroadcastToast"
+    RebroadcastFeedback {
+        id: rebroadcastFeedback
         z: 10
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 24
         width: Math.min(480, parent.width - 32)
-        shown: stackView.visible && stackView.activeRebroadcastFeedback !== null
-        tone: stackView.displayedRebroadcastFeedback && stackView.displayedRebroadcastFeedback.isError
-            ? ToastBanner.Error
-            : ToastBanner.Success
-        text: stackView.rebroadcastMessageFor(stackView.displayedRebroadcastFeedback)
-        textObjectName: "activityRebroadcastToastText"
-        showsCloseButton: true
-        dismissAfter: stackView.activeRebroadcastFeedback && !stackView.activeRebroadcastFeedback.isError
-            ? stackView.rebroadcastSuccessDismissSeconds
-            : 0
-        onDismissed: {
-            stackView.activeRebroadcastFeedback = null
-            if (!visible) Qt.callLater(stackView.advanceRebroadcastFeedback)
-        }
-        onVisibleChanged: {
-            if (!visible && !stackView.activeRebroadcastFeedback) {
-                stackView.displayedRebroadcastFeedback = null
-                if (stackView.pendingRebroadcastFeedback.length > 0) {
-                    Qt.callLater(stackView.advanceRebroadcastFeedback)
-                }
-            }
+        wallet: stackView.wallet
+        active: stackView.visible
+        currentTxid: {
+            const detail = stackView.currentItem as TransactionDetail
+            return detail !== null && detail.objectName === "activityDetailsPage" ? detail.txid : ""
         }
     }
 

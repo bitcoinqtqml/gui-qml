@@ -54,6 +54,20 @@ Rectangle {
     visible: shown || hideAnim.running
 
     onTextChanged: if (text.length > 0) _displayedText = text
+    onDismissAfterChanged: {
+        if (dismissAfter <= 0) {
+            dismissTimer.stop()
+            fadeOutAnim.stop()
+            if (shown && visible) opacity = 1
+        }
+    }
+    function restartDismissTimer() {
+        fadeOutAnim.stop()
+        dismissTimer.stop()
+        if (!shown || !visible || hideAnim.running) return
+        opacity = 1
+        if (dismissAfter > 0) dismissTimer.start()
+    }
     onShownChanged: {
         if (shown) {
             // Shown again mid fade-out: visible never went false, so fade back in here.

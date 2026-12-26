@@ -999,6 +999,7 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void rebroadcastTransactionTracksPendingAndDeduplicates();
     void rebroadcastTransactionHandlesErrorsExceptionsAndRetry();
     void rebroadcastTransactionClearsPendingAndSuppressesLateCallbacksOnTeardown();
+    void rebroadcastFeedbackQueuePreservesErrorsUntilDismissedAndClearsOnUnload();
     void bumpTransactionOnLockedWalletRequiresPassword();
     void bumpTransactionWithPassphraseUnlocksCommitsAndRelocks();
     void bumpTransactionWithWrongPassphraseDoesNotSign();
@@ -4645,7 +4646,7 @@ void WalletQmlModelTests::sendTransactionWithPrivateKeysDisabledDoesNotCommit()
 void WalletQmlModelTests::receiveAddressPreferenceWriteHandlesDisabledSettings()
 {
     MockNode node;
-    node.update_rw_setting_fn = [](const auto&, const auto&) {
+    node.update_rw_setting_fn = [] [[noreturn]] (const auto&, const auto&) {
         throw std::logic_error("Attempt to write settings file when dynamic settings are disabled.");
     };
     auto [wallet, model] = MakePasswordWalletModel(&node);
@@ -5002,7 +5003,7 @@ void WalletQmlModelTests::rebroadcastTransactionHandlesErrorsExceptionsAndRetry(
     QVERIFY(!finished_spy.at(0).at(1).toString().isEmpty());
 
     // Caught std::exception and unknown exception route through the same signal.
-    wallet->rebroadcast_transaction_fn = [](const Txid&) -> util::Expected<void, wallet::WalletError> {
+    wallet->rebroadcast_transaction_fn = [] [[noreturn]] (const Txid&) -> util::Expected<void, wallet::WalletError> {
         throw std::runtime_error("backend exploded");
     };
     finished_spy.clear();
@@ -5012,7 +5013,7 @@ void WalletQmlModelTests::rebroadcastTransactionHandlesErrorsExceptionsAndRetry(
     QCOMPARE(finished_spy.count(), 1);
     QCOMPARE(finished_spy.at(0).at(1).toString(), QStringLiteral("backend exploded"));
 
-    wallet->rebroadcast_transaction_fn = [](const Txid&) -> util::Expected<void, wallet::WalletError> {
+    wallet->rebroadcast_transaction_fn = [] [[noreturn]] (const Txid&) -> util::Expected<void, wallet::WalletError> {
         throw 42;
     };
     finished_spy.clear();
@@ -5121,6 +5122,78 @@ void WalletQmlModelTests::rebroadcastTransactionClearsPendingAndSuppressesLateCa
         QCoreApplication::processEvents();
         QCOMPARE(finished_spy.count(), 0);
     }
+}
+
+void WalletQmlModelTests::rebroadcastFeedbackQueuePreservesErrorsUntilDismissedAndClearsOnUnload()
+{
+    const QString txid_a = QString::fromStdString(uint256{5}.ToString());
+    const QString txid_b = QString::fromStdString(uint256{6}.ToString());
+
+    ManualExecutor executor;
+    auto wallet_backend = std::make_unique<MockWallet>();
+    auto* wallet = wallet_backend.get();
+    interfaces::Wallet::UnloadFn unload_cb;
+    wallet->handle_unload_fn = [&](interfaces::Wallet::UnloadFn fn) {
+        unload_cb = std::move(fn);
+        return nullptr;
+    };
+    auto session = WalletSession::Create(executor, std::move(wallet_backend));
+    WalletQmlModel model{session};
+    executor.drain();
+    QCoreApplication::processEvents();
+    QVERIFY(!model.hasRebroadcastFeedback());
+
+    // 1. Error stays active when a subsequent success arrives; dismissing promotes the queued success.
+    wallet->rebroadcast_transaction_fn = [&](const Txid& id) -> util::Expected<void, wallet::WalletError> {
+        if (QString::fromStdString(id.ToString()) == txid_a) {
+            return util::Unexpected{wallet::WalletError{wallet::WalletErrorCode::GenericError, bilingual_str{"Mempool full", "Mempool full"}}};
+        }
+        return {};
+    };
+    model.rebroadcastTransaction(txid_a);
+    model.rebroadcastTransaction(txid_b);
+    executor.drain();
+    QCoreApplication::processEvents();
+
+    QVERIFY(model.hasRebroadcastFeedback());
+    QVERIFY(model.rebroadcastFeedbackIsError());
+    QCOMPARE(model.rebroadcastFeedbackTxid(), txid_a);
+    QCOMPARE(model.rebroadcastFeedbackError(), QStringLiteral("Mempool full"));
+
+    const int seq_before_dismiss = model.rebroadcastFeedbackSequence();
+    model.dismissRebroadcastFeedback();
+    QVERIFY(model.hasRebroadcastFeedback());
+    QVERIFY(!model.rebroadcastFeedbackIsError());
+    QCOMPARE(model.rebroadcastFeedbackTxid(), txid_b);
+    QCOMPARE(model.rebroadcastFeedbackError(), QString{});
+    QVERIFY(model.rebroadcastFeedbackSequence() > seq_before_dismiss);
+
+    // 2. Repeated success replaces the transient success and bumps sequence; error replaces success immediately.
+    const int seq_after_first_success = model.rebroadcastFeedbackSequence();
+    model.rebroadcastTransaction(txid_b);
+    executor.drain();
+    QCoreApplication::processEvents();
+    QVERIFY(model.hasRebroadcastFeedback());
+    QVERIFY(!model.rebroadcastFeedbackIsError());
+    QVERIFY(model.rebroadcastFeedbackSequence() > seq_after_first_success);
+
+    model.rebroadcastTransaction(txid_a);
+    executor.drain();
+    QCoreApplication::processEvents();
+    QVERIFY(model.hasRebroadcastFeedback());
+    QVERIFY(model.rebroadcastFeedbackIsError());
+    QCOMPARE(model.rebroadcastFeedbackTxid(), txid_a);
+    QCOMPARE(model.rebroadcastFeedbackError(), QStringLiteral("Mempool full"));
+
+    // 3. Wallet unload clears active and queued feedback.
+    QVERIFY(static_cast<bool>(unload_cb));
+    unload_cb();
+    QCoreApplication::processEvents();
+    QVERIFY(!model.hasRebroadcastFeedback());
+
+    model.beginShutdown();
+    executor.drain();
+    QCoreApplication::processEvents();
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN
