@@ -16,6 +16,7 @@
 #include <qml/models/nodemodel.h>
 #include <qml/models/peerlistmodel.h>
 #include <qml/models/rpcconsolemodel.h>
+#include <test/mocks/fakeurlopener.h>
 #include <test/mocks/mocknode.h>
 #include <util/translation.h>
 
@@ -56,6 +57,7 @@ private Q_SLOTS:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         TestNodeSession ts{node};
+        FakeUrlOpener url_opener;
         std::unique_ptr<QObject> model;
         std::function<void()> stop;
         switch (producer) {
@@ -78,7 +80,7 @@ private Q_SLOTS:
             break;
         }
         case 3: {
-            auto* instance = new DebugLogModel(ts.pool, fs::PathFromString(directory.filePath("debug.log").toStdString()));
+            auto* instance = new DebugLogModel(ts.pool, fs::PathFromString(directory.filePath("debug.log").toStdString()), url_opener);
             model.reset(instance);
             stop = [instance] { instance->stop(); };
             break;

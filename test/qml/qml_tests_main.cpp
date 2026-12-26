@@ -58,6 +58,7 @@
 #include <qml/localeformat.h>
 #include <qml/motionpreference.h>
 #include <qml/qrimageprovider.h>
+#include <qml/urlopener.h>
 
 class TestLocale : public QObject
 {
@@ -4658,10 +4659,10 @@ public:
     }
 };
 
-//! Stands in for the real UrlOpener so the popup's success and failure paths
-//! can be driven without launching a browser. Mirrors the production scheme
-//! allowlist so a test cannot pass on a URL the real opener would reject.
-class MockUrlOpener : public QObject
+//! Test double for UrlOpener so popup success and failure paths can be driven
+//! without launching a browser while still running the production scheme
+//! allowlist in UrlOpener::openUrl().
+class MockUrlOpener : public UrlOpener
 {
     Q_OBJECT
 
@@ -4672,27 +4673,25 @@ public:
     };
 
     explicit MockUrlOpener(std::shared_ptr<State> state = std::make_shared<State>(), QObject* parent = nullptr)
-        : QObject(parent), m_state(std::move(state))
+        : UrlOpener(parent), m_state(std::move(state))
     {
     }
 
     std::shared_ptr<State> state() const { return m_state; }
 
-    Q_INVOKABLE bool openUrl(const QString& url)
-    {
-        m_state->last_url = url;
-        const QUrl parsed(url, QUrl::StrictMode);
-        if (!parsed.isValid() || parsed.host().isEmpty()) return false;
-        const QString scheme = parsed.scheme().toLower();
-        if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https")) return false;
-        return m_state->open_result;
-    }
     Q_INVOKABLE void setOpenResult(bool ok) { m_state->open_result = ok; }
     Q_INVOKABLE QString lastUrl() const { return m_state->last_url; }
     Q_INVOKABLE void reset()
     {
         m_state->open_result = true;
         m_state->last_url.clear();
+    }
+
+protected:
+    bool openExternal(const QUrl& url) const override
+    {
+        m_state->last_url = url.toString();
+        return m_state->open_result;
     }
 
 private:

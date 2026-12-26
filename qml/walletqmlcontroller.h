@@ -30,6 +30,7 @@
 struct WalletLoadNotifications;
 
 class ExternalSignerModel;
+class UrlOpener;
 
 class WalletQmlController : public QObject
 {
@@ -53,9 +54,7 @@ class WalletQmlController : public QObject
     Q_PROPERTY(QString walletLocationOpenError READ walletLocationOpenError NOTIFY walletLocationOpenErrorChanged)
 
 public:
-    using OpenLocalPathFn = std::function<bool(const QString&)>;
-
-    explicit WalletQmlController(NodeSession& session, PreferencesStore& preferences, QObject* parent = nullptr);
+    explicit WalletQmlController(NodeSession& session, PreferencesStore& preferences, const UrlOpener& url_opener, QObject* parent = nullptr);
     ~WalletQmlController() override;
 
     Q_INVOKABLE void setSelectedWallet(QString path, QString wallet_format = QString());
@@ -102,7 +101,6 @@ public:
     QString lastImportedWalletName() const { return m_last_imported_wallet_name; }
     QString lastImportedWalletKeyScheme() const { return m_last_imported_wallet_key_scheme; }
     QString walletLocationOpenError() const { return m_wallet_location_open_error; }
-    void setOpenLocalPathFnForTesting(OpenLocalPathFn fn);
     // The signer checks that external signer wallet creation relies on.
     void setExternalSignerModel(ExternalSignerModel* model);
 
@@ -220,7 +218,7 @@ private:
     QString m_last_imported_wallet_key_scheme;
     QString m_wallet_location_open_error;
     QPointer<ExternalSignerModel> m_external_signer;
-    OpenLocalPathFn m_open_local_path_fn;
+    const UrlOpener& m_url_opener;
 
     // Suppress the global wallet-loaded notification while a multi-step create
     // flow (watch-only) finishes setup. The worker result publishes the wallet

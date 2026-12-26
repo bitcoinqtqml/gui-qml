@@ -739,11 +739,11 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::finished, &app, [&] { shutdown_finished = true; });
     // Read the file the node actually writes, so -debuglogfile=<file> and
     // -nodebuglogfile are honoured rather than assuming <datadir>/debug.log.
-    DebugLogModel debug_log_model{thread_pool, LogInstance().m_file_path, LogInstance().m_print_to_file};
+    DebugLogModel debug_log_model{thread_pool, LogInstance().m_file_path, url_opener, LogInstance().m_print_to_file};
 #ifdef ENABLE_WALLET
     std::unique_ptr<WalletQmlController> wallet_controller;
     if (wallet_enabled) {
-        wallet_controller = std::make_unique<WalletQmlController>(node_session, preferences_store);
+        wallet_controller = std::make_unique<WalletQmlController>(node_session, preferences_store, url_opener);
         QObject::connect(
             &init_executor, &QmlInitExecutor::initializeResult, wallet_controller.get(),
             [wallet_controller = wallet_controller.get(), &shutdown_requested](bool success, interfaces::BlockAndHeaderTipInfo, bool, bool backend_shutdown_requested) {

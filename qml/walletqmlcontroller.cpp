@@ -11,6 +11,7 @@
 #include <qml/guithread.h>
 #include <qml/models/walletbackupmodel.h>
 #include <qml/models/walletqmlmodel.h>
+#include <qml/urlopener.h>
 #include <qml/util.h>
 #include <qml/walletsession.h>
 
@@ -35,13 +36,11 @@
 
 #include <QDir>
 #include <QDirIterator>
-#include <QDesktopServices>
 #include <QFileInfo>
 #include <QMetaObject>
 #include <QRegularExpression>
 #include <QStringList>
 #include <QTimer>
-#include <QUrl>
 
 struct WalletLoadNotifications {
     std::mutex mutex;
@@ -196,7 +195,7 @@ QString ResolveManagedWalletReference(interfaces::WalletLoader& loader, const QS
 }
 } // namespace
 
-WalletQmlController::WalletQmlController(NodeSession& session, PreferencesStore& preferences, QObject* parent)
+WalletQmlController::WalletQmlController(NodeSession& session, PreferencesStore& preferences, const UrlOpener& url_opener, QObject* parent)
     : QObject(parent)
     , m_session(session)
     , m_preferences(preferences)
@@ -207,9 +206,7 @@ WalletQmlController::WalletQmlController(NodeSession& session, PreferencesStore&
     , m_empty_wallet(new WalletQmlModel(this))
     , m_selected_wallet(m_empty_wallet)
     , m_load_notifications(std::make_shared<WalletLoadNotifications>())
-    , m_open_local_path_fn([](const QString& path) {
-        return QDesktopServices::openUrl(QUrl::fromLocalFile(path));
-    })
+    , m_url_opener(url_opener)
 {
     m_empty_wallet->setNodeSession(&m_session);
     m_preferences.post([target = m_drain_target](QSettings& settings) {
@@ -353,7 +350,7 @@ bool WalletQmlController::openWalletLocation(WalletQmlModel* wallet)
     const QString open_path = wallet_location.isDir()
         ? wallet_location.absoluteFilePath()
         : wallet_location.absolutePath();
-    if (!m_open_local_path_fn(open_path)) {
+    if (!m_url_opener.openLocalPath(open_path)) {
         setWalletLocationOpenError(tr("Could not open wallet file location."));
         return false;
     }
@@ -1514,9 +1511,4 @@ void WalletQmlController::setWalletLocationOpenError(const QString& error)
 
     m_wallet_location_open_error = error;
     Q_EMIT walletLocationOpenErrorChanged();
-}
-
-void WalletQmlController::setOpenLocalPathFnForTesting(OpenLocalPathFn fn)
-{
-    m_open_local_path_fn = std::move(fn);
 }

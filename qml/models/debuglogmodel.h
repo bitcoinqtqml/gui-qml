@@ -17,9 +17,9 @@
 #include <QTimer>
 
 #include <atomic>
-#include <functional>
 #include <memory>
-#include <utility>
+
+class UrlOpener;
 
 //! List model for the in-app debug.log viewer.
 //!
@@ -68,7 +68,7 @@ public:
     //! log_path is the file the node writes to. Pass log_to_file = false when
     //! the node writes no log file (-nodebuglogfile): the model then reads
     //! nothing, since any file at log_path is left over from an earlier run.
-    explicit DebugLogModel(execution::Executor& executor, const fs::path& log_path, bool log_to_file = true, QObject* parent = nullptr);
+    explicit DebugLogModel(execution::Executor& executor, const fs::path& log_path, const UrlOpener& url_opener, bool log_to_file = true, QObject* parent = nullptr);
     ~DebugLogModel() override;
 
     // QAbstractListModel interface
@@ -123,12 +123,6 @@ public:
     //! banner reflects the last open attempt, not the log content.
     Q_INVOKABLE void clearOpenError();
     void stop();
-
-    using OpenLocalFileFn = std::function<bool(const QString&)>;
-    //! Replaces the hand-off to the desktop's file association, so tests can
-    //! drive the "no application is associated" failure without depending on
-    //! the machine having (or not having) a handler for .log files.
-    void setOpenLocalFileFnForTesting(OpenLocalFileFn fn) { m_open_local_file_fn = std::move(fn); }
 
 Q_SIGNALS:
     void drained();
@@ -246,7 +240,7 @@ private:
     //! page does not flash a disabled state before the first read lands.
     bool m_log_available{true};
 
-    OpenLocalFileFn m_open_local_file_fn;
+    const UrlOpener& m_url_opener;
 
     //! End-of-file state from the last successful worker read. Normal
     //! refreshes validate the anchor, seek to file_size, and parse only bytes

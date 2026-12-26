@@ -4,20 +4,20 @@
 
 #include <qml/models/debuglogmodel.h>
 
+#include <qml/urlopener.h>
+
 #include <logging.h>
 
 #include <algorithm>
 #include <utility>
 
 #include <QDateTime>
-#include <QDesktopServices>
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
 #include <QTimer>
-#include <QUrl>
 
 static const QRegularExpression TIMESTAMP_RX(
     QStringLiteral(R"(^(?:\[\*\]\s*)?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?Z\s*(.*)$)"));
@@ -65,13 +65,11 @@ bool IsLogCategory(const QString& value)
 
 } // namespace
 
-DebugLogModel::DebugLogModel(execution::Executor& executor, const fs::path& log_path, bool log_to_file, QObject* parent)
+DebugLogModel::DebugLogModel(execution::Executor& executor, const fs::path& log_path, const UrlOpener& url_opener, bool log_to_file, QObject* parent)
     : QAbstractListModel(parent)
     , m_log_path(log_path)
     , m_log_to_file(log_to_file)
-    , m_open_local_file_fn([](const QString& path) {
-        return QDesktopServices::openUrl(QUrl::fromLocalFile(path));
-    })
+    , m_url_opener(url_opener)
     , m_executor(executor)
     , m_strand(executor)
     , m_drain_target(std::make_shared<std::atomic<DebugLogModel*>>(this))
@@ -299,7 +297,7 @@ bool DebugLogModel::openLogFile()
     // because the method is invokable from QML at any time. With file logging
     // off, a file at the path is stale and must not be handed out either.
     if (!m_log_to_file || !fs::exists(m_log_path)) return false;
-    const bool ok = m_open_local_file_fn(path_str);
+    const bool ok = m_url_opener.openLocalPath(path_str);
     if (!ok) {
         m_external_open_error = tr("Could not open debug log file. "
                                    "No application is associated with this file type.");

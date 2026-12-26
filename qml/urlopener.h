@@ -10,52 +10,58 @@
 #include <QString>
 #include <QUrl>
 
-#include <functional>
-#include <utility>
-
-//! Hands an external URL to the operating system's default handler.
+//! Hands an external URL or local path to the operating system's default handler.
 //!
-//! This is the single point where the app leaves for an external application,
-//! so the scheme allowlist lives here rather than in QML: every URL that
-//! reaches it is either a compile-time constant or built from the
-//! user-configured third-party transaction template, and refusing anything
-//! outside http/https keeps a future caller from inheriting an unchecked
-//! handoff to the OS handler registry.
+//! This is the single point where the app leaves for an external application:
+//! - QML callers go through openUrl(), which enforces an http/https allowlist
+//!   so a future caller cannot inherit an unchecked handoff to the OS handler
+//!   registry.
+//! - C++ callers with validated paths (such as debug.log or a wallet folder)
+//!   go through the non-invokable openLocalPath().
 //!
-//! The open call itself is injectable so tests can drive both outcomes without
-//! launching a real browser, which keeps the production QML on one
-//! unconditional path.
+//! Test doubles subclass UrlOpener and override openExternal() so the real
+//! scheme validation and file:// conversion still run without launching an
+//! external application.
 class UrlOpener : public QObject
 {
     Q_OBJECT
 
 public:
-    using OpenUrlFn = std::function<bool(const QUrl&)>;
-
     explicit UrlOpener(QObject* parent = nullptr)
         : QObject(parent)
-        , m_open_url_fn([](const QUrl& url) { return QDesktopServices::openUrl(url); })
     {
     }
+
+    ~UrlOpener() override = default;
 
     //! Returns false when the URL is malformed, uses a scheme other than
     //! http/https, or no handler could be launched for it.
     //!
     //! Note that a launched handler that later fails still reports success:
     //! the platform only tells us whether a handler was started.
-    Q_INVOKABLE bool openUrl(const QString& url)
+    Q_INVOKABLE bool openUrl(const QString& url) const
     {
         const QUrl parsed(url, QUrl::StrictMode);
         if (!parsed.isValid() || parsed.host().isEmpty()) return false;
         const QString scheme = parsed.scheme().toLower();
         if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https")) return false;
-        return m_open_url_fn(parsed);
+        return openExternal(parsed);
     }
 
-    void setOpenUrlFnForTesting(OpenUrlFn fn) { m_open_url_fn = std::move(fn); }
+    //! Hands a local file or directory path to the OS handler.
+    //! Intentionally not Q_INVOKABLE: only C++ callers with validated paths
+    //! may open local files or directories.
+    bool openLocalPath(const QString& path) const
+    {
+        if (path.isEmpty()) return false;
+        return openExternal(QUrl::fromLocalFile(path));
+    }
 
-private:
-    OpenUrlFn m_open_url_fn;
+protected:
+    virtual bool openExternal(const QUrl& url) const
+    {
+        return QDesktopServices::openUrl(url);
+    }
 };
 
 #endif // BITCOIN_QML_URLOPENER_H
