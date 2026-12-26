@@ -15,7 +15,7 @@ WalletBackupModel::WalletBackupModel(std::shared_ptr<WalletSession> session,
 {
     if (m_session) {
         m_backup_task = std::make_unique<execution::AsyncTask>(
-            m_session->coreStrand(),
+            m_session->strand(),
             execution::SingleFlightPolicy::RejectIfBusy,
             [this] { Q_EMIT busyChanged(); });
     }

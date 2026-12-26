@@ -68,7 +68,7 @@ class WalletSessionTests : public QObject
     Q_OBJECT
 
 private Q_SLOTS:
-    void serializesCoreWorkAndCleansUpOffGuiOnClose()
+    void serializesWorkAndCleansUpOffGuiOnClose()
     {
         execution::ThreadPool pool{execution::ThreadPool::Config{.min_threads = 2}};
         const auto gui_thread = std::this_thread::get_id();
@@ -82,7 +82,7 @@ private Q_SLOTS:
         auto session = WalletSession::Create(pool, std::move(wallet));
         QVERIFY(session != nullptr);
         QCOMPARE(session->walletName(), QStringLiteral("test-wallet"));
-        QVERIFY(!session->onCoreStrand());
+        QVERIFY(!session->onStrand());
 
         session->registerHandler([&](interfaces::Wallet&) {
             return std::make_unique<TrackingHandler>(handler_disconnected, wallet_destroyed);
@@ -90,8 +90,8 @@ private Q_SLOTS:
 
         std::vector<int> order;
         for (int i = 1; i <= 5; ++i) {
-            QVERIFY(session->postCore([&, i](interfaces::Wallet&) {
-                QVERIFY(session->onCoreStrand());
+            QVERIFY(session->post([&, i](interfaces::Wallet&) {
+                QVERIFY(session->onStrand());
                 order.push_back(i);
             }));
         }
@@ -101,7 +101,7 @@ private Q_SLOTS:
             closed_on_gui = guithread::IsOnGuiThread();
         });
         QVERIFY(session->isClosing());
-        QVERIFY(!session->postCore([](interfaces::Wallet&) {}));
+        QVERIFY(!session->post([](interfaces::Wallet&) {}));
 
         QTRY_VERIFY_WITH_TIMEOUT(closed_on_gui, 2000);
         QCOMPARE(order, (std::vector<int>{1, 2, 3, 4, 5}));

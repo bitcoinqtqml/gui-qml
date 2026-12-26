@@ -21,7 +21,7 @@ constexpr auto MODEL_UPDATE_DELAY{std::chrono::milliseconds{250}};
 PeerListModel::PeerListModel(NodeSession& session, QObject* parent, bool backend_ready)
     : QAbstractListModel(parent),
       m_session(session),
-      m_refresh_task(session.nodeStrand(), execution::SingleFlightPolicy::Coalesce),
+      m_refresh_task(session.strand(), execution::SingleFlightPolicy::Coalesce),
       m_backend_ready(backend_ready)
 {
     m_timer = new QTimer(this);

@@ -362,7 +362,7 @@ void TransactionActivityModelTests::historyReadsLeaveTheEventLoopFreeAndDiscardS
     QTimer::singleShot(0, [&] { heartbeat = true; });
     QTRY_VERIFY(heartbeat);
     QVERIFY(model->loading());
-    QVERIFY(f.wallet->walletSession()->postCore([state = f.state, new_tx](interfaces::Wallet&) {
+    QVERIFY(f.wallet->walletSession()->post([state = f.state, new_tx](interfaces::Wallet&) {
         state->transactions.clear();
         state->put(new_tx);
     }));
@@ -578,7 +578,7 @@ void TransactionActivityModelTests::failedInitialHistoryRetainsWorkAfterNotifica
     const auto release = qScopeGuard([&] { gate->release.release(); });
     auto* model = f.wallet->transactionActivityModel();
     QTRY_VERIFY(gate->entered.available() > 0);
-    QVERIFY(f.wallet->walletSession()->postCore([state = f.state, new_tx, retry_fails](interfaces::Wallet&) {
+    QVERIFY(f.wallet->walletSession()->post([state = f.state, new_tx, retry_fails](interfaces::Wallet&) {
         state->put(new_tx);
         state->fail_history = retry_fails;
     }));

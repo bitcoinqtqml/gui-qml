@@ -280,7 +280,7 @@ void TransactionActivityModel::startWork()
     m_work_pending = true;
     const auto cancelled = m_cancelled;
     const QPointer<TransactionActivityModel> guard{this};
-    session->postCore(
+    session->post(
         [snapshot = std::move(snapshot), work, cancelled, guard, generation, detail_generation](interfaces::Wallet& wallet) mutable {
             std::optional<Snapshot> result;
             try {

@@ -52,7 +52,7 @@ QSETTINGS_ALLOWED = {
     "qml/models/settings_keys.h",
 }
 
-# Files allowed to reference interfaces::Wallet in session callbacks or core-strand helpers.
+# Files allowed to reference interfaces::Wallet in session callbacks or wallet-strand helpers.
 WALLET_ALLOWED = {
     "qml/walletsession.h",
     "qml/walletsession.cpp",
@@ -75,7 +75,7 @@ WALLET_ALLOWED = {
 }
 
 # Only sole-owner gateways, the startup application bootstrap, and the stack-scoped
-# core-strand relock guard may hold interfaces::Node / Chain / Wallet / WalletLoader members.
+# wallet-strand relock guard may hold interfaces::Node / Chain / Wallet / WalletLoader members.
 RAW_INTERFACE_MEMBER_ALLOWED = {
     "qml/bitcoinqmlapplication.h",
     "qml/nodesession.h",

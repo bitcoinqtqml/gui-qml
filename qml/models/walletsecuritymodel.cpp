@@ -16,9 +16,9 @@ WalletSecurityModel::WalletSecurityModel(std::shared_ptr<WalletSession> session,
         m_is_encrypted = m_session->initialIsCrypted();
         m_is_locked = m_session->initialIsLocked();
         m_refresh_task = std::make_unique<execution::AsyncTask>(
-            m_session->coreStrand(), execution::SingleFlightPolicy::Coalesce);
+            m_session->strand(), execution::SingleFlightPolicy::Coalesce);
         m_command_task = std::make_unique<execution::AsyncTask>(
-            m_session->coreStrand(),
+            m_session->strand(),
             execution::SingleFlightPolicy::RejectIfBusy,
             [this] { Q_EMIT busyChanged(); });
     }

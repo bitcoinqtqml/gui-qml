@@ -37,8 +37,8 @@ public:
     NodeSession(const NodeSession&) = delete;
     NodeSession& operator=(const NodeSession&) = delete;
 
-    // Schedule work on the serialized node strand.
-    bool postNode(std::function<void(interfaces::Node&)> work);
+    // Schedule work on the serialized session strand.
+    bool post(std::function<void(interfaces::Node&)> work);
 
     // Schedule work on a caller-owned strand on this session's pool.
     bool postOn(execution::Strand& strand, std::function<void(interfaces::Node&)> work);
@@ -66,8 +66,8 @@ public:
             std::move(on_failed));
     }
 
-    // Register a Core notification handler on the node strand. The handler is
-    // automatically disconnected on the node strand during close().
+    // Register a Core notification handler on the session strand. The handler is
+    // automatically disconnected on the session strand during close().
     void registerHandler(std::function<std::unique_ptr<interfaces::Handler>(interfaces::Node&)> factory);
 
     // Disconnect handlers and drain both session-owned strands. Callers
@@ -75,14 +75,14 @@ public:
     void close(std::function<void()> on_closed = {});
 
     execution::Executor& pool() noexcept { return m_pool; }
-    execution::Strand& nodeStrand() noexcept { return m_node_strand; }
+    execution::Strand& strand() noexcept { return m_strand; }
 
 private:
     friend class WalletSession;
 
     execution::Executor& m_pool;
     interfaces::Node& m_node;
-    execution::Strand m_node_strand;
+    execution::Strand m_strand;
     execution::Strand m_stop_strand;
     std::shared_ptr<std::vector<std::unique_ptr<interfaces::Handler>>> m_handlers;
     bool m_closing{false};

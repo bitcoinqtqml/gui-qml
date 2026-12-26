@@ -26,7 +26,7 @@ BumpTransactionModel::BumpTransactionModel(std::shared_ptr<WalletSession> sessio
 {
     if (m_session) {
         m_task = std::make_unique<execution::AsyncTask>(
-            m_session->coreStrand(), execution::SingleFlightPolicy::RejectIfBusy);
+            m_session->strand(), execution::SingleFlightPolicy::RejectIfBusy);
     }
 }
 

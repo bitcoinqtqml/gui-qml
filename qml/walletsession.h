@@ -36,8 +36,8 @@ class NodeSession;
 class PreferencesStore;
 
 // Sole owner and single-writer gateway for one open interfaces::Wallet.
-// All Core wallet access is serialized FIFO on m_core_strand. Registered
-// handlers are disconnected and m_wallet is destroyed directly on m_core_strand
+// All Core wallet access is serialized FIFO on m_strand. Registered
+// handlers are disconnected and m_wallet is destroyed directly on m_strand
 // during close() (optionally calling wallet->remove() when unloading from Core).
 class WalletSession final : public std::enable_shared_from_this<WalletSession>
 {
@@ -53,15 +53,15 @@ public:
     WalletSession(const WalletSession&) = delete;
     WalletSession& operator=(const WalletSession&) = delete;
 
-    // Schedule read or mutation work on the single-writer core strand.
-    bool postCore(std::function<void(interfaces::Wallet&)> work);
+    // Schedule read or mutation work on the single-writer wallet strand.
+    bool post(std::function<void(interfaces::Wallet&)> work);
 
-    // Run a single-flight AsyncTask bound to m_core_strand with guaranteed-valid
+    // Run a single-flight AsyncTask bound to m_strand with guaranteed-valid
     // interfaces::Wallet& access. Skips on_done if the wallet closed before execution.
     template <typename Work, typename Done, typename Failed = std::function<void(std::exception_ptr)>>
     bool run(execution::AsyncTask& task, Work work, Done on_done, Failed on_failed = {})
     {
-        assert(&task.executor() == &m_core_strand);
+        assert(&task.executor() == &m_strand);
         if (m_closing.load(std::memory_order_acquire)) return false;
 
         constexpr bool takes_cancel = std::invocable<Work&, interfaces::Wallet&, const std::atomic_bool&>;
@@ -97,13 +97,13 @@ public:
         }
     }
 
-    // Register a Core wallet notification handler on the core strand.
-    // Automatically disconnected on the core strand before wallet teardown.
+    // Register a Core wallet notification handler on the wallet strand.
+    // Automatically disconnected on the wallet strand before wallet teardown.
     void registerHandler(std::function<std::unique_ptr<interfaces::Handler>(interfaces::Wallet&)> factory);
 
-    // Begin async close: disconnect all handlers on core strand, optionally call
+    // Begin async close: disconnect all handlers on the wallet strand, optionally call
     // wallet->remove() if remove_wallet is true, destroy interfaces::Wallet on
-    // core strand, close the strand, and invoke on_closed on the GUI thread.
+    // the wallet strand, close the strand, and invoke on_closed on the GUI thread.
     void close(bool remove_wallet = false, std::function<void()> on_closed = {});
 
     bool isClosing() const noexcept { return m_closing.load(std::memory_order_acquire); }
@@ -124,13 +124,13 @@ public:
     CFeeRate dustRelayFee() const noexcept { return m_dust_relay_fee; }
     const QString& savedReceiveAddressType() const noexcept { return m_saved_receive_address_type; }
 
-    execution::Strand& coreStrand() noexcept { return m_core_strand; }
+    execution::Strand& strand() noexcept { return m_strand; }
     execution::Executor& pool() noexcept { return m_pool; }
     NodeSession* nodeSession() noexcept { return m_node_session; }
     PreferencesStore* preferences() noexcept { return m_preferences; }
 
-    // Debug/TSan assertion helper: true iff running on this session's core strand.
-    bool onCoreStrand() const noexcept { return m_core_strand.onCurrentThread(); }
+    // Debug/TSan assertion helper: true iff running on this session's strand.
+    bool onStrand() const noexcept { return m_strand.onCurrentThread(); }
 
 private:
     WalletSession(execution::Executor& pool,
@@ -141,7 +141,7 @@ private:
     execution::Executor& m_pool;
     NodeSession* m_node_session{nullptr};
     PreferencesStore* m_preferences{nullptr};
-    execution::Strand m_core_strand;
+    execution::Strand m_strand;
     std::unique_ptr<interfaces::Wallet> m_wallet;
     std::vector<std::unique_ptr<interfaces::Handler>> m_handlers;
     QString m_wallet_name;
