@@ -304,6 +304,67 @@ inline bool ClickQuickItem(QQuickItem* raw_item, QString* error_out = nullptr, i
     return true;
 }
 
+//! Deliver a real right-button mouse click to an item or a visible child handler
+//! accepting Qt::RightButton at its center, and confirm delivery.
+inline bool RightClickQuickItem(QQuickItem* raw_item, QString* error_out = nullptr, int timeout_ms = 10'000)
+{
+    const auto fail = [&](const QString& message) {
+        if (error_out) *error_out = message;
+        return false;
+    };
+    QPointer<QQuickItem> item = raw_item;
+    if (!WaitUntilClickable(item, error_out, timeout_ms, /*fail_fast_if_disabled=*/true)) return false;
+    const QPointF scene_center = item->mapToScene(item->boundingRect().center());
+    if (ItemCoveredByOpenPopup(item, scene_center)) {
+        return fail(QStringLiteral("Click target is covered by an open popup"));
+    }
+
+    QMetaMethod context_signal;
+    for (int i = item->metaObject()->methodCount() - 1; i >= 0 && !context_signal.isValid(); --i) {
+        const QMetaMethod method = item->metaObject()->method(i);
+        if (method.methodType() == QMetaMethod::Signal && method.name() == "contextMenuRequested") {
+            context_signal = method;
+        }
+    }
+    if (context_signal.isValid()) {
+        QSignalSpy requested{item, context_signal};
+        QTest::mouseClick(item->window(), Qt::RightButton, Qt::NoModifier, scene_center.toPoint());
+        if (requested.isEmpty()) QCoreApplication::processEvents();
+        if (requested.isEmpty()) {
+            return fail(QStringLiteral("Right-click did not trigger contextMenuRequested"));
+        }
+        return true;
+    }
+
+    QPointer<QQuickItem> receiver;
+    VisitObjectTree(item, [&](QObject* object) -> bool {
+        auto* candidate = qobject_cast<QQuickItem*>(object);
+        if (!candidate || !candidate->isVisible() || !candidate->isEnabled()) return true;
+        if ((candidate->acceptedMouseButtons() & Qt::RightButton) == 0) return true;
+        if (!candidate->contains(candidate->mapFromScene(scene_center))) return true;
+        if (!receiver || candidate->z() > receiver->z()) {
+            receiver = candidate;
+        }
+        return true;
+    });
+    if (!receiver) {
+        return fail(QStringLiteral("%1 (%2) has no visible item accepting right-click at its center")
+                        .arg(item->objectName(), QString::fromLatin1(item->metaObject()->className())));
+    }
+
+    MouseDeliveryFilter filter;
+    receiver->installEventFilter(&filter);
+    QTest::mouseClick(item->window(), Qt::RightButton, Qt::NoModifier, scene_center.toPoint());
+    QCoreApplication::processEvents();
+    if (receiver) receiver->removeEventFilter(&filter);
+    if (!filter.press_seen || !filter.release_seen) {
+        return fail(QStringLiteral("Right-click did not reach target (press=%1 release=%2)")
+                        .arg(filter.press_seen)
+                        .arg(filter.release_seen));
+    }
+    return true;
+}
+
 //! Click an item that has no pointer handler, only to assert that the click
 //! changes nothing. Delivery cannot be verified, so never use this to drive the UI.
 inline bool ClickQuickItemWithoutHandler(QQuickItem* raw_item, QString* error_out = nullptr, int timeout_ms = 10'000)

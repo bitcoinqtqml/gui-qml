@@ -4,8 +4,10 @@
 
 #include <test/integration/runner/test_cases.h>
 #include <test/integration/fixture/test_wallet.h>
+#include <common/args.h>
 #include <qml/models/activityfilterproxymodel.h>
 #include <qt/bitcoinunits.h>
+#include <util/fs.h>
 
 #include <QDate>
 #include <QFile>
@@ -427,6 +429,157 @@ private Q_SLOTS:
         QTRY_COMPARE(m_filter->rowCount(), 2);
         QCOMPARE(m_filter->transactionCount(), 2);
         QCOMPARE(m_filter->requestCount(), 0);
+    }
+
+    void manualRebroadcastTriggersCoreWalletAndHidesAfterConfirmation()
+    {
+        const auto funding_address = QString::fromStdString(
+            qmltest::Rpc(m_app, "getnewaddress", {}, m_wallet->name()).get_str());
+        UniValue gen_params{UniValue::VARR};
+        gen_params.push_back(101);
+        gen_params.push_back(funding_address.toStdString());
+        qmltest::Rpc(m_app, "generatetoaddress", gen_params);
+
+        const auto recipient_address = QString::fromStdString(
+            qmltest::Rpc(m_app, "getnewaddress", {}, m_wallet->name()).get_str());
+        UniValue send_params{UniValue::VOBJ};
+        send_params.pushKV("address", recipient_address.toStdString());
+        send_params.pushKV("amount", 0.25);
+        send_params.pushKV("fee_rate", 1);
+        const auto txid = QString::fromStdString(
+            qmltest::Rpc(m_app, "sendtoaddress", send_params, m_wallet->name()).get_str());
+
+        UniValue gettx_params{UniValue::VARR};
+        gettx_params.push_back(txid.toStdString());
+        const auto tx_info = qmltest::Rpc(m_app, "gettransaction", gettx_params, m_wallet->name());
+        QCOMPARE(tx_info.find_value("confirmations").getInt<int>(), 0);
+
+        const auto mempool = qmltest::Rpc(m_app, "getrawmempool");
+        bool in_mempool{false};
+        for (const auto& entry : mempool.getValues()) {
+            if (entry.get_str() == txid.toStdString()) {
+                in_mempool = true;
+                break;
+            }
+        }
+        QVERIFY(in_mempool);
+
+        UniValue list_params{UniValue::VARR};
+        list_params.push_back("*");
+        list_params.push_back(500);
+        const auto tx_count_before = qmltest::Rpc(m_app, "listtransactions", list_params, m_wallet->name()).size();
+
+        QVERIFY(qmltest::SetText(m_app, "activitySearchField", txid));
+        QTRY_COMPARE(m_filter->rowCount(), 1);
+        const QByteArray row_name = QByteArray{"activityItem_"} + txid.toLatin1();
+        QVERIFY(qmltest::WaitForVisible(m_app, row_name.constData()));
+
+        const QString debug_log_path = QString::fromStdString(fs::PathToString(gArgs.GetDataDirNet() / "debug.log"));
+        qint64 log_offset{0};
+        if (QFile log_file{debug_log_path}; log_file.exists()) {
+            log_offset = log_file.size();
+        }
+
+        // Trigger manual rebroadcast via the real Activity right-click menu.
+        QSignalSpy rebroadcast_finished{m_wallet, &WalletQmlModel::transactionRebroadcastFinished};
+        QVERIFY(qmltest::RightClick(m_app, row_name.constData()));
+        auto* row_menu = qmltest::WaitForVisible(m_app, "activityRowContextMenu");
+        QVERIFY(row_menu);
+        QTRY_VERIFY(row_menu->property("opened").toBool());
+        auto* row_rebroadcast = qmltest::WaitForVisible(m_app, "activityRebroadcastTransaction");
+        QVERIFY(row_rebroadcast);
+        QTRY_VERIFY(row_rebroadcast->property("enabled").toBool());
+        QVERIFY(qmltest::Click(row_rebroadcast));
+        QTRY_VERIFY(!row_menu->property("visible").toBool());
+
+        QTRY_COMPARE(rebroadcast_finished.count(), 1);
+        QCOMPARE(rebroadcast_finished.at(0).at(0).toString(), txid);
+        QCOMPARE(rebroadcast_finished.at(0).at(1).toString(), QString{});
+
+        auto* toast = qmltest::WaitForVisible(m_app, "activityRebroadcastToast");
+        QVERIFY(toast);
+        auto* toast_text = qmltest::Find(m_app, "activityRebroadcastToastText");
+        QVERIFY(toast_text);
+        QTRY_COMPARE(toast_text->property("text").toString(), QStringLiteral("Transaction submitted for rebroadcast."));
+
+        const QByteArray expected_log =
+            QByteArray{"Submitting wtx "} + txid.toLatin1() + " to mempool and for broadcast to peers";
+        QTRY_VERIFY([&] {
+            QFile log_file{debug_log_path};
+            if (!log_file.open(QIODevice::ReadOnly)) return false;
+            log_file.seek(log_offset);
+            return log_file.readAll().contains(expected_log);
+        }());
+
+        const auto tx_count_after = qmltest::Rpc(m_app, "listtransactions", list_params, m_wallet->name()).size();
+        QCOMPARE(tx_count_after, tx_count_before);
+
+        // Verify the action is also visible in TransactionDetail while unconfirmed.
+        auto* row = qmltest::WaitForVisible(m_app, row_name.constData());
+        QVERIFY(row);
+        QVERIFY(qmltest::Click(qmltest::FindVisible(row, "activityRowOpenButton")));
+        auto* details = qmltest::WaitForVisible(m_app, "activityDetailsPage");
+        QVERIFY(details);
+        QTRY_VERIFY(!details->property("detailsLoading").toBool());
+        QVERIFY(qmltest::Click(m_app, "transactionDetailMoreButton"));
+        auto* detail_menu = qmltest::WaitForVisible(m_app, "transactionDetailMoreMenu");
+        QVERIFY(detail_menu);
+        QTRY_VERIFY(detail_menu->property("opened").toBool());
+        auto* detail_rebroadcast = qmltest::Find(m_app, "transactionRebroadcastTransaction");
+        QVERIFY(detail_rebroadcast);
+        QVERIFY(detail_rebroadcast->property("visible").toBool());
+        QVERIFY(detail_rebroadcast->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(detail_menu, "close"));
+        QTRY_VERIFY(!detail_menu->property("visible").toBool());
+
+        // Confirm the transaction and verify the action disappears in both views.
+        mineBlockToAddress(funding_address);
+        auto* status_pill = qmltest::Find(m_app, "transactionConfirmationPill");
+        QVERIFY(status_pill);
+        QTRY_COMPARE(status_pill->property("text").toString(), QStringLiteral("1 confirmation"));
+
+        QVERIFY(qmltest::Click(m_app, "transactionDetailMoreButton"));
+        QTRY_VERIFY(detail_menu->property("opened").toBool());
+        QVERIFY(!detail_rebroadcast->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(detail_menu, "close"));
+        QTRY_VERIFY(!detail_menu->property("visible").toBool());
+
+        QVERIFY(qmltest::Click(m_app, "activityDetailsBackButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, row_name.constData()));
+        QVERIFY(qmltest::RightClick(m_app, row_name.constData()));
+        QTRY_VERIFY(row_menu->property("opened").toBool());
+        QVERIFY(!row_rebroadcast->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(row_menu, "close"));
+        QTRY_VERIFY(!row_menu->property("visible").toBool());
+
+        // A replaced unconfirmed transaction hides rebroadcast while its unconfirmed replacement stays eligible.
+        const auto orig_txid = QString::fromStdString(
+            qmltest::Rpc(m_app, "sendtoaddress", send_params, m_wallet->name()).get_str());
+        UniValue bump_params{UniValue::VARR};
+        bump_params.push_back(orig_txid.toStdString());
+        const auto bump_result = qmltest::Rpc(m_app, "bumpfee", bump_params, m_wallet->name());
+        const auto replacement_txid = QString::fromStdString(bump_result.find_value("txid").get_str());
+
+        QVERIFY(qmltest::SetText(m_app, "activitySearchField", orig_txid));
+        QTRY_COMPARE(m_filter->rowCount(), 1);
+        QTRY_VERIFY(!m_filter->index(0, 0).data(TransactionActivityModel::ReplacedByTxidRole).toString().isEmpty());
+        const QByteArray orig_row_name = QByteArray{"activityItem_"} + orig_txid.toLatin1();
+        QVERIFY(qmltest::WaitForVisible(m_app, orig_row_name.constData()));
+        QVERIFY(qmltest::RightClick(m_app, orig_row_name.constData()));
+        QTRY_VERIFY(row_menu->property("opened").toBool());
+        QVERIFY(!row_rebroadcast->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(row_menu, "close"));
+        QTRY_VERIFY(!row_menu->property("visible").toBool());
+
+        QVERIFY(qmltest::SetText(m_app, "activitySearchField", replacement_txid));
+        QTRY_COMPARE(m_filter->rowCount(), 1);
+        const QByteArray repl_row_name = QByteArray{"activityItem_"} + replacement_txid.toLatin1();
+        QVERIFY(qmltest::WaitForVisible(m_app, repl_row_name.constData()));
+        QVERIFY(qmltest::RightClick(m_app, repl_row_name.constData()));
+        QTRY_VERIFY(row_menu->property("opened").toBool());
+        QVERIFY(row_rebroadcast->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(row_menu, "close"));
+        QTRY_VERIFY(!row_menu->property("visible").toBool());
     }
 };
 
