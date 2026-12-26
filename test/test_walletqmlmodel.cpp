@@ -158,25 +158,11 @@ struct DrainWalletModel {
     }
 };
 
-struct OwnedWalletModel {
-    std::unique_ptr<TestWalletSession> test_session;
-    std::unique_ptr<WalletQmlModel, DrainWalletModel> model;
-
-    explicit operator bool() const { return model != nullptr; }
-    WalletQmlModel* operator->() const { return model.get(); }
-    WalletQmlModel& operator*() const { return *model; }
-    WalletQmlModel* get() const { return model.get(); }
-    void reset()
-    {
-        model.reset();
-        test_session.reset();
-    }
-};
-
 template <typename Wallet>
-struct WalletModelHarness {
-    Wallet* wallet;
-    OwnedWalletModel model;
+struct WalletModelFixture {
+    Wallet* wallet{nullptr}; // Non-owning, owned through the session.
+    std::unique_ptr<TestWalletSession> session;
+    std::unique_ptr<WalletQmlModel, DrainWalletModel> model;
 };
 
 class ReviewMockWallet : public MockWallet
@@ -235,7 +221,7 @@ private:
     return true;
 }
 
-WalletModelHarness<MockWallet> MakeWalletModel(
+WalletModelFixture<MockWallet> MakeWalletModel(
     interfaces::Node* node = nullptr,
     wallet::CWallet* raw_wallet = nullptr,
     std::function<void(MockWallet&)> configure = {})
@@ -257,10 +243,14 @@ WalletModelHarness<MockWallet> MakeWalletModel(
     };
     if (configure) configure(*wallet_view);
 
-    auto test_session = std::make_unique<TestWalletSession>(std::move(wallet), node);
-    auto model = std::unique_ptr<WalletQmlModel, DrainWalletModel>{new WalletQmlModel(test_session->session)};
-    if (!WaitForWalletModelReady(*model)) return {nullptr, {}};
-    return {wallet_view, OwnedWalletModel{std::move(test_session), std::move(model)}};
+    auto session = std::make_unique<TestWalletSession>(std::move(wallet), node);
+    auto model = std::unique_ptr<WalletQmlModel, DrainWalletModel>{new WalletQmlModel(session->session)};
+    if (!WaitForWalletModelReady(*model)) return {};
+    return {
+        wallet_view,
+        std::move(session),
+        std::move(model),
+    };
 }
 
 void SetValidRecipient(WalletQmlModel& model,
@@ -650,17 +640,21 @@ public:
     std::unique_ptr<interfaces::Handler> handleCanGetAddressesChanged(CanGetAddressesChangedFn) override { return MakeNoopHandler(); }
 };
 
-WalletModelHarness<FakePasswordWallet> MakePasswordWalletModel(
+WalletModelFixture<FakePasswordWallet> MakePasswordWalletModel(
     interfaces::Node* node = nullptr,
     std::function<void(FakePasswordWallet&)> configure = {})
 {
     auto wallet = std::make_unique<FakePasswordWallet>();
     if (configure) configure(*wallet);
     FakePasswordWallet* const wallet_view{wallet.get()};
-    auto test_session = std::make_unique<TestWalletSession>(std::move(wallet), node);
-    std::unique_ptr<WalletQmlModel, DrainWalletModel> model{new WalletQmlModel(test_session->session)};
-    if (!WaitForWalletModelReady(*model)) return {nullptr, {}};
-    return {wallet_view, OwnedWalletModel{std::move(test_session), std::move(model)}};
+    auto session = std::make_unique<TestWalletSession>(std::move(wallet), node);
+    std::unique_ptr<WalletQmlModel, DrainWalletModel> model{new WalletQmlModel(session->session)};
+    if (!WaitForWalletModelReady(*model)) return {};
+    return {
+        wallet_view,
+        std::move(session),
+        std::move(model),
+    };
 }
 
 bool EnsureReceivingAddressAndWait(WalletQmlModel& model, bool next = false, const QString& type = {})
@@ -858,37 +852,37 @@ private Q_SLOTS:
     void feeTargetIndex_mapsStandardTargets();
     void customFeeRateUpdatesEstimatedTarget();
     void maximumKeepsAmountWhenValidAddressCannotBeEstimated() {
-        auto [wallet, model] = MakeWalletModel();
-        QVERIFY(model);
-        SetValidRecipient(*model);
+        auto fixture = MakeWalletModel();
+        QVERIFY(fixture.model);
+        SetValidRecipient(*fixture.model);
         const COutPoint selected{Txid{}, 1};
-        model->selectCoin(selected);
+        fixture.model->selectCoin(selected);
         // With a valid address, preserve the existing amount if no sendall
         // estimate can be made. Gross prefilling is only for an empty address.
-        model->useMaximum();
-        QTRY_VERIFY_WITH_TIMEOUT(!model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
-        QCOMPARE(model->sendRecipientList()->currentRecipient()->cAmount(), CAmount{50'000});
-        QCOMPARE(model->estimatedFeeSatoshi(), -1);
-        QVERIFY(model->isSelectedCoin(selected));
+        fixture.model->useMaximum();
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
+        QCOMPARE(fixture.model->sendRecipientList()->currentRecipient()->cAmount(), CAmount{50'000});
+        QCOMPARE(fixture.model->estimatedFeeSatoshi(), -1);
+        QVERIFY(fixture.model->isSelectedCoin(selected));
     }
     void previewExposesFeeInputCountAndTotalDebit() {
-        auto [wallet, model] = MakeWalletModel();
-        QVERIFY(model);
-        SetValidRecipient(*model);
-        wallet->create_transaction_fn = [](const std::vector<wallet::CRecipient>&, const wallet::CCoinControl&, bool, int& change_pos, CAmount& fee) -> util::Result<CTransactionRef> {
+        auto fixture = MakeWalletModel();
+        QVERIFY(fixture.model);
+        SetValidRecipient(*fixture.model);
+        fixture.wallet->create_transaction_fn = [](const std::vector<wallet::CRecipient>&, const wallet::CCoinControl&, bool, int& change_pos, CAmount& fee) -> util::Result<CTransactionRef> {
             CMutableTransaction tx;
             tx.vin.resize(2);
             fee = 300;
             change_pos = -1;
             return MakeTransactionRef(tx);
         };
-        model->setCustomFeeEnabled(true);
-        model->setCustomFeeRate("2.5");
-        model->scheduleFeeEstimates();
-        QTRY_COMPARE_WITH_TIMEOUT(model->estimatedFeeSatoshi(), 300, FEE_ESTIMATE_TIMEOUT_MS);
-        QCOMPARE(model->estimatedInputCount(), 2);
-        QCOMPARE(model->estimatedFeeRate(), QString("2.5"));
-        QCOMPARE(model->sendTotalSatoshi(), 50'300);
+        fixture.model->setCustomFeeEnabled(true);
+        fixture.model->setCustomFeeRate("2.5");
+        fixture.model->scheduleFeeEstimates();
+        QTRY_COMPARE_WITH_TIMEOUT(fixture.model->estimatedFeeSatoshi(), 300, FEE_ESTIMATE_TIMEOUT_MS);
+        QCOMPARE(fixture.model->estimatedInputCount(), 2);
+        QCOMPARE(fixture.model->estimatedFeeRate(), QString("2.5"));
+        QCOMPARE(fixture.model->sendTotalSatoshi(), 50'300);
     }
     void estimatedFeeForTarget_returnsEmptyWhenUnavailable();
     void scheduleFeeEstimates_populatesFormattedEstimates();
@@ -1028,37 +1022,37 @@ void WalletQmlModelTests::cleanupTestCase()
 
 void WalletQmlModelTests::displayNameDefaultsToWalletName()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
 
-    QCOMPARE(model->displayName(), QString("fake-wallet"));
-    model->setDisplayName("Personal");
-    QCOMPARE(model->displayName(), QString("Personal"));
+    QCOMPARE(fixture.model->displayName(), QString("fake-wallet"));
+    fixture.model->setDisplayName("Personal");
+    QCOMPARE(fixture.model->displayName(), QString("Personal"));
 }
 
 void WalletQmlModelTests::detailPropertiesReflectWalletCapabilities()
 {
     {
-        auto [wallet, model] = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
+        auto fixture = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
             w.private_keys_disabled = true;
             w.external_signer = true;
         });
-        QVERIFY(model);
-        QCOMPARE(model->keyScheme(), QString("Watch-only"));
-        QCOMPARE(model->privateKeysStatus(), QString("Disabled"));
-        QCOMPARE(model->externalSignerStatus(), QString("Enabled"));
-        QVERIFY(!model->canManagePassphrase());
+        QVERIFY(fixture.model);
+        QCOMPARE(fixture.model->keyScheme(), QString("Watch-only"));
+        QCOMPARE(fixture.model->privateKeysStatus(), QString("Disabled"));
+        QCOMPARE(fixture.model->externalSignerStatus(), QString("Enabled"));
+        QVERIFY(!fixture.model->canManagePassphrase());
     }
 
     {
-        auto [wallet, model] = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
+        auto fixture = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
             w.private_keys_disabled = false;
             w.external_signer = true;
         });
-        QVERIFY(model);
-        QCOMPARE(model->keyScheme(), QString("Single-key"));
-        QCOMPARE(model->privateKeysStatus(), QString("Enabled"));
-        QVERIFY(model->canManagePassphrase());
+        QVERIFY(fixture.model);
+        QCOMPARE(fixture.model->keyScheme(), QString("Single-key"));
+        QCOMPARE(fixture.model->privateKeysStatus(), QString("Enabled"));
+        QVERIFY(fixture.model->canManagePassphrase());
     }
 }
 
@@ -1080,51 +1074,51 @@ void WalletQmlModelTests::encryptWalletUpdatesSecurityState()
 
 void WalletQmlModelTests::changeWalletPassphraseForwardsPasswords()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
 
-    QVERIFY(model->changeWalletPassphrase("secret", "new-secret"));
-    QTRY_COMPARE(wallet->change_passphrase_calls, 1);
-    QTRY_VERIFY(!model->security()->busy());
-    QCOMPARE(wallet->changed_passphrases.size(), size_t{1});
-    QCOMPARE(wallet->changed_passphrases.front().first, std::string("secret"));
-    QCOMPARE(wallet->changed_passphrases.front().second, std::string("new-secret"));
+    QVERIFY(fixture.model->changeWalletPassphrase("secret", "new-secret"));
+    QTRY_COMPARE(fixture.wallet->change_passphrase_calls, 1);
+    QTRY_VERIFY(!fixture.model->security()->busy());
+    QCOMPARE(fixture.wallet->changed_passphrases.size(), size_t{1});
+    QCOMPARE(fixture.wallet->changed_passphrases.front().first, std::string("secret"));
+    QCOMPARE(fixture.wallet->changed_passphrases.front().second, std::string("new-secret"));
 
-    QVERIFY(model->changeWalletPassphrase("wrong", "new-secret"));
-    QTRY_COMPARE(model->settingsError(), QString("The current wallet password was incorrect."));
+    QVERIFY(fixture.model->changeWalletPassphrase("wrong", "new-secret"));
+    QTRY_COMPARE(fixture.model->settingsError(), QString("The current wallet password was incorrect."));
 }
 
 void WalletQmlModelTests::backupWalletForwardsPath()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     const QString target = dir.filePath("fake-wallet.bak");
 
-    QVERIFY(model->backupWallet(target));
-    QTRY_COMPARE(wallet->backup_calls, 1);
+    QVERIFY(fixture.model->backupWallet(target));
+    QTRY_COMPARE(fixture.wallet->backup_calls, 1);
     QTRY_VERIFY(QFileInfo::exists(target));
-    QVERIFY(model->settingsError().isEmpty());
+    QVERIFY(fixture.model->settingsError().isEmpty());
 }
 
 void WalletQmlModelTests::availableReceiveAddressTypesHideUnavailableTaproot()
 {
     {
-        auto [wallet, model] = MakePasswordWalletModel();
-        QVERIFY(model);
+        auto fixture = MakePasswordWalletModel();
+        QVERIFY(fixture.model);
 
-        QVariantList types = model->availableReceiveAddressTypes();
+        QVariantList types = fixture.model->availableReceiveAddressTypes();
         QCOMPARE(types.size(), 4);
         QCOMPARE(types.front().toMap().value("id").toString(), QString("bech32m"));
     }
 
     {
-        auto [wallet, model] = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
+        auto fixture = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
             w.taproot_enabled = false;
         });
-        QVERIFY(model);
-        QVariantList types = model->availableReceiveAddressTypes();
+        QVERIFY(fixture.model);
+        QVariantList types = fixture.model->availableReceiveAddressTypes();
         QCOMPARE(types.size(), 3);
         for (const QVariant& type : types) {
             QVERIFY(type.toMap().value("id").toString() != QString("bech32m"));
@@ -1149,44 +1143,44 @@ void WalletQmlModelTests::receiveAddressTypeDefaultPersistsPerWallet()
         std::lock_guard lock(settings_mutex);
         settings[key] = value;
     };
-    auto [wallet, model] = MakePasswordWalletModel(&node, [](FakePasswordWallet& w) {
+    auto fixture = MakePasswordWalletModel(&node, [](FakePasswordWallet& w) {
         w.default_address_type = OutputType::BECH32;
     });
-    QVERIFY(model);
-    QCOMPARE(model->defaultReceiveAddressType(), QString("bech32m"));
+    QVERIFY(fixture.model);
+    QCOMPARE(fixture.model->defaultReceiveAddressType(), QString("bech32m"));
 
-    model->setDefaultReceiveAddressType("p2sh-segwit");
-    QCOMPARE(model->defaultReceiveAddressType(), QString("p2sh-segwit"));
+    fixture.model->setDefaultReceiveAddressType("p2sh-segwit");
+    QCOMPARE(fixture.model->defaultReceiveAddressType(), QString("p2sh-segwit"));
     QTRY_VERIFY(node.getPersistentSetting("qml_receive_address_types")["fake-wallet"].isStr());
     const auto saved = node.getPersistentSetting("qml_receive_address_types");
     QCOMPARE(saved["fake-wallet"].get_str(), std::string("p2sh-segwit"));
     QCOMPARE(saved["other-wallet"].get_str(), std::string("legacy"));
-    auto [restored_wallet, restored_model] = MakePasswordWalletModel(&node);
-    QVERIFY(restored_model);
-    QCOMPARE(restored_model->defaultReceiveAddressType(), QString("p2sh-segwit"));
+    auto restored = MakePasswordWalletModel(&node);
+    QVERIFY(restored.model);
+    QCOMPARE(restored.model->defaultReceiveAddressType(), QString("p2sh-segwit"));
 
-    model->setDefaultReceiveAddressType("invalid");
-    QCOMPARE(model->defaultReceiveAddressType(), QString("p2sh-segwit"));
-    model->setDefaultReceiveAddressType("bech32m");
-    QCOMPARE(model->defaultReceiveAddressType(), QString("bech32m"));
+    fixture.model->setDefaultReceiveAddressType("invalid");
+    QCOMPARE(fixture.model->defaultReceiveAddressType(), QString("p2sh-segwit"));
+    fixture.model->setDefaultReceiveAddressType("bech32m");
+    QCOMPARE(fixture.model->defaultReceiveAddressType(), QString("bech32m"));
     QTRY_COMPARE(node.getPersistentSetting("qml_receive_address_types")["fake-wallet"].get_str(), std::string("bech32m"));
 
-    auto [no_taproot_wallet, no_taproot_model] = MakePasswordWalletModel(&node, [](FakePasswordWallet& w) {
+    auto no_taproot = MakePasswordWalletModel(&node, [](FakePasswordWallet& w) {
         w.taproot_enabled = false;
     });
-    QVERIFY(no_taproot_model);
-    QCOMPARE(no_taproot_model->defaultReceiveAddressType(), QString("bech32"));
+    QVERIFY(no_taproot.model);
+    QCOMPARE(no_taproot.model->defaultReceiveAddressType(), QString("bech32"));
     {
         std::lock_guard lock(settings_mutex);
         settings["qml_receive_address_types"] = common::SettingsValue{"malformed"};
     }
-    auto [malformed_wallet, malformed_model] = MakePasswordWalletModel(&node, [](FakePasswordWallet& w) {
+    auto malformed = MakePasswordWalletModel(&node, [](FakePasswordWallet& w) {
         w.taproot_enabled = false;
     });
-    QVERIFY(malformed_model);
-    QCOMPARE(malformed_model->defaultReceiveAddressType(), QString("bech32"));
-    malformed_model->setDefaultReceiveAddressType("legacy");
-    QCOMPARE(malformed_model->defaultReceiveAddressType(), QString("legacy"));
+    QVERIFY(malformed.model);
+    QCOMPARE(malformed.model->defaultReceiveAddressType(), QString("bech32"));
+    malformed.model->setDefaultReceiveAddressType("legacy");
+    QCOMPARE(malformed.model->defaultReceiveAddressType(), QString("legacy"));
 }
 
 void WalletQmlModelTests::receivingAddressIsStableUntilRotatedOrPaid()
@@ -1198,31 +1192,31 @@ void WalletQmlModelTests::receivingAddressIsStableUntilRotatedOrPaid()
     node.update_rw_setting_fn = [&node](const auto& key, const auto& value) {
         node.SetPersistentSetting(key, value);
     };
-    auto [wallet, model] = MakePasswordWalletModel(&node);
-    QVERIFY(model);
-    QVERIFY(EnsureReceivingAddressAndWait(*model));
-    QCOMPARE(wallet->new_destination_types.back(), OutputType::BECH32M);
-    const auto address = model->receivingAddress()->address();
+    auto fixture = MakePasswordWalletModel(&node);
+    QVERIFY(fixture.model);
+    QVERIFY(EnsureReceivingAddressAndWait(*fixture.model));
+    QCOMPARE(fixture.wallet->new_destination_types.back(), OutputType::BECH32M);
+    const auto address = fixture.model->receivingAddress()->address();
     QVERIFY(!address.isEmpty());
-    QVERIFY(EnsureReceivingAddressAndWait(*model));
-    QCOMPARE(wallet->get_new_destination_calls, 1);
-    QVERIFY(EnsureReceivingAddressAndWait(*model, true));
-    QCOMPARE(wallet->get_new_destination_calls, 2);
-    QVERIFY(EnsureReceivingAddressAndWait(*model, false, "bech32"));
-    QCOMPARE(wallet->new_destination_types.back(), OutputType::BECH32);
-    QCOMPARE(model->defaultReceiveAddressType(), QString("bech32"));
+    QVERIFY(EnsureReceivingAddressAndWait(*fixture.model));
+    QCOMPARE(fixture.wallet->get_new_destination_calls, 1);
+    QVERIFY(EnsureReceivingAddressAndWait(*fixture.model, true));
+    QCOMPARE(fixture.wallet->get_new_destination_calls, 2);
+    QVERIFY(EnsureReceivingAddressAndWait(*fixture.model, false, "bech32"));
+    QCOMPARE(fixture.wallet->new_destination_types.back(), OutputType::BECH32);
+    QCOMPARE(fixture.model->defaultReceiveAddressType(), QString("bech32"));
 
     CMutableTransaction incoming;
-    incoming.vout.emplace_back(1, GetScriptForDestination(model->receivingAddress()->destination()));
+    incoming.vout.emplace_back(1, GetScriptForDestination(fixture.model->receivingAddress()->destination()));
     const auto payment = MakeIncomingPayment(incoming, {true});
-    wallet->setWalletTxsFn([payment] { return std::set<interfaces::WalletTx>{payment}; });
-    model->currentPaymentRequest()->setLabel("Too late");
-    QVERIFY(!CommitReceivingPaymentRequestAndWait(*model));
-    QVERIFY(model->receivingAddress()->paymentReceived());
-    QCOMPARE(model->receiveRequests()->count(), 0);
-    QVERIFY(EnsureReceivingAddressAndWait(*model));
-    QCOMPARE(wallet->get_new_destination_calls, 4);
-    QCOMPARE(wallet->set_address_receive_request_calls, 0);
+    fixture.wallet->setWalletTxsFn([payment] { return std::set<interfaces::WalletTx>{payment}; });
+    fixture.model->currentPaymentRequest()->setLabel("Too late");
+    QVERIFY(!CommitReceivingPaymentRequestAndWait(*fixture.model));
+    QVERIFY(fixture.model->receivingAddress()->paymentReceived());
+    QCOMPARE(fixture.model->receiveRequests()->count(), 0);
+    QVERIFY(EnsureReceivingAddressAndWait(*fixture.model));
+    QCOMPARE(fixture.wallet->get_new_destination_calls, 4);
+    QCOMPARE(fixture.wallet->set_address_receive_request_calls, 0);
     settings.remove(fake_key);
 }
 
@@ -1239,46 +1233,46 @@ void WalletQmlModelTests::receivingAddressCreationAndRequestPersistenceAreSepara
     const QString fake_key = QStringLiteral("receiveAddressReservations/w_") + QString::fromLatin1(QByteArray("fake-wallet").toHex());
     QSettings settings;
     settings.remove(fake_key);
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    QVERIFY(EnsureReceivingAddressAndWait(*model));
-    const auto address = model->receivingAddress()->address();
-    QCOMPARE(model->receiveRequests()->count(), 0);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    QVERIFY(EnsureReceivingAddressAndWait(*fixture.model));
+    const auto address = fixture.model->receivingAddress()->address();
+    QCOMPARE(fixture.model->receiveRequests()->count(), 0);
     QTRY_VERIFY((settings.sync(), settings.contains(fake_key)));
     // Reopening the wallet restores its unused receiving address without
     // consuming another key or saving a payment request.
-    auto [restored_wallet, restored_model] = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
+    auto restored = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
         w.get_address_result = true;
     });
-    QVERIFY(restored_model);
+    QVERIFY(restored.model);
     std::atomic_bool prefs_loaded{false};
-    QVERIFY(restored_model->walletSession()->preferences()->post([&prefs_loaded](QSettings&) {
+    QVERIFY(restored.model->walletSession()->preferences()->post([&prefs_loaded](QSettings&) {
         guithread::PostToGui([&prefs_loaded] { prefs_loaded.store(true, std::memory_order_release); });
     }));
     QTRY_VERIFY(prefs_loaded.load(std::memory_order_acquire));
-    QVERIFY(EnsureReceivingAddressAndWait(*restored_model));
-    QCOMPARE(restored_model->receivingAddress()->address(), address);
-    QCOMPARE(restored_wallet->get_new_destination_calls, 0);
-    model->currentPaymentRequest()->setNoteSelf(note);
-    wallet->set_address_receive_request_result = false;
-    QVERIFY(!CommitReceivingPaymentRequestAndWait(*model));
-    QCOMPARE(model->receivingAddress()->address(), address);
+    QVERIFY(EnsureReceivingAddressAndWait(*restored.model));
+    QCOMPARE(restored.model->receivingAddress()->address(), address);
+    QCOMPARE(restored.wallet->get_new_destination_calls, 0);
+    fixture.model->currentPaymentRequest()->setNoteSelf(note);
+    fixture.wallet->set_address_receive_request_result = false;
+    QVERIFY(!CommitReceivingPaymentRequestAndWait(*fixture.model));
+    QCOMPARE(fixture.model->receivingAddress()->address(), address);
     QTRY_VERIFY((settings.sync(), settings.contains(fake_key)));
-    wallet->set_address_receive_request_result = true;
-    QVERIFY(CommitReceivingPaymentRequestAndWait(*model));
-    QCOMPARE(model->currentPaymentRequest()->address(), address);
-    QCOMPARE(wallet->get_new_destination_calls, 1);
-    QCOMPARE(model->receiveRequests()->count(), 1);
-    QCOMPARE(model->currentPaymentRequest()->amount()->satoshi(), CAmount{0});
-    QCOMPARE(model->currentPaymentRequest()->label(), QString{});
-    QCOMPARE(model->currentPaymentRequest()->message(), QString{});
-    QCOMPARE(model->currentPaymentRequest()->noteSelf(), note);
-    QVERIFY(!CommitReceivingPaymentRequestAndWait(*model));
-    QVERIFY(model->receivingAddress()->address().isEmpty());
+    fixture.wallet->set_address_receive_request_result = true;
+    QVERIFY(CommitReceivingPaymentRequestAndWait(*fixture.model));
+    QCOMPARE(fixture.model->currentPaymentRequest()->address(), address);
+    QCOMPARE(fixture.wallet->get_new_destination_calls, 1);
+    QCOMPARE(fixture.model->receiveRequests()->count(), 1);
+    QCOMPARE(fixture.model->currentPaymentRequest()->amount()->satoshi(), CAmount{0});
+    QCOMPARE(fixture.model->currentPaymentRequest()->label(), QString{});
+    QCOMPARE(fixture.model->currentPaymentRequest()->message(), QString{});
+    QCOMPARE(fixture.model->currentPaymentRequest()->noteSelf(), note);
+    QVERIFY(!CommitReceivingPaymentRequestAndWait(*fixture.model));
+    QVERIFY(fixture.model->receivingAddress()->address().isEmpty());
     QTRY_VERIFY((settings.sync(), !settings.contains(fake_key)));
-    model->currentPaymentRequest()->clear();
-    QVERIFY(EnsureReceivingAddressAndWait(*model));
-    QCOMPARE(wallet->get_new_destination_calls, 2);
+    fixture.model->currentPaymentRequest()->clear();
+    QVERIFY(EnsureReceivingAddressAndWait(*fixture.model));
+    QCOMPARE(fixture.wallet->get_new_destination_calls, 2);
     settings.remove(fake_key);
 }
 
@@ -1300,9 +1294,9 @@ void WalletQmlModelTests::feeTargetIndex_mapsStandardTargets()
 
 void WalletQmlModelTests::customFeeRateUpdatesEstimatedTarget()
 {
-    auto [wallet, model] = MakeWalletModel();
-    QVERIFY(model);
-    wallet->get_minimum_fee_fn = [](const wallet::CCoinControl& control) {
+    auto fixture = MakeWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->get_minimum_fee_fn = [](const wallet::CCoinControl& control) {
         switch (control.m_confirm_target.value_or(0)) {
         case 2: return CAmount{10'000};
         case 3: return CAmount{7'000};
@@ -1315,48 +1309,48 @@ void WalletQmlModelTests::customFeeRateUpdatesEstimatedTarget()
         }
     };
 
-    model->setCustomFeeRate("5.1");
-    QTRY_COMPARE(model->feeTargetBlocks(), 4U);
-    model->setCustomFeeRate("3");
-    QTRY_COMPARE(model->feeTargetBlocks(), 6U);
-    model->setCustomFeeRate("0.5");
-    QTRY_COMPARE(model->feeTargetBlocks(), 25U);
-    model->setCustomFeeRate("0.1");
-    QTRY_COMPARE(model->feeTargetBlocks(), 50U);
-    model->setCustomFeeRate("12");
-    QTRY_COMPARE(model->feeTargetBlocks(), 2U);
+    fixture.model->setCustomFeeRate("5.1");
+    QTRY_COMPARE(fixture.model->feeTargetBlocks(), 4U);
+    fixture.model->setCustomFeeRate("3");
+    QTRY_COMPARE(fixture.model->feeTargetBlocks(), 6U);
+    fixture.model->setCustomFeeRate("0.5");
+    QTRY_COMPARE(fixture.model->feeTargetBlocks(), 25U);
+    fixture.model->setCustomFeeRate("0.1");
+    QTRY_COMPARE(fixture.model->feeTargetBlocks(), 50U);
+    fixture.model->setCustomFeeRate("12");
+    QTRY_COMPARE(fixture.model->feeTargetBlocks(), 2U);
 
-    model->setCustomFeeTarget(3);
-    QCOMPARE(model->feeTargetBlocks(), 3U);
-    QTRY_COMPARE(model->customFeeRate(), QStringLiteral("7.000"));
+    fixture.model->setCustomFeeTarget(3);
+    QCOMPARE(fixture.model->feeTargetBlocks(), 3U);
+    QTRY_COMPARE(fixture.model->customFeeRate(), QStringLiteral("7.000"));
 
-    model->setCustomFeeTarget(50);
-    QCOMPARE(model->feeTargetBlocks(), 50U);
-    QTRY_COMPARE(model->customFeeRate(), QStringLiteral("0.200"));
+    fixture.model->setCustomFeeTarget(50);
+    QCOMPARE(fixture.model->feeTargetBlocks(), 50U);
+    QTRY_COMPARE(fixture.model->customFeeRate(), QStringLiteral("0.200"));
 
-    wallet->get_minimum_fee_fn = [](const wallet::CCoinControl&) { return CAmount{1'000}; };
-    model->setCustomFeeRate("2");
-    QVERIFY(DrainWalletCoreStrand(*model));
-    QCOMPARE(model->feeTargetBlocks(), 50U);
+    fixture.wallet->get_minimum_fee_fn = [](const wallet::CCoinControl&) { return CAmount{1'000}; };
+    fixture.model->setCustomFeeRate("2");
+    QVERIFY(DrainWalletCoreStrand(*fixture.model));
+    QCOMPARE(fixture.model->feeTargetBlocks(), 50U);
 
-    wallet->get_minimum_fee_fn = [](const wallet::CCoinControl&) { return CAmount{0}; };
-    model->setCustomFeeTarget(6);
-    QVERIFY(DrainWalletCoreStrand(*model));
+    fixture.wallet->get_minimum_fee_fn = [](const wallet::CCoinControl&) { return CAmount{0}; };
+    fixture.model->setCustomFeeTarget(6);
+    QVERIFY(DrainWalletCoreStrand(*fixture.model));
     QCoreApplication::processEvents();
-    QCOMPARE(model->feeTargetBlocks(), 6U);
-    QCOMPARE(model->customFeeRate(), QStringLiteral("2"));
+    QCOMPARE(fixture.model->feeTargetBlocks(), 6U);
+    QCOMPARE(fixture.model->customFeeRate(), QStringLiteral("2"));
 
     // A slider-suggested rate is cleared when a subsequent target has no estimate.
-    wallet->get_minimum_fee_fn = [](const wallet::CCoinControl&) { return CAmount{3'500}; };
-    model->setCustomFeeTarget(4);
-    QTRY_COMPARE(model->customFeeRate(), QStringLiteral("3.500"));
-    wallet->get_minimum_fee_fn = [](const wallet::CCoinControl&) { return CAmount{0}; };
-    model->setCustomFeeTarget(6);
-    QVERIFY(DrainWalletCoreStrand(*model));
+    fixture.wallet->get_minimum_fee_fn = [](const wallet::CCoinControl&) { return CAmount{3'500}; };
+    fixture.model->setCustomFeeTarget(4);
+    QTRY_COMPARE(fixture.model->customFeeRate(), QStringLiteral("3.500"));
+    fixture.wallet->get_minimum_fee_fn = [](const wallet::CCoinControl&) { return CAmount{0}; };
+    fixture.model->setCustomFeeTarget(6);
+    QVERIFY(DrainWalletCoreStrand(*fixture.model));
     QCoreApplication::processEvents();
-    QCOMPARE(model->feeTargetBlocks(), 6U);
-    QCOMPARE(model->customFeeRate(), QString{});
-    QVERIFY(!model->customFeeRateValid());
+    QCOMPARE(fixture.model->feeTargetBlocks(), 6U);
+    QCOMPARE(fixture.model->customFeeRate(), QString{});
+    QVERIFY(!fixture.model->customFeeRateValid());
 }
 
 void WalletQmlModelTests::estimatedFeeForTarget_returnsEmptyWhenUnavailable()
@@ -1370,18 +1364,18 @@ void WalletQmlModelTests::estimatedFeeForTarget_returnsEmptyWhenUnavailable()
 
 void WalletQmlModelTests::scheduleFeeEstimates_populatesFormattedEstimates()
 {
-    auto [wallet, model] = MakeWalletModel();
-    QVERIFY(model);
-    SetValidRecipient(*model);
+    auto fixture = MakeWalletModel();
+    QVERIFY(fixture.model);
+    SetValidRecipient(*fixture.model);
 
     QSemaphore release_first_call;
     std::atomic<bool> first_call_started{false};
     std::atomic<bool> first_call_blocked{false};
     ThreadSafeCallLog<FeeEstimateCall> calls;
 
-    [[maybe_unused]] auto verify_wallet = wallet->VerifyOnExit();
-    wallet->ExpectNoCalls(wallet->calls.getNewDestination);
-    wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
+    [[maybe_unused]] auto verify_wallet = fixture.wallet->VerifyOnExit();
+    fixture.wallet->ExpectNoCalls(fixture.wallet->calls.getNewDestination);
+    fixture.wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
                                         const wallet::CCoinControl& coin_control,
                                         bool sign,
                                         int& change_pos,
@@ -1402,11 +1396,11 @@ void WalletQmlModelTests::scheduleFeeEstimates_populatesFormattedEstimates()
         return util::Result<CTransactionRef>{MakeTransactionRef(CMutableTransaction{})};
     };
 
-    model->scheduleFeeEstimates();
+    fixture.model->scheduleFeeEstimates();
 
     QTRY_VERIFY_WITH_TIMEOUT(first_call_started.load(), FEE_ESTIMATE_TIMEOUT_MS);
-    QTRY_VERIFY_WITH_TIMEOUT(model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
-    QCOMPARE(model->estimatedFeeForTarget(6), QString());
+    QTRY_VERIFY_WITH_TIMEOUT(fixture.model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
+    QCOMPARE(fixture.model->estimatedFeeForTarget(6), QString());
 
     release_first_call.release();
 
@@ -1416,11 +1410,11 @@ void WalletQmlModelTests::scheduleFeeEstimates_populatesFormattedEstimates()
                                                   {6, false, false, std::nullopt, 1},
                                                   {10, false, false, std::nullopt, 1},
                                               });
-    QTRY_VERIFY_WITH_TIMEOUT(!model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
-    QCOMPARE(model->estimatedFeeForTarget(2), QStringLiteral("0.00000100 BTC"));
-    QCOMPARE(model->estimatedFeeForTarget(6), QStringLiteral("0.00000200 BTC"));
-    QCOMPARE(model->estimatedFeeForTarget(10), QStringLiteral("0.00000600 BTC"));
-    QCOMPARE(model->estimatedFee(), QStringLiteral("0.00000200 BTC"));
+    QTRY_VERIFY_WITH_TIMEOUT(!fixture.model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
+    QCOMPARE(fixture.model->estimatedFeeForTarget(2), QStringLiteral("0.00000100 BTC"));
+    QCOMPARE(fixture.model->estimatedFeeForTarget(6), QStringLiteral("0.00000200 BTC"));
+    QCOMPARE(fixture.model->estimatedFeeForTarget(10), QStringLiteral("0.00000600 BTC"));
+    QCOMPARE(fixture.model->estimatedFee(), QStringLiteral("0.00000200 BTC"));
 }
 
 void WalletQmlModelTests::scheduleFeeEstimates_reportsUnavailableNetworkEstimates()
@@ -1429,51 +1423,51 @@ void WalletQmlModelTests::scheduleFeeEstimates_reportsUnavailableNetworkEstimate
     auto chain = interfaces::MakeChain(node_context);
     wallet::CWallet raw_wallet{chain.get(), "fallback-disabled-test", nullptr};
     raw_wallet.m_allow_fallback_fee = false;
-    auto [wallet, model] = MakeWalletModel(nullptr, &raw_wallet);
-    QVERIFY(model);
-    SetValidRecipient(*model);
+    auto fixture = MakeWalletModel(nullptr, &raw_wallet);
+    QVERIFY(fixture.model);
+    SetValidRecipient(*fixture.model);
 
-    [[maybe_unused]] auto verify_wallet = wallet->VerifyOnExit();
-    wallet->ExpectNoCalls(wallet->calls.getRequiredFee);
-    wallet->get_fee_reason_fn = [](const wallet::CCoinControl&) { return FeeReason::FALLBACK; };
+    [[maybe_unused]] auto verify_wallet = fixture.wallet->VerifyOnExit();
+    fixture.wallet->ExpectNoCalls(fixture.wallet->calls.getRequiredFee);
+    fixture.wallet->get_fee_reason_fn = [](const wallet::CCoinControl&) { return FeeReason::FALLBACK; };
 
-    model->scheduleFeeEstimates();
+    fixture.model->scheduleFeeEstimates();
 
-    QTRY_VERIFY_WITH_TIMEOUT(!model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
-    QVERIFY(model->feeEstimationUnavailable());
-    QCOMPARE(model->estimatedFeeForTarget(2), QString());
-    QCOMPARE(model->estimatedFeeForTarget(6), QString());
-    QCOMPARE(model->estimatedFeeForTarget(10), QString());
-    QCOMPARE(model->estimatedFeeSatoshi(), qint64{-1});
-    QCOMPARE(wallet->calls.createTransaction.load(), 0);
+    QTRY_VERIFY_WITH_TIMEOUT(!fixture.model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
+    QVERIFY(fixture.model->feeEstimationUnavailable());
+    QCOMPARE(fixture.model->estimatedFeeForTarget(2), QString());
+    QCOMPARE(fixture.model->estimatedFeeForTarget(6), QString());
+    QCOMPARE(fixture.model->estimatedFeeForTarget(10), QString());
+    QCOMPARE(fixture.model->estimatedFeeSatoshi(), qint64{-1});
+    QCOMPARE(fixture.wallet->calls.createTransaction.load(), 0);
 
-    wallet->create_transaction_fn = [](const std::vector<wallet::CRecipient>&, const wallet::CCoinControl&, bool,
+    fixture.wallet->create_transaction_fn = [](const std::vector<wallet::CRecipient>&, const wallet::CCoinControl&, bool,
                                        int& change_pos, CAmount& fee) -> util::Result<CTransactionRef> {
         change_pos = -1;
         fee = 250;
         return MakeTransactionRef(CMutableTransaction{});
     };
 
-    wallet->get_fee_reason_fn = [](const wallet::CCoinControl&) { return FeeReason::FEE_RATE_ESTIMATOR; };
-    QSignalSpy estimate_changed{model.get(), &WalletQmlModel::estimatedFeeChanged};
-    model->scheduleFeeEstimates();
+    fixture.wallet->get_fee_reason_fn = [](const wallet::CCoinControl&) { return FeeReason::FEE_RATE_ESTIMATOR; };
+    QSignalSpy estimate_changed{fixture.model.get(), &WalletQmlModel::estimatedFeeChanged};
+    fixture.model->scheduleFeeEstimates();
 
-    QTRY_VERIFY_WITH_TIMEOUT(!model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
-    QVERIFY(!model->feeEstimationUnavailable());
-    QCOMPARE(model->estimatedFeeSatoshi(), qint64{250});
+    QTRY_VERIFY_WITH_TIMEOUT(!fixture.model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
+    QVERIFY(!fixture.model->feeEstimationUnavailable());
+    QCOMPARE(fixture.model->estimatedFeeSatoshi(), qint64{250});
     QVERIFY(estimate_changed.count() > 0);
 
-    wallet->get_fee_reason_fn = [](const wallet::CCoinControl&) { return FeeReason::FALLBACK; };
-    model->scheduleFeeEstimates();
-    QTRY_VERIFY_WITH_TIMEOUT(!model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
-    QVERIFY(model->feeEstimationUnavailable());
+    fixture.wallet->get_fee_reason_fn = [](const wallet::CCoinControl&) { return FeeReason::FALLBACK; };
+    fixture.model->scheduleFeeEstimates();
+    QTRY_VERIFY_WITH_TIMEOUT(!fixture.model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
+    QVERIFY(fixture.model->feeEstimationUnavailable());
 
     raw_wallet.m_allow_fallback_fee = true;
-    model->scheduleFeeEstimates();
+    fixture.model->scheduleFeeEstimates();
 
-    QTRY_VERIFY_WITH_TIMEOUT(!model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
-    QVERIFY(!model->feeEstimationUnavailable());
-    QCOMPARE(model->estimatedFeeSatoshi(), qint64{250});
+    QTRY_VERIFY_WITH_TIMEOUT(!fixture.model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
+    QVERIFY(!fixture.model->feeEstimationUnavailable());
+    QCOMPARE(fixture.model->estimatedFeeSatoshi(), qint64{250});
 }
 
 void WalletQmlModelTests::setFeeTargetBlocks_refreshesAnUnavailableTarget()
@@ -1482,51 +1476,51 @@ void WalletQmlModelTests::setFeeTargetBlocks_refreshesAnUnavailableTarget()
     auto chain = interfaces::MakeChain(node_context);
     wallet::CWallet raw_wallet{chain.get(), "fallback-disabled-preset-test", nullptr};
     raw_wallet.m_allow_fallback_fee = false;
-    auto [wallet, model] = MakeWalletModel(nullptr, &raw_wallet);
-    QVERIFY(model);
-    SetValidRecipient(*model);
+    auto fixture = MakeWalletModel(nullptr, &raw_wallet);
+    QVERIFY(fixture.model);
+    SetValidRecipient(*fixture.model);
 
-    [[maybe_unused]] auto verify_wallet = wallet->VerifyOnExit();
-    wallet->ExpectNoCalls(wallet->calls.getRequiredFee);
-    wallet->create_transaction_fn = [](const std::vector<wallet::CRecipient>&, const wallet::CCoinControl&, bool,
+    [[maybe_unused]] auto verify_wallet = fixture.wallet->VerifyOnExit();
+    fixture.wallet->ExpectNoCalls(fixture.wallet->calls.getRequiredFee);
+    fixture.wallet->create_transaction_fn = [](const std::vector<wallet::CRecipient>&, const wallet::CCoinControl&, bool,
                                        int& change_pos, CAmount& fee) -> util::Result<CTransactionRef> {
         change_pos = -1;
         fee = 250;
         return MakeTransactionRef(CMutableTransaction{});
     };
     std::atomic<bool> fast_target_recovered{false};
-    wallet->get_fee_reason_fn = [&](const wallet::CCoinControl& coin_control) {
+    fixture.wallet->get_fee_reason_fn = [&](const wallet::CCoinControl& coin_control) {
         return coin_control.m_confirm_target == 2u && !fast_target_recovered ? FeeReason::FALLBACK
                                                                             : FeeReason::FEE_RATE_ESTIMATOR;
     };
 
-    model->setFeeTargetBlocks(6);
-    model->scheduleFeeEstimates();
-    QTRY_VERIFY_WITH_TIMEOUT(!model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
-    QVERIFY(!model->feeEstimationUnavailable());
-    QCOMPARE(model->estimatedFeeForTarget(2), QString());
+    fixture.model->setFeeTargetBlocks(6);
+    fixture.model->scheduleFeeEstimates();
+    QTRY_VERIFY_WITH_TIMEOUT(!fixture.model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
+    QVERIFY(!fixture.model->feeEstimationUnavailable());
+    QCOMPARE(fixture.model->estimatedFeeForTarget(2), QString());
 
     fast_target_recovered = true;
-    model->setFeeTargetBlocks(2);
-    QVERIFY(model->feeEstimatePending());
-    QTRY_VERIFY_WITH_TIMEOUT(!model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
-    QVERIFY(!model->feeEstimationUnavailable());
-    QCOMPARE(model->estimatedFeeSatoshi(), qint64{250});
+    fixture.model->setFeeTargetBlocks(2);
+    QVERIFY(fixture.model->feeEstimatePending());
+    QTRY_VERIFY_WITH_TIMEOUT(!fixture.model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
+    QVERIFY(!fixture.model->feeEstimationUnavailable());
+    QCOMPARE(fixture.model->estimatedFeeSatoshi(), qint64{250});
 }
 
 void WalletQmlModelTests::scheduleFeeEstimates_usesStaticRegtestFeeOverride()
 {
     ChainSelectionGuard chain_guard{ChainType::REGTEST};
-    auto [wallet, model] = MakeWalletModel();
-    QVERIFY(model);
-    SetValidRecipient(*model, VALID_REGTEST_ADDRESS);
+    auto fixture = MakeWalletModel();
+    QVERIFY(fixture.model);
+    SetValidRecipient(*fixture.model, VALID_REGTEST_ADDRESS);
 
     ThreadSafeCallLog<FeeEstimateCall> calls;
 
-    [[maybe_unused]] auto verify_wallet = wallet->VerifyOnExit();
-    wallet->ExpectNoCalls(wallet->calls.getNewDestination);
-    wallet->ExpectNoCalls(wallet->calls.getRequiredFee);
-    wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
+    [[maybe_unused]] auto verify_wallet = fixture.wallet->VerifyOnExit();
+    fixture.wallet->ExpectNoCalls(fixture.wallet->calls.getNewDestination);
+    fixture.wallet->ExpectNoCalls(fixture.wallet->calls.getRequiredFee);
+    fixture.wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
                                         const wallet::CCoinControl& coin_control,
                                         bool sign,
                                         int& change_pos,
@@ -1546,12 +1540,12 @@ void WalletQmlModelTests::scheduleFeeEstimates_usesStaticRegtestFeeOverride()
         return util::Result<CTransactionRef>{MakeTransactionRef(CMutableTransaction{})};
     };
 
-    model->scheduleFeeEstimates();
+    fixture.model->scheduleFeeEstimates();
 
-    QTRY_COMPARE_WITH_TIMEOUT(model->estimatedFeeForTarget(6), QStringLiteral("0.00000250 BTC"), FEE_ESTIMATE_TIMEOUT_MS);
-    QCOMPARE(model->estimatedFeeForTarget(2), QStringLiteral("0.00000250 BTC"));
-    QCOMPARE(model->estimatedFeeForTarget(6), QStringLiteral("0.00000250 BTC"));
-    QCOMPARE(model->estimatedFeeForTarget(10), QStringLiteral("0.00000250 BTC"));
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.model->estimatedFeeForTarget(6), QStringLiteral("0.00000250 BTC"), FEE_ESTIMATE_TIMEOUT_MS);
+    QCOMPARE(fixture.model->estimatedFeeForTarget(2), QStringLiteral("0.00000250 BTC"));
+    QCOMPARE(fixture.model->estimatedFeeForTarget(6), QStringLiteral("0.00000250 BTC"));
+    QCOMPARE(fixture.model->estimatedFeeForTarget(10), QStringLiteral("0.00000250 BTC"));
     CompareFeeEstimateCalls(calls.Snapshot(), {
                                                   {0, false, false, CAmount{wallet::DEFAULT_TRANSACTION_MINFEE}, 1},
                                                   {0, false, false, CAmount{wallet::DEFAULT_TRANSACTION_MINFEE}, 1},
@@ -1566,12 +1560,12 @@ void WalletQmlModelTests::regtestFeeOverrideRespectsWalletMinimum()
     auto chain = interfaces::MakeChain(node_context);
     wallet::CWallet raw_wallet{chain.get(), "regtest-minimum-test", nullptr};
     raw_wallet.m_min_fee = CFeeRate{2000};
-    auto [wallet, model] = MakeWalletModel(nullptr, &raw_wallet);
-    QVERIFY(model);
-    SetValidRecipient(*model, VALID_REGTEST_ADDRESS);
+    auto fixture = MakeWalletModel(nullptr, &raw_wallet);
+    QVERIFY(fixture.model);
+    SetValidRecipient(*fixture.model, VALID_REGTEST_ADDRESS);
 
     ThreadSafeCallLog<std::optional<CAmount>> rates;
-    wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>&, const wallet::CCoinControl& coin_control,
+    fixture.wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>&, const wallet::CCoinControl& coin_control,
                                         bool, int& change_pos, CAmount& fee) -> util::Result<CTransactionRef> {
         rates.Append(coin_control.m_feerate ? std::optional<CAmount>{coin_control.m_feerate->GetFeePerK()} : std::nullopt);
         change_pos = -1;
@@ -1579,10 +1573,10 @@ void WalletQmlModelTests::regtestFeeOverrideRespectsWalletMinimum()
         return MakeTransactionRef(CMutableTransaction{});
     };
 
-    model->scheduleFeeEstimates();
-    QTRY_VERIFY_WITH_TIMEOUT(!model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
-    QVERIFY(!model->feeEstimationUnavailable());
-    QVERIFY(PrepareTransactionAndWait(*model));
+    fixture.model->scheduleFeeEstimates();
+    QTRY_VERIFY_WITH_TIMEOUT(!fixture.model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
+    QVERIFY(!fixture.model->feeEstimationUnavailable());
+    QVERIFY(PrepareTransactionAndWait(*fixture.model));
 
     const auto snapshot = rates.Snapshot();
     QCOMPARE(snapshot.size(), size_t{4});
@@ -1625,10 +1619,10 @@ void WalletQmlModelTests::customFeeRateValid()
     const QLocale previous_locale;
     const auto restore_locale = qScopeGuard([previous_locale] { QLocale::setDefault(previous_locale); });
     if (!locale.isEmpty()) QLocale::setDefault(QLocale{locale});
-    auto [wallet, model] = MakeWalletModel();
-    QVERIFY(model);
-    model->setCustomFeeRate(rate);
-    QCOMPARE(model->customFeeRateValid(), valid);
+    auto fixture = MakeWalletModel();
+    QVERIFY(fixture.model);
+    fixture.model->setCustomFeeRate(rate);
+    QCOMPARE(fixture.model->customFeeRateValid(), valid);
 }
 
 void WalletQmlModelTests::customFeeRateRespectsRelayMinimum_data()
@@ -1656,11 +1650,11 @@ void WalletQmlModelTests::customFeeRateRespectsRelayMinimum()
     node_context.mempool = std::make_unique<CTxMemPool>(options, error);
     auto chain = interfaces::MakeChain(node_context);
     wallet::CWallet raw_wallet{chain.get(), "relay-fee-test", nullptr};
-    auto [wallet, model] = MakeWalletModel(nullptr, &raw_wallet);
-    QVERIFY(model);
-    SetValidRecipient(*model, VALID_REGTEST_ADDRESS);
+    auto fixture = MakeWalletModel(nullptr, &raw_wallet);
+    QVERIFY(fixture.model);
+    SetValidRecipient(*fixture.model, VALID_REGTEST_ADDRESS);
     ThreadSafeCallLog<FeeEstimateCall> calls;
-    wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
+    fixture.wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
                                         const wallet::CCoinControl& coin_control, bool sign,
                                         int& change_pos, CAmount& fee) -> util::Result<CTransactionRef> {
         calls.Append({coin_control.m_confirm_target.value_or(0), sign, false,
@@ -1670,15 +1664,15 @@ void WalletQmlModelTests::customFeeRateRespectsRelayMinimum()
         fee = coin_control.m_feerate ? coin_control.m_feerate->GetFee(250) : 250;
         return MakeTransactionRef(CMutableTransaction{});
     };
-    model->setCustomFeeEnabled(true);
-    model->setCustomFeeRate(rate);
-    QCOMPARE(model->minimumCustomFeeRate(), static_cast<double>(relay_minimum) / 1000);
-    QCOMPARE(model->customFeeRateValid(), valid);
-    model->scheduleFeeEstimates();
-    QTRY_VERIFY_WITH_TIMEOUT(!model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
-    QCOMPARE(!model->estimatedFee().isEmpty(), valid);
+    fixture.model->setCustomFeeEnabled(true);
+    fixture.model->setCustomFeeRate(rate);
+    QCOMPARE(fixture.model->minimumCustomFeeRate(), static_cast<double>(relay_minimum) / 1000);
+    QCOMPARE(fixture.model->customFeeRateValid(), valid);
+    fixture.model->scheduleFeeEstimates();
+    QTRY_VERIFY_WITH_TIMEOUT(!fixture.model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
+    QCOMPARE(!fixture.model->estimatedFee().isEmpty(), valid);
     QCOMPARE(calls.Size(), valid ? 4U : 3U);
-    QCOMPARE(PrepareTransactionAndWait(*model), valid);
+    QCOMPARE(PrepareTransactionAndWait(*fixture.model), valid);
     QCOMPARE(calls.Size(), valid ? 5U : 3U);
     for (const auto& call : calls.Snapshot()) {
         if (call.fee_rate) QVERIFY(*call.fee_rate >= relay_minimum);
@@ -1707,15 +1701,15 @@ void WalletQmlModelTests::scheduleFeeEstimates_usesCustomFeeRateWhenEnabled()
     const QLocale previous_locale;
     const auto restore_locale = qScopeGuard([previous_locale] { QLocale::setDefault(previous_locale); });
     if (!locale.isEmpty()) QLocale::setDefault(QLocale{locale});
-    auto [wallet, model] = MakeWalletModel();
-    QVERIFY(model);
-    SetValidRecipient(*model);
+    auto fixture = MakeWalletModel();
+    QVERIFY(fixture.model);
+    SetValidRecipient(*fixture.model);
 
     ThreadSafeCallLog<FeeEstimateCall> calls;
 
-    [[maybe_unused]] auto verify_wallet = wallet->VerifyOnExit();
-    wallet->ExpectNoCalls(wallet->calls.getNewDestination);
-    wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
+    [[maybe_unused]] auto verify_wallet = fixture.wallet->VerifyOnExit();
+    fixture.wallet->ExpectNoCalls(fixture.wallet->calls.getNewDestination);
+    fixture.wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
                                         const wallet::CCoinControl& coin_control,
                                         bool sign,
                                         int& change_pos,
@@ -1737,11 +1731,11 @@ void WalletQmlModelTests::scheduleFeeEstimates_usesCustomFeeRateWhenEnabled()
         return util::Result<CTransactionRef>{MakeTransactionRef(CMutableTransaction{})};
     };
 
-    model->setCustomFeeEnabled(true);
-    model->setCustomFeeRate(rate);
-    model->scheduleFeeEstimates();
+    fixture.model->setCustomFeeEnabled(true);
+    fixture.model->setCustomFeeRate(rate);
+    fixture.model->scheduleFeeEstimates();
 
-    QTRY_COMPARE_WITH_TIMEOUT(model->estimatedFee(), formatted_fee, FEE_ESTIMATE_TIMEOUT_MS);
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.model->estimatedFee(), formatted_fee, FEE_ESTIMATE_TIMEOUT_MS);
     const auto recorded_calls{calls.Snapshot()};
     QCOMPARE(recorded_calls.size(), 4U);
     for (const FeeEstimateCall& call : recorded_calls) {
@@ -1766,66 +1760,66 @@ void WalletQmlModelTests::scheduleFeeEstimates_usesCustomFeeRateWhenEnabled()
 
 void WalletQmlModelTests::scheduleFeeEstimates_neverUsesSubtractFeeFallback()
 {
-    auto [wallet, model] = MakeWalletModel();
-    QVERIFY(model);
-    SetValidRecipient(*model);
+    auto fixture = MakeWalletModel();
+    QVERIFY(fixture.model);
+    SetValidRecipient(*fixture.model);
     std::atomic<bool> saw_sffo{false};
-    wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
+    fixture.wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
                                         const wallet::CCoinControl&, bool, int&, CAmount&) -> util::Result<CTransactionRef> {
         for (const auto& recipient : recipients) if (recipient.fSubtractFeeFromAmount) saw_sffo = true;
         return util::Error{Untranslated("amount plus fee exceeds balance")};
     };
-    model->scheduleFeeEstimates();
-    QTRY_VERIFY_WITH_TIMEOUT(!model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
-    QCOMPARE(model->estimatedFeeSatoshi(), -1);
+    fixture.model->scheduleFeeEstimates();
+    QTRY_VERIFY_WITH_TIMEOUT(!fixture.model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
+    QCOMPARE(fixture.model->estimatedFeeSatoshi(), -1);
     QVERIFY(!saw_sffo);
-    QCOMPARE(model->sendRecipientList()->currentRecipient()->cAmount(), CAmount{50'000});
+    QCOMPARE(fixture.model->sendRecipientList()->currentRecipient()->cAmount(), CAmount{50'000});
 }
 
 void WalletQmlModelTests::sendAmountExhaustsBalance_requiresFeeBuffer()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->balance = 50'000;
-    SetPasswordRecipient(*model, 50'000);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->balance = 50'000;
+    SetPasswordRecipient(*fixture.model, 50'000);
 
-    QVERIFY(model->sendAmountExhaustsBalance());
+    QVERIFY(fixture.model->sendAmountExhaustsBalance());
 
-    auto* recipient = model->sendRecipientList()->currentRecipient();
+    auto* recipient = fixture.model->sendRecipientList()->currentRecipient();
     QVERIFY(recipient != nullptr);
-    QSignalSpy spy{model.get(), &WalletQmlModel::sendAmountExhaustsBalanceChanged};
+    QSignalSpy spy{fixture.model.get(), &WalletQmlModel::sendAmountExhaustsBalanceChanged};
     recipient->amount()->setSatoshi(49'999);
-    QVERIFY(!model->sendAmountExhaustsBalance());
+    QVERIFY(!fixture.model->sendAmountExhaustsBalance());
     QVERIFY(spy.count() > 0);
 
     recipient->amount()->setSatoshi(50'000);
-    QVERIFY(model->sendAmountExhaustsBalance());
+    QVERIFY(fixture.model->sendAmountExhaustsBalance());
     recipient->amount()->setSatoshi(49'000);
-    QVERIFY(!model->sendAmountExhaustsBalance());
-    model->sendRecipientList()->add();
-    auto* second_recipient = model->sendRecipientList()->currentRecipient();
+    QVERIFY(!fixture.model->sendAmountExhaustsBalance());
+    fixture.model->sendRecipientList()->add();
+    auto* second_recipient = fixture.model->sendRecipientList()->currentRecipient();
     QVERIFY(second_recipient != nullptr);
     second_recipient->address()->setAddress(VALID_MAINNET_P2SH_ADDRESS, 0);
     second_recipient->amount()->setSatoshi(1'000);
-    QVERIFY(model->sendAmountExhaustsBalance());
-    model->sendRecipientList()->remove();
-    QVERIFY(!model->sendAmountExhaustsBalance());
+    QVERIFY(fixture.model->sendAmountExhaustsBalance());
+    fixture.model->sendRecipientList()->remove();
+    QVERIFY(!fixture.model->sendAmountExhaustsBalance());
 }
 
 void WalletQmlModelTests::sendAmountExhaustsBalance_usesCoinControlAvailableBalance()
 {
-    auto [wallet, model] = MakeWalletModel();
-    QVERIFY(model);
-    SetValidRecipient(*model);
+    auto fixture = MakeWalletModel();
+    QVERIFY(fixture.model);
+    SetValidRecipient(*fixture.model);
 
     const COutPoint selected_outpoint{Txid::FromUint256(uint256::ONE), 1};
     std::atomic<bool> create_transaction_called{false};
 
-    [[maybe_unused]] auto verify_wallet = wallet->VerifyOnExit();
-    wallet->ExpectNoCalls(wallet->calls.getBalance);
+    [[maybe_unused]] auto verify_wallet = fixture.wallet->VerifyOnExit();
+    fixture.wallet->ExpectNoCalls(fixture.wallet->calls.getBalance);
     std::atomic<bool> selected_coin_control_valid{true};
     std::atomic<bool> unselected_coin_control_valid{true};
-    wallet->get_available_balance_fn = [&](const wallet::CCoinControl& coin_control) {
+    fixture.wallet->get_available_balance_fn = [&](const wallet::CCoinControl& coin_control) {
         if (coin_control.HasSelected()) {
             if (!coin_control.IsSelected(selected_outpoint) || coin_control.m_allow_other_inputs) {
                 selected_coin_control_valid.store(false);
@@ -1839,7 +1833,7 @@ void WalletQmlModelTests::sendAmountExhaustsBalance_usesCoinControlAvailableBala
         return CAmount{100'000};
     };
 
-    wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>&,
+    fixture.wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>&,
                                         const wallet::CCoinControl&,
                                         bool,
                                         int& change_pos,
@@ -1850,34 +1844,34 @@ void WalletQmlModelTests::sendAmountExhaustsBalance_usesCoinControlAvailableBala
         return util::Result<CTransactionRef>{MakeTransactionRef(CMutableTransaction{})};
     };
 
-    QVERIFY(!model->sendAmountExhaustsBalance());
+    QVERIFY(!fixture.model->sendAmountExhaustsBalance());
 
-    QSignalSpy spy{model.get(), &WalletQmlModel::sendAmountExhaustsBalanceChanged};
-    model->selectCoin(selected_outpoint);
-    QTRY_VERIFY(model->sendAmountExhaustsBalance());
+    QSignalSpy spy{fixture.model.get(), &WalletQmlModel::sendAmountExhaustsBalanceChanged};
+    fixture.model->selectCoin(selected_outpoint);
+    QTRY_VERIFY(fixture.model->sendAmountExhaustsBalance());
     QVERIFY(spy.count() >= 1);
-    QVERIFY(!PrepareTransactionAndWait(*model));
+    QVERIFY(!PrepareTransactionAndWait(*fixture.model));
     QVERIFY(!create_transaction_called.load());
-    QCOMPARE(model->transactionError(), QStringLiteral("Selected inputs do not cover the amount plus fee"));
+    QCOMPARE(fixture.model->transactionError(), QStringLiteral("Selected inputs do not cover the amount plus fee"));
 
     const int before_unselect = spy.count();
-    model->unselectCoin(selected_outpoint);
-    QTRY_VERIFY(!model->sendAmountExhaustsBalance());
+    fixture.model->unselectCoin(selected_outpoint);
+    QTRY_VERIFY(!fixture.model->sendAmountExhaustsBalance());
     QVERIFY(spy.count() > before_unselect);
-    QVERIFY(PrepareTransactionAndWait(*model));
+    QVERIFY(PrepareTransactionAndWait(*fixture.model));
     QVERIFY(create_transaction_called.load());
 
     const int before_reselect = spy.count();
-    model->selectCoin(selected_outpoint);
-    QTRY_VERIFY(model->sendAmountExhaustsBalance());
+    fixture.model->selectCoin(selected_outpoint);
+    QTRY_VERIFY(fixture.model->sendAmountExhaustsBalance());
     QVERIFY(spy.count() > before_reselect);
     const int before_clear = spy.count();
-    model->clearSelectedCoins();
-    QTRY_VERIFY(!model->sendAmountExhaustsBalance());
+    fixture.model->clearSelectedCoins();
+    QTRY_VERIFY(!fixture.model->sendAmountExhaustsBalance());
     QVERIFY(spy.count() > before_clear);
 
     const int after_clear = spy.count();
-    model->clearSelectedCoins();
+    fixture.model->clearSelectedCoins();
     QCOMPARE(spy.count(), after_clear);
     QVERIFY(selected_coin_control_valid.load());
     QVERIFY(unselected_coin_control_valid.load());
@@ -1885,16 +1879,16 @@ void WalletQmlModelTests::sendAmountExhaustsBalance_usesCoinControlAvailableBala
 
 void WalletQmlModelTests::scheduleFeeEstimates_usesDummyPreviewChangeDestination()
 {
-    auto [wallet, model] = MakeWalletModel();
-    QVERIFY(model);
-    SetValidRecipient(*model);
+    auto fixture = MakeWalletModel();
+    QVERIFY(fixture.model);
+    SetValidRecipient(*fixture.model);
 
     std::atomic<bool> saw_missing_change{false};
     std::atomic<bool> saw_wrong_change_type{false};
 
-    [[maybe_unused]] auto verify_wallet = wallet->VerifyOnExit();
-    wallet->ExpectNoCalls(wallet->calls.getNewDestination);
-    wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>&,
+    [[maybe_unused]] auto verify_wallet = fixture.wallet->VerifyOnExit();
+    fixture.wallet->ExpectNoCalls(fixture.wallet->calls.getNewDestination);
+    fixture.wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>&,
                                         const wallet::CCoinControl& coin_control,
                                         bool,
                                         int& change_pos,
@@ -1910,10 +1904,10 @@ void WalletQmlModelTests::scheduleFeeEstimates_usesDummyPreviewChangeDestination
         return util::Result<CTransactionRef>{MakeTransactionRef(CMutableTransaction{})};
     };
 
-    model->scheduleFeeEstimates();
+    fixture.model->scheduleFeeEstimates();
 
-    QTRY_COMPARE_WITH_TIMEOUT(wallet->calls.createTransaction.load(), 3, FEE_ESTIMATE_TIMEOUT_MS);
-    QTRY_VERIFY_WITH_TIMEOUT(!model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.wallet->calls.createTransaction.load(), 3, FEE_ESTIMATE_TIMEOUT_MS);
+    QTRY_VERIFY_WITH_TIMEOUT(!fixture.model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
     QVERIFY(!saw_missing_change.load());
     QVERIFY(!saw_wrong_change_type.load());
 }
@@ -1921,15 +1915,15 @@ void WalletQmlModelTests::scheduleFeeEstimates_usesDummyPreviewChangeDestination
 void WalletQmlModelTests::prepareTransaction_usesStaticRegtestFeeOverride()
 {
     ChainSelectionGuard chain_guard{ChainType::REGTEST};
-    auto [wallet, model] = MakeWalletModel();
-    QVERIFY(model);
-    SetValidRecipient(*model, VALID_REGTEST_ADDRESS);
+    auto fixture = MakeWalletModel();
+    QVERIFY(fixture.model);
+    SetValidRecipient(*fixture.model, VALID_REGTEST_ADDRESS);
 
     std::optional<FeeEstimateCall> call;
 
-    [[maybe_unused]] auto verify_wallet = wallet->VerifyOnExit();
-    wallet->ExpectNoCalls(wallet->calls.getRequiredFee);
-    wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
+    [[maybe_unused]] auto verify_wallet = fixture.wallet->VerifyOnExit();
+    fixture.wallet->ExpectNoCalls(fixture.wallet->calls.getRequiredFee);
+    fixture.wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
                                         const wallet::CCoinControl& coin_control,
                                         bool sign,
                                         int& change_pos,
@@ -1949,9 +1943,9 @@ void WalletQmlModelTests::prepareTransaction_usesStaticRegtestFeeOverride()
         return util::Result<CTransactionRef>{MakeTransactionRef(CMutableTransaction{})};
     };
 
-    QVERIFY(PrepareTransactionAndWait(*model));
-    QVERIFY(model->currentTransaction() != nullptr);
-    QCOMPARE(model->currentTransaction()->feeAmount()->satoshi(), CAmount{250});
+    QVERIFY(PrepareTransactionAndWait(*fixture.model));
+    QVERIFY(fixture.model->currentTransaction() != nullptr);
+    QCOMPARE(fixture.model->currentTransaction()->feeAmount()->satoshi(), CAmount{250});
     QVERIFY(call.has_value());
     CompareFeeEstimateCalls({*call}, {
                                          {0, true, false, CAmount{wallet::DEFAULT_TRANSACTION_MINFEE}, 1},
@@ -1972,15 +1966,15 @@ void WalletQmlModelTests::prepareTransaction_usesCustomFeeRateWithoutRegtestOver
     const auto restore_locale = qScopeGuard([previous_locale] { QLocale::setDefault(previous_locale); });
     if (!locale.isEmpty()) QLocale::setDefault(QLocale{locale});
     ChainSelectionGuard chain_guard{ChainType::REGTEST};
-    auto [wallet, model] = MakeWalletModel();
-    QVERIFY(model);
-    SetValidRecipient(*model, VALID_REGTEST_ADDRESS);
+    auto fixture = MakeWalletModel();
+    QVERIFY(fixture.model);
+    SetValidRecipient(*fixture.model, VALID_REGTEST_ADDRESS);
 
     std::optional<FeeEstimateCall> call;
 
-    [[maybe_unused]] auto verify_wallet = wallet->VerifyOnExit();
-    wallet->ExpectNoCalls(wallet->calls.getRequiredFee);
-    wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
+    [[maybe_unused]] auto verify_wallet = fixture.wallet->VerifyOnExit();
+    fixture.wallet->ExpectNoCalls(fixture.wallet->calls.getRequiredFee);
+    fixture.wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
                                         const wallet::CCoinControl& coin_control,
                                         bool sign,
                                         int& change_pos,
@@ -2002,12 +1996,12 @@ void WalletQmlModelTests::prepareTransaction_usesCustomFeeRateWithoutRegtestOver
         return util::Result<CTransactionRef>{MakeTransactionRef(CMutableTransaction{})};
     };
 
-    model->setCustomFeeEnabled(true);
-    model->setCustomFeeRate(rate);
+    fixture.model->setCustomFeeEnabled(true);
+    fixture.model->setCustomFeeRate(rate);
 
-    QVERIFY(PrepareTransactionAndWait(*model));
-    QVERIFY(model->currentTransaction() != nullptr);
-    QCOMPARE(model->currentTransaction()->feeAmount()->satoshi(), CFeeRate{per_kvb}.GetFee(250));
+    QVERIFY(PrepareTransactionAndWait(*fixture.model));
+    QVERIFY(fixture.model->currentTransaction() != nullptr);
+    QCOMPARE(fixture.model->currentTransaction()->feeAmount()->satoshi(), CFeeRate{per_kvb}.GetFee(250));
     QVERIFY(call.has_value());
     CompareFeeEstimateCalls({*call}, {
                                          {0, true, false, CAmount{per_kvb}, 1},
@@ -2016,13 +2010,13 @@ void WalletQmlModelTests::prepareTransaction_usesCustomFeeRateWithoutRegtestOver
 
 void WalletQmlModelTests::prepareTransaction_neverSubtractsFeeFromRecipient()
 {
-    auto [wallet, model] = MakeWalletModel();
-    QVERIFY(model);
-    SetValidRecipient(*model, VALID_MAINNET_ADDRESS);
+    auto fixture = MakeWalletModel();
+    QVERIFY(fixture.model);
+    SetValidRecipient(*fixture.model, VALID_MAINNET_ADDRESS);
 
     bool saw_subtract_fee_from_amount{false};
     bool saw_wrong_recipient_count{false};
-    wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
+    fixture.wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
                                         const wallet::CCoinControl&,
                                         bool,
                                         int& change_pos,
@@ -2040,17 +2034,17 @@ void WalletQmlModelTests::prepareTransaction_neverSubtractsFeeFromRecipient()
         return util::Result<CTransactionRef>{MakeTransactionRef(std::move(tx))};
     };
 
-    QVERIFY(PrepareTransactionAndWait(*model));
+    QVERIFY(PrepareTransactionAndWait(*fixture.model));
     QVERIFY(!saw_wrong_recipient_count);
     QVERIFY(!saw_subtract_fee_from_amount);
-    QVERIFY(model->currentTransaction() != nullptr);
-    QCOMPARE(model->currentTransaction()->amountAmount()->satoshi(), CAmount{50'000});
-    QCOMPARE(model->currentTransaction()->feeAmount()->satoshi(), CAmount{200});
-    QCOMPARE(model->currentTransaction()->totalAmount()->satoshi(), CAmount{50'200});
-    QCOMPARE(model->currentTransaction()->amount(), QStringLiteral("0.00050000 BTC"));
-    QCOMPARE(model->currentTransaction()->fee(), QStringLiteral("0.00000200 BTC"));
-    QCOMPARE(model->currentTransaction()->total(), QStringLiteral("0.00050200 BTC"));
-    QCOMPARE(model->currentTransaction()->getTotalTransactionAmount(), CAmount{50'200});
+    QVERIFY(fixture.model->currentTransaction() != nullptr);
+    QCOMPARE(fixture.model->currentTransaction()->amountAmount()->satoshi(), CAmount{50'000});
+    QCOMPARE(fixture.model->currentTransaction()->feeAmount()->satoshi(), CAmount{200});
+    QCOMPARE(fixture.model->currentTransaction()->totalAmount()->satoshi(), CAmount{50'200});
+    QCOMPARE(fixture.model->currentTransaction()->amount(), QStringLiteral("0.00050000 BTC"));
+    QCOMPARE(fixture.model->currentTransaction()->fee(), QStringLiteral("0.00000200 BTC"));
+    QCOMPARE(fixture.model->currentTransaction()->total(), QStringLiteral("0.00050200 BTC"));
+    QCOMPARE(fixture.model->currentTransaction()->getTotalTransactionAmount(), CAmount{50'200});
 }
 
 void WalletQmlModelTests::walletQmlModelTransaction_reassignAmounts_excludesChangeOutput()
@@ -2093,16 +2087,16 @@ void WalletQmlModelTests::walletQmlModelTransaction_reassignAmounts_excludesChan
 
 void WalletQmlModelTests::scheduleFeeEstimates_usesSelectedCoinsInCoinControl()
 {
-    auto [wallet, model] = MakeWalletModel();
-    QVERIFY(model);
-    SetValidRecipient(*model);
+    auto fixture = MakeWalletModel();
+    QVERIFY(fixture.model);
+    SetValidRecipient(*fixture.model);
 
     const COutPoint selected_outpoint{Txid{}, 5};
     ThreadSafeCallLog<SelectedCoinEstimateCall> calls;
 
-    [[maybe_unused]] auto verify_wallet = wallet->VerifyOnExit();
-    wallet->ExpectNoCalls(wallet->calls.getNewDestination);
-    wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>&,
+    [[maybe_unused]] auto verify_wallet = fixture.wallet->VerifyOnExit();
+    fixture.wallet->ExpectNoCalls(fixture.wallet->calls.getNewDestination);
+    fixture.wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>&,
                                         const wallet::CCoinControl& coin_control,
                                         bool sign,
                                         int& change_pos,
@@ -2120,7 +2114,7 @@ void WalletQmlModelTests::scheduleFeeEstimates_usesSelectedCoinsInCoinControl()
         return util::Result<CTransactionRef>{MakeTransactionRef(CMutableTransaction{})};
     };
 
-    model->selectCoin(selected_outpoint);
+    fixture.model->selectCoin(selected_outpoint);
 
     QTRY_COMPARE_WITH_TIMEOUT(calls.Size(), size_t{3}, FEE_ESTIMATE_TIMEOUT_MS);
     const auto selected_calls{calls.Snapshot()};
@@ -2136,24 +2130,24 @@ void WalletQmlModelTests::scheduleFeeEstimates_usesSelectedCoinsInCoinControl()
 
 void WalletQmlModelTests::prepareTransaction_disallowsOtherInputsWhenCoinsSelected()
 {
-    auto [wallet, model] = MakeWalletModel();
-    QVERIFY(model);
-    SetValidRecipient(*model);
+    auto fixture = MakeWalletModel();
+    QVERIFY(fixture.model);
+    SetValidRecipient(*fixture.model);
 
     const COutPoint selected_outpoint{Txid::FromUint256(uint256::ONE), 1};
     std::optional<bool> available_balance_allow_other_inputs;
     bool saw_selected_coin{false};
     bool saw_other_inputs_allowed{true};
 
-    [[maybe_unused]] auto verify_wallet = wallet->VerifyOnExit();
-    wallet->ExpectAtLeast(wallet->calls.getAvailableBalance, 1);
-    wallet->ExpectExactly(wallet->calls.createTransaction, 1);
-    wallet->get_available_balance_fn = [&](const wallet::CCoinControl& coin_control) {
+    [[maybe_unused]] auto verify_wallet = fixture.wallet->VerifyOnExit();
+    fixture.wallet->ExpectAtLeast(fixture.wallet->calls.getAvailableBalance, 1);
+    fixture.wallet->ExpectExactly(fixture.wallet->calls.createTransaction, 1);
+    fixture.wallet->get_available_balance_fn = [&](const wallet::CCoinControl& coin_control) {
         available_balance_allow_other_inputs = available_balance_allow_other_inputs.value_or(false) || coin_control.m_allow_other_inputs;
         return 10 * COIN;
     };
 
-    wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>&,
+    fixture.wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>&,
                                         const wallet::CCoinControl& coin_control,
                                         bool,
                                         int& change_pos,
@@ -2165,9 +2159,9 @@ void WalletQmlModelTests::prepareTransaction_disallowsOtherInputsWhenCoinsSelect
         return util::Result<CTransactionRef>{MakeTransactionRef(CMutableTransaction{})};
     };
 
-    model->selectCoin(selected_outpoint);
+    fixture.model->selectCoin(selected_outpoint);
 
-    QVERIFY(PrepareTransactionAndWait(*model));
+    QVERIFY(PrepareTransactionAndWait(*fixture.model));
     QVERIFY(saw_selected_coin);
     QVERIFY(available_balance_allow_other_inputs.has_value());
     QVERIFY(!*available_balance_allow_other_inputs);
@@ -2176,14 +2170,14 @@ void WalletQmlModelTests::prepareTransaction_disallowsOtherInputsWhenCoinsSelect
 
 void WalletQmlModelTests::scheduleFeeEstimates_debouncesRapidRestarts()
 {
-    auto [wallet, model] = MakeWalletModel();
-    QVERIFY(model);
-    SetValidRecipient(*model);
+    auto fixture = MakeWalletModel();
+    QVERIFY(fixture.model);
+    SetValidRecipient(*fixture.model);
 
-    [[maybe_unused]] auto verify_wallet = wallet->VerifyOnExit();
-    wallet->ExpectNoCalls(wallet->calls.getNewDestination);
+    [[maybe_unused]] auto verify_wallet = fixture.wallet->VerifyOnExit();
+    fixture.wallet->ExpectNoCalls(fixture.wallet->calls.getNewDestination);
     std::atomic<bool> saw_sign_true{false};
-    wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>&,
+    fixture.wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>&,
                                         const wallet::CCoinControl& coin_control,
                                         bool sign,
                                         int& change_pos,
@@ -2194,27 +2188,27 @@ void WalletQmlModelTests::scheduleFeeEstimates_debouncesRapidRestarts()
         return util::Result<CTransactionRef>{MakeTransactionRef(CMutableTransaction{})};
     };
 
-    model->scheduleFeeEstimates();
-    model->scheduleFeeEstimates();
-    model->scheduleFeeEstimates();
+    fixture.model->scheduleFeeEstimates();
+    fixture.model->scheduleFeeEstimates();
+    fixture.model->scheduleFeeEstimates();
 
-    QTRY_COMPARE_WITH_TIMEOUT(wallet->calls.createTransaction.load(), 3, FEE_ESTIMATE_TIMEOUT_MS);
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.wallet->calls.createTransaction.load(), 3, FEE_ESTIMATE_TIMEOUT_MS);
     QVERIFY(!saw_sign_true.load());
-    QTRY_VERIFY_WITH_TIMEOUT(!model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
-    QCOMPARE(model->estimatedFeeForTarget(2), QStringLiteral("0.00000250 BTC"));
-    QCOMPARE(model->estimatedFeeForTarget(6), QStringLiteral("0.00000500 BTC"));
-    QCOMPARE(model->estimatedFeeForTarget(10), QStringLiteral("0.00001500 BTC"));
+    QTRY_VERIFY_WITH_TIMEOUT(!fixture.model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
+    QCOMPARE(fixture.model->estimatedFeeForTarget(2), QStringLiteral("0.00000250 BTC"));
+    QCOMPARE(fixture.model->estimatedFeeForTarget(6), QStringLiteral("0.00000500 BTC"));
+    QCOMPARE(fixture.model->estimatedFeeForTarget(10), QStringLiteral("0.00001500 BTC"));
 }
 
 void WalletQmlModelTests::scheduleFeeEstimates_invalidatesStalePreviewState()
 {
-    auto [wallet, model] = MakeWalletModel(nullptr, nullptr, [](MockWallet& w) {
+    auto fixture = MakeWalletModel(nullptr, nullptr, [](MockWallet& w) {
         w.get_available_balance_fn = [](const wallet::CCoinControl&) { return CAmount{50'000}; };
     });
-    QVERIFY(model);
-    SetValidRecipient(*model);
+    QVERIFY(fixture.model);
+    SetValidRecipient(*fixture.model);
 
-    auto* recipient = model->sendRecipientList()->currentRecipient();
+    auto* recipient = fixture.model->sendRecipientList()->currentRecipient();
     QVERIFY(recipient != nullptr);
     recipient->amount()->setSatoshi(49'000);
 
@@ -2223,7 +2217,7 @@ void WalletQmlModelTests::scheduleFeeEstimates_invalidatesStalePreviewState()
     QSemaphore release_stale_request;
     QSemaphore release_fresh_request;
 
-    wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
+    fixture.wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
                                         const wallet::CCoinControl& coin_control,
                                         bool,
                                         int& change_pos,
@@ -2246,29 +2240,29 @@ void WalletQmlModelTests::scheduleFeeEstimates_invalidatesStalePreviewState()
         return util::Result<CTransactionRef>{MakeTransactionRef(CMutableTransaction{})};
     };
 
-    model->scheduleFeeEstimates();
+    fixture.model->scheduleFeeEstimates();
     QTRY_VERIFY_WITH_TIMEOUT(stale_request_started.load(), FEE_ESTIMATE_TIMEOUT_MS);
     const auto release_stale_on_exit{interfaces::MakeCleanupHandler([&] { release_stale_request.release(); })};
-    QVERIFY(model->feeEstimatePending());
-    QCOMPARE(model->estimatedFeeForTarget(6), QString());
+    QVERIFY(fixture.model->feeEstimatePending());
+    QCOMPARE(fixture.model->estimatedFeeForTarget(6), QString());
 
     recipient->amount()->setSatoshi(49'900);
-    model->scheduleFeeEstimates();
-    QCOMPARE(model->estimatedFeeForTarget(6), QString());
-    QVERIFY(model->feeEstimatePending());
+    fixture.model->scheduleFeeEstimates();
+    QCOMPARE(fixture.model->estimatedFeeForTarget(6), QString());
+    QVERIFY(fixture.model->feeEstimatePending());
 
     release_stale_request.release();
     QTRY_VERIFY_WITH_TIMEOUT(fresh_request_started.load(), FEE_ESTIMATE_TIMEOUT_MS);
     const auto release_fresh_on_exit{interfaces::MakeCleanupHandler([&] { release_fresh_request.release(); })};
-    QCOMPARE(model->estimatedFeeForTarget(6), QString());
-    QVERIFY(model->feeEstimatePending());
-    QVERIFY(!model->sendAmountExhaustsBalance());
+    QCOMPARE(fixture.model->estimatedFeeForTarget(6), QString());
+    QVERIFY(fixture.model->feeEstimatePending());
+    QVERIFY(!fixture.model->sendAmountExhaustsBalance());
 
     release_fresh_request.release();
-    QTRY_COMPARE_WITH_TIMEOUT(model->estimatedFeeForTarget(6), QStringLiteral("0.00000200 BTC"), FEE_ESTIMATE_TIMEOUT_MS);
-    QTRY_VERIFY_WITH_TIMEOUT(!model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
-    QVERIFY(model->sendAmountExhaustsBalance());
-    QVERIFY(wallet->calls.createTransaction.load() >= 6);
+    QTRY_COMPARE_WITH_TIMEOUT(fixture.model->estimatedFeeForTarget(6), QStringLiteral("0.00000200 BTC"), FEE_ESTIMATE_TIMEOUT_MS);
+    QTRY_VERIFY_WITH_TIMEOUT(!fixture.model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
+    QVERIFY(fixture.model->sendAmountExhaustsBalance());
+    QVERIFY(fixture.wallet->calls.createTransaction.load() >= 6);
 }
 
 void WalletQmlModelTests::desktopNotificationUsesNetImpactAndDisplayUnit()
@@ -2276,24 +2270,24 @@ void WalletQmlModelTests::desktopNotificationUsesNetImpactAndDisplayUnit()
     const QLocale previous_locale;
     const auto restore = qScopeGuard([previous_locale] { QLocale::setDefault(previous_locale); });
     QLocale::setDefault(QLocale::c());
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    QTRY_VERIFY(wallet->hasTransactionChanged());
-    model->setDisplayName("Personal");
-    model->setTransactionNotifications(/*display_unit=*/3, /*include_wallet=*/true);
-    QSignalSpy notices{model.get(), &WalletQmlModel::transactionNotification};
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    QTRY_VERIFY(fixture.wallet->hasTransactionChanged());
+    fixture.model->setDisplayName("Personal");
+    fixture.model->setTransactionNotifications(/*display_unit=*/3, /*include_wallet=*/true);
+    QSignalSpy notices{fixture.model.get(), &WalletQmlModel::transactionNotification};
     CMutableTransaction incoming;
     incoming.vout.emplace_back(100, CScript{} << OP_TRUE);
     const auto payment = MakeIncomingPayment(incoming, {true});
-    wallet->setTransactionDetails(payment);
-    wallet->notifyTransactionChanged(payment.tx->GetHash(), CT_NEW);
+    fixture.wallet->setTransactionDetails(payment);
+    fixture.wallet->notifyTransactionChanged(payment.tx->GetHash(), CT_NEW);
     QTRY_COMPARE(notices.size(), 1);
     QCOMPARE(notices.first().at(0).toString(), QStringLiteral("Incoming transaction"));
     QVERIFY(notices.first().at(1).toString().startsWith("+100 sats\nPersonal\n"));
 
     // Debit 500, change 200, recipient 290, fee 10. Report the net
     // impact once, without adding the fee a second time.
-    model->setTransactionNotifications(/*display_unit=*/0, /*include_wallet=*/false);
+    fixture.model->setTransactionNotifications(/*display_unit=*/0, /*include_wallet=*/false);
     CMutableTransaction outgoing;
     outgoing.vout.emplace_back(290, CScript{} << OP_TRUE);
     outgoing.vout.emplace_back(200, CScript{} << OP_TRUE);
@@ -2301,8 +2295,8 @@ void WalletQmlModelTests::desktopNotificationUsesNetImpactAndDisplayUnit()
     sent.txin_is_mine[0] = true;
     sent.txout_is_change[1] = true;
     sent.debit = 500;
-    wallet->setTransactionDetails(sent);
-    wallet->notifyTransactionChanged(sent.tx->GetHash(), CT_NEW);
+    fixture.wallet->setTransactionDetails(sent);
+    fixture.wallet->notifyTransactionChanged(sent.tx->GetHash(), CT_NEW);
     QTRY_COMPARE(notices.size(), 2);
     QCOMPARE(notices.last().at(0).toString(), QStringLiteral("Sent transaction"));
     QVERIFY(notices.last().at(1).toString().startsWith("-0.00000300 BTC\n"));
@@ -2311,45 +2305,45 @@ void WalletQmlModelTests::desktopNotificationUsesNetImpactAndDisplayUnit()
 
 void WalletQmlModelTests::desktopNotificationSkipsRescansAndStaleEvents()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    QTRY_VERIFY(wallet->hasTransactionChanged());
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    QTRY_VERIFY(fixture.wallet->hasTransactionChanged());
     interfaces::Wallet::ShowProgressFn progress;
     {
-        std::lock_guard lock(wallet->handler_mutex);
-        progress = wallet->progress_fn;
+        std::lock_guard lock(fixture.wallet->handler_mutex);
+        progress = fixture.wallet->progress_fn;
     }
     QVERIFY(progress);
     CMutableTransaction tx;
     tx.vout.emplace_back(100, CScript{} << OP_TRUE);
     const auto payment = MakeIncomingPayment(tx, {true});
-    wallet->setTransactionDetails(payment);
+    fixture.wallet->setTransactionDetails(payment);
     const Txid id = payment.tx->GetHash();
-    QSignalSpy changed{model.get(), &WalletQmlModel::transactionChanged};
-    QSignalSpy notices{model.get(), &WalletQmlModel::transactionNotification};
+    QSignalSpy changed{fixture.model.get(), &WalletQmlModel::transactionChanged};
+    QSignalSpy notices{fixture.model.get(), &WalletQmlModel::transactionNotification};
 
     // An event queued before opt-in / sync completion must not be replayed.
-    wallet->notifyTransactionChanged(id, CT_NEW);
-    model->setTransactionNotifications(3, false);
+    fixture.wallet->notifyTransactionChanged(id, CT_NEW);
+    fixture.model->setTransactionNotifications(3, false);
     progress("Rescan", 0);
-    wallet->notifyTransactionChanged(id, CT_NEW);
+    fixture.wallet->notifyTransactionChanged(id, CT_NEW);
     progress("Rescan", 100);
-    wallet->notifyTransactionChanged(id, CT_UPDATED);
-    wallet->notifyTransactionChanged(id, CT_DELETED);
+    fixture.wallet->notifyTransactionChanged(id, CT_UPDATED);
+    fixture.wallet->notifyTransactionChanged(id, CT_DELETED);
     QTRY_COMPARE(changed.size(), 4);
     QCOMPARE(notices.size(), 0);
 
     // Change privacy settings after the worker has prepared the message,
     // before the same GUI completion can hand it to the desktop.
-    const auto connection = connect(model.get(), &WalletQmlModel::transactionChanged, model.get(), [&] {
-        model->setTransactionNotifications(std::nullopt, false);
-        model->setTransactionNotifications(3, false);
+    const auto connection = connect(fixture.model.get(), &WalletQmlModel::transactionChanged, fixture.model.get(), [&] {
+        fixture.model->setTransactionNotifications(std::nullopt, false);
+        fixture.model->setTransactionNotifications(3, false);
     });
-    wallet->notifyTransactionChanged(id, CT_NEW);
+    fixture.wallet->notifyTransactionChanged(id, CT_NEW);
     QTRY_COMPARE(changed.size(), 5);
     QCOMPARE(notices.size(), 0);
     disconnect(connection);
-    wallet->notifyTransactionChanged(id, CT_NEW);
+    fixture.wallet->notifyTransactionChanged(id, CT_NEW);
     QTRY_COMPARE(notices.size(), 1);
 }
 
@@ -2396,48 +2390,48 @@ void WalletQmlModelTests::transactionChangedEmitsBalanceChanged()
 
 void WalletQmlModelTests::commitPaymentRequestUsesSelectedAddressType()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
 
-    model->currentPaymentRequest()->setLabel(QStringLiteral("Public name"));
-    model->currentPaymentRequest()->setNoteSelf(QStringLiteral("typed receive"));
-    model->currentPaymentRequest()->setAddressType(QStringLiteral("bech32m"));
+    fixture.model->currentPaymentRequest()->setLabel(QStringLiteral("Public name"));
+    fixture.model->currentPaymentRequest()->setNoteSelf(QStringLiteral("typed receive"));
+    fixture.model->currentPaymentRequest()->setAddressType(QStringLiteral("bech32m"));
 
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    QCOMPARE(wallet->get_new_destination_calls, 1);
-    QCOMPARE(wallet->new_destination_types.size(), size_t{1});
-    QCOMPARE(wallet->new_destination_types.front(), OutputType::BECH32M);
-    QCOMPARE(wallet->new_destination_labels.size(), size_t{1});
-    QCOMPARE(wallet->new_destination_labels.front(), std::string{"typed receive"});
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    QCOMPARE(fixture.wallet->get_new_destination_calls, 1);
+    QCOMPARE(fixture.wallet->new_destination_types.size(), size_t{1});
+    QCOMPARE(fixture.wallet->new_destination_types.front(), OutputType::BECH32M);
+    QCOMPARE(fixture.wallet->new_destination_labels.size(), size_t{1});
+    QCOMPARE(fixture.wallet->new_destination_labels.front(), std::string{"typed receive"});
 }
 
 void WalletQmlModelTests::updateChangesUnpaidPaymentRequestAmount()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
 
-    model->currentPaymentRequest()->setLabel(QStringLiteral("first"));
-    model->currentPaymentRequest()->amount()->setSatoshi(1000);
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    const QString request_id{model->currentPaymentRequest()->id()};
+    fixture.model->currentPaymentRequest()->setLabel(QStringLiteral("first"));
+    fixture.model->currentPaymentRequest()->amount()->setSatoshi(1000);
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    const QString request_id{fixture.model->currentPaymentRequest()->id()};
     QVERIFY(!request_id.isEmpty());
 
     // Unpaid public fields can change without generating another address.
-    model->currentPaymentRequest()->amount()->setSatoshi(999999);
-    model->currentPaymentRequest()->setLabel(QStringLiteral("second"));
-    QVERIFY(CommitPaymentRequestAndWait(*model));
+    fixture.model->currentPaymentRequest()->amount()->setSatoshi(999999);
+    fixture.model->currentPaymentRequest()->setLabel(QStringLiteral("second"));
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
 
-    const auto entry = model->receiveRequests()->entryById(request_id);
+    const auto entry = fixture.model->receiveRequests()->entryById(request_id);
     QVERIFY(entry.has_value());
     QCOMPARE(entry->recipient.amount, CAmount{999999});
     QCOMPARE(QString::fromStdString(entry->recipient.label), QStringLiteral("second"));
-    QCOMPARE(model->currentPaymentRequest()->amount()->satoshi(), qint64{999999});
-    QVERIFY(UpdatePaymentRequestAndWait(*model, request_id, 0, "", "", ""));
-    QCOMPARE(model->receiveRequests()->entryById(request_id)->recipient.amount, CAmount{0});
-    QCOMPARE(model->receiveRequests()->entryById(request_id)->recipient.label, std::string{});
-    QVERIFY(UpdatePaymentRequestAndWait(*model, request_id, 0, "  ", "\t", "\n"));
-    QVERIFY(UpdatePaymentRequestAndWait(*model, request_id, 0, "", "", "Private reminder"));
-    QCOMPARE(model->receiveRequests()->entryById(request_id)->recipient.noteSelf, std::string("Private reminder"));
+    QCOMPARE(fixture.model->currentPaymentRequest()->amount()->satoshi(), qint64{999999});
+    QVERIFY(UpdatePaymentRequestAndWait(*fixture.model, request_id, 0, "", "", ""));
+    QCOMPARE(fixture.model->receiveRequests()->entryById(request_id)->recipient.amount, CAmount{0});
+    QCOMPARE(fixture.model->receiveRequests()->entryById(request_id)->recipient.label, std::string{});
+    QVERIFY(UpdatePaymentRequestAndWait(*fixture.model, request_id, 0, "  ", "\t", "\n"));
+    QVERIFY(UpdatePaymentRequestAndWait(*fixture.model, request_id, 0, "", "", "Private reminder"));
+    QCOMPARE(fixture.model->receiveRequests()->entryById(request_id)->recipient.noteSelf, std::string("Private reminder"));
 }
 
 void WalletQmlModelTests::emptyPaymentRequestCanRemoveSavedPrivateNote_data()
@@ -2450,34 +2444,34 @@ void WalletQmlModelTests::emptyPaymentRequestCanRemoveSavedPrivateNote_data()
 void WalletQmlModelTests::emptyPaymentRequestCanRemoveSavedPrivateNote()
 {
     QFETCH(bool, paid);
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    const auto* request = model->currentPaymentRequest();
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    const auto* request = fixture.model->currentPaymentRequest();
     const QString id = request->id();
     const QString address = request->address();
     const auto created = request->created();
-    QVERIFY(model->loadPaymentRequestDetail(id));
+    QVERIFY(fixture.model->loadPaymentRequestDetail(id));
 
     if (paid) {
         CMutableTransaction incoming;
         incoming.vout.emplace_back(1, GetScriptForDestination(request->destination()));
         const auto payment = MakeIncomingPayment(incoming, {true});
-        wallet->setWalletTxsFn([payment] { return std::set<interfaces::WalletTx>{payment}; });
-        wallet->setTransactionDetails(payment);
-        QTRY_VERIFY(wallet->hasTransactionChanged());
-        wallet->notifyTransactionChanged(payment.tx->GetHash(), CT_UPDATED);
-        QTRY_VERIFY(model->detailPaymentRequest()->paymentReceived());
-        QTRY_VERIFY(!model->receiveRequestReconciliationPending());
+        fixture.wallet->setWalletTxsFn([payment] { return std::set<interfaces::WalletTx>{payment}; });
+        fixture.wallet->setTransactionDetails(payment);
+        QTRY_VERIFY(fixture.wallet->hasTransactionChanged());
+        fixture.wallet->notifyTransactionChanged(payment.tx->GetHash(), CT_UPDATED);
+        QTRY_VERIFY(fixture.model->detailPaymentRequest()->paymentReceived());
+        QTRY_VERIFY(!fixture.model->receiveRequestReconciliationPending());
     }
-    QVERIFY(UpdatePaymentRequestAndWait(*model, id, 0, "", "", "Private note"));
-    QCOMPARE(model->detailPaymentRequest()->noteSelf(), QStringLiteral("Private note"));
-    QVERIFY(UpdatePaymentRequestAndWait(*model, id, 0, "", "", ""));
-    QCOMPARE(model->detailPaymentRequest()->noteSelf(), QString{});
-    QCOMPARE(model->detailPaymentRequest()->address(), address);
-    QCOMPARE(model->detailPaymentRequest()->created(), created);
-    QCOMPARE(model->detailPaymentRequest()->paymentReceived(), paid);
-    const auto entry = model->receiveRequests()->entryById(id);
+    QVERIFY(UpdatePaymentRequestAndWait(*fixture.model, id, 0, "", "", "Private note"));
+    QCOMPARE(fixture.model->detailPaymentRequest()->noteSelf(), QStringLiteral("Private note"));
+    QVERIFY(UpdatePaymentRequestAndWait(*fixture.model, id, 0, "", "", ""));
+    QCOMPARE(fixture.model->detailPaymentRequest()->noteSelf(), QString{});
+    QCOMPARE(fixture.model->detailPaymentRequest()->address(), address);
+    QCOMPARE(fixture.model->detailPaymentRequest()->created(), created);
+    QCOMPARE(fixture.model->detailPaymentRequest()->paymentReceived(), paid);
+    const auto entry = fixture.model->receiveRequests()->entryById(id);
     QVERIFY(entry.has_value());
     QCOMPARE(entry->recipient.amount, CAmount{0});
     QCOMPARE(entry->recipient.label, std::string{});
@@ -2486,72 +2480,72 @@ void WalletQmlModelTests::emptyPaymentRequestCanRemoveSavedPrivateNote()
     const auto persisted = ReceiveRequestHistoryModel::DeserializeEntries({ReceiveRequestHistoryModel::SerializeEntry(*entry)});
     QCOMPARE(persisted.front().recipient.noteSelf, std::string{});
     QCOMPARE(persisted.front().payment_received, paid);
-    QVERIFY(model->loadPaymentRequestDetail(id));
-    QCOMPARE(model->detailPaymentRequest()->noteSelf(), QString{});
-    QCOMPARE(model->detailPaymentRequest()->qrPayload(), paid ? QString{} : "bitcoin:" + address);
-    QCOMPARE(wallet->get_new_destination_calls, 1);
+    QVERIFY(fixture.model->loadPaymentRequestDetail(id));
+    QCOMPARE(fixture.model->detailPaymentRequest()->noteSelf(), QString{});
+    QCOMPARE(fixture.model->detailPaymentRequest()->qrPayload(), paid ? QString{} : "bitcoin:" + address);
+    QCOMPARE(fixture.wallet->get_new_destination_calls, 1);
 }
 
 void WalletQmlModelTests::paymentArrivalLocksRequestAndPreservesNote()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    auto* request = model->currentPaymentRequest();
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    auto* request = fixture.model->currentPaymentRequest();
     request->setLabel("Original");
     request->setMessage("Public message");
     request->amount()->setSatoshi(10000);
-    QVERIFY(CommitPaymentRequestAndWait(*model));
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
     const QString id = request->id();
     const QString address = request->address();
-    QVERIFY(model->loadPaymentRequestDetail(id));
-    QVERIFY(!model->detailPaymentRequest()->paymentReceived());
+    QVERIFY(fixture.model->loadPaymentRequestDetail(id));
+    QVERIFY(!fixture.model->detailPaymentRequest()->paymentReceived());
 
     // A queued payment notification blocks an edit until its lock is applied.
     CMutableTransaction incoming;
     incoming.vout.emplace_back(1, GetScriptForDestination(request->destination()));
     const auto payment = MakeIncomingPayment(incoming, {true});
-    wallet->setWalletTxsFn([payment] { return std::set<interfaces::WalletTx>{payment}; });
-    wallet->setTransactionDetails(payment);
-    QTRY_VERIFY(wallet->hasTransactionChanged());
-    wallet->notifyTransactionChanged(payment.tx->GetHash(), CT_UPDATED);
-    QVERIFY(!model->updatePaymentRequest(id, 20000, "Changed", "Changed", ""));
-    QTRY_VERIFY(model->detailPaymentRequest()->paymentReceived());
-    QTRY_VERIFY(!model->receiveRequestReconciliationPending());
-    QCOMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{1});
-    QVERIFY(model->detailPaymentRequest()->qrPayload().isEmpty());
-    QVERIFY(model->transactionActivityModel()->paymentRequestUri(id).isEmpty());
-    auto entry = model->receiveRequests()->entryById(id);
+    fixture.wallet->setWalletTxsFn([payment] { return std::set<interfaces::WalletTx>{payment}; });
+    fixture.wallet->setTransactionDetails(payment);
+    QTRY_VERIFY(fixture.wallet->hasTransactionChanged());
+    fixture.wallet->notifyTransactionChanged(payment.tx->GetHash(), CT_UPDATED);
+    QVERIFY(!fixture.model->updatePaymentRequest(id, 20000, "Changed", "Changed", ""));
+    QTRY_VERIFY(fixture.model->detailPaymentRequest()->paymentReceived());
+    QTRY_VERIFY(!fixture.model->receiveRequestReconciliationPending());
+    QCOMPARE(fixture.model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{1});
+    QVERIFY(fixture.model->detailPaymentRequest()->qrPayload().isEmpty());
+    QVERIFY(fixture.model->transactionActivityModel()->paymentRequestUri(id).isEmpty());
+    auto entry = fixture.model->receiveRequests()->entryById(id);
     QVERIFY(entry->payment_received);
     QCOMPARE(entry->recipient.amount, CAmount{10000});
     QCOMPARE(entry->recipient.label, std::string{"Original"});
     QCOMPARE(entry->recipient.message, std::string{"Public message"});
-    QVERIFY(UpdatePaymentRequestAndWait(*model, id, 10000, "Original", "Public message", "Private receipt"));
-    QCOMPARE(model->detailPaymentRequest()->noteSelf(), QStringLiteral("Private receipt"));
-    QCOMPARE(model->detailPaymentRequest()->address(), address);
-    wallet->get_address_result = true;
-    QVERIFY(model->setAddressLabel(address, "Updated private receipt"));
-    QTRY_COMPARE(model->detailPaymentRequest()->noteSelf(), QStringLiteral("Updated private receipt"));
-    QCOMPARE(model->detailPaymentRequest()->label(), QStringLiteral("Original"));
-    QCOMPARE(model->detailPaymentRequest()->message(), QStringLiteral("Public message"));
-    QVERIFY(model->detailPaymentRequest()->qrPayload().isEmpty());
+    QVERIFY(UpdatePaymentRequestAndWait(*fixture.model, id, 10000, "Original", "Public message", "Private receipt"));
+    QCOMPARE(fixture.model->detailPaymentRequest()->noteSelf(), QStringLiteral("Private receipt"));
+    QCOMPARE(fixture.model->detailPaymentRequest()->address(), address);
+    fixture.wallet->get_address_result = true;
+    QVERIFY(fixture.model->setAddressLabel(address, "Updated private receipt"));
+    QTRY_COMPARE(fixture.model->detailPaymentRequest()->noteSelf(), QStringLiteral("Updated private receipt"));
+    QCOMPARE(fixture.model->detailPaymentRequest()->label(), QStringLiteral("Original"));
+    QCOMPARE(fixture.model->detailPaymentRequest()->message(), QStringLiteral("Public message"));
+    QVERIFY(fixture.model->detailPaymentRequest()->qrPayload().isEmpty());
 
     // Losing a transaction/reorg must never restore sharing after observation.
-    wallet->setWalletTxsFn([] { return std::set<interfaces::WalletTx>{}; });
-    QVERIFY(model->loadPaymentRequestDetail(id));
-    QVERIFY(model->detailPaymentRequest()->paymentReceived());
-    QVERIFY(model->detailPaymentRequest()->qrPayload().isEmpty());
-    QVERIFY(!model->updatePaymentRequest(id, 10000, "Changed", "Public message", ""));
-    const auto blobs = std::vector<std::string>{ReceiveRequestHistoryModel::SerializeEntry(*model->receiveRequests()->entryById(id))};
+    fixture.wallet->setWalletTxsFn([] { return std::set<interfaces::WalletTx>{}; });
+    QVERIFY(fixture.model->loadPaymentRequestDetail(id));
+    QVERIFY(fixture.model->detailPaymentRequest()->paymentReceived());
+    QVERIFY(fixture.model->detailPaymentRequest()->qrPayload().isEmpty());
+    QVERIFY(!fixture.model->updatePaymentRequest(id, 10000, "Changed", "Public message", ""));
+    const auto blobs = std::vector<std::string>{ReceiveRequestHistoryModel::SerializeEntry(*fixture.model->receiveRequests()->entryById(id))};
     QVERIFY(ReceiveRequestHistoryModel::DeserializeEntries(blobs).front().payment_received);
 }
 
 void WalletQmlModelTests::paymentRequestTracksActualReceivedAmount()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    auto* request = model->currentPaymentRequest();
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    auto* request = fixture.model->currentPaymentRequest();
     request->amount()->setSatoshi(10000);
-    QVERIFY(CommitPaymentRequestAndWait(*model));
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
     const QString id = request->id();
     const auto script = GetScriptForDestination(request->destination());
 
@@ -2563,130 +2557,130 @@ void WalletQmlModelTests::paymentRequestTracksActualReceivedAmount()
     CMutableTransaction second;
     second.vout.emplace_back(200, script);
     const auto second_payment = MakeIncomingPayment(second, {true});
-    wallet->setWalletTxsFn([first_payment, second_payment] {
+    fixture.wallet->setWalletTxsFn([first_payment, second_payment] {
         return std::set<interfaces::WalletTx>{first_payment, second_payment};
     });
 
-    model->reloadReceiveRequests();
-    QTRY_VERIFY(!model->receiveRequestReconciliationPending());
-    QVERIFY(model->loadPaymentRequestDetail(id));
-    QCOMPARE(model->detailPaymentRequest()->amount()->satoshi(), qint64{10000});
-    QCOMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{341});
+    fixture.model->reloadReceiveRequests();
+    QTRY_VERIFY(!fixture.model->receiveRequestReconciliationPending());
+    QVERIFY(fixture.model->loadPaymentRequestDetail(id));
+    QCOMPARE(fixture.model->detailPaymentRequest()->amount()->satoshi(), qint64{10000});
+    QCOMPARE(fixture.model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{341});
     QCOMPARE(request->receivedAmountSatoshi(), qint64{341});
     // Rebuilding the transaction snapshot must not count a payment twice.
-    QVERIFY(model->loadPaymentRequestDetail(id));
-    QCOMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{341});
+    QVERIFY(fixture.model->loadPaymentRequestDetail(id));
+    QCOMPARE(fixture.model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{341});
 
     // The receiving wallet has no replacement metadata on the original.
-    wallet->setTransactionInMempool(first_payment.tx->GetHash(), false);
-    model->reloadReceiveRequests();
-    QTRY_VERIFY(!model->receiveRequestReconciliationPending());
-    QVERIFY(model->loadPaymentRequestDetail(id));
-    QCOMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{200});
+    fixture.wallet->setTransactionInMempool(first_payment.tx->GetHash(), false);
+    fixture.model->reloadReceiveRequests();
+    QTRY_VERIFY(!fixture.model->receiveRequestReconciliationPending());
+    QVERIFY(fixture.model->loadPaymentRequestDetail(id));
+    QCOMPARE(fixture.model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{200});
 
     // A sender-side replacement marker also excludes an unconfirmed original.
-    wallet->setTransactionInMempool(first_payment.tx->GetHash(), true);
+    fixture.wallet->setTransactionInMempool(first_payment.tx->GetHash(), true);
     first_payment.replaced_by_txid.emplace(second_payment.tx->GetHash());
-    wallet->setWalletTxsFn([first_payment, second_payment] {
+    fixture.wallet->setWalletTxsFn([first_payment, second_payment] {
         return std::set<interfaces::WalletTx>{first_payment, second_payment};
     });
-    model->reloadReceiveRequests();
-    QTRY_VERIFY(!model->receiveRequestReconciliationPending());
-    QVERIFY(model->loadPaymentRequestDetail(id));
-    QCOMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{200});
+    fixture.model->reloadReceiveRequests();
+    QTRY_VERIFY(!fixture.model->receiveRequestReconciliationPending());
+    QVERIFY(fixture.model->loadPaymentRequestDetail(id));
+    QCOMPARE(fixture.model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{200});
     QCOMPARE(request->receivedAmountSatoshi(), qint64{200});
-    QVERIFY(model->detailPaymentRequest()->paymentReceived());
-    QVERIFY(model->detailPaymentRequest()->qrPayload().isEmpty());
-    wallet->setTransactionDepth(first_payment.tx->GetHash(), 1);
-    model->reloadReceiveRequests();
-    QTRY_VERIFY(!model->receiveRequestReconciliationPending());
-    QVERIFY(model->loadPaymentRequestDetail(id));
-    QCOMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{341});
+    QVERIFY(fixture.model->detailPaymentRequest()->paymentReceived());
+    QVERIFY(fixture.model->detailPaymentRequest()->qrPayload().isEmpty());
+    fixture.wallet->setTransactionDepth(first_payment.tx->GetHash(), 1);
+    fixture.model->reloadReceiveRequests();
+    QTRY_VERIFY(!fixture.model->receiveRequestReconciliationPending());
+    QVERIFY(fixture.model->loadPaymentRequestDetail(id));
+    QCOMPARE(fixture.model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{341});
 
-    wallet->setTransactionAbandoned(second_payment.tx->GetHash(), true);
-    model->reloadReceiveRequests();
-    QTRY_VERIFY(!model->receiveRequestReconciliationPending());
-    QVERIFY(model->loadPaymentRequestDetail(id));
-    QCOMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{141});
-    wallet->setTransactionDepth(first_payment.tx->GetHash(), -1);
-    model->reloadReceiveRequests();
-    QTRY_VERIFY(!model->receiveRequestReconciliationPending());
-    QVERIFY(model->loadPaymentRequestDetail(id));
-    QCOMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{0});
-    QVERIFY(model->detailPaymentRequest()->paymentReceived());
-    QVERIFY(model->detailPaymentRequest()->qrPayload().isEmpty());
+    fixture.wallet->setTransactionAbandoned(second_payment.tx->GetHash(), true);
+    fixture.model->reloadReceiveRequests();
+    QTRY_VERIFY(!fixture.model->receiveRequestReconciliationPending());
+    QVERIFY(fixture.model->loadPaymentRequestDetail(id));
+    QCOMPARE(fixture.model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{141});
+    fixture.wallet->setTransactionDepth(first_payment.tx->GetHash(), -1);
+    fixture.model->reloadReceiveRequests();
+    QTRY_VERIFY(!fixture.model->receiveRequestReconciliationPending());
+    QVERIFY(fixture.model->loadPaymentRequestDetail(id));
+    QCOMPARE(fixture.model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{0});
+    QVERIFY(fixture.model->detailPaymentRequest()->paymentReceived());
+    QVERIFY(fixture.model->detailPaymentRequest()->qrPayload().isEmpty());
 
-    model->detailPaymentRequest()->clear();
-    QCOMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{0});
+    fixture.model->detailPaymentRequest()->clear();
+    QCOMPARE(fixture.model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{0});
 }
 
 void WalletQmlModelTests::replacementNotificationRechecksReceiverOriginal()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    const QString id = model->currentPaymentRequest()->id();
-    const auto script = GetScriptForDestination(model->currentPaymentRequest()->destination());
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    const QString id = fixture.model->currentPaymentRequest()->id();
+    const auto script = GetScriptForDestination(fixture.model->currentPaymentRequest()->destination());
     CMutableTransaction original_raw;
     original_raw.vout.emplace_back(100, script);
     const auto original = MakeIncomingPayment(original_raw, {true});
-    wallet->setTransactionDetails(original);
-    QTRY_VERIFY(wallet->hasTransactionChanged());
-    wallet->notifyTransactionChanged(original.tx->GetHash(), CT_NEW);
-    QVERIFY(model->loadPaymentRequestDetail(id));
-    QTRY_COMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{100});
+    fixture.wallet->setTransactionDetails(original);
+    QTRY_VERIFY(fixture.wallet->hasTransactionChanged());
+    fixture.wallet->notifyTransactionChanged(original.tx->GetHash(), CT_NEW);
+    QVERIFY(fixture.model->loadPaymentRequestDetail(id));
+    QTRY_COMPARE(fixture.model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{100});
 
     // The sender bumps the fee. The receiver sees the replacement but gets no
     // changed notification or replaced_by_txid marker for the original.
-    wallet->setTransactionInMempool(original.tx->GetHash(), false);
+    fixture.wallet->setTransactionInMempool(original.tx->GetHash(), false);
     CMutableTransaction replacement_raw;
     replacement_raw.nLockTime = 1;
     replacement_raw.vout.emplace_back(100, script);
     const auto replacement = MakeIncomingPayment(replacement_raw, {true});
-    wallet->setTransactionDetails(replacement);
-    QSignalSpy changed{model.get(), &WalletQmlModel::transactionChanged};
-    wallet->notifyTransactionChanged(replacement.tx->GetHash(), CT_NEW);
+    fixture.wallet->setTransactionDetails(replacement);
+    QSignalSpy changed{fixture.model.get(), &WalletQmlModel::transactionChanged};
+    fixture.wallet->notifyTransactionChanged(replacement.tx->GetHash(), CT_NEW);
     QTRY_COMPARE(changed.size(), 1);
-    QCOMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{100});
-    QVERIFY(model->detailPaymentRequest()->paymentReceived());
+    QCOMPARE(fixture.model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{100});
+    QVERIFY(fixture.model->detailPaymentRequest()->paymentReceived());
 }
 
 void WalletQmlModelTests::cancelledPaymentWithoutNotificationClearsReceivedAmount()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    const QString id = model->currentPaymentRequest()->id();
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    const QString id = fixture.model->currentPaymentRequest()->id();
     CMutableTransaction incoming;
-    incoming.vout.emplace_back(100, GetScriptForDestination(model->currentPaymentRequest()->destination()));
+    incoming.vout.emplace_back(100, GetScriptForDestination(fixture.model->currentPaymentRequest()->destination()));
     const auto payment = MakeIncomingPayment(incoming, {true});
-    wallet->setTransactionDetails(payment);
-    QVERIFY(model->loadPaymentRequestDetail(id));
-    QTRY_VERIFY(wallet->hasTransactionChanged());
-    wallet->notifyTransactionChanged(payment.tx->GetHash(), CT_NEW);
-    QTRY_COMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{100});
+    fixture.wallet->setTransactionDetails(payment);
+    QVERIFY(fixture.model->loadPaymentRequestDetail(id));
+    QTRY_VERIFY(fixture.wallet->hasTransactionChanged());
+    fixture.wallet->notifyTransactionChanged(payment.tx->GetHash(), CT_NEW);
+    QTRY_COMPARE(fixture.model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{100});
 
     // A conflicting replacement pays elsewhere. The receiver gets no
     // notification for its original transaction leaving the mempool.
-    wallet->setTransactionInMempool(payment.tx->GetHash(), false);
-    QTRY_COMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{0});
-    QVERIFY(model->detailPaymentRequest()->paymentReceived());
-    QVERIFY(model->detailPaymentRequest()->qrPayload().isEmpty());
+    fixture.wallet->setTransactionInMempool(payment.tx->GetHash(), false);
+    QTRY_COMPARE(fixture.model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{0});
+    QVERIFY(fixture.model->detailPaymentRequest()->paymentReceived());
+    QVERIFY(fixture.model->detailPaymentRequest()->qrPayload().isEmpty());
 }
 
 void WalletQmlModelTests::reconciliationBatchesActivityRebuilds()
 {
     constexpr int REQUEST_COUNT{500};
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    auto* activity = model->transactionActivityModel();
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    auto* activity = fixture.model->transactionActivityModel();
     QTRY_VERIFY(!activity->loading());
     for (int i = 1; i <= REQUEST_COUNT; ++i) {
         QmlRecentRequestEntry entry;
         entry.id = i;
         entry.date = QDateTime::currentDateTime();
         entry.recipient.address = VALID_MAINNET_ADDRESS.toStdString();
-        wallet->saved_receive_requests[std::to_string(i)] = ReceiveRequestHistoryModel::SerializeEntry(entry);
+        fixture.wallet->saved_receive_requests[std::to_string(i)] = ReceiveRequestHistoryModel::SerializeEntry(entry);
     }
     CMutableTransaction incoming;
     incoming.vout.emplace_back(100, GetScriptForDestination(DecodeDestination(VALID_MAINNET_ADDRESS.toStdString())));
@@ -2695,21 +2689,23 @@ void WalletQmlModelTests::reconciliationBatchesActivityRebuilds()
     std::atomic<bool> scan_started{false};
     const auto drain_before_fixture_destruction = qScopeGuard([&] {
         scan_gate.release();
-        model.reset();
+        fixture.model.reset();
+        fixture.session.reset();
+        fixture.wallet = nullptr;
     });
-    wallet->setWalletTxsFn([&] {
+    fixture.wallet->setWalletTxsFn([&] {
         scan_started = true;
         scan_gate.tryAcquire(1, 10'000);
         return std::set<interfaces::WalletTx>{payment};
     });
-    model->reloadReceiveRequests();
+    fixture.model->reloadReceiveRequests();
     QTRY_VERIFY(scan_started.load());
     QCOMPARE(activity->requestCount(), REQUEST_COUNT);
     QVERIFY(activity->paymentRequestUri(QStringLiteral("1")).isEmpty());
     QSignalSpy rebuilt{activity, &TransactionActivityModel::transactionDetailsChanged};
     scan_gate.release();
-    QTRY_VERIFY(!model->receiveRequestReconciliationPending());
-    QTRY_VERIFY(model->receiveRequests()->entryById(QStringLiteral("1"))->payment_received);
+    QTRY_VERIFY(!fixture.model->receiveRequestReconciliationPending());
+    QTRY_VERIFY(fixture.model->receiveRequests()->entryById(QStringLiteral("1"))->payment_received);
     QTRY_COMPARE(rebuilt.size(), 1);
     QCOMPARE(activity->requestCount(), REQUEST_COUNT);
     QVERIFY(activity->index(0).data(TransactionActivityModel::PaymentRequestsRole)
@@ -2777,60 +2773,60 @@ void WalletQmlModelTests::openingRequestRemainsResponsiveDuringLargeHistoryScan(
 
 void WalletQmlModelTests::requestDetailEditsPreserveReceiveDraft()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    const QString id = model->currentPaymentRequest()->id();
-    const QString address = model->currentPaymentRequest()->address();
-    const auto created = model->currentPaymentRequest()->created();
-    model->currentPaymentRequest()->clear();
-    model->currentPaymentRequest()->setLabel("Unrelated draft");
-    QVERIFY(model->loadPaymentRequestDetail(id));
-    QVERIFY(UpdatePaymentRequestAndWait(*model, id, 49000, "Coffee & cake", "Thank you", "Private"));
-    QCOMPARE(model->currentPaymentRequest()->label(), QStringLiteral("Unrelated draft"));
-    QVERIFY(model->currentPaymentRequest()->address().isEmpty());
-    QCOMPARE(model->detailPaymentRequest()->address(), address);
-    QCOMPARE(model->detailPaymentRequest()->created(), created);
-    QVERIFY(model->detailPaymentRequest()->qrPayload().contains("amount=0.00049000"));
-    QVERIFY(model->detailPaymentRequest()->qrPayload().contains("label=Coffee%20%26%20cake"));
-    QVERIFY(!model->detailPaymentRequest()->qrPayload().contains("Private"));
-    QVERIFY(UpdatePaymentRequestAndWait(*model, id, 0, "", "", ""));
-    QCOMPARE(model->detailPaymentRequest()->noteSelf(), QString{});
-    QCOMPARE(model->currentPaymentRequest()->label(), QStringLiteral("Unrelated draft"));
-    QVERIFY(UpdatePaymentRequestAndWait(*model, id, 0, "", "", "Private"));
-    QCOMPARE(model->detailPaymentRequest()->qrPayload(), "bitcoin:" + address);
-    QVERIFY(!model->updatePaymentRequest(id, -1, "", "", ""));
-    QVERIFY(!model->updatePaymentRequest(id, MAX_MONEY + 1, "", "", ""));
-    QCOMPARE(wallet->get_new_destination_calls, 1);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    const QString id = fixture.model->currentPaymentRequest()->id();
+    const QString address = fixture.model->currentPaymentRequest()->address();
+    const auto created = fixture.model->currentPaymentRequest()->created();
+    fixture.model->currentPaymentRequest()->clear();
+    fixture.model->currentPaymentRequest()->setLabel("Unrelated draft");
+    QVERIFY(fixture.model->loadPaymentRequestDetail(id));
+    QVERIFY(UpdatePaymentRequestAndWait(*fixture.model, id, 49000, "Coffee & cake", "Thank you", "Private"));
+    QCOMPARE(fixture.model->currentPaymentRequest()->label(), QStringLiteral("Unrelated draft"));
+    QVERIFY(fixture.model->currentPaymentRequest()->address().isEmpty());
+    QCOMPARE(fixture.model->detailPaymentRequest()->address(), address);
+    QCOMPARE(fixture.model->detailPaymentRequest()->created(), created);
+    QVERIFY(fixture.model->detailPaymentRequest()->qrPayload().contains("amount=0.00049000"));
+    QVERIFY(fixture.model->detailPaymentRequest()->qrPayload().contains("label=Coffee%20%26%20cake"));
+    QVERIFY(!fixture.model->detailPaymentRequest()->qrPayload().contains("Private"));
+    QVERIFY(UpdatePaymentRequestAndWait(*fixture.model, id, 0, "", "", ""));
+    QCOMPARE(fixture.model->detailPaymentRequest()->noteSelf(), QString{});
+    QCOMPARE(fixture.model->currentPaymentRequest()->label(), QStringLiteral("Unrelated draft"));
+    QVERIFY(UpdatePaymentRequestAndWait(*fixture.model, id, 0, "", "", "Private"));
+    QCOMPARE(fixture.model->detailPaymentRequest()->qrPayload(), "bitcoin:" + address);
+    QVERIFY(!fixture.model->updatePaymentRequest(id, -1, "", "", ""));
+    QVERIFY(!fixture.model->updatePaymentRequest(id, MAX_MONEY + 1, "", "", ""));
+    QCOMPARE(fixture.wallet->get_new_destination_calls, 1);
 }
 
 void WalletQmlModelTests::setCurrentPaymentRequestAddressEditsExistingRequest()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
 
-    model->currentPaymentRequest()->setLabel(QStringLiteral("original"));
-    model->currentPaymentRequest()->amount()->setSatoshi(1000);
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    const QString request_id{model->currentPaymentRequest()->id()};
-    const QString address{model->currentPaymentRequest()->address()};
+    fixture.model->currentPaymentRequest()->setLabel(QStringLiteral("original"));
+    fixture.model->currentPaymentRequest()->amount()->setSatoshi(1000);
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    const QString request_id{fixture.model->currentPaymentRequest()->id()};
+    const QString address{fixture.model->currentPaymentRequest()->address()};
     QVERIFY(!request_id.isEmpty());
     QVERIFY(!address.isEmpty());
-    QCOMPARE(model->receiveRequests()->rowCount(), 1);
+    QCOMPARE(fixture.model->receiveRequests()->rowCount(), 1);
 
     // Selecting the same address again must load the saved request for
     // editing instead of starting a fresh draft.
-    QVERIFY(model->setCurrentPaymentRequestAddress(address));
-    QCOMPARE(model->currentPaymentRequest()->id(), request_id);
-    QCOMPARE(model->currentPaymentRequest()->label(), QStringLiteral("original"));
-    QCOMPARE(model->currentPaymentRequest()->amount()->satoshi(), qint64{1000});
-    QVERIFY(model->currentPaymentRequest()->isEditing());
+    QVERIFY(fixture.model->setCurrentPaymentRequestAddress(address));
+    QCOMPARE(fixture.model->currentPaymentRequest()->id(), request_id);
+    QCOMPARE(fixture.model->currentPaymentRequest()->label(), QStringLiteral("original"));
+    QCOMPARE(fixture.model->currentPaymentRequest()->amount()->satoshi(), qint64{1000});
+    QVERIFY(fixture.model->currentPaymentRequest()->isEditing());
 
     // Committing from that state updates in place rather than duplicating.
-    model->currentPaymentRequest()->setLabel(QStringLiteral("renamed"));
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    QCOMPARE(model->receiveRequests()->rowCount(), 1);
-    const auto entry = model->receiveRequests()->entryById(request_id);
+    fixture.model->currentPaymentRequest()->setLabel(QStringLiteral("renamed"));
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    QCOMPARE(fixture.model->receiveRequests()->rowCount(), 1);
+    const auto entry = fixture.model->receiveRequests()->entryById(request_id);
     QVERIFY(entry.has_value());
     QCOMPARE(QString::fromStdString(entry->recipient.label), QStringLiteral("renamed"));
 }
@@ -2841,21 +2837,21 @@ void WalletQmlModelTests::setCurrentPaymentRequestAddressRejectsUsedAddress()
     CMutableTransaction tx;
     tx.vout.emplace_back(200'000, GetScriptForDestination(destination));
     const interfaces::WalletTx payment{MakeIncomingPayment(tx, {true})};
-    auto [wallet, model] = MakePasswordWalletModel(nullptr, [&](FakePasswordWallet& w) {
+    auto fixture = MakePasswordWalletModel(nullptr, [&](FakePasswordWallet& w) {
         w.wallet_addresses.emplace_back(destination, true, wallet::AddressPurpose::RECEIVE, "paid while open");
         w.get_address_result = true;
         w.setWalletTxsFn([payment] { return std::set<interfaces::WalletTx>{payment}; });
     });
-    QVERIFY(model);
-    model->addressListModel()->refresh();
-    QTRY_COMPARE(model->addressListModel()->entryForAddress(VALID_MAINNET_ADDRESS).value(QStringLiteral("isUsed")).toBool(), true);
-    const QString receiving_address{model->receivingAddress()->address()};
+    QVERIFY(fixture.model);
+    fixture.model->addressListModel()->refresh();
+    QTRY_COMPARE(fixture.model->addressListModel()->entryForAddress(VALID_MAINNET_ADDRESS).value(QStringLiteral("isUsed")).toBool(), true);
+    const QString receiving_address{fixture.model->receivingAddress()->address()};
 
     // A request for an address that already received a payment would be
     // moved to a fresh address by the Receive page, so it is refused.
-    QVERIFY(!model->setCurrentPaymentRequestAddress(VALID_MAINNET_ADDRESS));
-    QVERIFY(model->currentPaymentRequest()->address().isEmpty());
-    QCOMPARE(model->receivingAddress()->address(), receiving_address);
+    QVERIFY(!fixture.model->setCurrentPaymentRequestAddress(VALID_MAINNET_ADDRESS));
+    QVERIFY(fixture.model->currentPaymentRequest()->address().isEmpty());
+    QCOMPARE(fixture.model->receivingAddress()->address(), receiving_address);
 }
 
 void WalletQmlModelTests::paidPickedAddressStaysWithItsDraft()
@@ -2865,7 +2861,7 @@ void WalletQmlModelTests::paidPickedAddressStaysWithItsDraft()
     const CTxDestination picked{DecodeDestination(VALID_MAINNET_ADDRESS.toStdString())};
     const CTxDestination fresh{WitnessV0KeyHash{}};
     const QString fresh_address{QString::fromStdString(EncodeDestination(fresh))};
-    auto [wallet, model] = MakePasswordWalletModel(nullptr, [&](FakePasswordWallet& w) {
+    auto fixture = MakePasswordWalletModel(nullptr, [&](FakePasswordWallet& w) {
         w.wallet_addresses.emplace_back(picked, true, wallet::AddressPurpose::RECEIVE, "picked");
         w.get_address_result = true;
         w.get_new_destination_fn = [&w, fresh](OutputType, const std::string&) -> util::Result<CTxDestination> {
@@ -2873,44 +2869,44 @@ void WalletQmlModelTests::paidPickedAddressStaysWithItsDraft()
             return fresh;
         };
     });
-    QVERIFY(model);
-    QVERIFY(model->setCurrentPaymentRequestAddress(VALID_MAINNET_ADDRESS));
-    auto* draft = model->currentPaymentRequest();
+    QVERIFY(fixture.model);
+    QVERIFY(fixture.model->setCurrentPaymentRequestAddress(VALID_MAINNET_ADDRESS));
+    auto* draft = fixture.model->currentPaymentRequest();
     draft->setMessage(QStringLiteral("Lunch"));
 
     // The picked address is paid while the request is being filled in.
     CMutableTransaction tx;
     tx.vout.emplace_back(100'000, GetScriptForDestination(picked));
     const interfaces::WalletTx payment{MakeIncomingPayment(tx, {true})};
-    wallet->setWalletTxsFn([payment] { return std::set<interfaces::WalletTx>{payment}; });
+    fixture.wallet->setWalletTxsFn([payment] { return std::set<interfaces::WalletTx>{payment}; });
 
     // Refreshing Receive keeps the draft on the picked address, and the
     // paid address still cannot be saved as a new request.
-    QVERIFY(EnsureReceivingAddressAndWait(*model));
-    QVERIFY(model->receivingAddress()->paymentReceived());
-    QCOMPARE(model->receivingAddress()->address(), VALID_MAINNET_ADDRESS);
+    QVERIFY(EnsureReceivingAddressAndWait(*fixture.model));
+    QVERIFY(fixture.model->receivingAddress()->paymentReceived());
+    QCOMPARE(fixture.model->receivingAddress()->address(), VALID_MAINNET_ADDRESS);
     QCOMPARE(draft->address(), VALID_MAINNET_ADDRESS);
-    QCOMPARE(wallet->get_new_destination_calls, 0);
-    QVERIFY(!CommitReceivingPaymentRequestAndWait(*model));
-    QCOMPARE(model->receiveRequests()->count(), 0);
-    QCOMPARE(wallet->set_address_receive_request_calls, 0);
+    QCOMPARE(fixture.wallet->get_new_destination_calls, 0);
+    QVERIFY(!CommitReceivingPaymentRequestAndWait(*fixture.model));
+    QCOMPARE(fixture.model->receiveRequests()->count(), 0);
+    QCOMPARE(fixture.wallet->set_address_receive_request_calls, 0);
 
     // Only an explicit request for a new address moves the draft there.
-    QVERIFY(EnsureReceivingAddressAndWait(*model, true));
-    QCOMPARE(wallet->get_new_destination_calls, 1);
-    QCOMPARE(model->receivingAddress()->address(), fresh_address);
+    QVERIFY(EnsureReceivingAddressAndWait(*fixture.model, true));
+    QCOMPARE(fixture.wallet->get_new_destination_calls, 1);
+    QCOMPARE(fixture.model->receivingAddress()->address(), fresh_address);
     QVERIFY(draft->address().isEmpty());
     QCOMPARE(draft->message(), QStringLiteral("Lunch"));
-    QVERIFY(CommitReceivingPaymentRequestAndWait(*model));
+    QVERIFY(CommitReceivingPaymentRequestAndWait(*fixture.model));
     QCOMPARE(draft->address(), fresh_address);
     QCOMPARE(draft->message(), QStringLiteral("Lunch"));
-    QCOMPARE(model->receiveRequests()->count(), 1);
+    QCOMPARE(fixture.model->receiveRequests()->count(), 1);
     settings.remove("receiveAddressTypes/fake-wallet");
 }
 
 void WalletQmlModelTests::setCurrentPaymentRequestAddressUsesAddressListLabel()
 {
-    auto [wallet, model] = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
+    auto fixture = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
         w.wallet_addresses.emplace_back(
             DecodeDestination(VALID_MAINNET_ADDRESS.toStdString()),
             true,
@@ -2918,47 +2914,47 @@ void WalletQmlModelTests::setCurrentPaymentRequestAddressUsesAddressListLabel()
             "invoice 1024");
         w.get_address_result = true;
     });
-    QVERIFY(model);
+    QVERIFY(fixture.model);
 
-    QVERIFY(model->setCurrentPaymentRequestAddress(VALID_MAINNET_ADDRESS));
-    QCOMPARE(model->currentPaymentRequest()->address(), VALID_MAINNET_ADDRESS);
-    QTRY_COMPARE(model->currentPaymentRequest()->noteSelf(), QStringLiteral("invoice 1024"));
-    QVERIFY(model->currentPaymentRequest()->label().isEmpty());
+    QVERIFY(fixture.model->setCurrentPaymentRequestAddress(VALID_MAINNET_ADDRESS));
+    QCOMPARE(fixture.model->currentPaymentRequest()->address(), VALID_MAINNET_ADDRESS);
+    QTRY_COMPARE(fixture.model->currentPaymentRequest()->noteSelf(), QStringLiteral("invoice 1024"));
+    QVERIFY(fixture.model->currentPaymentRequest()->label().isEmpty());
 }
 
 void WalletQmlModelTests::usePaymentRequestAsTemplatePreservesAddressType()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->get_new_destination_fn = [wallet](OutputType type, const std::string& label) -> util::Result<CTxDestination> {
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->get_new_destination_fn = [wallet = fixture.wallet](OutputType type, const std::string& label) -> util::Result<CTxDestination> {
         ++wallet->get_new_destination_calls;
         wallet->new_destination_types.push_back(type);
         wallet->new_destination_labels.push_back(label);
         return DecodeDestination(VALID_MAINNET_P2SH_ADDRESS.toStdString());
     };
 
-    model->currentPaymentRequest()->setLabel(QStringLiteral("typed template"));
-    model->currentPaymentRequest()->setAddressType(QStringLiteral("p2sh-segwit"));
-    QVERIFY(CommitPaymentRequestAndWait(*model));
+    fixture.model->currentPaymentRequest()->setLabel(QStringLiteral("typed template"));
+    fixture.model->currentPaymentRequest()->setAddressType(QStringLiteral("p2sh-segwit"));
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
 
-    QVERIFY(EnsureReceivingAddressAndWait(*model));
-    const int generated = wallet->get_new_destination_calls;
-    model->usePaymentRequestAsTemplate(QStringLiteral("1"));
+    QVERIFY(EnsureReceivingAddressAndWait(*fixture.model));
+    const int generated = fixture.wallet->get_new_destination_calls;
+    fixture.model->usePaymentRequestAsTemplate(QStringLiteral("1"));
 
-    QVERIFY(model->receivingAddress()->address().isEmpty());
-    QVERIFY(model->currentPaymentRequest()->id().isEmpty());
-    QCOMPARE(wallet->get_new_destination_calls, generated);
-    QCOMPARE(model->receiveRequests()->count(), 1);
-    QVERIFY(model->currentPaymentRequest()->address().isEmpty());
-    QCOMPARE(model->currentPaymentRequest()->addressType(), QStringLiteral("p2sh-segwit"));
-    QCOMPARE(model->currentPaymentRequest()->label(), QStringLiteral("typed template"));
+    QVERIFY(fixture.model->receivingAddress()->address().isEmpty());
+    QVERIFY(fixture.model->currentPaymentRequest()->id().isEmpty());
+    QCOMPARE(fixture.wallet->get_new_destination_calls, generated);
+    QCOMPARE(fixture.model->receiveRequests()->count(), 1);
+    QVERIFY(fixture.model->currentPaymentRequest()->address().isEmpty());
+    QCOMPARE(fixture.model->currentPaymentRequest()->addressType(), QStringLiteral("p2sh-segwit"));
+    QCOMPARE(fixture.model->currentPaymentRequest()->label(), QStringLiteral("typed template"));
 }
 
 void WalletQmlModelTests::commitPaymentRequestOnLockedWalletSignalsNeedsUnlock()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->get_new_destination_fn = [wallet](OutputType, const std::string& label) -> util::Result<CTxDestination> {
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->get_new_destination_fn = [wallet = fixture.wallet](OutputType, const std::string& label) -> util::Result<CTxDestination> {
         ++wallet->get_new_destination_calls;
         wallet->new_destination_labels.push_back(label);
         if (wallet->locked) {
@@ -2967,19 +2963,19 @@ void WalletQmlModelTests::commitPaymentRequestOnLockedWalletSignalsNeedsUnlock()
         return DecodeDestination(VALID_MAINNET_ADDRESS.toStdString());
     };
 
-    QVERIFY(!CommitPaymentRequestAndWait(*model));
-    QVERIFY(model->currentPaymentRequest()->needsUnlock());
-    QVERIFY(model->currentPaymentRequest()->unlockError().isEmpty());
-    QCOMPARE(wallet->get_new_destination_calls, 1);
-    QCOMPARE(wallet->unlock_calls, 0);
-    QVERIFY(wallet->locked);
+    QVERIFY(!CommitPaymentRequestAndWait(*fixture.model));
+    QVERIFY(fixture.model->currentPaymentRequest()->needsUnlock());
+    QVERIFY(fixture.model->currentPaymentRequest()->unlockError().isEmpty());
+    QCOMPARE(fixture.wallet->get_new_destination_calls, 1);
+    QCOMPARE(fixture.wallet->unlock_calls, 0);
+    QVERIFY(fixture.wallet->locked);
 }
 
 void WalletQmlModelTests::commitPaymentRequestWithPassphraseUnlocksRetriesAndRelocks()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->get_new_destination_fn = [wallet](OutputType, const std::string& label) -> util::Result<CTxDestination> {
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->get_new_destination_fn = [wallet = fixture.wallet](OutputType, const std::string& label) -> util::Result<CTxDestination> {
         ++wallet->get_new_destination_calls;
         wallet->new_destination_labels.push_back(label);
         if (wallet->locked) {
@@ -2988,27 +2984,27 @@ void WalletQmlModelTests::commitPaymentRequestWithPassphraseUnlocksRetriesAndRel
         return DecodeDestination(VALID_MAINNET_ADDRESS.toStdString());
     };
 
-    QVERIFY(!CommitPaymentRequestAndWait(*model));
-    QVERIFY(model->currentPaymentRequest()->needsUnlock());
+    QVERIFY(!CommitPaymentRequestAndWait(*fixture.model));
+    QVERIFY(fixture.model->currentPaymentRequest()->needsUnlock());
 
     const QString passphrase{QString::fromUtf8("secret")};
-    QVERIFY(CommitPaymentRequestWithPassphraseAndWait(*model, passphrase));
-    QCOMPARE(wallet->unlock_calls, 1);
-    QCOMPARE(wallet->unlock_passphrases.size(), size_t{1});
-    QCOMPARE(wallet->unlock_passphrases.back(), std::string{"secret"});
-    QCOMPARE(wallet->lock_calls, 1);
-    QVERIFY(wallet->locked);
-    QCOMPARE(wallet->get_new_destination_calls, 2);
-    QVERIFY(!model->currentPaymentRequest()->needsUnlock());
-    QVERIFY(model->currentPaymentRequest()->unlockError().isEmpty());
-    QVERIFY(!model->currentPaymentRequest()->address().isEmpty());
+    QVERIFY(CommitPaymentRequestWithPassphraseAndWait(*fixture.model, passphrase));
+    QCOMPARE(fixture.wallet->unlock_calls, 1);
+    QCOMPARE(fixture.wallet->unlock_passphrases.size(), size_t{1});
+    QCOMPARE(fixture.wallet->unlock_passphrases.back(), std::string{"secret"});
+    QCOMPARE(fixture.wallet->lock_calls, 1);
+    QVERIFY(fixture.wallet->locked);
+    QCOMPARE(fixture.wallet->get_new_destination_calls, 2);
+    QVERIFY(!fixture.model->currentPaymentRequest()->needsUnlock());
+    QVERIFY(fixture.model->currentPaymentRequest()->unlockError().isEmpty());
+    QVERIFY(!fixture.model->currentPaymentRequest()->address().isEmpty());
 }
 
 void WalletQmlModelTests::commitPaymentRequestWithPassphraseWrongPasswordSurfacesError()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->get_new_destination_fn = [wallet](OutputType, const std::string& label) -> util::Result<CTxDestination> {
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->get_new_destination_fn = [wallet = fixture.wallet](OutputType, const std::string& label) -> util::Result<CTxDestination> {
         ++wallet->get_new_destination_calls;
         wallet->new_destination_labels.push_back(label);
         if (wallet->locked) {
@@ -3016,63 +3012,63 @@ void WalletQmlModelTests::commitPaymentRequestWithPassphraseWrongPasswordSurface
         }
         return DecodeDestination(VALID_MAINNET_ADDRESS.toStdString());
     };
-    wallet->unlock_fn = [wallet](const SecureString& passphrase) {
+    fixture.wallet->unlock_fn = [wallet = fixture.wallet](const SecureString& passphrase) {
         ++wallet->unlock_calls;
         wallet->unlock_passphrases.emplace_back(passphrase.begin(), passphrase.end());
         return util::Unexpected{wallet::WalletError{wallet::WalletErrorCode::PassphraseIncorrect, Untranslated("")}};
     };
 
-    QVERIFY(!CommitPaymentRequestAndWait(*model));
-    QVERIFY(!CommitPaymentRequestWithPassphraseAndWait(*model, QStringLiteral("wrong")));
-    QCOMPARE(wallet->unlock_calls, 1);
-    QCOMPARE(wallet->lock_calls, 0);
-    QCOMPARE(wallet->get_new_destination_calls, 1);
-    QCOMPARE(model->currentPaymentRequest()->unlockError(),
+    QVERIFY(!CommitPaymentRequestAndWait(*fixture.model));
+    QVERIFY(!CommitPaymentRequestWithPassphraseAndWait(*fixture.model, QStringLiteral("wrong")));
+    QCOMPARE(fixture.wallet->unlock_calls, 1);
+    QCOMPARE(fixture.wallet->lock_calls, 0);
+    QCOMPARE(fixture.wallet->get_new_destination_calls, 1);
+    QCOMPARE(fixture.model->currentPaymentRequest()->unlockError(),
              QStringLiteral("The wallet password you entered was incorrect."));
-    QVERIFY(model->currentPaymentRequest()->address().isEmpty());
+    QVERIFY(fixture.model->currentPaymentRequest()->address().isEmpty());
 }
 
 void WalletQmlModelTests::removeReceiveRequestRemovesPendingActivityRow()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    model->currentPaymentRequest()->setLabel(QStringLiteral("request label"));
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.model->currentPaymentRequest()->setLabel(QStringLiteral("request label"));
 
-    QTRY_COMPARE(model->transactionActivityModel()->rowCount(), 0);
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    QCOMPARE(wallet->set_address_receive_request_calls, 1);
-    QCOMPARE(wallet->receive_request_ids.back(), std::string{"1"});
-    QTRY_COMPARE(model->transactionActivityModel()->rowCount(), 1);
+    QTRY_COMPARE(fixture.model->transactionActivityModel()->rowCount(), 0);
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    QCOMPARE(fixture.wallet->set_address_receive_request_calls, 1);
+    QCOMPARE(fixture.wallet->receive_request_ids.back(), std::string{"1"});
+    QTRY_COMPARE(fixture.model->transactionActivityModel()->rowCount(), 1);
 
-    QVERIFY(RemoveReceiveRequestAndWait(*model, QStringLiteral("1")));
-    QCOMPARE(wallet->set_address_receive_request_calls, 2);
-    QCOMPARE(wallet->receive_request_ids.back(), std::string{"1"});
-    QTRY_COMPARE(model->transactionActivityModel()->rowCount(), 0);
+    QVERIFY(RemoveReceiveRequestAndWait(*fixture.model, QStringLiteral("1")));
+    QCOMPARE(fixture.wallet->set_address_receive_request_calls, 2);
+    QCOMPARE(fixture.wallet->receive_request_ids.back(), std::string{"1"});
+    QTRY_COMPARE(fixture.model->transactionActivityModel()->rowCount(), 0);
 }
 
 void WalletQmlModelTests::editedReceiveRequestNameShownInActivityMetadata()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
 
     // The address book reports a different label for the request address.
     // request metadata must show the request's own name. The activity row
     // label remains reserved for its private note.
-    wallet->get_address_result = true;
-    wallet->get_address_label = "address book label";
+    fixture.wallet->get_address_result = true;
+    fixture.wallet->get_address_label = "address book label";
 
-    model->currentPaymentRequest()->setLabel(QStringLiteral("Old label"));
-    QVERIFY(CommitPaymentRequestAndWait(*model));
+    fixture.model->currentPaymentRequest()->setLabel(QStringLiteral("Old label"));
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
 
-    TransactionActivityModel* activity = model->transactionActivityModel();
+    TransactionActivityModel* activity = fixture.model->transactionActivityModel();
     QTRY_COMPARE(activity->rowCount(), 1);
     const QModelIndex row = activity->index(0);
     QVERIFY(activity->data(row, TransactionActivityModel::IsPendingRequestRole).toBool());
     QCOMPARE(activity->data(row, TransactionActivityModel::PaymentRequestsRole).toList().first().toMap().value("label").toString(), QStringLiteral("Old label"));
 
     // Editing the label commits an update for the same request id.
-    model->currentPaymentRequest()->setLabel(QStringLiteral("New label"));
-    QVERIFY(CommitPaymentRequestAndWait(*model));
+    fixture.model->currentPaymentRequest()->setLabel(QStringLiteral("New label"));
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
 
     QTRY_COMPARE(activity->data(activity->index(0), TransactionActivityModel::PaymentRequestsRole).toList().first().toMap().value("label").toString(),
                  QStringLiteral("New label"));
@@ -3081,98 +3077,98 @@ void WalletQmlModelTests::editedReceiveRequestNameShownInActivityMetadata()
 
 void WalletQmlModelTests::editedRequestSyncsAddressBookLabel()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
     // getAddress must succeed for the label sync to reach setAddressBook.
-    wallet->get_address_result = true;
+    fixture.wallet->get_address_result = true;
 
     // Creating the request labels its address.
-    model->currentPaymentRequest()->setLabel(QStringLiteral("Public name"));
-    model->currentPaymentRequest()->setMessage(QStringLiteral("Lunch split"));
-    model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Old label"));
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    QCOMPARE(wallet->last_set_address_book_label, std::string{"Old label"});
-    const int public_edit_calls = wallet->set_address_book_calls;
-    QVERIFY(UpdatePaymentRequestAndWait(*model, model->currentPaymentRequest()->id(), 0,
+    fixture.model->currentPaymentRequest()->setLabel(QStringLiteral("Public name"));
+    fixture.model->currentPaymentRequest()->setMessage(QStringLiteral("Lunch split"));
+    fixture.model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Old label"));
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    QCOMPARE(fixture.wallet->last_set_address_book_label, std::string{"Old label"});
+    const int public_edit_calls = fixture.wallet->set_address_book_calls;
+    QVERIFY(UpdatePaymentRequestAndWait(*fixture.model, fixture.model->currentPaymentRequest()->id(), 0,
                                         "New public name", "Dinner split", "Old label"));
-    QCOMPARE(wallet->set_address_book_calls, public_edit_calls);
+    QCOMPARE(fixture.wallet->set_address_book_calls, public_edit_calls);
 
     // Editing the label writes the new label back to the address book, so the
     // Addresses page reflects it instead of keeping the stale label.
-    const int calls_before = wallet->set_address_book_calls;
-    model->currentPaymentRequest()->setNoteSelf(QStringLiteral("New label"));
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    QVERIFY(wallet->set_address_book_calls > calls_before);
-    QCOMPARE(wallet->last_set_address_book_label, std::string{"New label"});
+    const int calls_before = fixture.wallet->set_address_book_calls;
+    fixture.model->currentPaymentRequest()->setNoteSelf(QStringLiteral("New label"));
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    QVERIFY(fixture.wallet->set_address_book_calls > calls_before);
+    QCOMPARE(fixture.wallet->last_set_address_book_label, std::string{"New label"});
     // Clearing the private note clears its matching address label, but leaves
     // the public fields intact and present in the payment URI.
-    wallet->get_address_label = "New label";
-    QVERIFY(UpdatePaymentRequestAndWait(*model, model->currentPaymentRequest()->id(), 0,
+    fixture.wallet->get_address_label = "New label";
+    QVERIFY(UpdatePaymentRequestAndWait(*fixture.model, fixture.model->currentPaymentRequest()->id(), 0,
                                         "New public name", "Dinner split", ""));
-    QVERIFY(wallet->last_set_address_book_label.empty());
-    QCOMPARE(model->currentPaymentRequest()->label(), QStringLiteral("New public name"));
+    QVERIFY(fixture.wallet->last_set_address_book_label.empty());
+    QCOMPARE(fixture.model->currentPaymentRequest()->label(), QStringLiteral("New public name"));
 }
 
 void WalletQmlModelTests::requestSaveLeavesUneditedAddressBookLabelAlone()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->get_address_result = true;
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->get_address_result = true;
     // The address book already carries a label, e.g. set on the Addresses page.
-    wallet->get_address_label = "Book label";
+    fixture.wallet->get_address_label = "Book label";
 
     // Saving a request whose note is empty must not clear the book label.
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    QCOMPARE(wallet->set_address_book_calls, 0);
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    QCOMPARE(fixture.wallet->set_address_book_calls, 0);
 
     // Saving with an unchanged note (e.g. an amount-only edit) must not
     // rewrite the book label either.
-    model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Book label"));
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    QCOMPARE(wallet->set_address_book_calls, 0);
+    fixture.model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Book label"));
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    QCOMPARE(fixture.wallet->set_address_book_calls, 0);
 }
 
 void WalletQmlModelTests::amountOnlyRequestEditPreservesAddressBookLabel()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->get_address_result = true;
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->get_address_result = true;
 
     // Creating the request labels its address.
-    model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Request label"));
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    QCOMPARE(wallet->last_set_address_book_label, std::string{"Request label"});
+    fixture.model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Request label"));
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    QCOMPARE(fixture.wallet->last_set_address_book_label, std::string{"Request label"});
 
     // The address is then relabeled independently on the Addresses page.
-    wallet->get_address_label = "Independent label";
-    const int calls_before = wallet->set_address_book_calls;
+    fixture.wallet->get_address_label = "Independent label";
+    const int calls_before = fixture.wallet->set_address_book_calls;
 
     // Editing only the amount must not re-assert the request note over the
     // independent one; the save changed no label.
-    model->currentPaymentRequest()->amount()->setSatoshi(12'345);
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    QCOMPARE(wallet->set_address_book_calls, calls_before);
+    fixture.model->currentPaymentRequest()->amount()->setSatoshi(12'345);
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    QCOMPARE(fixture.wallet->set_address_book_calls, calls_before);
 
     // Editing the request note itself still writes it back.
-    model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Renamed request"));
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    QVERIFY(wallet->set_address_book_calls > calls_before);
-    QCOMPARE(wallet->last_set_address_book_label, std::string{"Renamed request"});
+    fixture.model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Renamed request"));
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    QVERIFY(fixture.wallet->set_address_book_calls > calls_before);
+    QCOMPARE(fixture.wallet->last_set_address_book_label, std::string{"Renamed request"});
 }
 
 void WalletQmlModelTests::editedAddressBookLabelSyncsRequestNote()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->get_address_result = true;
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->get_address_result = true;
 
     // Create a request; its address carries the private note.
-    model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Old label"));
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    const QString address = model->currentPaymentRequest()->address();
+    fixture.model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Old label"));
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    const QString address = fixture.model->currentPaymentRequest()->address();
     QVERIFY(!address.isEmpty());
 
-    TransactionActivityModel* activity = model->transactionActivityModel();
+    TransactionActivityModel* activity = fixture.model->transactionActivityModel();
     QTRY_COMPARE(activity->rowCount(), 1);
     QCOMPARE(activity->data(activity->index(0), TransactionActivityModel::PaymentRequestsRole).toList().first().toMap().value("noteSelf").toString(),
              QStringLiteral("Old label"));
@@ -3180,12 +3176,12 @@ void WalletQmlModelTests::editedAddressBookLabelSyncsRequestNote()
     // Editing the label on the Addresses page must propagate to the matching
     // request, so the request record and its Activity row do not diverge from
     // the address book (the reverse of editedRequestSyncsAddressBookLabel).
-    QVERIFY(model->setAddressLabel(address, QStringLiteral("New label")));
-    QVERIFY(DrainWalletCoreStrand(*model));
+    QVERIFY(fixture.model->setAddressLabel(address, QStringLiteral("New label")));
+    QVERIFY(DrainWalletCoreStrand(*fixture.model));
 
     QTRY_COMPARE(activity->data(activity->index(0), TransactionActivityModel::PaymentRequestsRole).toList().first().toMap().value("noteSelf").toString(),
                  QStringLiteral("New label"));
-    const QVariantList matches = model->receiveRequests()->matchingEntriesForAddress(address);
+    const QVariantList matches = fixture.model->receiveRequests()->matchingEntriesForAddress(address);
     QCOMPARE(matches.size(), 1);
     QCOMPARE(matches.at(0).toMap().value(QStringLiteral("noteSelf")).toString(),
              QStringLiteral("New label"));
@@ -3197,39 +3193,39 @@ void WalletQmlModelTests::editedAddressBookLabelSyncsRequestNote()
 // (setAddressLabel) deliberately rewrites every request for the address.
 void WalletQmlModelTests::requestSaveLeavesSiblingRequestNotesAlone()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->get_address_result = true;
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->get_address_result = true;
 
     // Two requests on the same address (the fake wallet hands out one
     // destination), with their own labels.
-    model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Request A"));
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    const QString request_a_id = model->currentPaymentRequest()->id();
-    const QString address = model->currentPaymentRequest()->address();
+    fixture.model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Request A"));
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    const QString request_a_id = fixture.model->currentPaymentRequest()->id();
+    const QString address = fixture.model->currentPaymentRequest()->address();
 
-    model->currentPaymentRequest()->clear();
-    model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Request B"));
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    const QString request_b_id = model->currentPaymentRequest()->id();
+    fixture.model->currentPaymentRequest()->clear();
+    fixture.model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Request B"));
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    const QString request_b_id = fixture.model->currentPaymentRequest()->id();
     QVERIFY(request_a_id != request_b_id);
-    QCOMPARE(model->currentPaymentRequest()->address(), address);
+    QCOMPARE(fixture.model->currentPaymentRequest()->address(), address);
 
     // Editing request A's note updates the address book but leaves request
     // B's persisted note alone.
-    QVERIFY(model->loadPaymentRequest(request_a_id));
-    model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Edited A"));
+    QVERIFY(fixture.model->loadPaymentRequest(request_a_id));
+    fixture.model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Edited A"));
     const int b_writes_before = static_cast<int>(
-        std::count(wallet->receive_request_ids.begin(), wallet->receive_request_ids.end(),
+        std::count(fixture.wallet->receive_request_ids.begin(), fixture.wallet->receive_request_ids.end(),
                    request_b_id.toStdString()));
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    QCOMPARE(wallet->last_set_address_book_label, std::string{"Edited A"});
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    QCOMPARE(fixture.wallet->last_set_address_book_label, std::string{"Edited A"});
 
     const int b_writes_after = static_cast<int>(
-        std::count(wallet->receive_request_ids.begin(), wallet->receive_request_ids.end(),
+        std::count(fixture.wallet->receive_request_ids.begin(), fixture.wallet->receive_request_ids.end(),
                    request_b_id.toStdString()));
     QCOMPARE(b_writes_after, b_writes_before);
-    const auto sibling = model->receiveRequests()->entryById(request_b_id);
+    const auto sibling = fixture.model->receiveRequests()->entryById(request_b_id);
     QVERIFY(sibling.has_value());
     QCOMPARE(QString::fromStdString(sibling->recipient.noteSelf), QStringLiteral("Request B"));
 }
@@ -3239,23 +3235,23 @@ void WalletQmlModelTests::requestSaveLeavesSiblingRequestNotesAlone()
 // reload would silently revert it.
 void WalletQmlModelTests::labelSyncSkipsInMemoryUpdateWhenPersistFails()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->get_address_result = true;
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->get_address_result = true;
 
-    model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Old label"));
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    const QString request_id = model->currentPaymentRequest()->id();
-    const QString address = model->currentPaymentRequest()->address();
+    fixture.model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Old label"));
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    const QString request_id = fixture.model->currentPaymentRequest()->id();
+    const QString address = fixture.model->currentPaymentRequest()->address();
 
-    wallet->set_address_receive_request_result = false;
-    QVERIFY(model->setAddressLabel(address, QStringLiteral("New label")));
-    QVERIFY(DrainWalletCoreStrand(*model));
+    fixture.wallet->set_address_receive_request_result = false;
+    QVERIFY(fixture.model->setAddressLabel(address, QStringLiteral("New label")));
+    QVERIFY(DrainWalletCoreStrand(*fixture.model));
 
-    const auto entry = model->receiveRequests()->entryById(request_id);
+    const auto entry = fixture.model->receiveRequests()->entryById(request_id);
     QVERIFY(entry.has_value());
     QCOMPARE(QString::fromStdString(entry->recipient.noteSelf), QStringLiteral("Old label"));
-    TransactionActivityModel* activity = model->transactionActivityModel();
+    TransactionActivityModel* activity = fixture.model->transactionActivityModel();
     QTRY_COMPARE(activity->rowCount(), 1);
     QCOMPARE(activity->data(activity->index(0), TransactionActivityModel::PaymentRequestsRole).toList().first().toMap().value("noteSelf").toString(),
              QStringLiteral("Old label"));
@@ -3263,76 +3259,76 @@ void WalletQmlModelTests::labelSyncSkipsInMemoryUpdateWhenPersistFails()
 
 void WalletQmlModelTests::editedAddressBookLabelUpdatesHeldRequestObjects()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->get_address_result = true;
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->get_address_result = true;
 
-    model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Old label"));
-    QVERIFY(CommitPaymentRequestAndWait(*model));
-    const QString address = model->currentPaymentRequest()->address();
-    const QString request_id = model->currentPaymentRequest()->id();
+    fixture.model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Old label"));
+    QVERIFY(CommitPaymentRequestAndWait(*fixture.model));
+    const QString address = fixture.model->currentPaymentRequest()->address();
+    const QString request_id = fixture.model->currentPaymentRequest()->id();
     QVERIFY(!address.isEmpty());
-    QVERIFY(model->loadPaymentRequestDetail(request_id));
-    const QString public_uri = model->detailPaymentRequest()->qrPayload();
+    QVERIFY(fixture.model->loadPaymentRequestDetail(request_id));
+    const QString public_uri = fixture.model->detailPaymentRequest()->qrPayload();
 
     // A held-open detail page or locked editor keeps reading these objects,
     // so an Addresses page label edit must refresh them too, not only the
     // stored request and its Activity row.
-    QVERIFY(model->setAddressLabel(address, QStringLiteral("New label")));
-    QTRY_COMPARE(model->detailPaymentRequest()->noteSelf(), QStringLiteral("New label"));
-    QCOMPARE(model->currentPaymentRequest()->noteSelf(), QStringLiteral("New label"));
-    QCOMPARE(model->detailPaymentRequest()->qrPayload(), public_uri);
-    QVERIFY(model->detailPaymentRequest()->label().isEmpty());
+    QVERIFY(fixture.model->setAddressLabel(address, QStringLiteral("New label")));
+    QTRY_COMPARE(fixture.model->detailPaymentRequest()->noteSelf(), QStringLiteral("New label"));
+    QCOMPARE(fixture.model->currentPaymentRequest()->noteSelf(), QStringLiteral("New label"));
+    QCOMPARE(fixture.model->detailPaymentRequest()->qrPayload(), public_uri);
+    QVERIFY(fixture.model->detailPaymentRequest()->label().isEmpty());
 
     // While the editor is mid-edit its unsaved draft must survive the sync;
     // the detail object still follows.
-    model->currentPaymentRequest()->edit();
-    model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Unsaved draft"));
-    QVERIFY(model->setAddressLabel(address, QStringLiteral("Renamed again")));
-    QTRY_COMPARE(model->detailPaymentRequest()->noteSelf(), QStringLiteral("Renamed again"));
-    QCOMPARE(model->currentPaymentRequest()->noteSelf(), QStringLiteral("Unsaved draft"));
+    fixture.model->currentPaymentRequest()->edit();
+    fixture.model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Unsaved draft"));
+    QVERIFY(fixture.model->setAddressLabel(address, QStringLiteral("Renamed again")));
+    QTRY_COMPARE(fixture.model->detailPaymentRequest()->noteSelf(), QStringLiteral("Renamed again"));
+    QCOMPARE(fixture.model->currentPaymentRequest()->noteSelf(), QStringLiteral("Unsaved draft"));
 }
 
 void WalletQmlModelTests::prepareTransactionOnLockedWalletRequiresPassword()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    SetPasswordRecipient(*model, 1'000);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    SetPasswordRecipient(*fixture.model, 1'000);
 
-    QVERIFY(!PrepareTransactionAndWait(*model));
-    QVERIFY(model->isEncrypted());
-    QVERIFY(model->isLocked());
-    QVERIFY(model->transactionNeedsUnlock());
-    QCOMPARE(model->transactionError(), QString("Enter your wallet password to prepare this transaction."));
-    QVERIFY(wallet->create_transaction_sign_args.empty());
-    QCOMPARE(wallet->unlock_calls, 0);
-    QCOMPARE(wallet->lock_calls, 0);
+    QVERIFY(!PrepareTransactionAndWait(*fixture.model));
+    QVERIFY(fixture.model->isEncrypted());
+    QVERIFY(fixture.model->isLocked());
+    QVERIFY(fixture.model->transactionNeedsUnlock());
+    QCOMPARE(fixture.model->transactionError(), QString("Enter your wallet password to prepare this transaction."));
+    QVERIFY(fixture.wallet->create_transaction_sign_args.empty());
+    QCOMPARE(fixture.wallet->unlock_calls, 0);
+    QCOMPARE(fixture.wallet->lock_calls, 0);
 }
 
 void WalletQmlModelTests::prepareTransactionWithPrivateKeysDisabledDoesNotRequirePassword()
 {
-    auto [wallet, model] = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
+    auto fixture = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
         w.private_keys_disabled = true;
     });
-    QVERIFY(model);
-    SetPasswordRecipient(*model, 1'000);
+    QVERIFY(fixture.model);
+    SetPasswordRecipient(*fixture.model, 1'000);
 
-    QVERIFY(PrepareTransactionAndWait(*model));
-    QVERIFY(model->isEncrypted());
-    QVERIFY(model->isLocked());
-    QVERIFY(!model->transactionNeedsUnlock());
-    QVERIFY(wallet->create_transaction_sign_args == std::vector<bool>{false});
-    QVERIFY(!model->currentTransactionCanSend());
-    QVERIFY(!model->currentTransactionCanBroadcast());
-    QCOMPARE(wallet->unlock_calls, 0);
-    QCOMPARE(wallet->lock_calls, 0);
+    QVERIFY(PrepareTransactionAndWait(*fixture.model));
+    QVERIFY(fixture.model->isEncrypted());
+    QVERIFY(fixture.model->isLocked());
+    QVERIFY(!fixture.model->transactionNeedsUnlock());
+    QVERIFY(fixture.wallet->create_transaction_sign_args == std::vector<bool>{false});
+    QVERIFY(!fixture.model->currentTransactionCanSend());
+    QVERIFY(!fixture.model->currentTransactionCanBroadcast());
+    QCOMPARE(fixture.wallet->unlock_calls, 0);
+    QCOMPARE(fixture.wallet->lock_calls, 0);
 }
 
 void WalletQmlModelTests::sendRecipientRejectsDustAmount()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    auto* recipient = model->sendRecipientList()->currentRecipient();
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    auto* recipient = fixture.model->sendRecipientList()->currentRecipient();
     QVERIFY(recipient != nullptr);
 
     recipient->address()->setAddress(VALID_MAINNET_ADDRESS, 0);
@@ -3340,7 +3336,7 @@ void WalletQmlModelTests::sendRecipientRejectsDustAmount()
 
     QVERIFY(!recipient->isValid());
     QCOMPARE(recipient->amountError(), QStringLiteral("Amount is too small to send."));
-    QVERIFY(!model->sendRecipientList()->allValid());
+    QVERIFY(!fixture.model->sendRecipientList()->allValid());
 }
 
 void WalletQmlModelTests::sendRecipientUsesNodeDustRelayFee()
@@ -3349,9 +3345,9 @@ void WalletQmlModelTests::sendRecipientUsesNodeDustRelayFee()
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     node.get_dust_relay_fee_fn = [] { return CFeeRate{10'000}; };
     node.ExpectAtLeast(node.calls.getDustRelayFee, 1);
-    auto [wallet, model] = MakePasswordWalletModel(&node);
-    QVERIFY(model);
-    auto* recipient = model->sendRecipientList()->currentRecipient();
+    auto fixture = MakePasswordWalletModel(&node);
+    QVERIFY(fixture.model);
+    auto* recipient = fixture.model->sendRecipientList()->currentRecipient();
     QVERIFY(recipient != nullptr);
 
     recipient->address()->setAddress(VALID_MAINNET_ADDRESS, 0);
@@ -3359,112 +3355,112 @@ void WalletQmlModelTests::sendRecipientUsesNodeDustRelayFee()
 
     QVERIFY(!recipient->isValid());
     QCOMPARE(recipient->amountError(), QStringLiteral("Amount is too small to send."));
-    QVERIFY(!model->sendRecipientList()->allValid());
+    QVERIFY(!fixture.model->sendRecipientList()->allValid());
 }
 
 void WalletQmlModelTests::prepareTransactionRejectsDuplicateRecipientsBeforeUnlock()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    SetPasswordRecipient(*model, 1'000);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    SetPasswordRecipient(*fixture.model, 1'000);
 
-    model->sendRecipientList()->add();
-    auto* second = model->sendRecipientList()->currentRecipient();
+    fixture.model->sendRecipientList()->add();
+    auto* second = fixture.model->sendRecipientList()->currentRecipient();
     QVERIFY(second != nullptr);
     second->address()->setAddress(VALID_MAINNET_ADDRESS, 0);
     second->amount()->setSatoshi(2'000);
     QVERIFY(second->isValid());
 
-    QVERIFY(!model->sendRecipientList()->allValid());
-    QCOMPARE(model->sendRecipientList()->validationError(), QString("Recipient addresses must be unique."));
+    QVERIFY(!fixture.model->sendRecipientList()->allValid());
+    QCOMPARE(fixture.model->sendRecipientList()->validationError(), QString("Recipient addresses must be unique."));
 
-    QVERIFY(!PrepareTransactionWithPassphraseAndWait(*model, "secret"));
-    QCOMPARE(model->transactionError(), QString("Recipient addresses must be unique."));
-    QCOMPARE(wallet->unlock_calls, 0);
-    QCOMPARE(wallet->lock_calls, 0);
-    QVERIFY(wallet->create_transaction_sign_args.empty());
+    QVERIFY(!PrepareTransactionWithPassphraseAndWait(*fixture.model, "secret"));
+    QCOMPARE(fixture.model->transactionError(), QString("Recipient addresses must be unique."));
+    QCOMPARE(fixture.wallet->unlock_calls, 0);
+    QCOMPARE(fixture.wallet->lock_calls, 0);
+    QVERIFY(fixture.wallet->create_transaction_sign_args.empty());
 }
 
 void WalletQmlModelTests::prepareTransactionWithPassphraseForwardsUtf8Bytes()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    SetPasswordRecipient(*model, 1'000);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    SetPasswordRecipient(*fixture.model, 1'000);
 
     const QString passphrase{QString::fromUtf8("pässwörd-₿")};
     const std::string expected_passphrase{passphrase.toUtf8().toStdString()};
 
-    QVERIFY(PrepareTransactionWithPassphraseAndWait(*model, passphrase));
-    QCOMPARE(wallet->unlock_calls, 1);
-    QCOMPARE(wallet->unlock_passphrases.size(), size_t{1});
-    QCOMPARE(wallet->unlock_passphrases.front(), expected_passphrase);
-    QCOMPARE(wallet->lock_calls, 1);
+    QVERIFY(PrepareTransactionWithPassphraseAndWait(*fixture.model, passphrase));
+    QCOMPARE(fixture.wallet->unlock_calls, 1);
+    QCOMPARE(fixture.wallet->unlock_passphrases.size(), size_t{1});
+    QCOMPARE(fixture.wallet->unlock_passphrases.front(), expected_passphrase);
+    QCOMPARE(fixture.wallet->lock_calls, 1);
 }
 
 void WalletQmlModelTests::prepareTransactionWithPassphraseRelocksWhenRecipientsInvalid()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    auto* recipient = model->sendRecipientList()->currentRecipient();
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    auto* recipient = fixture.model->sendRecipientList()->currentRecipient();
     QVERIFY(recipient != nullptr);
     recipient->amount()->setSatoshi(1'000);
     QVERIFY(!recipient->isValid());
 
-    QVERIFY(!model->sendRecipientList()->allValid());
-    QVERIFY(model->sendRecipientList()->validationError().isEmpty());
+    QVERIFY(!fixture.model->sendRecipientList()->allValid());
+    QVERIFY(fixture.model->sendRecipientList()->validationError().isEmpty());
 
-    QVERIFY(!PrepareTransactionWithPassphraseAndWait(*model, "secret"));
-    QVERIFY(wallet->locked);
-    QVERIFY(model->transactionError().isEmpty());
-    QCOMPARE(wallet->unlock_calls, 0);
-    QCOMPARE(wallet->lock_calls, 0);
-    QVERIFY(wallet->create_transaction_sign_args.empty());
+    QVERIFY(!PrepareTransactionWithPassphraseAndWait(*fixture.model, "secret"));
+    QVERIFY(fixture.wallet->locked);
+    QVERIFY(fixture.model->transactionError().isEmpty());
+    QCOMPARE(fixture.wallet->unlock_calls, 0);
+    QCOMPARE(fixture.wallet->lock_calls, 0);
+    QVERIFY(fixture.wallet->create_transaction_sign_args.empty());
 }
 
 void WalletQmlModelTests::prepareTransactionWithPassphraseRequiresCompleteMultiRecipient()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    SetPasswordRecipient(*model, 1'000);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    SetPasswordRecipient(*fixture.model, 1'000);
 
-    model->sendRecipientList()->add();
-    auto* second = model->sendRecipientList()->currentRecipient();
+    fixture.model->sendRecipientList()->add();
+    auto* second = fixture.model->sendRecipientList()->currentRecipient();
     QVERIFY(second != nullptr);
     QVERIFY(!second->isValid());
 
-    QVERIFY(!model->sendRecipientList()->allValid());
-    QCOMPARE(model->sendRecipientList()->validationError(), QString("Complete every recipient before continuing."));
+    QVERIFY(!fixture.model->sendRecipientList()->allValid());
+    QCOMPARE(fixture.model->sendRecipientList()->validationError(), QString("Complete every recipient before continuing."));
 
-    QVERIFY(!PrepareTransactionWithPassphraseAndWait(*model, "secret"));
-    QVERIFY(wallet->locked);
-    QCOMPARE(model->transactionError(), QString("Complete every recipient before continuing."));
-    QCOMPARE(wallet->unlock_calls, 0);
-    QCOMPARE(wallet->lock_calls, 0);
-    QVERIFY(wallet->create_transaction_sign_args.empty());
+    QVERIFY(!PrepareTransactionWithPassphraseAndWait(*fixture.model, "secret"));
+    QVERIFY(fixture.wallet->locked);
+    QCOMPARE(fixture.model->transactionError(), QString("Complete every recipient before continuing."));
+    QCOMPARE(fixture.wallet->unlock_calls, 0);
+    QCOMPARE(fixture.wallet->lock_calls, 0);
+    QVERIFY(fixture.wallet->create_transaction_sign_args.empty());
 }
 
 void WalletQmlModelTests::prepareTransactionWithPassphraseRelocksWhenCustomFeeInvalid()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    SetPasswordRecipient(*model, 1'000);
-    model->setCustomFeeEnabled(true);
-    model->setCustomFeeRate(QStringLiteral("not-a-fee"));
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    SetPasswordRecipient(*fixture.model, 1'000);
+    fixture.model->setCustomFeeEnabled(true);
+    fixture.model->setCustomFeeRate(QStringLiteral("not-a-fee"));
 
-    QVERIFY(!PrepareTransactionWithPassphraseAndWait(*model, "secret"));
-    QVERIFY(wallet->locked);
-    QCOMPARE(wallet->unlock_calls, 0);
-    QCOMPARE(wallet->lock_calls, 0);
-    QVERIFY(wallet->create_transaction_sign_args.empty());
+    QVERIFY(!PrepareTransactionWithPassphraseAndWait(*fixture.model, "secret"));
+    QVERIFY(fixture.wallet->locked);
+    QCOMPARE(fixture.wallet->unlock_calls, 0);
+    QCOMPARE(fixture.wallet->lock_calls, 0);
+    QVERIFY(fixture.wallet->create_transaction_sign_args.empty());
 }
 
 void WalletQmlModelTests::prepareTransactionWithPassphraseReportsCreateErrorAndRelocks()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    SetPasswordRecipient(*model, 1'000);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    SetPasswordRecipient(*fixture.model, 1'000);
 
-    wallet->create_transaction_fn = [](const std::vector<wallet::CRecipient>&,
+    fixture.wallet->create_transaction_fn = [](const std::vector<wallet::CRecipient>&,
                                        const wallet::CCoinControl&,
                                        bool,
                                        int&,
@@ -3472,74 +3468,74 @@ void WalletQmlModelTests::prepareTransactionWithPassphraseReportsCreateErrorAndR
         return util::Error{Untranslated("Transaction needs a change address, but we can't generate it. Error: Keypool ran out, please call keypoolrefill first")};
     };
 
-    QVERIFY(!PrepareTransactionWithPassphraseAndWait(*model, "secret"));
-    QVERIFY(model->isEncrypted());
-    QVERIFY(model->isLocked());
-    QVERIFY(!model->transactionNeedsUnlock());
-    QCOMPARE(model->transactionError(), QString("Transaction needs a change address, but we can't generate it. Error: Keypool ran out, please call keypoolrefill first"));
-    QVERIFY(wallet->create_transaction_sign_args == std::vector<bool>{true});
-    QCOMPARE(wallet->unlock_calls, 1);
-    QCOMPARE(wallet->lock_calls, 1);
+    QVERIFY(!PrepareTransactionWithPassphraseAndWait(*fixture.model, "secret"));
+    QVERIFY(fixture.model->isEncrypted());
+    QVERIFY(fixture.model->isLocked());
+    QVERIFY(!fixture.model->transactionNeedsUnlock());
+    QCOMPARE(fixture.model->transactionError(), QString("Transaction needs a change address, but we can't generate it. Error: Keypool ran out, please call keypoolrefill first"));
+    QVERIFY(fixture.wallet->create_transaction_sign_args == std::vector<bool>{true});
+    QCOMPARE(fixture.wallet->unlock_calls, 1);
+    QCOMPARE(fixture.wallet->lock_calls, 1);
 }
 
 void WalletQmlModelTests::sendTransactionCommitsPreparedTransactionWithoutUnlockingAgain()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    SetPasswordRecipient(*model, 1'000);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    SetPasswordRecipient(*fixture.model, 1'000);
 
-    QVERIFY(PrepareTransactionWithPassphraseAndWait(*model, "secret"));
-    QVERIFY(wallet->locked);
-    QCOMPARE(wallet->unlock_calls, 1);
-    QCOMPARE(wallet->lock_calls, 1);
+    QVERIFY(PrepareTransactionWithPassphraseAndWait(*fixture.model, "secret"));
+    QVERIFY(fixture.wallet->locked);
+    QCOMPARE(fixture.wallet->unlock_calls, 1);
+    QCOMPARE(fixture.wallet->lock_calls, 1);
 
-    QVERIFY(SendTransactionAndWait(*model));
-    QCOMPARE(wallet->unlock_calls, 1);
-    QCOMPARE(wallet->lock_calls, 1);
-    QCOMPARE(wallet->commit_calls, 1);
-    QVERIFY(wallet->locked);
-    QVERIFY(wallet->fill_psbt_sign_args.empty());
-    QVERIFY(model->transactionError().isEmpty());
-    QVERIFY(!model->transactionNeedsUnlock());
+    QVERIFY(SendTransactionAndWait(*fixture.model));
+    QCOMPARE(fixture.wallet->unlock_calls, 1);
+    QCOMPARE(fixture.wallet->lock_calls, 1);
+    QCOMPARE(fixture.wallet->commit_calls, 1);
+    QVERIFY(fixture.wallet->locked);
+    QVERIFY(fixture.wallet->fill_psbt_sign_args.empty());
+    QVERIFY(fixture.model->transactionError().isEmpty());
+    QVERIFY(!fixture.model->transactionNeedsUnlock());
 }
 
 void WalletQmlModelTests::sendTransactionClearsSelectedCoins()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    SetPasswordRecipient(*model, 1'000);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    SetPasswordRecipient(*fixture.model, 1'000);
     const COutPoint selected_outpoint{Txid::FromUint256(uint256::ONE), 1};
 
-    model->selectCoin(selected_outpoint);
-    QCOMPARE(model->listSelectedCoins().size(), size_t{1});
+    fixture.model->selectCoin(selected_outpoint);
+    QCOMPARE(fixture.model->listSelectedCoins().size(), size_t{1});
 
-    QVERIFY(PrepareTransactionWithPassphraseAndWait(*model, "secret"));
-    QVERIFY(SendTransactionAndWait(*model));
-    QVERIFY(model->listSelectedCoins().empty());
+    QVERIFY(PrepareTransactionWithPassphraseAndWait(*fixture.model, "secret"));
+    QVERIFY(SendTransactionAndWait(*fixture.model));
+    QVERIFY(fixture.model->listSelectedCoins().empty());
 }
 
 void WalletQmlModelTests::clearingRecipientsClearsSelectedCoins()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
     const COutPoint selected_outpoint{Txid::FromUint256(uint256::ONE), 1};
 
-    model->selectCoin(selected_outpoint);
-    QCOMPARE(model->listSelectedCoins().size(), size_t{1});
+    fixture.model->selectCoin(selected_outpoint);
+    QCOMPARE(fixture.model->listSelectedCoins().size(), size_t{1});
 
-    model->sendRecipientList()->clear();
-    QVERIFY(model->listSelectedCoins().empty());
+    fixture.model->sendRecipientList()->clear();
+    QVERIFY(fixture.model->listSelectedCoins().empty());
 }
 
 void WalletQmlModelTests::saveCurrentTransactionAsPsbt_savesUnsignedPreparedTransaction()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    SetPasswordRecipient(*model, 1'000);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    SetPasswordRecipient(*fixture.model, 1'000);
 
     const std::vector<unsigned char> script_sig_bytes{0x51};
     const std::vector<unsigned char> witness_bytes{0x02, 0x03};
-    wallet->create_transaction_fn = [script_sig_bytes, witness_bytes](const std::vector<wallet::CRecipient>&,
+    fixture.wallet->create_transaction_fn = [script_sig_bytes, witness_bytes](const std::vector<wallet::CRecipient>&,
                                                                       const wallet::CCoinControl&,
                                                                       bool,
                                                                       int& change_pos,
@@ -3554,12 +3550,12 @@ void WalletQmlModelTests::saveCurrentTransactionAsPsbt_savesUnsignedPreparedTran
         return MakeTransactionRef(std::move(mtx));
     };
 
-    QVERIFY(PrepareTransactionWithPassphraseAndWait(*model, "secret"));
+    QVERIFY(PrepareTransactionWithPassphraseAndWait(*fixture.model, "secret"));
 
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
     const QString path{temp_dir.filePath(QStringLiteral("prepared.psbt"))};
-    QCOMPARE(SaveCurrentTransactionAsPsbtAndWait(*model, path), QString());
+    QCOMPARE(SaveCurrentTransactionAsPsbtAndWait(*fixture.model, path), QString());
 
     QFile file{path};
     QVERIFY(file.open(QIODevice::ReadOnly));
@@ -3585,14 +3581,14 @@ void WalletQmlModelTests::saveCurrentTransactionAsPsbt_savesUnsignedPreparedTran
 
 void WalletQmlModelTests::importPsbtFromFile_opensOwnedUnsignedPsbtWithoutSigning()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
 
     const COutPoint owned_outpoint{Txid::FromUint256(uint256::ONE), 0};
-    wallet->txin_is_mine_fn = [owned_outpoint](const CTxIn& txin) {
+    fixture.wallet->txin_is_mine_fn = [owned_outpoint](const CTxIn& txin) {
         return txin.prevout == owned_outpoint;
     };
-    wallet->fill_psbt_fn = [wallet](const common::PSBTFillOptions& options,
+    fixture.wallet->fill_psbt_fn = [wallet = fixture.wallet](const common::PSBTFillOptions& options,
                                     size_t* n_signed,
                                     PartiallySignedTransaction&,
                                     bool& complete) {
@@ -3620,33 +3616,33 @@ void WalletQmlModelTests::importPsbtFromFile_opensOwnedUnsignedPsbtWithoutSignin
     QCOMPARE(file.write(raw), raw.size());
     file.close();
 
-    QVERIFY(!BroadcastCurrentTransactionAndWait(*model));
-    QVERIFY(!model->transactionError().isEmpty());
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::WalletCanSign);
-    QVERIFY(model->transactionError().isEmpty());
-    QVERIFY(!wallet->fill_psbt_sign_args.empty());
-    QVERIFY(std::none_of(wallet->fill_psbt_sign_args.begin(), wallet->fill_psbt_sign_args.end(), [](bool sign) {
+    QVERIFY(!BroadcastCurrentTransactionAndWait(*fixture.model));
+    QVERIFY(!fixture.model->transactionError().isEmpty());
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, path), WalletQmlModel::PsbtImportResult::WalletCanSign);
+    QVERIFY(fixture.model->transactionError().isEmpty());
+    QVERIFY(!fixture.wallet->fill_psbt_sign_args.empty());
+    QVERIFY(std::none_of(fixture.wallet->fill_psbt_sign_args.begin(), fixture.wallet->fill_psbt_sign_args.end(), [](bool sign) {
         return sign;
     }));
-    QVERIFY(model->currentTransaction() != nullptr);
-    QVERIFY(model->currentTransaction()->getWtx() != nullptr);
-    QCOMPARE(model->currentTransaction()->getWtx()->vin.size(), size_t{1});
-    QVERIFY(model->currentTransaction()->getWtx()->vin[0].scriptSig.empty());
-    QVERIFY(model->currentTransaction()->getWtx()->vin[0].scriptWitness.IsNull());
-    QCOMPARE(model->sendRecipientList()->count(), 1);
-    QCOMPARE(model->sendRecipientList()->currentRecipient()->address()->address(), VALID_MAINNET_ADDRESS);
-    QCOMPARE(model->sendRecipientList()->currentRecipient()->amount()->satoshi(), 1'500);
-    QVERIFY(model->currentTransactionCanSend());
-    QVERIFY(!model->currentTransactionCanBroadcast());
-    QVERIFY(model->currentTransactionReviewMessage().isEmpty());
+    QVERIFY(fixture.model->currentTransaction() != nullptr);
+    QVERIFY(fixture.model->currentTransaction()->getWtx() != nullptr);
+    QCOMPARE(fixture.model->currentTransaction()->getWtx()->vin.size(), size_t{1});
+    QVERIFY(fixture.model->currentTransaction()->getWtx()->vin[0].scriptSig.empty());
+    QVERIFY(fixture.model->currentTransaction()->getWtx()->vin[0].scriptWitness.IsNull());
+    QCOMPARE(fixture.model->sendRecipientList()->count(), 1);
+    QCOMPARE(fixture.model->sendRecipientList()->currentRecipient()->address()->address(), VALID_MAINNET_ADDRESS);
+    QCOMPARE(fixture.model->sendRecipientList()->currentRecipient()->amount()->satoshi(), 1'500);
+    QVERIFY(fixture.model->currentTransactionCanSend());
+    QVERIFY(!fixture.model->currentTransactionCanBroadcast());
+    QVERIFY(fixture.model->currentTransactionReviewMessage().isEmpty());
 }
 
 void WalletQmlModelTests::importPsbtFromFile_opensForeignUnsignedPsbtForReviewOnly()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
 
-    wallet->fill_psbt_fn = [wallet](const common::PSBTFillOptions& options,
+    fixture.wallet->fill_psbt_fn = [wallet = fixture.wallet](const common::PSBTFillOptions& options,
                                     size_t* n_signed,
                                     PartiallySignedTransaction&,
                                     bool& complete) {
@@ -3674,36 +3670,36 @@ void WalletQmlModelTests::importPsbtFromFile_opensForeignUnsignedPsbtForReviewOn
     QCOMPARE(file.write(raw), raw.size());
     file.close();
 
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
-    QVERIFY(!wallet->fill_psbt_sign_args.empty());
-    QVERIFY(std::none_of(wallet->fill_psbt_sign_args.begin(), wallet->fill_psbt_sign_args.end(), [](bool sign) {
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
+    QVERIFY(!fixture.wallet->fill_psbt_sign_args.empty());
+    QVERIFY(std::none_of(fixture.wallet->fill_psbt_sign_args.begin(), fixture.wallet->fill_psbt_sign_args.end(), [](bool sign) {
         return sign;
     }));
-    QVERIFY(model->currentTransaction() != nullptr);
-    QVERIFY(model->currentTransaction()->getWtx() != nullptr);
-    QCOMPARE(model->sendRecipientList()->count(), 1);
-    QCOMPARE(model->sendRecipientList()->currentRecipient()->address()->address(), VALID_MAINNET_ADDRESS);
-    QCOMPARE(model->sendRecipientList()->currentRecipient()->amount()->satoshi(), 1'500);
-    QVERIFY(!model->currentTransactionCanSend());
-    QVERIFY(!model->currentTransactionCanBroadcast());
-    QCOMPARE(model->currentTransactionReviewMessage(), QString("This wallet does not have the keys to sign this transaction."));
-    QVERIFY(!model->importedPsbt()->loaded());
+    QVERIFY(fixture.model->currentTransaction() != nullptr);
+    QVERIFY(fixture.model->currentTransaction()->getWtx() != nullptr);
+    QCOMPARE(fixture.model->sendRecipientList()->count(), 1);
+    QCOMPARE(fixture.model->sendRecipientList()->currentRecipient()->address()->address(), VALID_MAINNET_ADDRESS);
+    QCOMPARE(fixture.model->sendRecipientList()->currentRecipient()->amount()->satoshi(), 1'500);
+    QVERIFY(!fixture.model->currentTransactionCanSend());
+    QVERIFY(!fixture.model->currentTransactionCanBroadcast());
+    QCOMPARE(fixture.model->currentTransactionReviewMessage(), QString("This wallet does not have the keys to sign this transaction."));
+    QVERIFY(!fixture.model->importedPsbt()->loaded());
 
-    QVERIFY(!SendTransactionAndWait(*model));
-    QCOMPARE(wallet->commit_calls, 0);
-    QCOMPARE(model->transactionError(), QString("This wallet does not have the keys to sign this transaction."));
+    QVERIFY(!SendTransactionAndWait(*fixture.model));
+    QCOMPARE(fixture.wallet->commit_calls, 0);
+    QCOMPARE(fixture.model->transactionError(), QString("This wallet does not have the keys to sign this transaction."));
 }
 
 void WalletQmlModelTests::saveReviewOnlyPsbt_preservesOriginalWithoutDerivationMetadata()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
 
     PartiallySignedTransaction psbt{MakeReviewPsbt()};
     psbt.unknown[{0x50}] = {0x01};
     const QByteArray original{PsbtQmlModel::SerializePsbtRaw(psbt)};
     std::vector<bool> bip32_derivation_requests;
-    wallet->fill_psbt_fn = [wallet, &bip32_derivation_requests](const common::PSBTFillOptions& options,
+    fixture.wallet->fill_psbt_fn = [wallet = fixture.wallet, &bip32_derivation_requests](const common::PSBTFillOptions& options,
                                                                size_t* n_signed,
                                                                PartiallySignedTransaction& psbtx,
                                                                bool& complete) {
@@ -3726,11 +3722,11 @@ void WalletQmlModelTests::saveReviewOnlyPsbt_preservesOriginalWithoutDerivationM
     const QString source_path{WritePsbt(psbt, temp_dir, QStringLiteral("review-only-source.psbt"))};
     QVERIFY(!source_path.isEmpty());
 
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, source_path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, source_path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
     QCOMPARE(bip32_derivation_requests, std::vector<bool>({false}));
 
     const QString saved_path{temp_dir.filePath(QStringLiteral("review-only-saved.psbt"))};
-    QCOMPARE(SaveCurrentTransactionAsPsbtAndWait(*model, saved_path), QString{});
+    QCOMPARE(SaveCurrentTransactionAsPsbtAndWait(*fixture.model, saved_path), QString{});
     QCOMPARE(bip32_derivation_requests, std::vector<bool>({false}));
 
     QFile saved_file{saved_path};
@@ -3740,9 +3736,9 @@ void WalletQmlModelTests::saveReviewOnlyPsbt_preservesOriginalWithoutDerivationM
 
 void WalletQmlModelTests::discardCurrentTransaction_clearsReviewState()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->fill_psbt_fn = [wallet](const common::PSBTFillOptions& options,
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->fill_psbt_fn = [wallet = fixture.wallet](const common::PSBTFillOptions& options,
                                     size_t* n_signed,
                                     PartiallySignedTransaction&,
                                     bool& complete) {
@@ -3760,36 +3756,36 @@ void WalletQmlModelTests::discardCurrentTransaction_clearsReviewState()
     QVERIFY(temp_dir.isValid());
     const QString path{WritePsbt(psbt, temp_dir, QStringLiteral("discard-review.psbt"))};
     QVERIFY(!path.isEmpty());
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
-    QVERIFY(!SendTransactionAndWait(*model));
-    QVERIFY(!model->transactionError().isEmpty());
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
+    QVERIFY(!SendTransactionAndWait(*fixture.model));
+    QVERIFY(!fixture.model->transactionError().isEmpty());
 
-    QSignalSpy transaction_changed{model.get(), &WalletQmlModel::currentTransactionChanged};
-    model->discardCurrentTransaction();
+    QSignalSpy transaction_changed{fixture.model.get(), &WalletQmlModel::currentTransactionChanged};
+    fixture.model->discardCurrentTransaction();
 
     QCOMPARE(transaction_changed.count(), 1);
-    QVERIFY(model->currentTransaction() == nullptr);
-    QVERIFY(!model->currentTransactionCanSend());
-    QVERIFY(model->currentTransactionReviewMessage().isEmpty());
-    QVERIFY(model->transactionError().isEmpty());
-    QCOMPARE(model->sendRecipientList()->count(), 1);
-    QVERIFY(model->sendRecipientList()->currentRecipient()->address()->address().isEmpty());
-    QCOMPARE(model->sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{0});
+    QVERIFY(fixture.model->currentTransaction() == nullptr);
+    QVERIFY(!fixture.model->currentTransactionCanSend());
+    QVERIFY(fixture.model->currentTransactionReviewMessage().isEmpty());
+    QVERIFY(fixture.model->transactionError().isEmpty());
+    QCOMPARE(fixture.model->sendRecipientList()->count(), 1);
+    QVERIFY(fixture.model->sendRecipientList()->currentRecipient()->address()->address().isEmpty());
+    QCOMPARE(fixture.model->sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{0});
 }
 
 void WalletQmlModelTests::importPsbtFromFile_opensWatchOnlyUnsignedPsbtForReviewOnly()
 {
-    auto [wallet, model] = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
+    auto fixture = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
         w.private_keys_disabled = true;
     });
-    QVERIFY(model);
+    QVERIFY(fixture.model);
 
     const PartiallySignedTransaction psbt{MakeReviewPsbt()};
     const COutPoint owned_outpoint{FirstInputPrevout(psbt)};
-    wallet->txin_is_mine_fn = [owned_outpoint](const CTxIn& txin) {
+    fixture.wallet->txin_is_mine_fn = [owned_outpoint](const CTxIn& txin) {
         return txin.prevout == owned_outpoint;
     };
-    wallet->fill_psbt_fn = [wallet](const common::PSBTFillOptions& options,
+    fixture.wallet->fill_psbt_fn = [wallet = fixture.wallet](const common::PSBTFillOptions& options,
                                     size_t* n_signed,
                                     PartiallySignedTransaction&,
                                     bool& complete) {
@@ -3807,16 +3803,16 @@ void WalletQmlModelTests::importPsbtFromFile_opensWatchOnlyUnsignedPsbtForReview
     const QString path{WritePsbt(psbt, temp_dir, QStringLiteral("watch-only.psbt"))};
     QVERIFY(!path.isEmpty());
 
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
-    QVERIFY(model->currentTransaction() != nullptr);
-    QVERIFY(!model->currentTransactionCanSend());
-    QCOMPARE(model->currentTransactionReviewMessage(), QString("This wallet does not have the keys to sign this transaction."));
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
+    QVERIFY(fixture.model->currentTransaction() != nullptr);
+    QVERIFY(!fixture.model->currentTransactionCanSend());
+    QCOMPARE(fixture.model->currentTransactionReviewMessage(), QString("This wallet does not have the keys to sign this transaction."));
 }
 
 void WalletQmlModelTests::saveCurrentTransactionAsPsbt_preservesImportedMetadata()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
 
     PartiallySignedTransaction psbt{MakeReviewPsbt()};
     psbt.unknown[{0x50}] = {0x01};
@@ -3824,10 +3820,10 @@ void WalletQmlModelTests::saveCurrentTransactionAsPsbt_preservesImportedMetadata
     psbt.outputs[0].unknown[{0x52}] = {0x03};
     const QByteArray original{PsbtQmlModel::SerializePsbtRaw(psbt)};
     const COutPoint owned_outpoint{FirstInputPrevout(psbt)};
-    wallet->txin_is_mine_fn = [owned_outpoint](const CTxIn& txin) {
+    fixture.wallet->txin_is_mine_fn = [owned_outpoint](const CTxIn& txin) {
         return txin.prevout == owned_outpoint;
     };
-    wallet->fill_psbt_fn = [wallet](const common::PSBTFillOptions& options,
+    fixture.wallet->fill_psbt_fn = [wallet = fixture.wallet](const common::PSBTFillOptions& options,
                                     size_t* n_signed,
                                     PartiallySignedTransaction&,
                                     bool& complete) {
@@ -3844,12 +3840,12 @@ void WalletQmlModelTests::saveCurrentTransactionAsPsbt_preservesImportedMetadata
     QVERIFY(temp_dir.isValid());
     const QString source_path{WritePsbt(psbt, temp_dir, QStringLiteral("source.psbt"))};
     QVERIFY(!source_path.isEmpty());
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, source_path), WalletQmlModel::PsbtImportResult::WalletCanSign);
-    const auto fill_calls_after_import{wallet->fill_psbt_sign_args.size()};
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, source_path), WalletQmlModel::PsbtImportResult::WalletCanSign);
+    const auto fill_calls_after_import{fixture.wallet->fill_psbt_sign_args.size()};
 
     const QString saved_path{temp_dir.filePath(QStringLiteral("saved.psbt"))};
-    QCOMPARE(SaveCurrentTransactionAsPsbtAndWait(*model, saved_path), QString{});
-    QCOMPARE(wallet->fill_psbt_sign_args.size(), fill_calls_after_import);
+    QCOMPARE(SaveCurrentTransactionAsPsbtAndWait(*fixture.model, saved_path), QString{});
+    QCOMPARE(fixture.wallet->fill_psbt_sign_args.size(), fill_calls_after_import);
 
     QFile saved_file{saved_path};
     QVERIFY(saved_file.open(QIODevice::ReadOnly));
@@ -3886,11 +3882,11 @@ void WalletQmlModelTests::signTaprootWithMissingFinalizedParent()
     const WitnessV1Taproot output{XOnlyPubKey{key.GetPubKey()}};
     psbt.inputs[1].witness_utxo = CTxOut{2'000, GetScriptForDestination(output)};
 
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->known_transactions.emplace(parent->GetHash(), parent);
-    wallet->txin_is_mine_fn = [](const CTxIn&) { return true; };
-    wallet->fill_psbt_fn = [&provider](const common::PSBTFillOptions& options, size_t* n_signed,
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->known_transactions.emplace(parent->GetHash(), parent);
+    fixture.wallet->txin_is_mine_fn = [](const CTxIn&) { return true; };
+    fixture.wallet->fill_psbt_fn = [&provider](const common::PSBTFillOptions& options, size_t* n_signed,
                                       PartiallySignedTransaction& doc, bool& complete) {
         complete = false;
         if (options.sign) {
@@ -3905,11 +3901,11 @@ void WalletQmlModelTests::signTaprootWithMissingFinalizedParent()
     QVERIFY(dir.isValid());
     const QString path = WritePsbt(psbt, dir, QStringLiteral("mixed.psbt"));
     QVERIFY(!path.isEmpty());
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::WalletCanSign);
-    QVERIFY(!model->currentTransactionCanBroadcast());
-    QVERIFY(SendTransactionWithPassphraseAndWait(*model, QStringLiteral("secret")));
-    QCOMPARE(wallet->commit_calls, 1);
-    QVERIFY(wallet->locked);
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, path), WalletQmlModel::PsbtImportResult::WalletCanSign);
+    QVERIFY(!fixture.model->currentTransactionCanBroadcast());
+    QVERIFY(SendTransactionWithPassphraseAndWait(*fixture.model, QStringLiteral("secret")));
+    QCOMPARE(fixture.wallet->commit_calls, 1);
+    QVERIFY(fixture.wallet->locked);
 }
 
 void WalletQmlModelTests::sendImportedPsbtWithPassphraseSignsOnceAndRelocks_data()
@@ -3922,17 +3918,17 @@ void WalletQmlModelTests::sendImportedPsbtWithPassphraseSignsOnceAndRelocks_data
 void WalletQmlModelTests::sendImportedPsbtWithPassphraseSignsOnceAndRelocks()
 {
     QFETCH(bool, omit_parent);
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
 
     const PartiallySignedTransaction psbt{MakeReviewPsbt()};
     const auto parent = psbt.inputs[0].non_witness_utxo;
-    if (omit_parent) wallet->known_transactions.emplace(parent->GetHash(), parent);
+    if (omit_parent) fixture.wallet->known_transactions.emplace(parent->GetHash(), parent);
     const COutPoint owned_outpoint{FirstInputPrevout(psbt)};
-    wallet->txin_is_mine_fn = [owned_outpoint](const CTxIn& txin) {
+    fixture.wallet->txin_is_mine_fn = [owned_outpoint](const CTxIn& txin) {
         return txin.prevout == owned_outpoint;
     };
-    wallet->fill_psbt_fn = [wallet, omit_parent](const common::PSBTFillOptions& options,
+    fixture.wallet->fill_psbt_fn = [wallet = fixture.wallet, omit_parent](const common::PSBTFillOptions& options,
                                     size_t* n_signed,
                                     PartiallySignedTransaction& psbt,
                                     bool& complete) {
@@ -3953,19 +3949,19 @@ void WalletQmlModelTests::sendImportedPsbtWithPassphraseSignsOnceAndRelocks()
     QVERIFY(temp_dir.isValid());
     const QString path{WritePsbt(psbt, temp_dir, QStringLiteral("locked.psbt"))};
     QVERIFY(!path.isEmpty());
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::WalletCanSign);
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, path), WalletQmlModel::PsbtImportResult::WalletCanSign);
 
-    QVERIFY(!SendTransactionAndWait(*model));
-    QVERIFY(model->transactionNeedsUnlock());
-    QCOMPARE(wallet->unlock_calls, 0);
-    QCOMPARE(std::count(wallet->fill_psbt_sign_args.begin(), wallet->fill_psbt_sign_args.end(), true), 0);
+    QVERIFY(!SendTransactionAndWait(*fixture.model));
+    QVERIFY(fixture.model->transactionNeedsUnlock());
+    QCOMPARE(fixture.wallet->unlock_calls, 0);
+    QCOMPARE(std::count(fixture.wallet->fill_psbt_sign_args.begin(), fixture.wallet->fill_psbt_sign_args.end(), true), 0);
 
-    QVERIFY(SendTransactionWithPassphraseAndWait(*model, QStringLiteral("secret")));
-    QCOMPARE(wallet->unlock_calls, 1);
-    QCOMPARE(wallet->lock_calls, 1);
-    QVERIFY(wallet->locked);
-    QCOMPARE(wallet->commit_calls, 1);
-    QCOMPARE(std::count(wallet->fill_psbt_sign_args.begin(), wallet->fill_psbt_sign_args.end(), true), 1);
+    QVERIFY(SendTransactionWithPassphraseAndWait(*fixture.model, QStringLiteral("secret")));
+    QCOMPARE(fixture.wallet->unlock_calls, 1);
+    QCOMPARE(fixture.wallet->lock_calls, 1);
+    QVERIFY(fixture.wallet->locked);
+    QCOMPARE(fixture.wallet->commit_calls, 1);
+    QCOMPARE(std::count(fixture.wallet->fill_psbt_sign_args.begin(), fixture.wallet->fill_psbt_sign_args.end(), true), 1);
 }
 
 void WalletQmlModelTests::externalSignerApprovalSignsImportedPsbtOnlyOnce_data()
@@ -3978,20 +3974,20 @@ void WalletQmlModelTests::externalSignerApprovalSignsImportedPsbtOnlyOnce_data()
 void WalletQmlModelTests::externalSignerApprovalSignsImportedPsbtOnlyOnce()
 {
     QFETCH(bool, omit_parent);
-    auto [wallet, model] = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
+    auto fixture = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
         w.private_keys_disabled = true;
         w.external_signer = true;
     });
-    QVERIFY(model);
+    QVERIFY(fixture.model);
 
     const PartiallySignedTransaction psbt{MakeReviewPsbt()};
     const auto parent = psbt.inputs[0].non_witness_utxo;
-    if (omit_parent) wallet->known_transactions.emplace(parent->GetHash(), parent);
+    if (omit_parent) fixture.wallet->known_transactions.emplace(parent->GetHash(), parent);
     const COutPoint owned_outpoint{FirstInputPrevout(psbt)};
-    wallet->txin_is_mine_fn = [owned_outpoint](const CTxIn& txin) {
+    fixture.wallet->txin_is_mine_fn = [owned_outpoint](const CTxIn& txin) {
         return txin.prevout == owned_outpoint;
     };
-    wallet->fill_psbt_fn = [wallet, omit_parent](const common::PSBTFillOptions& options,
+    fixture.wallet->fill_psbt_fn = [wallet = fixture.wallet, omit_parent](const common::PSBTFillOptions& options,
                                     size_t* n_signed,
                                     PartiallySignedTransaction& psbt,
                                     bool& complete) {
@@ -4012,35 +4008,35 @@ void WalletQmlModelTests::externalSignerApprovalSignsImportedPsbtOnlyOnce()
     QVERIFY(temp_dir.isValid());
     const QString path{WritePsbt(psbt, temp_dir, QStringLiteral("external.psbt"))};
     QVERIFY(!path.isEmpty());
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::WalletCanSign);
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, path), WalletQmlModel::PsbtImportResult::WalletCanSign);
 
-    QSignalSpy succeeded_spy{model.get(), &WalletQmlModel::externalSignerApprovalSucceeded};
-    model->approveExternalSignerTransaction();
+    QSignalSpy succeeded_spy{fixture.model.get(), &WalletQmlModel::externalSignerApprovalSucceeded};
+    fixture.model->approveExternalSignerTransaction();
     QTRY_COMPARE(succeeded_spy.count(), 1);
-    QCOMPARE(std::count(wallet->fill_psbt_sign_args.begin(), wallet->fill_psbt_sign_args.end(), true), 1);
+    QCOMPARE(std::count(fixture.wallet->fill_psbt_sign_args.begin(), fixture.wallet->fill_psbt_sign_args.end(), true), 1);
 
-    QVERIFY(SendTransactionAndWait(*model));
-    QCOMPARE(wallet->commit_calls, 1);
-    QCOMPARE(std::count(wallet->fill_psbt_sign_args.begin(), wallet->fill_psbt_sign_args.end(), true), 1);
+    QVERIFY(SendTransactionAndWait(*fixture.model));
+    QCOMPARE(fixture.wallet->commit_calls, 1);
+    QCOMPARE(std::count(fixture.wallet->fill_psbt_sign_args.begin(), fixture.wallet->fill_psbt_sign_args.end(), true), 1);
 }
 
 void WalletQmlModelTests::externalSignerApprovalKeepsIncompleteSignedPsbt()
 {
-    auto [wallet, model] = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
+    auto fixture = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
         w.private_keys_disabled = true;
         w.external_signer = true;
     });
-    QVERIFY(model);
+    QVERIFY(fixture.model);
 
     const PartiallySignedTransaction psbt{MakeReviewPsbt()};
     const COutPoint owned_outpoint{FirstInputPrevout(psbt)};
-    wallet->txin_is_mine_fn = [owned_outpoint](const CTxIn& txin) {
+    fixture.wallet->txin_is_mine_fn = [owned_outpoint](const CTxIn& txin) {
         return txin.prevout == owned_outpoint;
     };
 
     const std::vector<unsigned char> signer_key{0x53};
     const std::vector<unsigned char> signer_value{0x99};
-    wallet->fill_psbt_fn = [wallet, signer_key, signer_value](const common::PSBTFillOptions& options,
+    fixture.wallet->fill_psbt_fn = [wallet = fixture.wallet, signer_key, signer_value](const common::PSBTFillOptions& options,
                                                               size_t* n_signed,
                                                               PartiallySignedTransaction& psbt,
                                                               bool& complete) {
@@ -4060,23 +4056,23 @@ void WalletQmlModelTests::externalSignerApprovalKeepsIncompleteSignedPsbt()
     QVERIFY(temp_dir.isValid());
     const QString path{WritePsbt(psbt, temp_dir, QStringLiteral("incomplete-external.psbt"))};
     QVERIFY(!path.isEmpty());
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::WalletCanSign);
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, path), WalletQmlModel::PsbtImportResult::WalletCanSign);
 
-    QSignalSpy succeeded_spy{model.get(), &WalletQmlModel::externalSignerApprovalSucceeded};
-    QSignalSpy partially_succeeded_spy{model.get(), &WalletQmlModel::externalSignerApprovalPartiallySucceeded};
-    QSignalSpy failed_spy{model.get(), &WalletQmlModel::externalSignerApprovalFailed};
-    model->approveExternalSignerTransaction();
+    QSignalSpy succeeded_spy{fixture.model.get(), &WalletQmlModel::externalSignerApprovalSucceeded};
+    QSignalSpy partially_succeeded_spy{fixture.model.get(), &WalletQmlModel::externalSignerApprovalPartiallySucceeded};
+    QSignalSpy failed_spy{fixture.model.get(), &WalletQmlModel::externalSignerApprovalFailed};
+    fixture.model->approveExternalSignerTransaction();
 
     QTRY_COMPARE(partially_succeeded_spy.count(), 1);
     QCOMPARE(succeeded_spy.count(), 0);
     QCOMPARE(failed_spy.count(), 0);
-    QVERIFY(!model->currentTransactionCanSend());
-    QVERIFY(!model->currentTransactionCanBroadcast());
-    QCOMPARE(model->currentTransactionReviewMessage(), QString("Signed on external signer. More signatures are required."));
-    QCOMPARE(std::count(wallet->fill_psbt_sign_args.begin(), wallet->fill_psbt_sign_args.end(), true), 1);
+    QVERIFY(!fixture.model->currentTransactionCanSend());
+    QVERIFY(!fixture.model->currentTransactionCanBroadcast());
+    QCOMPARE(fixture.model->currentTransactionReviewMessage(), QString("Signed on external signer. More signatures are required."));
+    QCOMPARE(std::count(fixture.wallet->fill_psbt_sign_args.begin(), fixture.wallet->fill_psbt_sign_args.end(), true), 1);
 
     const QString saved_path{temp_dir.filePath(QStringLiteral("saved-incomplete-external.psbt"))};
-    QCOMPARE(SaveCurrentTransactionAsPsbtAndWait(*model, saved_path), QString{});
+    QCOMPARE(SaveCurrentTransactionAsPsbtAndWait(*fixture.model, saved_path), QString{});
 
     CMutableTransaction empty_tx;
     PartiallySignedTransaction saved{empty_tx, /*version=*/2};
@@ -4088,10 +4084,10 @@ void WalletQmlModelTests::externalSignerApprovalKeepsIncompleteSignedPsbt()
 void WalletQmlModelTests::importPsbtFromFile_broadcastsCompleteForeignMultisigPsbt()
 {
     MockNode node;
-    auto [wallet, model] = MakePasswordWalletModel(&node);
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel(&node);
+    QVERIFY(fixture.model);
 
-    wallet->fill_psbt_fn = [wallet](const common::PSBTFillOptions& options,
+    fixture.wallet->fill_psbt_fn = [wallet = fixture.wallet](const common::PSBTFillOptions& options,
                                     size_t* n_signed,
                                     PartiallySignedTransaction&,
                                     bool& complete) {
@@ -4136,28 +4132,28 @@ void WalletQmlModelTests::importPsbtFromFile_broadcastsCompleteForeignMultisigPs
     QCOMPARE(file.write(raw), raw.size());
     file.close();
 
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
-    QVERIFY(!model->currentTransactionCanSend());
-    QVERIFY(model->currentTransactionCanBroadcast());
-    QVERIFY(model->currentTransactionReviewMessage().isEmpty());
-    QCOMPARE(wallet->commit_calls, 0);
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
+    QVERIFY(!fixture.model->currentTransactionCanSend());
+    QVERIFY(fixture.model->currentTransactionCanBroadcast());
+    QVERIFY(fixture.model->currentTransactionReviewMessage().isEmpty());
+    QCOMPARE(fixture.wallet->commit_calls, 0);
 
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     node.broadcast_transaction_fn = [](CTransactionRef, CAmount, CFeeRate, std::string&) { return node::TransactionError::OK; };
     node.ExpectExactly(node.calls.broadcastTransaction, 1);
-    QVERIFY(BroadcastCurrentTransactionAndWait(*model));
-    QCOMPARE(wallet->commit_calls, 0);
-    QVERIFY(!model->currentTransactionCanBroadcast());
-    QVERIFY(model->transactionError().isEmpty());
+    QVERIFY(BroadcastCurrentTransactionAndWait(*fixture.model));
+    QCOMPARE(fixture.wallet->commit_calls, 0);
+    QVERIFY(!fixture.model->currentTransactionCanBroadcast());
+    QVERIFY(fixture.model->transactionError().isEmpty());
 }
 
 void WalletQmlModelTests::saveCompleteBroadcastableImportedPsbt_preservesOriginalPsbt()
 {
     MockNode node;
-    auto [wallet, model] = MakePasswordWalletModel(&node);
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel(&node);
+    QVERIFY(fixture.model);
 
-    wallet->fill_psbt_fn = [wallet](const common::PSBTFillOptions& options,
+    fixture.wallet->fill_psbt_fn = [wallet = fixture.wallet](const common::PSBTFillOptions& options,
                                     size_t* n_signed,
                                     PartiallySignedTransaction&,
                                     bool& complete) {
@@ -4208,12 +4204,12 @@ void WalletQmlModelTests::saveCompleteBroadcastableImportedPsbt_preservesOrigina
     const QString source_path{WritePsbt(psbt, temp_dir, QStringLiteral("complete-unfinalized.psbt"))};
     QVERIFY(!source_path.isEmpty());
 
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, source_path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
-    QVERIFY(!model->currentTransactionCanSend());
-    QVERIFY(model->currentTransactionCanBroadcast());
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, source_path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
+    QVERIFY(!fixture.model->currentTransactionCanSend());
+    QVERIFY(fixture.model->currentTransactionCanBroadcast());
 
     const QString saved_path{temp_dir.filePath(QStringLiteral("saved.psbt"))};
-    QCOMPARE(SaveCurrentTransactionAsPsbtAndWait(*model, saved_path), QString{});
+    QCOMPARE(SaveCurrentTransactionAsPsbtAndWait(*fixture.model, saved_path), QString{});
 
     CMutableTransaction empty_tx;
     PartiallySignedTransaction saved{empty_tx, /*version=*/2};
@@ -4227,10 +4223,10 @@ void WalletQmlModelTests::saveCompleteBroadcastableImportedPsbt_preservesOrigina
 
 void WalletQmlModelTests::importPsbtFromFile_skipsZeroValueOpReturnOutputs()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
 
-    wallet->fill_psbt_fn = [wallet](const common::PSBTFillOptions& options,
+    fixture.wallet->fill_psbt_fn = [wallet = fixture.wallet](const common::PSBTFillOptions& options,
                                     size_t* n_signed,
                                     PartiallySignedTransaction&,
                                     bool& complete) {
@@ -4256,15 +4252,15 @@ void WalletQmlModelTests::importPsbtFromFile_skipsZeroValueOpReturnOutputs()
     const QString source_path{WritePsbt(psbt, temp_dir, QStringLiteral("op-return.psbt"))};
     QVERIFY(!source_path.isEmpty());
 
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, source_path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
-    QVERIFY(model->currentTransaction() != nullptr);
-    QVERIFY(model->currentTransactionCanBroadcast());
-    QCOMPARE(model->sendRecipientList()->count(), 1);
-    QCOMPARE(model->sendRecipientList()->currentRecipient()->address()->address(), VALID_MAINNET_ADDRESS);
-    QCOMPARE(model->sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{1'500});
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, source_path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
+    QVERIFY(fixture.model->currentTransaction() != nullptr);
+    QVERIFY(fixture.model->currentTransactionCanBroadcast());
+    QCOMPARE(fixture.model->sendRecipientList()->count(), 1);
+    QCOMPARE(fixture.model->sendRecipientList()->currentRecipient()->address()->address(), VALID_MAINNET_ADDRESS);
+    QCOMPARE(fixture.model->sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{1'500});
 
     const QString saved_path{temp_dir.filePath(QStringLiteral("op-return-saved.psbt"))};
-    QCOMPARE(SaveCurrentTransactionAsPsbtAndWait(*model, saved_path), QString{});
+    QCOMPARE(SaveCurrentTransactionAsPsbtAndWait(*fixture.model, saved_path), QString{});
 
     QFile saved_file{saved_path};
     QVERIFY(saved_file.open(QIODevice::ReadOnly));
@@ -4273,10 +4269,10 @@ void WalletQmlModelTests::importPsbtFromFile_skipsZeroValueOpReturnOutputs()
 
 void WalletQmlModelTests::importPsbtFromFile_opensUnsignedMultisigPsbtForReviewOnly()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
 
-    wallet->fill_psbt_fn = [wallet](const common::PSBTFillOptions& options,
+    fixture.wallet->fill_psbt_fn = [wallet = fixture.wallet](const common::PSBTFillOptions& options,
                                     size_t* n_signed,
                                     PartiallySignedTransaction&,
                                     bool& complete) {
@@ -4309,18 +4305,18 @@ void WalletQmlModelTests::importPsbtFromFile_opensUnsignedMultisigPsbtForReviewO
     const QString path{WritePsbt(psbt, temp_dir, QStringLiteral("unsigned-multisig.psbt"))};
     QVERIFY(!path.isEmpty());
 
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
-    QVERIFY(model->currentTransaction() != nullptr);
-    QVERIFY(!model->currentTransactionCanSend());
-    QVERIFY(!model->currentTransactionCanBroadcast());
-    QCOMPARE(model->currentTransactionReviewMessage(), QString("This transaction requires 2 of 3 signatures."));
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
+    QVERIFY(fixture.model->currentTransaction() != nullptr);
+    QVERIFY(!fixture.model->currentTransactionCanSend());
+    QVERIFY(!fixture.model->currentTransactionCanBroadcast());
+    QCOMPARE(fixture.model->currentTransactionReviewMessage(), QString("This transaction requires 2 of 3 signatures."));
 }
 
 void WalletQmlModelTests::importPsbtFromFile_blocksBroadcastWhenFeeIsInvalid()
 {
     MockNode node;
-    auto [wallet, model] = MakePasswordWalletModel(&node);
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel(&node);
+    QVERIFY(fixture.model);
 
     CKey key1;
     CKey key2;
@@ -4349,17 +4345,17 @@ void WalletQmlModelTests::importPsbtFromFile_blocksBroadcastWhenFeeIsInvalid()
     const QString path{WritePsbt(psbt, temp_dir, QStringLiteral("complete-with-invalid-fee.psbt"))};
     QVERIFY(!path.isEmpty());
 
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
-    QVERIFY(!model->currentTransactionCanSend());
-    QVERIFY(!model->currentTransactionCanBroadcast());
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
+    QVERIFY(!fixture.model->currentTransactionCanSend());
+    QVERIFY(!fixture.model->currentTransactionCanBroadcast());
     QCOMPARE(
-        model->currentTransactionReviewMessage(),
+        fixture.model->currentTransactionReviewMessage(),
         QString("The transaction fee is missing or invalid. Add valid input information before broadcasting."));
 
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     node.ExpectNoCalls(node.calls.broadcastTransaction);
-    QVERIFY(!BroadcastCurrentTransactionAndWait(*model));
-    QCOMPARE(model->transactionError(), QString("This transaction is not ready to broadcast."));
+    QVERIFY(!BroadcastCurrentTransactionAndWait(*fixture.model));
+    QCOMPARE(fixture.model->transactionError(), QString("This transaction is not ready to broadcast."));
 }
 
 void WalletQmlModelTests::importPsbtFromFile_returnsTransactionAlreadyKnownWhenTxIsInWallet_data()
@@ -4372,8 +4368,8 @@ void WalletQmlModelTests::importPsbtFromFile_returnsTransactionAlreadyKnownWhenT
 void WalletQmlModelTests::importPsbtFromFile_returnsTransactionAlreadyKnownWhenTxIsInWallet()
 {
     QFETCH(bool, tx_status_available);
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
 
     CMutableTransaction mtx;
     mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
@@ -4382,30 +4378,30 @@ void WalletQmlModelTests::importPsbtFromFile_returnsTransactionAlreadyKnownWhenT
     psbt.inputs[0].witness_utxo = CTxOut{2'000, CScript{}};
 
     const Txid psbt_txid{UnsignedTx(psbt).GetHash()};
-    wallet->known_transactions.emplace(psbt_txid, MakeTransactionRef(UnsignedTx(psbt)));
-    wallet->tx_status_available = tx_status_available;
-    wallet->fill_psbt_sign_args.clear();
+    fixture.wallet->known_transactions.emplace(psbt_txid, MakeTransactionRef(UnsignedTx(psbt)));
+    fixture.wallet->tx_status_available = tx_status_available;
+    fixture.wallet->fill_psbt_sign_args.clear();
 
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
     const QString path{WritePsbt(psbt, temp_dir, QStringLiteral("already-known.psbt"))};
     QVERIFY(!path.isEmpty());
 
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::TransactionAlreadyKnown);
-    QCOMPARE(model->importedPsbt()->matchedTxid(), QString::fromStdString(psbt_txid.GetHex()));
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, path), WalletQmlModel::PsbtImportResult::TransactionAlreadyKnown);
+    QCOMPARE(fixture.model->importedPsbt()->matchedTxid(), QString::fromStdString(psbt_txid.GetHex()));
 
     // The review flow must be skipped entirely.
-    QVERIFY(wallet->fill_psbt_sign_args.empty());
-    QVERIFY(model->currentTransaction() == nullptr);
-    QCOMPARE(model->sendRecipientList()->count(), 1);
-    QVERIFY(model->sendRecipientList()->currentRecipient()->address()->address().isEmpty());
+    QVERIFY(fixture.wallet->fill_psbt_sign_args.empty());
+    QVERIFY(fixture.model->currentTransaction() == nullptr);
+    QCOMPARE(fixture.model->sendRecipientList()->count(), 1);
+    QVERIFY(fixture.model->sendRecipientList()->currentRecipient()->address()->address().isEmpty());
 }
 
 void WalletQmlModelTests::bumpTransactionOnLockedWalletRequiresPassword()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    auto* bump_model = model->bumpModel();
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    auto* bump_model = fixture.model->bumpModel();
 
     bump_model->prepareFeeBump(QString::fromStdString(Txid::FromUint256(uint256::ONE).GetHex()), 1);
     QTRY_COMPARE(bump_model->state(), BumpTransactionModel::NeedsConfirmation);
@@ -4414,16 +4410,16 @@ void WalletQmlModelTests::bumpTransactionOnLockedWalletRequiresPassword()
     QTRY_VERIFY(bump_model->needsUnlock());
     QCOMPARE(bump_model->state(), BumpTransactionModel::NeedsConfirmation);
     QCOMPARE(bump_model->errorText(), QString("Enter your wallet password to update this transaction."));
-    QCOMPARE(wallet->unlock_calls, 0);
-    QCOMPARE(wallet->sign_bump_calls, 0);
-    QCOMPARE(wallet->commit_bump_calls, 0);
+    QCOMPARE(fixture.wallet->unlock_calls, 0);
+    QCOMPARE(fixture.wallet->sign_bump_calls, 0);
+    QCOMPARE(fixture.wallet->commit_bump_calls, 0);
 }
 
 void WalletQmlModelTests::bumpTransactionWithPassphraseUnlocksCommitsAndRelocks()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    auto* bump_model = model->bumpModel();
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    auto* bump_model = fixture.model->bumpModel();
 
     bump_model->prepareFeeBump(QString::fromStdString(Txid::FromUint256(uint256::ONE).GetHex()), 1);
     QTRY_COMPARE(bump_model->state(), BumpTransactionModel::NeedsConfirmation);
@@ -4432,25 +4428,25 @@ void WalletQmlModelTests::bumpTransactionWithPassphraseUnlocksCommitsAndRelocks(
     QTRY_COMPARE(bump_model->state(), BumpTransactionModel::Succeeded);
     QVERIFY(!bump_model->newTxid().isEmpty());
     QVERIFY(!bump_model->needsUnlock());
-    QCOMPARE(wallet->unlock_calls, 1);
-    QCOMPARE(wallet->unlock_passphrases.size(), size_t{1});
-    QCOMPARE(wallet->unlock_passphrases.front(), std::string{"secret"});
-    QCOMPARE(wallet->lock_calls, 1);
-    QCOMPARE(wallet->sign_bump_calls, 1);
-    QCOMPARE(wallet->commit_bump_calls, 1);
-    QVERIFY(wallet->locked);
+    QCOMPARE(fixture.wallet->unlock_calls, 1);
+    QCOMPARE(fixture.wallet->unlock_passphrases.size(), size_t{1});
+    QCOMPARE(fixture.wallet->unlock_passphrases.front(), std::string{"secret"});
+    QCOMPARE(fixture.wallet->lock_calls, 1);
+    QCOMPARE(fixture.wallet->sign_bump_calls, 1);
+    QCOMPARE(fixture.wallet->commit_bump_calls, 1);
+    QVERIFY(fixture.wallet->locked);
 }
 
 void WalletQmlModelTests::bumpTransactionWithWrongPassphraseDoesNotSign()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->unlock_fn = [wallet](const SecureString& passphrase) {
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->unlock_fn = [wallet = fixture.wallet](const SecureString& passphrase) {
         ++wallet->unlock_calls;
         wallet->unlock_passphrases.emplace_back(passphrase.begin(), passphrase.end());
         return util::Unexpected{wallet::WalletError{wallet::WalletErrorCode::PassphraseIncorrect, Untranslated("")}};
     };
-    auto* bump_model = model->bumpModel();
+    auto* bump_model = fixture.model->bumpModel();
 
     bump_model->prepareFeeBump(QString::fromStdString(Txid::FromUint256(uint256::ONE).GetHex()), 1);
     QTRY_COMPARE(bump_model->state(), BumpTransactionModel::NeedsConfirmation);
@@ -4459,69 +4455,69 @@ void WalletQmlModelTests::bumpTransactionWithWrongPassphraseDoesNotSign()
     QTRY_VERIFY(bump_model->needsUnlock());
     QCOMPARE(bump_model->state(), BumpTransactionModel::NeedsConfirmation);
     QCOMPARE(bump_model->errorText(), QString("The wallet password you entered was incorrect."));
-    QCOMPARE(wallet->unlock_calls, 1);
-    QCOMPARE(wallet->lock_calls, 0);
-    QCOMPARE(wallet->sign_bump_calls, 0);
-    QCOMPARE(wallet->commit_bump_calls, 0);
-    QVERIFY(wallet->locked);
+    QCOMPARE(fixture.wallet->unlock_calls, 1);
+    QCOMPARE(fixture.wallet->lock_calls, 0);
+    QCOMPARE(fixture.wallet->sign_bump_calls, 0);
+    QCOMPARE(fixture.wallet->commit_bump_calls, 0);
+    QVERIFY(fixture.wallet->locked);
 }
 
 void WalletQmlModelTests::signVerifyMessageRejectsNonP2PKHAddress()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    auto* sign_verify = model->signVerifyMessageModel();
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    auto* sign_verify = fixture.model->signVerifyMessageModel();
 
     QVERIFY(!sign_verify->isLegacyP2PKHAddress(QString::fromLatin1(NON_P2PKH_ADDRESS)));
     QVERIFY(!sign_verify->signMessage(QString::fromLatin1(NON_P2PKH_ADDRESS), "message"));
     QCOMPARE(sign_verify->signingError(), QString("Enter a legacy P2PKH bitcoin address."));
-    QCOMPARE(wallet->sign_message_calls, 0);
+    QCOMPARE(fixture.wallet->sign_message_calls, 0);
 }
 
 void WalletQmlModelTests::signVerifyMessageSignsWithLegacyP2PKHAddress()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->encrypted = false;
-    wallet->locked = false;
-    auto* sign_verify = model->signVerifyMessageModel();
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->encrypted = false;
+    fixture.wallet->locked = false;
+    auto* sign_verify = fixture.model->signVerifyMessageModel();
 
     QVERIFY(sign_verify->isLegacyP2PKHAddress(VALID_MAINNET_ADDRESS));
     QVERIFY(sign_verify->signMessage(VALID_MAINNET_ADDRESS, "hello"));
     QTRY_COMPARE(sign_verify->signature(), QString("fake-signature"));
-    QCOMPARE(wallet->sign_message_calls, 1);
-    QCOMPARE(wallet->last_signed_message, std::string("hello"));
+    QCOMPARE(fixture.wallet->sign_message_calls, 1);
+    QCOMPARE(fixture.wallet->last_signed_message, std::string("hello"));
     QVERIFY(sign_verify->signingError().isEmpty());
     QVERIFY(!sign_verify->signingNeedsUnlock());
 }
 
 void WalletQmlModelTests::signVerifyMessageWithPassphraseUnlocksSignsAndRelocks()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    auto* sign_verify = model->signVerifyMessageModel();
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    auto* sign_verify = fixture.model->signVerifyMessageModel();
 
     QVERIFY(sign_verify->signMessage(VALID_MAINNET_ADDRESS, "hello"));
     QTRY_VERIFY(sign_verify->signingNeedsUnlock());
-    QCOMPARE(wallet->unlock_calls, 0);
+    QCOMPARE(fixture.wallet->unlock_calls, 0);
 
     QVERIFY(sign_verify->signMessageWithPassphrase(VALID_MAINNET_ADDRESS, "hello", "secret"));
     QTRY_COMPARE(sign_verify->signature(), QString("fake-signature"));
-    QCOMPARE(wallet->unlock_calls, 1);
-    QCOMPARE(wallet->lock_calls, 1);
-    QVERIFY(wallet->locked);
+    QCOMPARE(fixture.wallet->unlock_calls, 1);
+    QCOMPARE(fixture.wallet->lock_calls, 1);
+    QVERIFY(fixture.wallet->locked);
 }
 
 void WalletQmlModelTests::signVerifyMessageSurfacesSigningFailure()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->encrypted = false;
-    wallet->locked = false;
-    wallet->sign_message_fn = [](const std::string&, const PKHash&, std::string&) {
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->encrypted = false;
+    fixture.wallet->locked = false;
+    fixture.wallet->sign_message_fn = [](const std::string&, const PKHash&, std::string&) {
         return SigningResult::PRIVATE_KEY_NOT_AVAILABLE;
     };
-    auto* sign_verify = model->signVerifyMessageModel();
+    auto* sign_verify = fixture.model->signVerifyMessageModel();
 
     QVERIFY(sign_verify->signMessage(VALID_MAINNET_ADDRESS, "hello"));
     QTRY_COMPARE(sign_verify->signingError(), QString("Private key not available"));
@@ -4537,9 +4533,9 @@ void WalletQmlModelTests::signVerifyMessageVerifiesValidSignature()
     std::string signature;
     QVERIFY(MessageSign(key, message.toStdString(), signature));
 
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    auto* sign_verify = model->signVerifyMessageModel();
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    auto* sign_verify = fixture.model->signVerifyMessageModel();
 
     QVERIFY(sign_verify->isLegacyP2PKHAddress(address));
     QVERIFY(sign_verify->verifyMessage(address, message, QString::fromStdString(signature)));
@@ -4549,35 +4545,35 @@ void WalletQmlModelTests::signVerifyMessageVerifiesValidSignature()
 
 void WalletQmlModelTests::signVerifyMessageSignsEmptyMessage()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->encrypted = false;
-    wallet->locked = false;
-    auto* sign_verify = model->signVerifyMessageModel();
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->encrypted = false;
+    fixture.wallet->locked = false;
+    auto* sign_verify = fixture.model->signVerifyMessageModel();
 
     QVERIFY(sign_verify->signMessage(VALID_MAINNET_ADDRESS, QString()));
     QTRY_COMPARE(sign_verify->signature(), QString("fake-signature"));
-    QCOMPARE(wallet->sign_message_calls, 1);
-    QCOMPARE(wallet->last_signed_message, std::string{});
+    QCOMPARE(fixture.wallet->sign_message_calls, 1);
+    QCOMPARE(fixture.wallet->last_signed_message, std::string{});
     QVERIFY(sign_verify->signingError().isEmpty());
 }
 
 void WalletQmlModelTests::signVerifyMessageWrongPassphraseSurfacesErrorAndDoesNotRelock()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->unlock_fn = [wallet](const SecureString& passphrase) {
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->unlock_fn = [wallet = fixture.wallet](const SecureString& passphrase) {
         ++wallet->unlock_calls;
         wallet->unlock_passphrases.emplace_back(passphrase.begin(), passphrase.end());
         return util::Unexpected{wallet::WalletError{wallet::WalletErrorCode::PassphraseIncorrect, Untranslated("")}};
     };
-    auto* sign_verify = model->signVerifyMessageModel();
+    auto* sign_verify = fixture.model->signVerifyMessageModel();
 
     QVERIFY(sign_verify->signMessageWithPassphrase(VALID_MAINNET_ADDRESS, "hello", "wrong"));
     QTRY_COMPARE(sign_verify->signingError(), QString("The wallet password you entered was incorrect."));
-    QCOMPARE(wallet->unlock_calls, 1);
-    QCOMPARE(wallet->lock_calls, 0);
-    QCOMPARE(wallet->sign_message_calls, 0);
+    QCOMPARE(fixture.wallet->unlock_calls, 1);
+    QCOMPARE(fixture.wallet->lock_calls, 0);
+    QCOMPARE(fixture.wallet->sign_message_calls, 0);
     QVERIFY(sign_verify->signature().isEmpty());
 }
 
@@ -4592,11 +4588,11 @@ void WalletQmlModelTests::signVerifyMessageWithoutWalletSurfacesError()
 
 void WalletQmlModelTests::signVerifyMessageClearResetsState()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    wallet->encrypted = false;
-    wallet->locked = false;
-    auto* sign_verify = model->signVerifyMessageModel();
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.wallet->encrypted = false;
+    fixture.wallet->locked = false;
+    auto* sign_verify = fixture.model->signVerifyMessageModel();
 
     QVERIFY(sign_verify->signMessage(VALID_MAINNET_ADDRESS, "hello"));
     QTRY_VERIFY(!sign_verify->signature().isEmpty());
@@ -4613,9 +4609,9 @@ void WalletQmlModelTests::signVerifyMessageClearResetsState()
 
 void WalletQmlModelTests::signVerifyMessageVerifyRejectsEmptySignature()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    auto* sign_verify = model->signVerifyMessageModel();
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    auto* sign_verify = fixture.model->signVerifyMessageModel();
 
     QVERIFY(!sign_verify->verifyMessage(VALID_MAINNET_ADDRESS, "hello", QString()));
     QVERIFY(!sign_verify->verifyMessage(VALID_MAINNET_ADDRESS, "hello", QStringLiteral("   ")));
@@ -4623,19 +4619,19 @@ void WalletQmlModelTests::signVerifyMessageVerifyRejectsEmptySignature()
 
 void WalletQmlModelTests::sendTransactionWithPrivateKeysDisabledDoesNotCommit()
 {
-    auto [wallet, model] = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
+    auto fixture = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
         w.private_keys_disabled = true;
     });
-    QVERIFY(model);
-    SetPasswordRecipient(*model, 1'000);
+    QVERIFY(fixture.model);
+    SetPasswordRecipient(*fixture.model, 1'000);
 
-    QVERIFY(PrepareTransactionAndWait(*model));
-    QVERIFY(wallet->locked);
+    QVERIFY(PrepareTransactionAndWait(*fixture.model));
+    QVERIFY(fixture.wallet->locked);
 
-    QVERIFY(!SendTransactionAndWait(*model));
-    QCOMPARE(model->transactionError(), QString("This wallet cannot sign transactions."));
-    QCOMPARE(wallet->commit_calls, 0);
-    QVERIFY(wallet->fill_psbt_sign_args.empty());
+    QVERIFY(!SendTransactionAndWait(*fixture.model));
+    QCOMPARE(fixture.model->transactionError(), QString("This wallet cannot sign transactions."));
+    QCOMPARE(fixture.wallet->commit_calls, 0);
+    QVERIFY(fixture.wallet->fill_psbt_sign_args.empty());
 }
 
 void WalletQmlModelTests::receiveAddressPreferenceWriteHandlesDisabledSettings()
@@ -4644,13 +4640,13 @@ void WalletQmlModelTests::receiveAddressPreferenceWriteHandlesDisabledSettings()
     node.update_rw_setting_fn = [](const auto&, const auto&) {
         throw std::logic_error("Attempt to write settings file when dynamic settings are disabled.");
     };
-    auto [wallet, model] = MakePasswordWalletModel(&node);
-    QVERIFY(model);
-    model->setDefaultReceiveAddressType(QStringLiteral("legacy"));
-    QCOMPARE(model->defaultReceiveAddressType(), QStringLiteral("legacy"));
-    QTRY_VERIFY(!model->settingsError().isEmpty());
-    QVERIFY(model->settingsError().contains(QStringLiteral("dynamic settings are disabled")));
-    QVERIFY(model->available());
+    auto fixture = MakePasswordWalletModel(&node);
+    QVERIFY(fixture.model);
+    fixture.model->setDefaultReceiveAddressType(QStringLiteral("legacy"));
+    QCOMPARE(fixture.model->defaultReceiveAddressType(), QStringLiteral("legacy"));
+    QTRY_VERIFY(!fixture.model->settingsError().isEmpty());
+    QVERIFY(fixture.model->settingsError().contains(QStringLiteral("dynamic settings are disabled")));
+    QVERIFY(fixture.model->available());
 }
 
 void WalletQmlModelTests::persistedReceiveReservationsKeepExactWalletIdentity_data()
@@ -4683,24 +4679,24 @@ void WalletQmlModelTests::persistedReceiveReservationsKeepExactWalletIdentity()
         s.remove(child_key);
     });
 
-    auto [parent_wallet, parent_model] = MakePasswordWalletModel(nullptr, [&](FakePasswordWallet& w) {
+    auto parent = MakePasswordWalletModel(nullptr, [&](FakePasswordWallet& w) {
         w.wallet_name = parent_name.toStdString();
     });
-    QVERIFY(parent_model);
-    auto [child_wallet, child_model] = MakePasswordWalletModel(nullptr, [&](FakePasswordWallet& w) {
+    QVERIFY(parent.model);
+    auto child = MakePasswordWalletModel(nullptr, [&](FakePasswordWallet& w) {
         w.wallet_name = child_name.toStdString();
     });
-    QVERIFY(child_model);
+    QVERIFY(child.model);
 
-    QVERIFY(EnsureReceivingAddressAndWait(*parent_model));
-    QVERIFY(EnsureReceivingAddressAndWait(*child_model));
-    const QString child_addr = child_model->receivingAddress()->address();
+    QVERIFY(EnsureReceivingAddressAndWait(*parent.model));
+    QVERIFY(EnsureReceivingAddressAndWait(*child.model));
+    const QString child_addr = child.model->receivingAddress()->address();
     QVERIFY(!child_addr.isEmpty());
     QTRY_VERIFY((settings.sync(), settings.contains(parent_key) && settings.contains(child_key)));
 
-    // Saving a payment request in parent_model clears parent_model's reservation
-    // without touching child_model's persisted reservation.
-    QVERIFY(CommitReceivingPaymentRequestAndWait(*parent_model));
+    // Saving a payment request in parent clears parent's reservation
+    // without touching child's persisted reservation.
+    QVERIFY(CommitReceivingPaymentRequestAndWait(*parent.model));
     QTRY_VERIFY((settings.sync(), !settings.contains(parent_key)));
     QCOMPARE((settings.sync(), settings.value(child_key).toString()), child_addr);
 }
@@ -4734,17 +4730,17 @@ void WalletQmlModelTests::receiveStartsFromConfiguredAddressType()
     if (!configured.isEmpty()) {
         node.SetPersistentSetting("addresstype", common::SettingsValue{configured.toStdString()});
     }
-    auto [wallet, model] = MakePasswordWalletModel(&node);
-    QVERIFY(model);
-    QCOMPARE(model->defaultReceiveAddressType(), expected);
-    QVERIFY(EnsureReceivingAddressAndWait(*model));
+    auto fixture = MakePasswordWalletModel(&node);
+    QVERIFY(fixture.model);
+    QCOMPARE(fixture.model->defaultReceiveAddressType(), expected);
+    QVERIFY(EnsureReceivingAddressAndWait(*fixture.model));
     QCOMPARE(write_calls, 0);
 }
 
 void WalletQmlModelTests::importPsbtFromFile_rejectsStructurallyInvalidOutputAmounts()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
 
     CMutableTransaction tx;
     tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
@@ -4757,15 +4753,15 @@ void WalletQmlModelTests::importPsbtFromFile_rejectsStructurallyInvalidOutputAmo
     const QString path{temp_dir.filePath(QStringLiteral("invalid_amount.psbt"))};
     QCOMPARE(PsbtQmlModel::SavePsbtToFile(psbt, path), QString{});
 
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::PsbtUnsupported);
-    QVERIFY(!model->importedPsbt()->error().isEmpty());
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, path), WalletQmlModel::PsbtImportResult::PsbtUnsupported);
+    QVERIFY(!fixture.model->importedPsbt()->error().isEmpty());
 }
 
 void WalletQmlModelTests::importPsbtFromFile_finalizedLegacyWithoutParent()
 {
     MockNode node;
-    auto [wallet, model] = MakePasswordWalletModel(&node);
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel(&node);
+    QVERIFY(fixture.model);
     auto psbt = MakeReviewPsbt();
     CompleteReviewPsbt(psbt);
     const auto parent = psbt.inputs[0].non_witness_utxo;
@@ -4777,14 +4773,14 @@ void WalletQmlModelTests::importPsbtFromFile_finalizedLegacyWithoutParent()
     QVERIFY(dir.isValid());
     const QString path = WritePsbt(psbt, dir, QStringLiteral("finalized.psbt"));
     QVERIFY(!path.isEmpty());
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
-    QVERIFY(!model->currentTransactionCanBroadcast());
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
+    QVERIFY(!fixture.model->currentTransactionCanBroadcast());
 
-    wallet->known_transactions.emplace(parent->GetHash(), parent);
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
-    QVERIFY(model->currentTransactionCanBroadcast());
+    fixture.wallet->known_transactions.emplace(parent->GetHash(), parent);
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
+    QVERIFY(fixture.model->currentTransactionCanBroadcast());
     const QString saved_path = dir.filePath(QStringLiteral("saved.psbt"));
-    QCOMPARE(SaveCurrentTransactionAsPsbtAndWait(*model, saved_path), QString{});
+    QCOMPARE(SaveCurrentTransactionAsPsbtAndWait(*fixture.model, saved_path), QString{});
     auto saved = MakeReviewPsbt();
     QCOMPARE(PsbtQmlModel::LoadPsbtFromFile(saved_path, saved), QString{});
     QCOMPARE(PsbtQmlModel::SerializePsbtRaw(saved), PsbtQmlModel::SerializePsbtRaw(psbt));
@@ -4794,14 +4790,14 @@ void WalletQmlModelTests::importPsbtFromFile_finalizedLegacyWithoutParent()
         return tx->GetHash() == txid ? node::TransactionError::OK : node::TransactionError::MEMPOOL_REJECTED;
     };
     node.ExpectExactly(node.calls.broadcastTransaction, 1);
-    QVERIFY(BroadcastCurrentTransactionAndWait(*model));
-    QVERIFY(!model->currentTransactionCanBroadcast());
+    QVERIFY(BroadcastCurrentTransactionAndWait(*fixture.model));
+    QVERIFY(!fixture.model->currentTransactionCanBroadcast());
 }
 
 void WalletQmlModelTests::importPsbtFromFile_blocksUnauthenticatedLegacyWitnessUtxoFee()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
 
     // Legacy P2PKH witness_utxo without non_witness_utxo cannot authenticate fee (#1063).
     CMutableTransaction tx;
@@ -4816,15 +4812,15 @@ void WalletQmlModelTests::importPsbtFromFile_blocksUnauthenticatedLegacyWitnessU
     const QString path{temp_dir.filePath(QStringLiteral("legacy_unauth.psbt"))};
     QCOMPARE(PsbtQmlModel::SavePsbtToFile(psbt, path), QString{});
 
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
-    QVERIFY(!model->currentTransactionCanBroadcast());
-    QVERIFY(!model->currentTransactionCanSend());
-    QVERIFY(model->currentTransactionReviewMessage().contains(QStringLiteral("fee is missing or invalid")));
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, path), WalletQmlModel::PsbtImportResult::WalletCannotSign);
+    QVERIFY(!fixture.model->currentTransactionCanBroadcast());
+    QVERIFY(!fixture.model->currentTransactionCanSend());
+    QVERIFY(fixture.model->currentTransactionReviewMessage().contains(QStringLiteral("fee is missing or invalid")));
 }
 
 void WalletQmlModelTests::importPsbtFromFile_acceptsAllWalletOwnedOutputs()
 {
-    auto [wallet, model] = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
+    auto fixture = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
         w.txin_is_mine_fn = [](const CTxIn&) { return true; };
         w.txout_is_mine_fn = [](const CTxOut&) { return true; };
         w.fill_psbt_fn = [](const common::PSBTFillOptions&, size_t* n_signed, PartiallySignedTransaction&, bool& complete) {
@@ -4833,7 +4829,7 @@ void WalletQmlModelTests::importPsbtFromFile_acceptsAllWalletOwnedOutputs()
             return std::nullopt;
         };
     });
-    QVERIFY(model);
+    QVERIFY(fixture.model);
 
     CMutableTransaction tx;
     tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
@@ -4846,37 +4842,37 @@ void WalletQmlModelTests::importPsbtFromFile_acceptsAllWalletOwnedOutputs()
     const QString path{temp_dir.filePath(QStringLiteral("self_send.psbt"))};
     QCOMPARE(PsbtQmlModel::SavePsbtToFile(psbt, path), QString{});
 
-    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletQmlModel::PsbtImportResult::WalletCanSign);
-    QVERIFY(model->currentTransactionCanSend());
-    QCOMPARE(model->sendRecipientList()->rowCount(), 1);
-    QCOMPARE(model->sendRecipientList()->currentRecipient()->cAmount(), CAmount{1'500});
+    QCOMPARE(ImportPsbtFromFileAndWait(*fixture.model, path), WalletQmlModel::PsbtImportResult::WalletCanSign);
+    QVERIFY(fixture.model->currentTransactionCanSend());
+    QCOMPARE(fixture.model->sendRecipientList()->rowCount(), 1);
+    QCOMPARE(fixture.model->sendRecipientList()->currentRecipient()->cAmount(), CAmount{1'500});
 }
 
 void WalletQmlModelTests::customFeeRateAcceptsLeadingDotAndRejectsOverflow()
 {
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    model->setCustomFeeEnabled(true);
+    auto fixture = MakePasswordWalletModel();
+    QVERIFY(fixture.model);
+    fixture.model->setCustomFeeEnabled(true);
 
     // #1130: leading dot keeps ".5" valid (0.5 sat/vB = 500 sat/kvB >= min relay fee when relay fee <= 500,
     // and ".5" vs "1.5" must both parse without dropping the decimal point).
-    model->setCustomFeeRate(QStringLiteral("1.5"));
-    QVERIFY(model->customFeeRateValid());
-    QCOMPARE(model->customFeeRate(), QStringLiteral("1.5"));
+    fixture.model->setCustomFeeRate(QStringLiteral("1.5"));
+    QVERIFY(fixture.model->customFeeRateValid());
+    QCOMPARE(fixture.model->customFeeRate(), QStringLiteral("1.5"));
 
-    model->setCustomFeeRate(QStringLiteral(".5"));
-    QCOMPARE(model->customFeeRate(), QStringLiteral(".5"));
+    fixture.model->setCustomFeeRate(QStringLiteral(".5"));
+    QCOMPARE(fixture.model->customFeeRate(), QStringLiteral(".5"));
     // Minimum relay fee is 0.1 sat/vB (100 sat/kvB), so ".5" (0.5 sat/vB) is valid,
     // ".05" (0.05 sat/vB) is below minimum, and overflowing values are rejected without UB (#997, #1130).
-    QVERIFY(model->customFeeRateValid());
+    QVERIFY(fixture.model->customFeeRateValid());
 
-    model->setCustomFeeRate(QStringLiteral(".05"));
-    QVERIFY(!model->customFeeRateValid());
+    fixture.model->setCustomFeeRate(QStringLiteral(".05"));
+    QVERIFY(!fixture.model->customFeeRateValid());
 
-    model->setCustomFeeRate(QStringLiteral("999999999999999999"));
-    QVERIFY(!model->customFeeRateValid());
-    model->setCustomFeeRate(QStringLiteral("2100000000001"));
-    QVERIFY(!model->customFeeRateValid());
+    fixture.model->setCustomFeeRate(QStringLiteral("999999999999999999"));
+    QVERIFY(!fixture.model->customFeeRateValid());
+    fixture.model->setCustomFeeRate(QStringLiteral("2100000000001"));
+    QVERIFY(!fixture.model->customFeeRateValid());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN
