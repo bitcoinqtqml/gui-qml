@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <QtTest/QtTest>
+#include <test/mocks/testdrain.h>
 #include <test/mocks/testsession.h>
 
 #include <test/mocks/mocknode.h>
@@ -12,6 +13,7 @@
 #include <util/translation.h>
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <utility>
 
@@ -210,6 +212,10 @@ void PeerListModelTests::startStopAutoRefresh()
     QTRY_VERIFY_WITH_TIMEOUT(get_nodes_stats_calls.load() > calls_after_ctor, AUTO_REFRESH_TRIGGER_TIMEOUT);
 
     model.stopAutoRefresh();
+    // First drain finishes any in-flight refresh and delivers its GUI completion;
+    // second drain finishes any coalesced AsyncTask follow-up launched by that delivery.
+    QVERIFY(testutil::DrainNodeStrand(ts.session));
+    QVERIFY(testutil::DrainNodeStrand(ts.session));
     const int calls_after_stop = get_nodes_stats_calls.load();
     QTest::qWait(AUTO_REFRESH_STOP_WAIT);
     QCOMPARE(get_nodes_stats_calls.load(), calls_after_stop);

@@ -33,6 +33,7 @@ TestCase {
             interceptPaste: interceptPaste === true
         })
         field.field.forceActiveFocus()
+        tryCompare(field.field, "activeFocus", true)
         for (const key of keys) keyClick(key)
         return field
     }
@@ -56,6 +57,7 @@ TestCase {
         const field = createTemporaryObject(fieldComponent, testWindow.contentItem, { decimalPoint: "," })
         const input = field.field
         input.forceActiveFocus()
+        tryCompare(input, "activeFocus", true)
         input.text = "7"
         input.cursorPosition = 1
         for (const key of ["1", "2", ","]) keyClick(key)

@@ -98,7 +98,7 @@ DialogPopup {
             repeatRequestId = ""
             // Let the Receive page finish clearing its previous creation draft.
             Qt.callLater(function() {
-                if (!requestWallet || requestWallet !== root.wallet) return
+                if (!root || !requestWallet || requestWallet !== root.wallet) return
                 requestWallet.usePaymentRequestAsTemplate(requestId)
                 ApplicationModels.walletController.requestOpenReceive(requestWallet)
             })

@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <QtTest/QtTest>
+#include <QScopeGuard>
 
 #include <qml/bitcoinunits.h>
 
@@ -58,10 +59,10 @@ void QmlBitcoinUnitsTests::localized_amounts()
 void QmlBitcoinUnitsTests::localized_default_and_canonical_are_independent()
 {
     const QLocale previous;
+    const auto restore = qScopeGuard([previous] { QLocale::setDefault(previous); });
     QLocale::setDefault(QLocale{"de_DE"});
     const auto localized = QmlBitcoinUnits::formatForDisplay(QmlBitcoinUnits::Unit::BTC, 123456789);
     const auto canonical = QmlBitcoinUnits::format(QmlBitcoinUnits::Unit::BTC, 123456789, false, QmlBitcoinUnits::SeparatorStyle::NEVER);
-    QLocale::setDefault(previous);
     QCOMPARE(localized, QString{"1,23456789"});
     QCOMPARE(canonical, QString{"1.23456789"});
 }

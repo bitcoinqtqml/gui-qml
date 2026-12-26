@@ -57,6 +57,19 @@ SettingsPage {
         logList.returnToBounds()
     }
 
+    function restorePrependAnchor() {
+        if (!root || !logList || root.prependAnchorIndex < 0) return
+        logList.forceLayout()
+        logList.positionViewAtIndex(root.prependAnchorIndex, ListView.Beginning)
+        logList.forceLayout()
+        const anchorItem = logList.itemAtIndex(root.prependAnchorIndex)
+        if (anchorItem) {
+            logList.contentY = anchorItem.y - root.prependAnchorOffset
+            logList.returnToBounds()
+        }
+        root.prependAnchorIndex = -1
+    }
+
     function firstVisibleIndex() {
         const firstY = logList.contentY
         for (let offset = 0; offset <= 48; ++offset) {
@@ -333,7 +346,7 @@ SettingsPage {
     }
 
     Connections {
-        target: debugLogModel
+        target: ApplicationModels.debugLogModel
 
         function onRowsAboutToBeInserted(parent, first, last) {
             root.followAppend = first === logList.count && logList.atYEnd
@@ -350,17 +363,7 @@ SettingsPage {
 
         function onRowsInserted(parent, first, last) {
             if (root.prependAnchorIndex >= 0 && first === 0) {
-                Qt.callLater(function() {
-                    logList.forceLayout()
-                    logList.positionViewAtIndex(root.prependAnchorIndex, ListView.Beginning)
-                    logList.forceLayout()
-                    const anchorItem = logList.itemAtIndex(root.prependAnchorIndex)
-                    if (anchorItem) {
-                        logList.contentY = anchorItem.y - root.prependAnchorOffset
-                        logList.returnToBounds()
-                    }
-                    root.prependAnchorIndex = -1
-                })
+                Qt.callLater(root.restorePrependAnchor)
             } else if (root.followAppend) {
                 root.followAppend = false
                 Qt.callLater(root.scrollToBottom)
@@ -380,6 +383,6 @@ SettingsPage {
     }
     onVisibleChanged: root.updateDebugLogActivity()
     Component.onDestruction: {
-        if (root.ownsDebugLogActivity) debugLogModel.active = false
+        if (root.ownsDebugLogActivity) ApplicationModels.debugLogModel.active = false
     }
 }

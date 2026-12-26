@@ -134,7 +134,7 @@ PageStack {
     function openWhileShown(open) {
         const hiddenCount = root.hiddenCount
         Qt.callLater(function() {
-            if (root.visible && hiddenCount === root.hiddenCount) open()
+            if (root && root.visible && hiddenCount === root.hiddenCount) open()
         })
     }
 

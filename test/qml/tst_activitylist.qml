@@ -1195,12 +1195,16 @@ TestCase {
         const metadata = findChild(receive, "activityRowMetadata")
         verify(amount.y >= metadata.y + metadata.height)
         verify(receive.width <= page.width)
+        const previousPalette = Theme.paletteId
         Theme.paletteId = "core-light"
-        page.width = 1180
-        tryCompare(receive, "compact", false)
-        tryCompare(findChild(receive, "activityRowAmount"), "color", Theme.color.txIncoming)
-        compare(page.currentItem.background.color, Theme.color.background)
-        Theme.paletteId = "core-dark"
+        try {
+            page.width = 1180
+            tryCompare(receive, "compact", false)
+            tryCompare(findChild(receive, "activityRowAmount"), "color", Theme.color.txIncoming)
+            compare(page.currentItem.background.color, Theme.color.background)
+        } finally {
+            Theme.paletteId = previousPalette
+        }
     }
 
     function test_calendar_draws_every_day_of_every_month_once() {

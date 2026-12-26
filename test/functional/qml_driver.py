@@ -49,7 +49,7 @@ class QmlDriver:
                 if self.sock:
                     self.sock.close()
                     self.sock = None
-                time.sleep(0.25)
+                time.sleep(0.02)
         raise QmlDriverError(
             f"Could not connect to test bridge at {self.socket_path}: {last_err}"
         )

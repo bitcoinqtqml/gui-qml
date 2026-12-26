@@ -200,6 +200,7 @@ jobs:
           sudo apt-get install -y \
             build-essential \
             cmake \
+            gdb \
             ninja-build \
             pkg-config \
             libsqlite3-dev \
@@ -246,9 +247,21 @@ jobs:
       - name: Run tests
         if: env.BUILD_APP_TESTS == 'ON'
         run: |
-          mkdir -p build/test-reports
+          mkdir -p build/test-reports /tmp/qml-cores
+          sudo sysctl -w kernel.core_pattern=/tmp/qml-cores/core.%e.%p || true
+          ulimit -c unlimited
           ${{ matrix.test_wrapper }} ctest --test-dir build --output-on-failure \
             --output-junit "${PWD}/build/test-reports/ctest.xml"
+
+      - name: Print crash backtraces
+        if: failure() && env.BUILD_APP_TESTS == 'ON'
+        run: |
+          shopt -s nullglob
+          for core in /tmp/qml-cores/core.*; do
+            exe=$(gdb -batch -c "${core}" -ex "info auxv" 2>/dev/null | sed -n 's/.*AT_EXECFN.*"\(.*\)"/\1/p')
+            echo "=== Backtrace for ${core} (${exe:-unknown}) ==="
+            gdb -batch -ex "thread apply all bt 60" "${exe:-build/bin/bitcoinqml_qmltests}" "${core}" || true
+          done
 
       - name: Upload test reports and failed profiles
         uses: actions/upload-artifact@v7

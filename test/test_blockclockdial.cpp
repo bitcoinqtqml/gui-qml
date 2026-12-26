@@ -339,6 +339,7 @@ void BlockClockDialTests::reactivatedStaticDialRequestsRepaint()
     QTest::qWait(50);
 
     dial.setRenderingActive(false);
+    QCoreApplication::processEvents();
     const int paints_before{dial.paint_count.load()};
     dial.setCurrentTimeFraction(0.75);
     QTest::qWait(50);

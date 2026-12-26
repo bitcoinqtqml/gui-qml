@@ -94,38 +94,44 @@ def debug_log_path(harness):
     return os.path.join(harness.gui_datadir, "regtest", "debug.log")
 
 
-def read_debug_log(harness):
+def debug_log_size(harness):
+    path = debug_log_path(harness)
+    if not os.path.isfile(path):
+        return 0
+    return os.path.getsize(path)
+
+
+def read_debug_log(harness, offset=0):
     path = debug_log_path(harness)
     if not os.path.isfile(path):
         return ""
     with open(path, "r", encoding="utf8", errors="replace") as log_file:
+        if offset > 0:
+            log_file.seek(offset)
         return log_file.read()
 
 
-def wait_for_startup_initialization(harness, process, baseline_wallet_loads_completed):
+def wait_for_startup_initialization(harness, process, baseline_log_offset):
+    # Poll promptly so close/quit/SIGINT usually interrupts wallet loading in
+    # flight without adding a production pause hook. Deterministic mid-init
+    # interruption ordering is covered by test_qmlinitexecutor_api.cpp; this
+    # functional test covers the whole-process startup/shutdown lifecycle,
+    # real SIGINT delivery, clean stderr, and sanitizer exit.
     deadline = time.time() + SHUTDOWN_TIMEOUT_SECS
-    initialization_seen_at = None
     while time.time() < deadline:
         if process.poll() is not None:
             raise RuntimeError(
                 f"GUI exited before startup could be interrupted, return code {process.returncode}"
             )
 
-        debug_log = read_debug_log(harness)
-        wallet_loads_completed = debug_log.count("Wallet completed loading")
+        debug_log = read_debug_log(harness, baseline_log_offset)
         if (
-            baseline_wallet_loads_completed
-            < wallet_loads_completed
-            < baseline_wallet_loads_completed + STARTUP_WALLET_COUNT
+            "init message: Loading wallet" in debug_log
+            or "Wallet completed loading" in debug_log
         ):
             return
 
-        if "Running initialization in thread" in debug_log:
-            initialization_seen_at = initialization_seen_at or time.time()
-            if time.time() - initialization_seen_at >= 0.2:
-                return
-
-        time.sleep(0.05)
+        time.sleep(0.01)
 
     raise TimeoutError("Timed out waiting for GUI startup initialization")
 
@@ -179,9 +185,9 @@ def case_close_window_during_load_on_startup(native_quit=False):
     harness = WalletFlowHarness("qml_shutdown_close")
     try:
         create_load_on_startup_wallets(harness, "shutdown_close")
-        baseline_wallet_loads_completed = read_debug_log(harness).count("Wallet completed loading")
+        baseline_log_offset = debug_log_size(harness)
         harness.start_gui()
-        wait_for_startup_initialization(harness, harness.gui_process, baseline_wallet_loads_completed)
+        wait_for_startup_initialization(harness, harness.gui_process, baseline_log_offset)
 
         gui = harness.driver
         if native_quit:
@@ -203,10 +209,10 @@ def case_sigint_during_load_on_startup():
     harness = WalletFlowHarness("qml_shutdown_sigint")
     try:
         create_load_on_startup_wallets(harness, "shutdown_sigint")
-        baseline_wallet_loads_completed = read_debug_log(harness).count("Wallet completed loading")
+        baseline_log_offset = debug_log_size(harness)
         start_gui_without_driver(harness)
 
-        wait_for_startup_initialization(harness, harness.gui_process, baseline_wallet_loads_completed)
+        wait_for_startup_initialization(harness, harness.gui_process, baseline_log_offset)
         harness.gui_process.send_signal(signal.SIGINT)
 
         return_code = wait_for_process_exit(harness.gui_process, "SIGINT during load_on_startup", harness.socket_path)

@@ -68,11 +68,14 @@ Page {
         if (AppMode.isDesktop)
             inputField.forceActiveFocus()
     }
+    function focusInputIfVisible() {
+        if (root && root.visible) root.focusInput()
+    }
     onVisibleChanged: if (visible) focusInput()
 
     Component.onCompleted: {
         _pushPalette()
-        Qt.callLater(function() { if (root.visible) root.focusInput() })
+        Qt.callLater(root.focusInputIfVisible)
     }
     Connections {
         target: Theme

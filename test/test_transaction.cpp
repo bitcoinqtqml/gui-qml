@@ -198,9 +198,9 @@ void TransactionTests::dateTimeString_localizesMonthNames()
     Transaction tx{uint256{1}, past.toSecsSinceEpoch()};
 
     const QLocale previous;
+    const auto restore = qScopeGuard([previous] { QLocale::setDefault(previous); });
     QLocale::setDefault(QLocale{QLocale::German});
     const QString localized{tx.dateTimeString()};
-    QLocale::setDefault(previous);
 
     QVERIFY(localized.contains(QStringLiteral("März")));
     QVERIFY(localized.contains(QStringLiteral("2000")));
@@ -254,9 +254,9 @@ void TransactionTests::dateTimeString_followsAppLanguageWithLatinDigits()
     const QDateTime past{QDate{2000, 3, 15}, QTime{12, 0}};
     Transaction tx{uint256{1}, past.toSecsSinceEpoch()};
 
+    const auto restore = qScopeGuard([] { LocaleFormat::setLanguage(QString{}); });
     LocaleFormat::setLanguage(QStringLiteral("ar"));
     const QString localized{tx.dateTimeString()};
-    LocaleFormat::setLanguage(QString{});
 
     QVERIFY(localized.contains(QLocale{QLocale::Arabic}.monthName(3)));
     QVERIFY(localized.contains(QStringLiteral("15")));

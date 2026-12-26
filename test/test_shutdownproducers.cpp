@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <QtTest/QtTest>
+#include <test/mocks/testdrain.h>
 #include <test/mocks/testsession.h>
 
 #include <chainparams.h>
@@ -135,6 +136,7 @@ private Q_SLOTS:
         peers.beginShutdown();
         bans.beginShutdown();
         QTRY_COMPARE(drained.size(), 1);
+        QVERIFY(testutil::DrainNodeStrand(ts.session));
         const int mempool_queries = node.calls.getMempoolSize.load();
         const int peer_queries = node.calls.getNodesStats.load();
         const int ban_queries = node.calls.getBanned.load();
@@ -161,6 +163,7 @@ private Q_SLOTS:
         peers.beginShutdown();
         bans.beginShutdown();
         clock.stop();
+        QVERIFY(testutil::DrainNodeStrand(ts.session));
         const int peer_queries = node.calls.getNodesStats.load();
         const int ban_queries = node.calls.getBanned.load();
         peers.startAutoRefresh();

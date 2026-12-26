@@ -742,14 +742,17 @@ bool RemoveReceiveRequestAndWait(WalletQmlModel& model, const QString& id)
     return !spy.empty() && spy.last().at(1).toBool();
 }
 
-void DrainWalletCoreStrand(WalletQmlModel& model)
+[[nodiscard]] bool DrainWalletCoreStrand(WalletQmlModel& model)
 {
     auto session = model.walletSession();
-    if (!session) return;
-    std::atomic_bool done{false};
-    session->postCore([&done](interfaces::Wallet&) { done.store(true, std::memory_order_release); });
-    [[maybe_unused]] const bool drained = QTest::qWaitFor([&] { return done.load(std::memory_order_acquire); }, 5000);
+    if (!session) return false;
+    auto done = std::make_shared<std::atomic_bool>(false);
+    if (!session->postCore([done](interfaces::Wallet&) { done->store(true, std::memory_order_release); })) {
+        return false;
+    }
+    const bool drained = QTest::qWaitFor([done] { return done->load(std::memory_order_acquire); }, 5'000);
     QCoreApplication::processEvents();
+    return drained;
 }
 
 // Include the input and output metadata consumed by the activity models,
@@ -1300,12 +1303,12 @@ void WalletQmlModelTests::customFeeRateUpdatesEstimatedTarget()
 
     wallet->get_minimum_fee_fn = [](const wallet::CCoinControl&) { return CAmount{1'000}; };
     model->setCustomFeeRate("2");
-    QTest::qWait(50);
+    QVERIFY(DrainWalletCoreStrand(*model));
     QCOMPARE(model->feeTargetBlocks(), 50U);
 
     wallet->get_minimum_fee_fn = [](const wallet::CCoinControl&) { return CAmount{0}; };
     model->setCustomFeeTarget(6);
-    DrainWalletCoreStrand(*model);
+    QVERIFY(DrainWalletCoreStrand(*model));
     QCoreApplication::processEvents();
     QCOMPARE(model->feeTargetBlocks(), 6U);
     QCOMPARE(model->customFeeRate(), QStringLiteral("2"));
@@ -1316,7 +1319,7 @@ void WalletQmlModelTests::customFeeRateUpdatesEstimatedTarget()
     QTRY_COMPARE(model->customFeeRate(), QStringLiteral("3.500"));
     wallet->get_minimum_fee_fn = [](const wallet::CCoinControl&) { return CAmount{0}; };
     model->setCustomFeeTarget(6);
-    DrainWalletCoreStrand(*model);
+    QVERIFY(DrainWalletCoreStrand(*model));
     QCoreApplication::processEvents();
     QCOMPARE(model->feeTargetBlocks(), 6U);
     QCOMPARE(model->customFeeRate(), QString{});
@@ -3098,7 +3101,7 @@ void WalletQmlModelTests::editedAddressBookLabelSyncsRequestNote()
     // request, so the request record and its Activity row do not diverge from
     // the address book (the reverse of editedRequestSyncsAddressBookLabel).
     QVERIFY(model->setAddressLabel(address, QStringLiteral("New label")));
-    DrainWalletCoreStrand(*model);
+    QVERIFY(DrainWalletCoreStrand(*model));
 
     QTRY_COMPARE(activity->data(activity->index(0), TransactionActivityModel::PaymentRequestsRole).toList().first().toMap().value("noteSelf").toString(),
                  QStringLiteral("New label"));
@@ -3165,7 +3168,7 @@ void WalletQmlModelTests::labelSyncSkipsInMemoryUpdateWhenPersistFails()
 
     wallet->set_address_receive_request_result = false;
     QVERIFY(model->setAddressLabel(address, QStringLiteral("New label")));
-    DrainWalletCoreStrand(*model);
+    QVERIFY(DrainWalletCoreStrand(*model));
 
     const auto entry = model->receiveRequests()->entryById(request_id);
     QVERIFY(entry.has_value());
