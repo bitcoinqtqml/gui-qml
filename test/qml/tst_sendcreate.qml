@@ -32,10 +32,28 @@ TestCase {
 
     function cleanup() {
         Theme.motion.mode = motionMode
+        paymentUriHandler.clearForTest()
+    }
+
+    function beginTrackedDelivery(page, uri) {
+        paymentUriHandler.clearForTest()
+        paymentUriHandler.uiReady = true
+        paymentUriHandler.walletAvailable = true
+        paymentUriHandler.shellReady = true
+        paymentUriHandler.walletLoaded = true
+        paymentUriHandler.activeWallet = page.wallet
+        paymentUriHandler.deliveredWalletOpen = page.wallet !== null
+        paymentUriHandler.sendPageVisible = page.visible
+        paymentUriHandler.sendPageReady = page.paymentRequestReady
+        paymentUriHandler.queueForTest(uri)
+        tryCompare(paymentUriHandler, "deliveryInFlight", true)
+        paymentUriHandler.uiReady = false
+        page.applyPaymentRequest(uri, "command line")
     }
 
     function init() {
         motionMode = Theme.motion.mode
+        paymentUriHandler.clearForTest()
         walletController.setSelectedWallet("send-create-test-wallet")
         testWalletModel.sendDraftSweepsWallet = false
         testWalletModel.currentTransactionSweepsWallet = false
@@ -80,6 +98,327 @@ TestCase {
 
     function pasteShortcut() {
         keyClick(Qt.Key_V, Qt.ControlModifier)
+    }
+
+    function makeVisibleSendPage() {
+        const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem)
+        verify(page !== null)
+        page.width = testCase.width
+        page.height = testCase.height
+        page.visible = true
+        return page
+    }
+
+    function test_incoming_payment_request_is_reviewed_before_it_is_applied() {
+        const page = makeVisibleSendPage()
+        const sendPage = findChild(page, "walletSendPage")
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        verify(sendPage !== null)
+        verify(review !== null)
+
+        const address = "bcrt1qreviewaddress"
+        const uri = "bitcoin:" + address + "?amount=0.02000000&label=Alice&message=Pay%20me"
+        page.applyPaymentRequest(uri, "command line")
+        tryCompare(review, "opened", true)
+
+        compare(review.address, address)
+        compare(review.hasAmount, true)
+        compare(review.amountSatoshi, 2000000)
+        compare(review.requestLabel, "Alice")
+        compare(review.requestMessage, "Pay me")
+        compare(review.source, "command line")
+        // The form still holds what it had: nothing is applied before Apply.
+        compare(testSendRecipient.address.address, "bcrt1qsendtoaddress")
+        compare(testSendRecipient.label, "")
+
+        const applyButton = findChild(review, "paymentRequestReviewApplyButton")
+        verify(applyButton !== null)
+        applyButton.clicked()
+        tryCompare(review, "opened", false)
+
+        compare(testSendRecipient.address.address, address)
+        compare(testSendRecipient.amount.satoshi, 2000000)
+        compare(testSendRecipient.paymentRequestLabel, "Alice")
+        compare(sendPage.paymentRequestStatus, "Payment request imported from command line")
+    }
+
+    function test_discarded_payment_request_leaves_the_form_untouched() {
+        testSendRecipient.amount.satoshi = 100000000
+        testSendRecipient.label = "existing label"
+
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        verify(review !== null)
+
+        page.applyPaymentRequest("bitcoin:bcrt1qother?amount=0.03000000&label=Bob", "command line")
+        tryCompare(review, "opened", true)
+        // The request replaces populated fields, so the review says so.
+        compare(review.replacesValues, true)
+
+        const discardButton = findChild(review, "paymentRequestReviewDiscardButton")
+        verify(discardButton !== null)
+        discardButton.clicked()
+        tryCompare(review, "opened", false)
+
+        compare(testSendRecipient.address.address, "bcrt1qsendtoaddress")
+        compare(testSendRecipient.amount.satoshi, 100000000)
+        compare(testSendRecipient.label, "existing label")
+    }
+
+    function test_review_takes_keyboard_focus_from_the_form() {
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        const noteInput = findChild(page, "sendNoteInput")
+        verify(review !== null)
+        verify(noteInput !== null)
+
+        noteInput.forceActiveFocus()
+        verify(noteInput.activeFocus)
+
+        page.applyPaymentRequest("bitcoin:bcrt1qreviewaddress?label=Alice", "command line")
+        tryCompare(review, "opened", true)
+        verify(review.activeFocus)
+        verify(!noteInput.activeFocus)
+
+        keyClick(Qt.Key_X)
+        compare(noteInput.text, "")
+
+        keyClick(Qt.Key_Escape)
+        tryCompare(review, "opened", false)
+        compare(testSendRecipient.address.address, "bcrt1qsendtoaddress")
+    }
+
+    function test_review_names_the_wallet_it_fills_in() {
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        verify(review !== null)
+
+        page.applyPaymentRequest("bitcoin:bcrt1qreviewaddress", "command line")
+        tryCompare(review, "opened", true)
+        const wallet = findChild(review, "paymentRequestReviewWallet")
+        compare(wallet.text, "testwallet")
+        verify(wallet.parent.visible)
+        findChild(review, "paymentRequestReviewDiscardButton").clicked()
+        tryCompare(review, "opened", false)
+    }
+
+    function test_page_does_not_accept_a_request_while_one_is_under_review() {
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        verify(review !== null)
+
+        compare(page.paymentRequestReady, true)
+
+        page.applyPaymentRequest("bitcoin:bcrt1qreviewaddress?label=Alice", "command line")
+        tryCompare(review, "opened", true)
+        compare(page.paymentRequestReady, false)
+
+        findChild(review, "paymentRequestReviewDiscardButton").clicked()
+        tryCompare(review, "opened", false)
+        compare(page.paymentRequestReady, true)
+    }
+
+    function test_review_with_a_long_message_keeps_its_actions_reachable() {
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        verify(review !== null)
+
+        let longMessage = ""
+        for (let i = 0; i < 120; ++i) {
+            longMessage += "a message long enough to overflow the dialog "
+        }
+        page.applyPaymentRequest(
+            "bitcoin:bcrt1qreviewaddress?message=" + encodeURIComponent(longMessage),
+            "command line")
+        tryCompare(review, "opened", true)
+
+        verify(review.height <= page.height)
+        const applyButton = findChild(review, "paymentRequestReviewApplyButton")
+        verify(applyButton !== null)
+        const bottom = applyButton.mapToItem(review.contentItem, 0, applyButton.height).y
+        verify(bottom <= review.contentItem.height)
+
+        applyButton.clicked()
+        tryCompare(review, "opened", false)
+        compare(testSendRecipient.address.address, "bcrt1qreviewaddress")
+    }
+
+    function test_next_review_starts_at_the_top() {
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        verify(review !== null)
+
+        let longMessage = ""
+        for (let i = 0; i < 120; ++i) {
+            longMessage += "a message long enough to overflow the dialog "
+        }
+        page.applyPaymentRequest(
+            "bitcoin:bcrt1qreviewaddress?message=" + encodeURIComponent(longMessage),
+            "command line")
+        tryCompare(review, "opened", true)
+        const scroller = findChild(review, "paymentRequestReviewScroll").contentItem
+        scroller.contentY = scroller.contentHeight - scroller.height
+        verify(scroller.contentY > 0)
+        findChild(review, "paymentRequestReviewDiscardButton").clicked()
+        tryCompare(review, "opened", false)
+
+        page.applyPaymentRequest(
+            "bitcoin:bcrt1qreviewaddress?message=" + encodeURIComponent(longMessage),
+            "command line")
+        tryCompare(review, "opened", true)
+        compare(scroller.contentY, 0)
+        findChild(review, "paymentRequestReviewDiscardButton").clicked()
+        tryCompare(review, "opened", false)
+    }
+
+    function test_review_keeps_the_address_title_whole_on_a_narrow_window() {
+        const scale = Theme.textScale
+        Theme.textScale = 1.3
+        try {
+            const page = makeVisibleSendPage()
+            const review = findChild(page, "sendPaymentRequestReviewPopup")
+            verify(review !== null)
+            review.parent = createTemporaryQmlObject(
+                "import QtQuick 2.15; Item { width: 360; height: 700 }", testCase.Window.window.contentItem)
+
+            page.applyPaymentRequest("bitcoin:bcrt1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "command line")
+            tryCompare(review, "opened", true)
+            verify(review.compact)
+            compare(findChild(review, "paymentRequestReviewAddressRowTitle").truncated, false)
+            findChild(review, "paymentRequestReviewDiscardButton").clicked()
+            tryCompare(review, "opened", false)
+        } finally {
+            Theme.textScale = scale
+        }
+    }
+
+    function test_review_shows_request_markup_literally() {
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        verify(review !== null)
+
+        const label = "<b>Alice</b>"
+        // Rich text would reserve the image size and try to load it.
+        const message = "<img src=\"http://127.0.0.1:9/pixel.png\" width=\"400\" height=\"400\">"
+        page.applyPaymentRequest(
+            "bitcoin:bcrt1qreviewaddress?label=" + encodeURIComponent(label)
+                + "&message=" + encodeURIComponent(message),
+            "command line")
+        tryCompare(review, "opened", true)
+
+        const labelText = findChild(review, "paymentRequestReviewLabel")
+        const messageText = findChild(review, "paymentRequestReviewMessage")
+        verify(labelText !== null)
+        verify(messageText !== null)
+        compare(labelText.text, label)
+        compare(labelText.textFormat, Text.PlainText)
+        compare(messageText.text, message)
+        compare(messageText.textFormat, Text.PlainText)
+        verify(messageText.contentHeight < 400)
+    }
+
+    function test_wallet_change_during_review_reports_the_request_as_interrupted() {
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        verify(review !== null)
+
+        beginTrackedDelivery(page, "bitcoin:bcrt1qreviewaddress?label=Alice")
+        tryCompare(review, "opened", true)
+
+        page.wallet = testSecondWalletModel
+        tryCompare(review, "opened", false)
+
+        compare(paymentUriHandler.deliveryInFlight, false)
+        compare(paymentUriHandler.hasPendingRequest, true)
+        compare(testSendRecipient.address.address, "bcrt1qsendtoaddress")
+    }
+
+    function test_hiding_send_during_review_reports_the_request_as_interrupted() {
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        verify(review !== null)
+
+        beginTrackedDelivery(page, "bitcoin:bcrt1qreviewaddress?label=Alice")
+        tryCompare(review, "opened", true)
+
+        page.visible = false
+        compare(paymentUriHandler.deliveryInFlight, false)
+        compare(paymentUriHandler.hasPendingRequest, true)
+        review.close()
+        tryCompare(review, "opened", false)
+        compare(paymentUriHandler.hasPendingRequest, true)
+        compare(testSendRecipient.address.address, "bcrt1qsendtoaddress")
+    }
+
+    function test_apply_interrupted_while_the_review_closes_leaves_the_form() {
+        Theme.motion.mode = "full"
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        verify(review !== null)
+
+        beginTrackedDelivery(page, "bitcoin:bcrt1qreviewaddress?amount=0.02000000&label=Alice")
+        tryCompare(review, "opened", true)
+
+        findChild(review, "paymentRequestReviewApplyButton").clicked()
+        verify(review.visible)
+        page.visible = false
+        tryCompare(review, "visible", false)
+
+        compare(paymentUriHandler.deliveryInFlight, false)
+        compare(paymentUriHandler.hasPendingRequest, true)
+        compare(testSendRecipient.address.address, "bcrt1qsendtoaddress")
+        compare(testSendRecipient.paymentRequestLabel, "")
+    }
+
+    function test_uri_import_does_not_open_during_review() {
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        const importPopup = findChild(page, "sendUriImportPopup")
+        verify(review !== null)
+        verify(importPopup !== null)
+
+        page.applyPaymentRequest("bitcoin:bcrt1qreviewaddress?label=Alice", "command line")
+        tryCompare(review, "opened", true)
+
+        page.openPaymentRequestImport()
+        wait(50)
+        compare(importPopup.visible, false)
+        compare(review.opened, true)
+    }
+
+    function test_press_outside_review_keeps_the_request() {
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        verify(review !== null)
+
+        page.applyPaymentRequest("bitcoin:bcrt1qreviewaddress?label=Alice", "command line")
+        tryCompare(review, "opened", true)
+
+        mouseClick(page, 2, 2)
+        wait(50)
+        compare(review.opened, true)
+        compare(page.paymentRequestReady, false)
+    }
+
+    function test_review_warns_before_replacing_an_earlier_request() {
+        testSendRecipient.applyPaymentRequest("bcrt1qreviewaddress", "Alice", "Pay me")
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        verify(review !== null)
+
+        const cases = [
+            ["bitcoin:bcrt1qreviewaddress?label=Alice&message=Pay%20me", false],
+            ["bitcoin:bcrt1qreviewaddress?label=Bob&message=Pay%20me", true],
+            ["bitcoin:bcrt1qreviewaddress?label=Alice&message=Other", true],
+            ["bitcoin:bcrt1qreviewaddress?label=Alice", true],
+        ]
+        for (const [uri, replaces] of cases) {
+            page.applyPaymentRequest(uri, "command line")
+            tryCompare(review, "opened", true)
+            compare(review.replacesValues, replaces, uri)
+            findChild(review, "paymentRequestReviewDiscardButton").clicked()
+            tryCompare(review, "opened", false)
+        }
     }
 
     function test_available_balance_keeps_caption_static() {
@@ -796,6 +1135,31 @@ TestCase {
         compare(testSendRecipient.label, "My edited note")
     }
 
+    function test_imported_payment_request_markup_is_shown_literally() {
+        const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem,
+            {width: testCase.width, height: testCase.height, visible: true})
+        verify(page !== null)
+        const sendPage = findChild(page, "walletSendPage")
+
+        const label = "<b>Alice</b>"
+        // Rich text would reserve the image size and try to load it.
+        const message = "<img src=\"http://127.0.0.1:9/pixel.png\" width=\"400\" height=\"400\">"
+        sendPage.applyPaymentRequestFromText(
+            "bitcoin:bcrt1qreplacement?label=" + encodeURIComponent(label)
+                + "&message=" + encodeURIComponent(message),
+            "clipboard")
+
+        const payToText = findChild(page, "sendPaymentRequestPayToValue")
+        const messageText = findChild(page, "sendPaymentRequestMessageTextValue")
+        verify(payToText !== null)
+        verify(messageText !== null)
+        tryCompare(payToText, "text", label)
+        compare(payToText.textFormat, Text.PlainText)
+        tryCompare(messageText, "text", message)
+        compare(messageText.textFormat, Text.PlainText)
+        verify(messageText.contentHeight < 400)
+    }
+
     function test_send_payment_uri_paste_confirms_overwriting_note() {
         testSendRecipient.label = "My private note"
         const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem,
@@ -1352,5 +1716,326 @@ TestCase {
         verify(trailing !== null)
         verify(trailing.x - (details.x + details.width) >= Theme.space.m)
         popup.close()
+    }
+
+    function test_rejected_incoming_request_names_its_source() {
+        const page = makeVisibleSendPage()
+        const sendPage = findChild(page, "walletSendPage")
+        verify(sendPage !== null)
+
+        page.applyPaymentRequest("bitcoin://bcrt1qreviewaddress", "command line")
+        tryCompare(sendPage, "paymentRequestIsError", true)
+        verify(sendPage.paymentRequestStatus.indexOf("Payment request from command line rejected: ") === 0,
+               sendPage.paymentRequestStatus)
+        verify(sendPage.paymentRequestStatus.indexOf("bitcoin://") >= 0, sendPage.paymentRequestStatus)
+        compare(testSendRecipient.address.address, "bcrt1qsendtoaddress")
+    }
+
+    function test_send_incoming_payment_request_interrupted_when_wallet_leaves_before_delivery() {
+        const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem,
+            {width: testCase.width, height: testCase.height, visible: true})
+        verify(page !== null)
+
+        beginTrackedDelivery(page, "bitcoin:bcrt1qdeferredaddress")
+        page.wallet = null
+
+        compare(paymentUriHandler.deliveryInFlight, false)
+        compare(paymentUriHandler.hasPendingRequest, true)
+        wait(0)
+        compare(paymentUriHandler.hasPendingRequest, true)
+        compare(testSendRecipient.address.address, "bcrt1qsendtoaddress")
+    }
+
+    function test_send_clipboard_payment_request_reports_no_outcome() {
+        testSendRecipient.address.setAddress("")
+        const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem,
+            {width: testCase.width, height: testCase.height, visible: true})
+        verify(page !== null)
+        const sendPage = findChild(page, "walletSendPage")
+        const popup = findChild(page, "sendPaymentUriOverwritePopup")
+        paymentUriHandler.queueForTest("bitcoin:bcrt1qqueuedaddress")
+
+        sendPage.handlePaymentUriPaste("bitcoin:bcrt1qclipboardaddress", "address")
+        compare(testSendRecipient.address.address, "bcrt1qclipboardaddress")
+        sendPage.handlePaymentUriPaste("not a payment request", "address")
+        sendPage.handlePaymentUriPaste("bitcoin:bcrt1qotheraddress", "label")
+        tryCompare(popup, "opened", true)
+        findChild(popup.contentItem, "sendPaymentUriOverwriteCancelButton").clicked()
+        tryCompare(popup, "opened", false)
+
+        compare(paymentUriHandler.hasPendingRequest, true)
+        compare(paymentUriHandler.pendingRequest(), "bitcoin:bcrt1qqueuedaddress")
+    }
+
+    function test_review_shows_the_amount_a_request_without_one_keeps() {
+        testSendRecipient.amount.satoshi = 10000000
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        verify(review !== null)
+
+        page.applyPaymentRequest("bitcoin:bcrt1qkeptaddress", "command line")
+        tryCompare(review, "opened", true)
+        compare(review.keptAmountSatoshi, 10000000)
+        const amountText = findChild(review, "paymentRequestReviewAmount").text
+        verify(amountText.indexOf("Not specified, keeps") === 0, amountText)
+        verify(amountText.indexOf("0.10000000") >= 0, amountText)
+        findChild(review, "paymentRequestReviewApplyButton").clicked()
+        tryCompare(review, "opened", false)
+        compare(testSendRecipient.amount.satoshi, 10000000)
+
+        page.applyPaymentRequest("bitcoin:bcrt1qkeptaddress?amount=0.02", "command line")
+        tryCompare(review, "opened", true)
+        compare(review.keptAmountSatoshi, 0)
+        compare(findChild(review, "paymentRequestReviewAmount").text.indexOf("Not specified"), -1)
+        findChild(review, "paymentRequestReviewDiscardButton").clicked()
+        tryCompare(review, "opened", false)
+    }
+
+    function test_review_says_a_request_without_amount_keeps_use_maximum() {
+        testSendRecipient.amount.satoshi = 0
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        verify(review !== null)
+        testWalletModel.useMaximum()
+
+        page.applyPaymentRequest("bitcoin:bcrt1qkeptaddress", "command line")
+        tryCompare(review, "opened", true)
+        compare(review.keepsMaximum, true)
+        const amountText = findChild(review, "paymentRequestReviewAmount")
+        compare(amountText.text, "Not specified, keeps the maximum amount")
+        verify(amountText.parent.visible)
+        findChild(review, "paymentRequestReviewDiscardButton").clicked()
+        tryCompare(review, "opened", false)
+    }
+
+    function test_review_warns_that_an_amount_turns_off_use_maximum() {
+        testSendRecipient.address.setAddress("bcrt1qkeptaddress")
+        testSendRecipient.label = ""
+        testSendRecipient.paymentRequestLabel = ""
+        testSendRecipient.message = ""
+        testSendRecipient.amount.satoshi = 0
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        verify(review !== null)
+        testWalletModel.useMaximum()
+
+        page.applyPaymentRequest("bitcoin:bcrt1qkeptaddress?amount=0.02", "command line")
+        tryCompare(review, "opened", true)
+        compare(review.replacesValues, true)
+        findChild(review, "paymentRequestReviewApplyButton").clicked()
+        tryCompare(review, "opened", false)
+        compare(testSendRecipient.amount.satoshi, 2000000)
+        compare(testWalletModel.maximumRecipient, null)
+    }
+
+    function test_request_for_the_maximum_amount_turns_off_use_maximum() {
+        testSendRecipient.address.setAddress("bcrt1qkeptaddress")
+        testSendRecipient.label = ""
+        testSendRecipient.paymentRequestLabel = ""
+        testSendRecipient.message = ""
+        testSendRecipient.amount.satoshi = 2000000
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        verify(review !== null)
+        testWalletModel.useMaximum()
+        compare(testWalletModel.maximumRecipient, testSendRecipient)
+
+        page.applyPaymentRequest("bitcoin:bcrt1qkeptaddress?amount=0.02", "command line")
+        tryCompare(review, "opened", true)
+        compare(review.replacesValues, true)
+        findChild(review, "paymentRequestReviewApplyButton").clicked()
+        tryCompare(review, "opened", false)
+        compare(testSendRecipient.amount.satoshi, 2000000)
+        compare(testWalletModel.maximumRecipient, null)
+    }
+
+    function test_request_amount_keeps_use_maximum_on_another_recipient() {
+        testSendRecipient.address.setAddress("")
+        testSendRecipient.label = ""
+        testSendRecipient.paymentRequestLabel = ""
+        testSendRecipient.message = ""
+        testSendRecipient.amount.satoshi = 0
+        const otherRecipient = testSecondWalletModel.recipients.current
+        testRecipientsModel.setCurrent(otherRecipient)
+        testWalletModel.useMaximum()
+        testRecipientsModel.setCurrent(testSendRecipient)
+        compare(testWalletModel.maximumRecipient, otherRecipient)
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        verify(review !== null)
+
+        page.applyPaymentRequest("bitcoin:bcrt1qkeptaddress?amount=0.02", "command line")
+        tryCompare(review, "opened", true)
+        findChild(review, "paymentRequestReviewApplyButton").clicked()
+        tryCompare(review, "opened", false)
+        compare(testSendRecipient.amount.satoshi, 2000000)
+        compare(testWalletModel.maximumRecipient, otherRecipient)
+    }
+
+    function test_pasted_request_for_the_maximum_amount_turns_off_use_maximum() {
+        testSendRecipient.address.setAddress("")
+        testSendRecipient.label = ""
+        testSendRecipient.paymentRequestLabel = ""
+        testSendRecipient.message = ""
+        testSendRecipient.amount.satoshi = 2000000
+        const page = makeVisibleSendPage()
+        const sendPage = findChild(page, "walletSendPage")
+        testWalletModel.useMaximum()
+        compare(testWalletModel.maximumRecipient, testSendRecipient)
+
+        sendPage.handlePaymentUriPaste("bitcoin:bcrt1qkeptaddress?amount=0.02", "address")
+        const popup = findChild(page, "sendPaymentUriOverwritePopup")
+        tryCompare(popup, "opened", true)
+        findChild(popup.contentItem, "sendPaymentUriOverwriteConfirmButton").clicked()
+        tryCompare(popup, "opened", false)
+        compare(testSendRecipient.address.address, "bcrt1qkeptaddress")
+        compare(testSendRecipient.amount.satoshi, 2000000)
+        compare(testWalletModel.maximumRecipient, null)
+    }
+
+    function test_psbt_import_does_not_open_during_review() {
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        const psbtDialog = findChild(page, "sendPsbtOpenDialog")
+        verify(review !== null)
+        verify(psbtDialog !== null)
+
+        page.applyPaymentRequest("bitcoin:bcrt1qreviewaddress?label=Alice", "command line")
+        tryCompare(review, "opened", true)
+
+        page.openPsbtFileImport()
+        wait(50)
+        compare(psbtDialog.targetWallet, null)
+        compare(review.opened, true)
+        findChild(review, "paymentRequestReviewDiscardButton").clicked()
+        tryCompare(review, "opened", false)
+    }
+
+    function test_transaction_review_holds_a_request_until_it_closes() {
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        const transactionReview = findChild(page, "transactionReviewPopup")
+        verify(transactionReview !== null)
+
+        // Delivered, then the form is taken before the review would open.
+        beginTrackedDelivery(page, "bitcoin:bcrt1qreviewaddress")
+        page.openTransactionReview()
+        tryCompare(transactionReview, "opened", true)
+        tryCompare(paymentUriHandler, "deliveryInFlight", false)
+        compare(paymentUriHandler.hasPendingRequest, true)
+        compare(review.opened, false)
+        compare(page.paymentRequestReady, false)
+
+        transactionReview.close()
+        tryCompare(transactionReview, "opened", false)
+        compare(page.paymentRequestReady, true)
+    }
+
+    function test_async_psbt_import_holds_a_request_until_it_finishes() {
+        const page = makeVisibleSendPage()
+        const psbtDialog = findChild(page, "sendPsbtOpenDialog")
+        const transactionReview = findChild(page, "transactionReviewPopup")
+        verify(psbtDialog !== null)
+        verify(transactionReview !== null)
+
+        compare(page.paymentRequestReady, true)
+        page.openPsbtFileImport()
+        tryCompare(psbtDialog, "visible", true)
+        compare(page.paymentRequestReady, false)
+
+        psbtDialog.selectAndAccept("file:///tmp/delayed.psbt")
+        tryCompare(psbtDialog, "visible", false)
+        compare(page.pendingPsbtImport, true)
+        compare(page.paymentRequestReady, false)
+
+        testWalletModel.psbtImportFinished(WalletQmlModel.WalletCanSign)
+        compare(page.pendingPsbtImport, false)
+        tryCompare(transactionReview, "opened", true)
+        compare(page.paymentRequestReady, false)
+
+        transactionReview.close()
+        tryCompare(transactionReview, "visible", false)
+        compare(page.paymentRequestReady, true)
+    }
+
+    function holdsRequestUntilClosed(alertName) {
+        const page = makeVisibleSendPage()
+        const alert = findChild(page, alertName)
+        verify(alert !== null)
+
+        alert.open()
+        tryCompare(alert, "opened", true)
+        compare(page.paymentRequestReady, false)
+
+        alert.close()
+        tryCompare(alert, "visible", false)
+        compare(page.paymentRequestReady, true)
+    }
+
+    function test_unsupported_psbt_alert_holds_a_request_until_it_closes() {
+        holdsRequestUntilClosed("unsupportedPsbtPopup")
+    }
+
+    function test_known_psbt_alert_holds_a_request_until_it_closes() {
+        holdsRequestUntilClosed("knownPsbtTxPopup")
+    }
+
+    function test_review_closed_after_an_interruption_releases_the_form() {
+        const page = makeVisibleSendPage()
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+
+        page.applyPaymentRequest("bitcoin:bcrt1qreviewaddress", "command line")
+        tryCompare(review, "opened", true)
+        page.visible = false
+        page.visible = true
+        compare(page.paymentRequestReady, false)
+
+        review.close()
+        tryCompare(review, "visible", false)
+        compare(page.paymentRequestReady, true)
+    }
+
+    function test_coin_selection_holds_a_request_until_it_closes() {
+        const page = makeVisibleSendPage()
+        const popup = findChild(page, "coinSelectionPopup")
+
+        popup.open()
+        tryCompare(popup, "opened", true)
+        compare(page.paymentRequestReady, false)
+
+        popup.close()
+        tryCompare(popup, "visible", false)
+        compare(page.paymentRequestReady, true)
+    }
+
+    function test_sweep_and_password_prompts_hold_a_request_until_they_close() {
+        const page = makeVisibleSendPage()
+        const prompts = [findChild(page, "sendReviewSweepAlert"), findChild(page, "reviewPassphrasePopup")]
+
+        for (const prompt of prompts) {
+            verify(prompt !== null)
+            prompt.open()
+            tryCompare(prompt, "opened", true)
+            compare(page.paymentRequestReady, false)
+
+            prompt.close()
+            tryCompare(prompt, "visible", false)
+            compare(page.paymentRequestReady, true)
+        }
+    }
+
+    function test_clipboard_confirmation_releases_the_form_when_it_closes() {
+        testSendRecipient.label = "existing label"
+        const page = makeVisibleSendPage()
+        const sendPage = findChild(page, "walletSendPage")
+        const popup = findChild(page, "sendPaymentUriOverwritePopup")
+
+        sendPage.handlePaymentUriPaste("bitcoin:bcrt1qotheraddress?message=Other", "label")
+        tryCompare(popup, "opened", true)
+        compare(page.paymentRequestReady, false)
+
+        findChild(popup.contentItem, "sendPaymentUriOverwriteCancelButton").clicked()
+        tryCompare(popup, "visible", false)
+        compare(page.paymentRequestReady, true)
     }
 }

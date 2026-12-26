@@ -1149,6 +1149,11 @@ void WalletQmlModel::useMaximum()
     scheduleFeeEstimates();
 }
 
+void WalletQmlModel::clearMaximum()
+{
+    setMaximumRecipient(nullptr);
+}
+
 void WalletQmlModel::setMaximumRecipient(SendRecipient* recipient)
 {
     if (m_maximum_recipient == recipient) return;

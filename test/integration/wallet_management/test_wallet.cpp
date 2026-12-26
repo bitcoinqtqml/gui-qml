@@ -319,7 +319,8 @@ private Q_SLOTS:
         QVERIFY(wizard);
         QVERIFY(QMetaObject::invokeMethod(wizard, "importFile", Q_ARG(QVariant, invalid.fileName())));
         QVERIFY(qmltest::WaitForVisible(m_app, "walletImportErrorPage"));
-        QVERIFY(!controller->walletLoadError().isEmpty());
+        QVERIFY(!controller->walletImportErrorHelpText().isEmpty());
+        QVERIFY(controller->walletLoadError().isEmpty());
         auto* error_title = qmltest::FindVisible(m_app, "importWalletErrorTitle");
         QVERIFY(error_title);
         QCOMPARE(error_title->property("text").toString(), QStringLiteral("This wallet type is not supported"));
@@ -351,7 +352,8 @@ private Q_SLOTS:
         params.push_back(address.toStdString());
         QVERIFY(qmltest::Rpc(m_app, "getaddressinfo", params, controller->selectedWallet()->name()).find_value("ismine").get_bool());
         controller->importWallet(directory.filePath("missing.dat"));
-        QTRY_VERIFY(!controller->walletLoadError().isEmpty());
+        QTRY_VERIFY(!controller->walletImportErrorHelpText().isEmpty());
+        QVERIFY(controller->walletLoadError().isEmpty());
         QCOMPARE(imported.count(), 1);
         QVERIFY(controller->isWalletLoaded());
     }

@@ -26,6 +26,7 @@
 #include <QMutex>
 #include <QSemaphore>
 #include <QSignalSpy>
+#include <QTextDocument>
 #include <QtTest/QtTest>
 
 #include <atomic>
@@ -193,9 +194,17 @@ private Q_SLOTS:
     void jsonReplyKeyColoringSkipsStringsContainingColons();
     void jsonReplyPreservesNestedFormatting_data();
     void jsonReplyPreservesNestedFormatting();
+    void renderedTextMatchesPlainContent();
+    void rowsOfOneReplyShareAnEntry();
+    void commandRowsCarryTheFilteredCommand();
+    void trimmingDropsWholeEntries();
+    void oversizedBlockKeepsItsTimestamp();
+    void plainTextAtReadsThePlainContentRole();
     void availableCommandsIncludesHelpVariants();
     void sensitiveCommandsStayRedactedInOutputAndHistoryAfterClear();
     void historyRecallRefusedOnceWhenWalletTargetChanged();
+    void recallCommandRowGuardsWalletTargetChange();
+    void historyNavigationPreservesRecalledWalletConfirmation();
 };
 
 void RpcConsoleModelTests::historyNavigationOldestToNewest()
@@ -449,17 +458,26 @@ void RpcConsoleModelTests::outputTruncatedWhenResultTooLong()
     model.submitCommand("getblockcount");
     QCOMPARE(out->rowCount(), 1); // CMD_REQUEST arrived synchronously
 
-    // Process events until the worker thread's CMD_REPLY row is inserted
+    // Process events until the worker thread's CMD_REPLY rows are inserted
     // (or until the 5-second safety timeout expires).
     QVERIFY(spy.wait(5000));
-    QCOMPARE(out->rowCount(), 2);
+    // The reply is a 50,000-'x' line plus the truncation notice on its own line.
+    QCOMPARE(out->rowCount(), 3);
 
     // Look up the content role dynamically — the model's roleNames map
     // "content" to the ContentRole integer.
     int content_role = roleForName(out, "content");
     QVERIFY(content_role != -1);
 
-    const QString reply_html = out->data(out->index(1, 0), content_role).toString();
+    const auto joinRows = [](QAbstractItemModel* m, int role, int first) {
+        QStringList parts;
+        for (int row = first; row < m->rowCount(); ++row) {
+            parts << m->data(m->index(row, 0), role).toString();
+        }
+        return parts.join(QLatin1Char('\n'));
+    };
+
+    const QString reply_html = joinRows(out, content_role, 1);
 
     // Formatted reply must be well below the raw 100,000-character input.
     QVERIFY2(reply_html.size() < 100'000,
@@ -467,6 +485,12 @@ void RpcConsoleModelTests::outputTruncatedWhenResultTooLong()
     // The truncation notice must appear in the output.
     QVERIFY2(reply_html.contains("truncated"),
              "Expected truncation notice in output");
+
+    // Only the first row of a block is stamped.
+    const int timestamp_role = roleForName(out, "timestamp");
+    QVERIFY(timestamp_role != -1);
+    QCOMPARE(out->data(out->index(1, 0), timestamp_role).toString().size(), 8);
+    QVERIFY(out->data(out->index(2, 0), timestamp_role).toString().isEmpty());
 }
 
 void RpcConsoleModelTests::jsonReplyKeyColoringSkipsStringsContainingColons()
@@ -482,12 +506,17 @@ void RpcConsoleModelTests::jsonReplyKeyColoringSkipsStringsContainingColons()
     model.submitCommand("getsomething");
     QCOMPARE(out->rowCount(), 1); // CMD_REQUEST arrived synchronously
     QVERIFY(spy.wait(5000));
-    QCOMPARE(out->rowCount(), 2);
+    // One row per line: `{`, three key lines, `}`, after the request row.
+    QCOMPARE(out->rowCount(), 6);
 
     int content_role = roleForName(out, "content");
     QVERIFY(content_role != -1);
 
-    const QString html = out->data(out->index(1, 0), content_role).toString();
+    QStringList parts;
+    for (int row = 1; row < out->rowCount(); ++row) {
+        parts << out->data(out->index(row, 0), content_role).toString();
+    }
+    const QString html = parts.join(QLatin1Char('\n'));
 
     // Real keys are wrapped in a key-colour span that closes immediately
     // after the quoted key — the structural formatter produces literally
@@ -514,17 +543,17 @@ void RpcConsoleModelTests::jsonReplyPreservesNestedFormatting_data()
     const QString indent{QStringLiteral("&nbsp;&nbsp;")};
     const QString key{QStringLiteral("<span style='color:#123456'>\"")};
     QTest::newRow("mixed-containers") << QStringLiteral(R"({"a":[1,{"b":[]}],"z":{}})")
-        << "{<br>" + indent + key + "a\"</span>: [<br>" + indent.repeated(2) + "1,<br>" +
-           indent.repeated(2) + "{<br>" + indent.repeated(3) + key + "b\"</span>: []<br>" +
-           indent.repeated(2) + "}<br>" + indent + "],<br>" + indent + key + "z\"</span>: {}<br>}";
+        << "{\n" + indent + key + "a\"</span>: [\n" + indent.repeated(2) + "1,\n" +
+           indent.repeated(2) + "{\n" + indent.repeated(3) + key + "b\"</span>: []\n" +
+           indent.repeated(2) + "}\n" + indent + "],\n" + indent + key + "z\"</span>: {}\n}";
     QTest::newRow("scalar-values") << QStringLiteral(R"([null,true,false,12,"<>&"])")
-        << "[<br>" + indent + "null,<br>" + indent + "true,<br>" + indent + "false,<br>" +
-           indent + "12,<br>" + indent + "\"&lt;&gt;&amp;\"<br>]";
+        << "[\n" + indent + "null,\n" + indent + "true,\n" + indent + "false,\n" +
+           indent + "12,\n" + indent + "\"&lt;&gt;&amp;\"\n]";
     constexpr int depth{64};
     QString expected;
-    for (int level{0}; level < depth; ++level) expected += "[<br>" + indent.repeated(level + 1);
+    for (int level{0}; level < depth; ++level) expected += "[\n" + indent.repeated(level + 1);
     expected += "null";
-    for (int level{depth - 1}; level >= 0; --level) expected += "<br>" + indent.repeated(level) + "]";
+    for (int level{depth - 1}; level >= 0; --level) expected += "\n" + indent.repeated(level) + "]";
     QTest::newRow("deep-array") << QString(depth, '[') + "null" + QString(depth, ']') << expected;
 }
 
@@ -540,10 +569,176 @@ void RpcConsoleModelTests::jsonReplyPreservesNestedFormatting()
     QVERIFY(model.setProperty("keyColor", QColor{"#123456"}));
     submitAndSettle(model, "getsomething");
     auto* out{model.outputModel()};
-    QCOMPARE(out->rowCount(), 2);
     const int content_role{roleForName(out, "content")};
     QVERIFY(content_role != -1);
-    QCOMPARE(out->data(out->index(1, 0), content_role).toString(), expected);
+    QStringList lines;
+    for (int row{1}; row < out->rowCount(); ++row) {
+        lines << out->data(out->index(row, 0), content_role).toString();
+    }
+    QCOMPARE(lines.join(QLatin1Char('\n')), expected);
+}
+
+// Search offsets and copied text come from plainContent, so it must be exactly
+// what the rich text renders to, whitespace runs included.
+void RpcConsoleModelTests::renderedTextMatchesPlainContent()
+{
+    UniValue arr(UniValue::VARR);
+    arr.push_back("  two  spaces  ");
+    arr.push_back("tab\there");
+    UniValue obj(UniValue::VOBJ);
+    obj.pushKV("needle", "two  spaces needle");
+    obj.pushKV("key  with  spaces", "value");
+    obj.pushKV("escaped", "<b>&amp;</b> \"quoted\"");
+    obj.pushKV("breaks", "line\nbreak\r\nend");
+    obj.pushKV("nbsp", "a\xc2\xa0 b");
+    obj.pushKV("edges", " lead trail ");
+    obj.pushKV("array", arr);
+
+    const std::vector<UniValue> replies{
+        obj,
+        UniValue{"col1    col2\n    indented  text\t\ttabs \nlast"},
+    };
+    for (const UniValue& reply : replies) {
+        StructuredReplyNode mock{reply};
+        TestNodeSession ts{mock};
+        RpcConsoleModel model{ts.session};
+        auto* out = qobject_cast<QAbstractListModel*>(model.outputModel());
+        QVERIFY(out != nullptr);
+        submitAndSettle(model, "getsomething  with   spaces");
+        QVERIFY(out->rowCount() > 2);
+
+        const int content_role = roleForName(out, "content");
+        const int plain_role = roleForName(out, "plainContent");
+        QVERIFY(content_role != -1);
+        QVERIFY(plain_role != -1);
+        QTextDocument doc;
+        for (int row = 0; row < out->rowCount(); ++row) {
+            const QModelIndex index = out->index(row, 0);
+            const QString html = out->data(index, content_role).toString();
+            doc.setHtml(html);
+            QVERIFY2(doc.toPlainText() == out->data(index, plain_role).toString(),
+                     qPrintable(QString("row %1 renders as '%2' from '%3'")
+                                    .arg(row).arg(doc.toPlainText(), html)));
+        }
+    }
+
+    StructuredReplyNode mock{obj};
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
+    submitAndSettle(model, "getsomething");
+    auto* out = model.outputModel();
+    QStringList plain_lines;
+    const int plain_role = roleForName(out, "plainContent");
+    for (int row = 1; row < out->rowCount(); ++row) {
+        plain_lines << out->data(out->index(row, 0), plain_role).toString();
+    }
+    QVERIFY(plain_lines.join(QLatin1Char('\n')).contains(QStringLiteral("\"two  spaces needle\"")));
+}
+
+void RpcConsoleModelTests::rowsOfOneReplyShareAnEntry()
+{
+    JsonReplyNode mock;
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
+    auto* out = model.outputModel();
+    const int entry_role = roleForName(out, "entry");
+    QVERIFY(entry_role != -1);
+    const auto entry = [&](int row) { return out->data(out->index(row, 0), entry_role).toInt(); };
+
+    submitAndSettle(model, "getsomething");
+    submitAndSettle(model, "getsomething");
+    // Per command: the request row, then `{`, three key lines and `}`.
+    QCOMPARE(out->rowCount(), 12);
+    for (int row = 2; row < 6; ++row) QCOMPARE(entry(row), entry(1));
+    QVERIFY(entry(1) != entry(0));
+    QVERIFY(entry(6) != entry(1));
+    QVERIFY(entry(7) != entry(6));
+    QCOMPARE(entry(11), entry(7));
+}
+
+void RpcConsoleModelTests::commandRowsCarryTheFilteredCommand()
+{
+    RpcTestStubNode mock;
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
+    auto* out = model.outputModel();
+    const int command_role = roleForName(out, "command");
+    const int content_role = roleForName(out, "plainContent");
+    QVERIFY(command_role != -1);
+    const auto value = [&](int row, int role) { return out->data(out->index(row, 0), role); };
+
+    QVERIFY(model.submitCommand("getblockcount", "w1"));
+    QTRY_VERIFY(!model.executing());
+    // The wallet notice, the echoed command, then the reply.
+    QCOMPARE(out->rowCount(), 3);
+    QCOMPARE(value(0, command_role).toString(), QString{});
+    QCOMPARE(value(1, command_role).toString(), QStringLiteral("getblockcount"));
+    QCOMPARE(value(2, command_role).toString(), QString{});
+
+    QVERIFY(model.submitCommand("walletpassphrase hunter2 60", "w1"));
+    QTRY_VERIFY(!model.executing());
+    const int echo = 3;
+    QVERIFY(!value(echo, content_role).toString().contains("hunter2"));
+    QVERIFY(!value(echo, command_role).toString().contains("hunter2"));
+    QVERIFY(value(echo, command_role).toString().startsWith("walletpassphrase"));
+}
+
+static QVector<RpcOutputListModel::OutputLine> NumberedLines(int count, const QString& prefix)
+{
+    QVector<RpcOutputListModel::OutputLine> lines;
+    lines.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        const QString text = prefix + QString::number(i);
+        lines.append({text, text});
+    }
+    return lines;
+}
+
+void RpcConsoleModelTests::trimmingDropsWholeEntries()
+{
+    constexpr int max_rows = RpcOutputListModel::kMaxRows;
+    RpcOutputListModel out;
+    const int timestamp_role = roleForName(&out, "timestamp");
+    const int plain_role = roleForName(&out, "plainContent");
+    const int entry_role = roleForName(&out, "entry");
+    const auto value = [&](int row, int role) { return out.data(out.index(row, 0), role); };
+
+    out.appendLines("10:00:00", NumberedLines(3, "old "), RpcConsoleModel::CMD_REPLY);
+    out.appendLines("10:00:01", NumberedLines(max_rows - 3, "kept "), RpcConsoleModel::CMD_REPLY);
+    QCOMPARE(out.rowCount(), max_rows);
+
+    // One new row only needs one old row gone, but the rest of its entry goes too.
+    out.appendLines("10:00:02", NumberedLines(1, "new "), RpcConsoleModel::CMD_REPLY);
+    QCOMPARE(out.rowCount(), max_rows - 2);
+    QCOMPARE(value(0, plain_role).toString(), QStringLiteral("kept 0"));
+    QCOMPARE(value(0, timestamp_role).toString(), QStringLiteral("10:00:01"));
+    QCOMPARE(value(0, entry_role), value(max_rows - 4, entry_role));
+    QCOMPARE(value(max_rows - 3, plain_role).toString(), QStringLiteral("new 0"));
+}
+
+void RpcConsoleModelTests::oversizedBlockKeepsItsTimestamp()
+{
+    constexpr int max_rows = RpcOutputListModel::kMaxRows;
+    RpcOutputListModel out;
+    const int timestamp_role = roleForName(&out, "timestamp");
+    const int plain_role = roleForName(&out, "plainContent");
+    const auto value = [&](int row, int role) { return out.data(out.index(row, 0), role); };
+
+    out.appendLines("10:00:00", NumberedLines(max_rows + 5, "line "), RpcConsoleModel::CMD_REPLY);
+    QCOMPARE(out.rowCount(), max_rows);
+    QCOMPARE(value(0, plain_role).toString(), QStringLiteral("line 5"));
+    QCOMPARE(value(0, timestamp_role).toString(), QStringLiteral("10:00:00"));
+    QCOMPARE(value(1, timestamp_role).toString(), QString{});
+}
+
+void RpcConsoleModelTests::plainTextAtReadsThePlainContentRole()
+{
+    RpcOutputListModel out;
+    out.appendLines("10:00:00", {{"<b>a&amp;b</b>", "a&b"}, {"c", "c"}}, RpcConsoleModel::CMD_REPLY);
+    QCOMPARE(out.plainTextAt(0), QStringLiteral("a&b"));
+    QCOMPARE(out.plainTextAt(1), out.get(1).value("plainContent").toString());
+    QCOMPARE(out.plainTextAt(-1), QString{});
+    QCOMPARE(out.plainTextAt(2), QString{});
 }
 
 void RpcConsoleModelTests::availableCommandsIncludesHelpVariants()
@@ -642,6 +837,115 @@ void RpcConsoleModelTests::historyRecallRefusedOnceWhenWalletTargetChanged()
     QCOMPARE(model.browseHistory(1, {}), QStringLiteral("getbalance"));
     QVERIFY(!model.submitCommand(QStringLiteral("getbalance"), QString{}));
     QVERIFY2(model.recallWarning().contains("no wallet"), qPrintable(model.recallWarning()));
+}
+
+void RpcConsoleModelTests::recallCommandRowGuardsWalletTargetChange()
+{
+    UriCapturingNode mock;
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
+
+    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("alpha")));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/alpha"));
+
+    auto* out = model.outputModel();
+    int command_row = -1;
+    for (int row = 0; row < out->rowCount(); ++row) {
+        if (out->get(row).value(QStringLiteral("command")).toString() == QLatin1String("getbalance")) {
+            command_row = row;
+            break;
+        }
+    }
+    QVERIFY(command_row >= 0);
+    QCOMPARE(out->get(command_row).value(QStringLiteral("walletName")).toString(), QStringLiteral("alpha"));
+
+    // Recalling in the same wallet executes on the first Enter without warning.
+    QCOMPARE(model.recallCommandRow(command_row), QStringLiteral("getbalance"));
+    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("alpha")));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/alpha"));
+    QVERIFY(model.recallWarning().isEmpty());
+
+    // Recalling in a different wallet warns on the first Enter and does not execute.
+    QCOMPARE(model.recallCommandRow(command_row), QStringLiteral("getbalance"));
+    QVERIFY(!model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("beta")));
+    QVERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/alpha"));
+    QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("\"beta\""),
+             qPrintable(model.recallWarning()));
+
+    // Switching to a third wallet gamma while the warning names beta updates
+    // the warning for gamma on the first Enter instead of executing.
+    QVERIFY(!model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("gamma")));
+    QVERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/alpha"));
+    QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("\"gamma\""),
+             qPrintable(model.recallWarning()));
+
+    // Pressing Enter again in gamma confirms execution in gamma and clears the warning.
+    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("gamma")));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/gamma"));
+    QVERIFY(model.recallWarning().isEmpty());
+
+    // Recalling when no wallet is selected is guarded too.
+    QCOMPARE(model.recallCommandRow(command_row), QStringLiteral("getbalance"));
+    QVERIFY(!model.submitCommand(QStringLiteral("getbalance"), QString{}));
+    QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("no wallet"),
+             qPrintable(model.recallWarning()));
+    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QString{}));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QString{});
+}
+
+void RpcConsoleModelTests::historyNavigationPreservesRecalledWalletConfirmation()
+{
+    UriCapturingNode mock;
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
+
+    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("alpha")));
+    QTRY_VERIFY(!model.executing());
+    QVERIFY(model.submitCommand(QStringLiteral("getblockcount"), QStringLiteral("beta")));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/beta"));
+
+    auto* out = model.outputModel();
+    int alpha_row = -1;
+    for (int row = 0; row < out->rowCount(); ++row) {
+        if (out->get(row).value(QStringLiteral("command")).toString() == QLatin1String("getbalance")) {
+            alpha_row = row;
+            break;
+        }
+    }
+    QVERIFY(alpha_row >= 0);
+
+    // Edit command from wallet alpha, then browse Up and back Down to the draft.
+    const QString draft = model.recallCommandRow(alpha_row);
+    QCOMPARE(draft, QStringLiteral("getbalance"));
+    QCOMPARE(model.browseHistory(1, draft), QStringLiteral("getblockcount"));
+    QCOMPARE(model.browseHistory(-1, QStringLiteral("getblockcount")), QStringLiteral("getbalance"));
+
+    // Returning to the draft must still require confirmation before running in beta.
+    QVERIFY(!model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("beta")));
+    QVERIFY(!model.executing());
+    QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("\"beta\""),
+             qPrintable(model.recallWarning()));
+
+    // Pressing Down directly from the warned draft clears the banner and must re-warn.
+    QCOMPARE(model.browseHistory(-1, QStringLiteral("getbalance")), QStringLiteral("getbalance"));
+    QVERIFY(model.recallWarning().isEmpty());
+    QVERIFY(!model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("beta")));
+    QVERIFY(!model.executing());
+    QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("\"beta\""),
+             qPrintable(model.recallWarning()));
+
+    // Confirming with a second Enter executes in beta.
+    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("beta")));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/beta"));
+    QVERIFY(model.recallWarning().isEmpty());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

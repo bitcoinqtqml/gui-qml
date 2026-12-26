@@ -30,6 +30,7 @@
         <file>components/NetworkIndicator.qml</file>
         <file>components/NodeFatalErrorPopup.qml</file>
         <file>components/NodeInformationPopup.qml</file>
+        <file>components/PaymentRequestReviewPopup.qml</file>
         <file>components/NodeRuntimeDialog.qml</file>
         <file>components/NodeStatusActions.qml</file>
         <file>components/NodeWarningsPopup.qml</file>
@@ -230,7 +231,6 @@
         <file>components/NodeWarningRow.qml</file>
         <file>pages/wallet/CreateWalletFields.qml</file>
         <file>pages/wallet/ExternalSignerWalletFields.qml</file>
-        <file>controls/MonospaceOutputRow.qml</file>
         <file>controls/BitcoinAmountUnitGlyph.qml</file>
         <file>controls/BitcoinAmountColumn.qml</file>
         <file>pages/node/PeerDetailsTable.qml</file>

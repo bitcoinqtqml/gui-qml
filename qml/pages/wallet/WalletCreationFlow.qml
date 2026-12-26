@@ -14,6 +14,7 @@ Item {
     clip: true
     property bool modalView: false
     property bool onboardingEntry: false
+    property bool importErrorEntry: false
     property bool waitForWalletDiscovery: false
     property bool creatingWallet: false
     property bool importingWallet: false
@@ -82,10 +83,18 @@ Item {
         importFileDialog.open()
     }
 
+    // The controller drops an import while busy, without reporting a result.
+    readonly property bool walletWorkerBusy: ApplicationModels.walletController.walletLoadInProgress
+        || ApplicationModels.walletController.walletImportInProgress
+
     function importFile(path) {
-        if (!path || root.importingWallet) return
+        if (!path || root.importingWallet || root.walletWorkerBusy) return
         root.importingWallet = true
         ApplicationModels.walletController.importWallet(ApplicationModels.walletController.normalizeWalletPath(path))
+        if (root.importingWallet && root.currentItem
+                && root.currentItem.objectName === "walletImportErrorPage") {
+            pages.pop(StackView.Immediate)
+        }
     }
 
     // setupSkipped: the form opens straight from the wallet types, so it is
@@ -122,6 +131,7 @@ Item {
 
     Component.onCompleted: {
         if (!ApplicationModels.walletController.initialized) ApplicationModels.nodeModel.startNodeInitializionThread()
+        if (root.importErrorEntry) root.push(importError, { "modalView": root.modalView }, StackView.Immediate)
     }
 
     AppFileDialog {
@@ -168,11 +178,12 @@ Item {
         function onWalletLoadErrorChanged() {
             if (root.creatingWallet && ApplicationModels.walletController.walletLoadError.length > 0)
                 root.creatingWallet = false
-            if (root.importingWallet && ApplicationModels.walletController.walletLoadError.length > 0) {
-                root.importingWallet = false
-                root.pendingImportResult = "error"
-                root.showImportResult()
-            }
+        }
+        function onWalletImportFailed() {
+            if (!root.importingWallet) return
+            root.importingWallet = false
+            root.pendingImportResult = "error"
+            root.showImportResult()
         }
         function onWalletImportSucceeded(wallet) {
             if (!root.importingWallet) return
@@ -225,7 +236,7 @@ Item {
             maximumContentWidth: 640
             heading: qsTr("Your wallet starts here")
             subheading: qsTr("Create a wallet to manage your keys in this app, or import an existing wallet file.")
-            showCloseButton: !root.importingWallet
+            showCloseButton: true
             primaryButtonText: qsTr("Create wallet")
             secondaryButtonText: qsTr("Import wallet")
             primaryButtonObjectName: "createWalletButton"
@@ -291,6 +302,7 @@ Item {
     Component {
         id: importError
         WalletImportErrorPage {
+            secondaryButtonEnabled: !root.importingWallet && !root.walletWorkerBusy
             onCancel: root.finished(false, null)
             onRetryRequested: root.chooseImportFile()
         }

@@ -48,6 +48,9 @@ ApplicationWindow {
     readonly property bool waitForPostOnboardingWalletRoute: preInitOnboardingRanForUi && desktopWalletMode
     property bool postOnboardingWalletRouteResolved: false
     property bool shutdownInProgress: false
+    property string lastImportingWalletName: ""
+    readonly property DesktopWallets activeDesktopShell: main.depth === 1 ? main.currentItem as DesktopWallets : null
+    readonly property WalletView activeWalletView: activeDesktopShell ? activeDesktopShell.activeView : null
     readonly property var menuEditTarget: appWindow.editTarget(appWindow.activeFocusItem)
     readonly property var menuWalletController: appWindow.desktopWalletMode ? ApplicationModels.walletController : null
     readonly property bool menuNavigationEnabled: main.depth === 1
@@ -82,14 +85,36 @@ ApplicationWindow {
         return typeof target.undo === "function"
                 || typeof target.redo === "function"
                 || typeof target.copy === "function"
+                || typeof target.copySelection === "function"
                 || typeof target.paste === "function"
             ? target
             : null
     }
 
+    // Views that select across items, like MonospaceOutputView, expose
+    // hasSelection and copySelection() rather than a TextEdit's copy().
+    function canCopyFrom(target) {
+        if (!target) {
+            return false
+        }
+        if (typeof target.copySelection === "function") {
+            return target.hasSelection === true
+        }
+        return typeof target.copy === "function"
+            && !!target.selectedText
+            && target.selectedText.length > 0
+    }
+
     function invokeEditCommand(method) {
         const target = appWindow.editTarget(appWindow.activeFocusItem)
-        if (!target || typeof target[method] !== "function") {
+        if (!target) {
+            return
+        }
+        if (method === "copy" && typeof target.copySelection === "function") {
+            target.copySelection()
+            return
+        }
+        if (typeof target[method] !== "function") {
             return
         }
         target[method]()
@@ -99,8 +124,25 @@ ApplicationWindow {
         appWindow.routeToShell("openSettings", section)
     }
 
+    function requestQuit() {
+        // requestShutdown() exits after a fatal error.
+        if (appWindow.shutdownInProgress && !ApplicationModels.nodeModel.fatalException) return
+        if (!ApplicationModels.nodeModel.fatalException && appWindow.menuWalletController
+                && appWindow.menuWalletController.walletImportInProgress) {
+            // The tray and the platform can ask to quit while the window is hidden.
+            if (!appWindow.visible) ApplicationModels.desktopTrayIconController.showMainWindow()
+            if (appWindow.visibility === Window.Minimized) appWindow.showNormal()
+            if (Qt.platform.pluginName !== "minimal") appWindow.raise()
+            appWindow.requestActivate()
+            quitDuringImportPopup.open()
+            return
+        }
+        ApplicationModels.nodeModel.requestShutdown()
+    }
+
     function openWalletCreation() {
-        if (!appWindow.menuNavigationEnabled) {
+        if (!appWindow.menuNavigationEnabled
+                || (appWindow.menuWalletController && appWindow.menuWalletController.walletImportInProgress)) {
             return
         }
         walletCreationModal.open()
@@ -116,11 +158,11 @@ ApplicationWindow {
         if (!ApplicationModels.walletController.initialized || !ApplicationModels.walletListModel.walletDirLoaded) {
             return
         }
-        appWindow.postOnboardingWalletRouteResolved = true
         if (ApplicationModels.walletController.noWalletsFound) {
             (main.currentItem as DesktopWallets).openNode()
             Qt.callLater(walletCreationModal.openForOnboarding)
         }
+        appWindow.postOnboardingWalletRouteResolved = true
     }
 
     AppSettings {
@@ -170,16 +212,20 @@ ApplicationWindow {
         walletBusy: appWindow.menuWalletController
             ? appWindow.menuWalletController.walletLoadInProgress
             : false
+        walletImportBusy: appWindow.menuWalletController
+            ? appWindow.menuWalletController.walletImportInProgress
+            : false
+        selectedWalletImporting: !!appWindow.menuWalletController
+            && appWindow.menuWalletController.walletImportInProgress
+            && appWindow.menuWalletController.selectedWallet !== null
+            && appWindow.menuWalletController.selectedWallet.name === appWindow.menuWalletController.importingWalletName
         canUndo: appWindow.menuEditTarget
             && typeof appWindow.menuEditTarget.undo === "function"
             && appWindow.menuEditTarget.canUndo === true
         canRedo: appWindow.menuEditTarget
             && typeof appWindow.menuEditTarget.redo === "function"
             && appWindow.menuEditTarget.canRedo === true
-        canCopy: appWindow.menuEditTarget
-            && typeof appWindow.menuEditTarget.copy === "function"
-            && appWindow.menuEditTarget.selectedText
-            && appWindow.menuEditTarget.selectedText.length > 0
+        canCopy: appWindow.canCopyFrom(appWindow.menuEditTarget)
         canPaste: appWindow.menuEditTarget
             && typeof appWindow.menuEditTarget.paste === "function"
             && appWindow.menuEditTarget.readOnly !== true
@@ -197,7 +243,7 @@ ApplicationWindow {
         onSignMessageRequested: appWindow.routeToShell("openSignVerifyMessage", SignVerifyMessage.SignTab)
         onVerifyMessageRequested: appWindow.routeToShell("openSignVerifyMessage", SignVerifyMessage.VerifyTab)
         onLoadPsbtRequested: appWindow.routeToShell("openPsbtImporter")
-        onExitRequested: ApplicationModels.nodeModel.requestShutdown()
+        onExitRequested: appWindow.requestQuit()
         onSettingsRequested: appWindow.openSettings("display")
         onUndoRequested: appWindow.invokeEditCommand("undo")
         onRedoRequested: appWindow.invokeEditCommand("redo")
@@ -239,7 +285,7 @@ ApplicationWindow {
         if (!ApplicationModels.nodeModel.fatalException && ApplicationModels.desktopWindowBehaviorModel.shouldMinimizeWindowOnClose()) {
             showMinimized()
         } else {
-            ApplicationModels.nodeModel.requestShutdown()
+            appWindow.requestQuit()
         }
     }
 
@@ -290,7 +336,16 @@ ApplicationWindow {
             ApplicationModels.desktopTrayIconController.hideMainWindow()
         }
         function onQuitRequested() {
-            ApplicationModels.nodeModel.requestShutdown()
+            appWindow.requestQuit()
+        }
+    }
+
+    // Quit requests from the platform, such as the macOS Dock menu, ask the
+    // same questions as the app's own quit actions.
+    Connections {
+        target: ApplicationModels.quitHandler
+        function onQuitRequested() {
+            appWindow.requestQuit()
         }
     }
 
@@ -303,7 +358,7 @@ ApplicationWindow {
         focus: true
         Keys.onReleased: (event) => {
             if (event.key == Qt.Key_Back) {
-                ApplicationModels.nodeModel.requestShutdown()
+                appWindow.requestQuit()
                 event.accepted = true
             }
         }
@@ -325,11 +380,71 @@ ApplicationWindow {
         }
         function onRequestedShutdown() {
             appWindow.shutdownInProgress = true
+            quitDuringImportPopup.close()
             main.clear()
             main.push(shutdown)
             appWindow.showNormal()
             if (Qt.platform.pluginName !== "minimal") appWindow.raise()
             appWindow.requestActivate()
+        }
+    }
+
+    AlertPopup {
+        id: paymentUriNoWalletPopup
+        objectName: "paymentUriNoWalletPopup"
+        parent: Overlay.overlay
+        //: Title of the notice shown when a payment request arrives and no wallet is open to receive it.
+        title: qsTr("No wallet open")
+        //: Message of the notice shown when a payment request arrives and no wallet is open. The request is kept until a wallet is opened or created.
+        message: qsTr("A payment request is waiting. Open or create a wallet to review it.")
+        messageObjectName: "paymentUriNoWalletMessage"
+
+        AlertAction {
+            //: Button in the no wallet notice that drops the waiting payment request. No wallet or Send form is changed.
+            text: qsTr("Discard")
+            role: AlertAction.Cancel
+            buttonObjectName: "paymentUriNoWalletDiscardButton"
+            onTriggered: ApplicationModels.paymentUriHandler.completePendingRequest()
+        }
+
+        AlertAction {
+            //: Button in the no wallet notice that lists existing wallets to open. The payment request waits for the wallet.
+            text: qsTr("Open wallet")
+            buttonObjectName: "paymentUriNoWalletOpenButton"
+            onTriggered: {
+                ApplicationModels.paymentUriHandler.dismissNotice()
+                appWindow.routeToShell("toggleWalletSelection")
+            }
+        }
+
+        AlertAction {
+            //: Button in the no wallet notice that starts creating a new wallet. The payment request waits for the wallet.
+            text: qsTr("Create wallet")
+            buttonObjectName: "paymentUriNoWalletCreateButton"
+            onTriggered: {
+                ApplicationModels.paymentUriHandler.dismissNotice()
+                appWindow.openWalletCreation()
+            }
+        }
+    }
+
+    AlertPopup {
+        id: paymentUriWalletDisabledPopup
+        objectName: "paymentUriWalletDisabledPopup"
+        parent: Overlay.overlay
+        //: Title of the notice shown when a payment request arrives but the application runs without wallet support.
+        title: qsTr("Payment request ignored")
+        //: Message of the notice shown when a payment request arrives but the application runs without wallet support. The request is dropped.
+        message: qsTr("This application was started without wallet support, so the payment request cannot be processed.")
+        messageObjectName: "paymentUriWalletDisabledMessage"
+
+        AlertAction {
+            //: Button that closes the notice about a payment request that cannot be processed without wallet support.
+            text: qsTr("OK")
+            // Escape goes through this action too, so the next request is reported.
+            role: AlertAction.Neutral
+            buttonObjectName: "paymentUriWalletDisabledOkButton"
+            onTriggered: ApplicationModels.paymentUriHandler.completePendingRequest()
         }
     }
 
@@ -377,6 +492,91 @@ ApplicationWindow {
         }
     }
 
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "uiReady"
+        value: true
+    }
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "walletAvailable"
+        value: appWindow.walletAvailableForUi
+    }
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "blockedByModal"
+        value: walletCreationModal.visible
+            || (appWindow.waitForPostOnboardingWalletRoute && !appWindow.postOnboardingWalletRouteResolved)
+    }
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "shellReady"
+        value: appWindow.desktopWalletMode
+            && ApplicationModels.walletController.initialized
+            && appWindow.activeDesktopShell !== null
+    }
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "walletLoaded"
+        value: appWindow.desktopWalletMode
+            && ApplicationModels.walletController.isWalletLoaded
+    }
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "walletBusy"
+        value: appWindow.desktopWalletMode
+            && (ApplicationModels.walletController.walletLoadInProgress
+                || (appWindow.activeDesktopShell !== null && appWindow.activeDesktopShell.walletSelectionOpen))
+    }
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "activeWallet"
+        value: appWindow.desktopWalletMode && ApplicationModels.walletController.isWalletLoaded
+            ? ApplicationModels.walletController.selectedWallet : null
+    }
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "deliveredWalletOpen"
+        value: appWindow.desktopWalletMode
+            && ApplicationModels.paymentUriHandler.deliveredWallet !== null
+            && ApplicationModels.walletController.openWallets.indexOf(ApplicationModels.paymentUriHandler.deliveredWallet) >= 0
+    }
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "sendPageVisible"
+        value: appWindow.activeWalletView !== null && appWindow.activeWalletView.sendPage.visible
+    }
+    Binding {
+        target: ApplicationModels.paymentUriHandler
+        property: "sendPageReady"
+        value: appWindow.activeWalletView !== null && appWindow.activeWalletView.sendPage.paymentRequestReady
+    }
+
+    Connections {
+        target: ApplicationModels.paymentUriHandler
+        function onShowNoWalletNoticeChanged() {
+            if (ApplicationModels.paymentUriHandler.showNoWalletNotice) {
+                paymentUriNoWalletPopup.open()
+            } else {
+                paymentUriNoWalletPopup.close()
+            }
+        }
+        function onShowWalletDisabledNoticeChanged() {
+            if (ApplicationModels.paymentUriHandler.showWalletDisabledNotice) {
+                paymentUriWalletDisabledPopup.open()
+            } else {
+                paymentUriWalletDisabledPopup.close()
+            }
+        }
+        function onDeliveryRequested(uri) {
+            const shell = appWindow.activeDesktopShell
+            //: Source of a payment request passed on the command line, inserted as %1 in messages such as "Payment request imported from %1".
+            if (!shell || !shell.applyIncomingPaymentUri(uri, qsTr("command line"))) {
+                ApplicationModels.paymentUriHandler.reportDeliveryInterrupted()
+            }
+        }
+    }
+
     Connections {
         target: appWindow.desktopWalletMode ? ApplicationModels.walletListModel : null
         function onWalletDirLoadedChanged() {
@@ -388,9 +588,7 @@ ApplicationWindow {
         id: desktopWallets
         DesktopWallets {
             objectName: "desktopWalletsPage"
-            onAddWallet: {
-                walletCreationModal.open()
-            }
+            onAddWallet: appWindow.openWalletCreation()
         }
     }
 
@@ -400,6 +598,123 @@ ApplicationWindow {
         onFinished: function(openActivity, wallet) {
             if (openActivity) appWindow.routeToShell("openWallet", wallet)
         }
+    }
+
+    Connections {
+        target: appWindow.menuWalletController
+        // The controller clears the name before it reports the result.
+        function onWalletImportInProgressChanged() {
+            const name = appWindow.menuWalletController.importingWalletName
+            if (name.length > 0) appWindow.lastImportingWalletName = name
+            if (!appWindow.menuWalletController.walletImportInProgress) quitDuringImportPopup.close()
+        }
+        function onWalletImportFailed() {
+            walletImportToast.clear()
+            if (walletCreationModal.opened) return
+            walletImportErrorToast.walletName = appWindow.lastImportingWalletName
+            walletImportErrorToast.active = true
+        }
+        // The error page reads the current import error, so a newer one would
+        // describe something else.
+        function onWalletImportErrorChanged() {
+            walletImportErrorToast.active = false
+        }
+        function onWalletImportSucceeded(wallet) {
+            if (walletCreationModal.opened) return
+            walletImportToast.wallet = wallet
+            walletImportToast.walletName = appWindow.menuWalletController.lastImportedWalletName
+        }
+        function onOpenWalletsChanged() {
+            if (walletImportToast.wallet
+                    && appWindow.menuWalletController.openWallets.indexOf(walletImportToast.wallet) < 0) {
+                walletImportToast.clear()
+            }
+        }
+    }
+
+    AlertPopup {
+        id: quitDuringImportPopup
+        objectName: "quitDuringImportPopup"
+        parent: Overlay.overlay
+        //: Title of the confirmation shown when quitting while a wallet file is being imported.
+        title: qsTr("Quit while importing?")
+        message: appWindow.menuWalletController
+            //: Message of the confirmation shown when quitting while a wallet file is being imported.
+            //: %1 is the name of the wallet being imported.
+            //: Quitting cancels the import, so the wallet file has to be imported again later.
+            ? qsTr("\"%1\" is still being imported. Quitting stops the import, and the wallet will not be available until it is imported again.")
+                .arg(appWindow.menuWalletController.importingWalletName)
+            : ""
+        messageObjectName: "quitDuringImportMessage"
+        AlertAction {
+            //: Button in the quit confirmation that keeps the app running so the wallet import can finish.
+            text: qsTr("Keep importing")
+            role: AlertAction.Cancel
+            buttonObjectName: "quitDuringImportCancelButton"
+        }
+        AlertAction {
+            //: Button in the quit confirmation that quits the app and cancels the wallet import.
+            text: qsTr("Quit")
+            role: AlertAction.Destructive
+            buttonObjectName: "quitDuringImportConfirmButton"
+            onTriggered: ApplicationModels.nodeModel.requestShutdown()
+        }
+    }
+
+    ToastBanner {
+        id: walletImportErrorToast
+        objectName: "walletImportFailedToast"
+        property string walletName: ""
+        property bool active: false
+        shown: active && !appWindow.shutdownInProgress
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 24
+        width: Math.min(480, parent.width - 32)
+        tone: ToastBanner.Error
+        text: walletName.length > 0
+            //: Banner shown when a wallet import running in the background fails. %1 is the name of the wallet.
+            ? qsTr("Wallet \"%1\" could not be imported.").arg(walletName)
+            //: Banner shown when a wallet import running in the background fails and the wallet name is unknown.
+            : qsTr("The wallet could not be imported.")
+        textObjectName: "walletImportFailedToastText"
+        //: Action in the failed import banner. It opens the page that explains why the import failed.
+        actionText: qsTr("Details")
+        showsCloseButton: true
+        onActionTriggered: {
+            active = false
+            walletCreationModal.openForImportError()
+        }
+        onDismissed: active = false
+    }
+
+    ToastBanner {
+        id: walletImportToast
+        objectName: "walletImportSucceededToast"
+        property string walletName: ""
+        property var wallet: null
+        shown: walletName.length > 0 && !appWindow.shutdownInProgress
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 24
+        width: Math.min(480, parent.width - 32)
+        tone: ToastBanner.Success
+        //: Banner shown when a wallet import running in the background finishes. %1 is the name of the wallet.
+        text: qsTr("Wallet \"%1\" was imported.").arg(walletName)
+        textObjectName: "walletImportSucceededToastText"
+        //: Action in the finished import banner. It switches to the imported wallet.
+        actionText: qsTr("Open")
+        actionEnabled: !!appWindow.menuWalletController && !appWindow.menuWalletController.walletLoadInProgress
+        showsCloseButton: true
+        function clear() {
+            wallet = null
+            walletName = ""
+        }
+        onActionTriggered: {
+            appWindow.routeToShell("openWallet", wallet)
+            clear()
+        }
+        onDismissed: clear()
     }
 
     Component {

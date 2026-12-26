@@ -51,7 +51,9 @@
 #include <qml/models/walletlistmodel.h>
 #include <qml/models/walletqmlmodel.h>
 #include <qml/models/walletqmlmodeltransaction.h>
+#include <qml/paymenturihandler.h>
 #include <qml/qmlfiledialog.h>
+#include <qml/quithandler.h>
 #include <qml/urlopener.h>
 #include <qml/walletqmlcontroller.h>
 
@@ -381,6 +383,18 @@ struct DesktopWindowBehaviorModelForeign {
 struct DesktopTrayIconControllerForeign {
     Q_GADGET
     QML_FOREIGN(DesktopTrayIconController)
+    QML_ANONYMOUS
+};
+
+struct QmlQuitHandlerForeign {
+    Q_GADGET
+    QML_FOREIGN(QmlQuitHandler)
+    QML_ANONYMOUS
+};
+
+struct PaymentUriHandlerForeign {
+    Q_GADGET
+    QML_FOREIGN(PaymentUriHandler)
     QML_ANONYMOUS
 };
 

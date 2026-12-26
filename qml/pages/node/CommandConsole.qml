@@ -45,15 +45,16 @@ Page {
     // child, the console is never destroyed on tab changes, and its autocomplete
     // Popup renders in the window overlay layer, so it is not hidden along with
     // the view. The embedder binds this to its tab's checked state; when the tab
-    // is left, dismiss the popup so it cannot linger over the newly selected tab.
+    // is left, dismiss the popups so they cannot linger over the newly selected tab.
     property bool tabActive: true
-    onTabActiveChanged: if (!tabActive) autocompletePopup.close()
+    onTabActiveChanged: {
+        if (tabActive) return
+        autocompletePopup.close()
+        root.closeOutputMenu()
+    }
 
     function _pushPalette() {
-        ApplicationModels.rpcConsoleModel.requestColor = consoleRequestColor
-        ApplicationModels.rpcConsoleModel.replyColor   = consoleReplyColor
-        ApplicationModels.rpcConsoleModel.errorColor   = Theme.color.dangerText
-        ApplicationModels.rpcConsoleModel.keyColor     = consoleKeyColor
+        ApplicationModels.rpcConsoleModel.keyColor = consoleKeyColor
     }
     // Focus the command input when the console becomes the active view, so the
     // user can type immediately. Mirrors Core's RPCConsole, which focuses its
@@ -120,9 +121,8 @@ Page {
         }
     }
 
-    // Output area — MonospaceOutputView (Flickable + Column + Repeater)
-    // keeps contentHeight exact (no ListView estimation) and gives each
-    // row a TextEdit for single-row select + copy.
+    // Output area. MonospaceOutputView virtualizes the rows and owns the text
+    // selection across them; the model feeds it one row per output line.
     MonospaceOutputView {
         id: outputView
         objectName: "consoleOutputArea"
@@ -138,31 +138,164 @@ Page {
         }
 
         listModel: ApplicationModels.rpcConsoleModel.outputModel
-        contentRole: "content"
+        showTimestamp: true
         contentTextFormat: Text.RichText
-        leftColumnRole: "timestamp"
-        leftColumnSample: "00:00:00"
-        rightColumnRole: ""
-        categoryRole: "category"
+        timestampSample: "00:00:00"
         fontPixelSize: root.outputFontPixelSize
         textLineHeight: Math.round(root.outputFontPixelSize * 1.4)
-        contentColor: Theme.color.neutral9
-        leftColumnColor: root.consoleTimeColor
-        requestContentColor: root.consoleRequestColor
-        replyContentColor: root.consoleReplyColor
-        errorContentColor: Theme.color.dangerText
-        requestLeftColumnColor: root.consoleRequestColor
-        replyLeftColumnColor: root.consoleTimeColor
-        errorLeftColumnColor: root.consoleTimeColor
+        contentColor: root.consoleReplyColor
+        timestampColor: root.consoleTimeColor
+        requestColor: root.consoleRequestColor
+        errorColor: Theme.color.dangerText
+        requestTimestampColor: root.consoleRequestColor
         accessibleName: qsTr("Console output")
         autoScrollToBottom: true
         searchText: root.searchText
         horizontalPadding: 16
         topPadding: 16
         bottomPadding: 16
-        rowSpacing: 5
+        // Rows are single lines, so this is line spacing, not entry spacing.
+        rowSpacing: 0
         columnSpacing: 20
-        leftColumnWidth: 60
+        timestampWidth: 60
+        hoverActions: hoverActionsComponent
+        onContextMenuRequested: (row, x, y) => root.openOutputMenu(row, x, y)
+    }
+
+    function commandAt(row) {
+        return outputView.roleValueAt(row, "command") ?? ""
+    }
+
+    // Like recalling it from history: the text is set without opening the
+    // autocomplete menu, and the cursor goes to the end, not a selection.
+    function editCommandAt(row) {
+        const command = ApplicationModels.rpcConsoleModel.recallCommandRow(row)
+        if (command === "") return
+        internal.navigatingHistory = true
+        inputField.text = command
+        internal.navigatingHistory = false
+        inputField.forceActiveFocus()
+        inputField.cursorPosition = command.length
+    }
+
+    function openOutputMenu(row, x, y) {
+        outputMenu.row = row
+        const position = outputView.mapToItem(root, x, y)
+        outputMenu.x = Math.max(12, Math.min(position.x, root.width - outputMenu.width - 12))
+        outputMenu.y = Math.max(12, Math.min(position.y, root.height - outputMenu.height - 12))
+        outputMenu.open()
+    }
+
+    // Trimming old output shifts the rows, so the menu's row may now be
+    // another command.
+    Connections {
+        target: ApplicationModels.rpcConsoleModel.outputModel
+        function onRowsRemoved() { root.closeOutputMenu() }
+        function onModelReset() { root.closeOutputMenu() }
+    }
+
+    function closeOutputMenu() {
+        outputMenu.row = -1
+        outputMenu.close()
+    }
+
+    ContextMenu {
+        id: outputMenu
+        objectName: "consoleOutputMenu"
+        minMenuWidth: 200
+
+        property int row: -1
+        readonly property bool onRow: row >= 0
+        readonly property bool onCommand: root.commandAt(row) !== ""
+
+        ContextMenuButton {
+            objectName: "consoleMenuCopy"
+            text: qsTr("Copy")
+            enabled: outputView.hasSelection
+            onTriggered: outputView.copySelection()
+        }
+        ContextMenuButton {
+            objectName: "consoleMenuCopyEntry"
+            visible: outputMenu.onRow
+            text: outputMenu.onCommand ? qsTr("Copy command") : qsTr("Copy output")
+            onTriggered: Clipboard.setText(outputView.entryTextAt(outputMenu.row))
+        }
+        ContextMenuButton {
+            objectName: "consoleMenuSelectEntry"
+            visible: outputMenu.onRow
+            text: outputMenu.onCommand ? qsTr("Select command") : qsTr("Select output")
+            onTriggered: outputView.selectEntryAt(outputMenu.row)
+        }
+        ContextMenuButton {
+            objectName: "consoleMenuSelectAll"
+            text: qsTr("Select all")
+            enabled: outputView.count > 0
+            onTriggered: outputView.selectAll()
+        }
+        ContextMenuDivider {
+            visible: outputMenu.onCommand
+        }
+        ContextMenuButton {
+            objectName: "consoleMenuEdit"
+            visible: outputMenu.onCommand
+            text: qsTr("Edit command")
+            onTriggered: root.editCommandAt(outputMenu.row)
+        }
+        ContextMenuDivider { }
+        ContextMenuButton {
+            objectName: "consoleMenuClear"
+            text: qsTr("Clear console")
+            role: ContextMenuButton.Destructive
+            enabled: outputView.count > 0
+            onTriggered: ApplicationModels.rpcConsoleModel.clear()
+        }
+    }
+
+    Component {
+        id: hoverActionsComponent
+
+        Rectangle {
+            id: hoverActions
+            readonly property int row: outputView.hoveredRow
+            readonly property bool onCommand: root.commandAt(row) !== ""
+
+            implicitWidth: hoverActionsRow.implicitWidth + 4
+            implicitHeight: hoverActionsRow.implicitHeight + 4
+            radius: 6
+            color: Theme.color.neutral1
+            border.width: 1
+            border.color: Theme.dark ? Theme.color.neutral2 : Theme.color.neutral3
+
+            Row {
+                id: hoverActionsRow
+                anchors.centerIn: parent
+                spacing: 2
+
+                CopyButton {
+                    objectName: "consoleHoverCopyButton"
+                    displayMode: CopyButton.IconOnly
+                    iconSize: 14
+                    implicitHeight: 24
+                    copyText: hoverActions.onCommand ? qsTr("Copy command") : qsTr("Copy output")
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 500
+                    ToolTip.text: text
+                    onCopyRequested: Clipboard.setText(outputView.entryTextAt(hoverActions.row))
+                }
+                IconButton {
+                    objectName: "consoleHoverEditButton"
+                    visible: hoverActions.onCommand
+                    size: 24
+                    iconSize: 14
+                    iconSource: "qrc:/icons/edit"
+                    accessibleName: qsTr("Edit command")
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 500
+                    ToolTip.text: qsTr("Edit command")
+                    onClicked: root.editCommandAt(hoverActions.row)
+                }
+            }
+        }
     }
 
     // Autocomplete menu, aligned to the command field's left edge and styled
@@ -243,11 +376,11 @@ Page {
         CoreText {
             id: recallWarningText
             anchors {
-                fill: parent
+                left: parent.left
+                right: parent.right
+                verticalCenter: parent.verticalCenter
                 leftMargin: 16
                 rightMargin: 16
-                topMargin: 6
-                bottomMargin: 6
             }
             text: ApplicationModels.rpcConsoleModel ? ApplicationModels.rpcConsoleModel.recallWarning : ""
             textStyle: Theme.text.caption

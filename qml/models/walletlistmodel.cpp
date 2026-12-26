@@ -129,6 +129,7 @@ void WalletListModel::listWalletDir()
                 }
             }
 
+            appendImportingItem(updated_items);
             sortItems(updated_items);
             applyUpdatedItems(std::move(updated_items));
             const bool wallet_dir_became_loaded{!m_wallet_dir_loaded};
@@ -221,6 +222,40 @@ void WalletListModel::setWalletLoadState(const QString& raw_name, LoadState stat
     }
 }
 
+void WalletListModel::setImportingWallet(const QString& raw_name)
+{
+    const QString name = CanonicalWalletName(raw_name);
+    if (m_importing_wallet == name) {
+        return;
+    }
+    const QString previous_wallet = m_importing_wallet;
+    m_importing_wallet = name;
+
+    std::vector<Item> updated_items{m_items};
+    if (!previous_wallet.isEmpty() && !m_open_wallet_names.contains(previous_wallet)) {
+        std::erase_if(updated_items, [&](const Item& item) {
+            return item.name == previous_wallet && !item.from_wallet_dir;
+        });
+    }
+    appendImportingItem(updated_items);
+
+    const bool wallet_count_changed{updated_items.size() != m_items.size()};
+    sortItems(updated_items);
+    if (applyUpdatedItems(std::move(updated_items))) {
+        if (wallet_count_changed) {
+            Q_EMIT walletListChanged(rowCount() > 0);
+        }
+    } else if (!m_items.empty()) {
+        Q_EMIT dataChanged(index(0, 0), index(rowCount() - 1, 0), {LoadStateRole, ImportingRole});
+    }
+
+    // A failed restore deletes the copy Core made in the wallet directory, so
+    // a row listed from disk during the import may no longer exist.
+    if (!previous_wallet.isEmpty() && !m_open_wallet_names.contains(previous_wallet) && m_wallet_dir_loaded) {
+        listWalletDir();
+    }
+}
+
 void WalletListModel::setDisplayUnit(int unit)
 {
     if (m_display_unit == unit) return;
@@ -272,6 +307,9 @@ QVariant WalletListModel::data(const QModelIndex& index, int role) const
     case FormatRole:
         return item.format;
     case LoadStateRole:
+        if (!m_importing_wallet.isEmpty() && m_importing_wallet == item.name) {
+            return static_cast<int>(LoadState::Loading);
+        }
         if (m_load_error.has_value() && m_load_error->first == item.name) return static_cast<int>(LoadState::LoadError);
         if (m_loading_wallet.has_value() && *m_loading_wallet == item.name) return static_cast<int>(LoadState::Loading);
         return m_open_wallet_names.contains(item.name)
@@ -287,6 +325,8 @@ QVariant WalletListModel::data(const QModelIndex& index, int role) const
         return m_open_wallet_names.contains(item.name) ? QStringLiteral("open") : QStringLiteral("closed");
     case KeySchemeKindRole:
         return item.keySchemeKind;
+    case ImportingRole:
+        return !m_importing_wallet.isEmpty() && m_importing_wallet == item.name;
     default:
         return {};
     }
@@ -304,6 +344,7 @@ QHash<int, QByteArray> WalletListModel::roleNames() const
     roles[KeySchemeKindRole] = "keySchemeKind";
     roles[WalletSectionRole] = "walletSection";
     roles[BalanceSatoshiRole] = "balanceSatoshi";
+    roles[ImportingRole] = "importing";
     return roles;
 }
 
@@ -356,7 +397,7 @@ void WalletListModel::updateLoadStateForAllRows()
 {
     if (!m_items.empty()) {
         Q_EMIT dataChanged(index(0, 0), index(rowCount() - 1, 0),
-                           {LoadStateRole, ErrorMessageRole, WalletSectionRole});
+                           {LoadStateRole, ErrorMessageRole, WalletSectionRole, ImportingRole});
     }
 }
 
@@ -365,6 +406,19 @@ void WalletListModel::emitTransientStateChanged()
     if (!m_items.empty()) {
         Q_EMIT dataChanged(index(0, 0), index(rowCount() - 1, 0),
                            {LoadStateRole, ErrorMessageRole});
+    }
+}
+
+void WalletListModel::appendImportingItem(std::vector<Item>& items) const
+{
+    if (m_importing_wallet.isEmpty()) {
+        return;
+    }
+    const bool has_wallet = std::any_of(items.cbegin(), items.cend(), [&](const Item& item) {
+        return item.name == m_importing_wallet;
+    });
+    if (!has_wallet) {
+        items.push_back({m_importing_wallet, QString(), false, {}, -1});
     }
 }
 

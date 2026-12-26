@@ -67,4 +67,21 @@ TestCase {
         const dismissing = createTemporaryObject(shownBannerComponent, testWindow.contentItem, { dismissAfter: 1 })
         tryCompare(dismissing, "opacity", 0, 3000)
     }
+
+    function test_disabled_action_does_not_trigger() {
+        const banner = createTemporaryObject(bannerComponent, testWindow.contentItem,
+            {objectName: "banner", actionText: "Open", shown: true})
+        const button = findChild(banner, "bannerActionButton")
+        let triggered = 0
+        banner.actionTriggered.connect(function() { ++triggered })
+
+        banner.actionEnabled = false
+        compare(button.enabled, false)
+        mouseClick(button)
+        compare(triggered, 0)
+
+        banner.actionEnabled = true
+        mouseClick(button)
+        compare(triggered, 1)
+    }
 }
