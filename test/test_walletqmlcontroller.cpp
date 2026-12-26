@@ -383,7 +383,7 @@ void WalletQmlControllerTests::shutdownDrainsWalletQueueAndPlaceholder()
     QVERIFY(session != nullptr);
     const auto gui_thread = QThread::currentThread();
     std::atomic_bool off_gui{false};
-    QVERIFY(session->postCore([&](interfaces::Wallet&) {
+    QVERIFY(session->post([&](interfaces::Wallet&) {
         off_gui = QThread::currentThread() != gui_thread;
         entered.release();
         release.acquire();
@@ -1324,7 +1324,7 @@ void WalletQmlControllerTests::reopeningRetiringWalletReportsLoadErrorAndSucceed
 
     const auto session = controller.selectedWallet()->walletSession();
     QSignalSpy retired{controller.selectedWallet(), &WalletQmlModel::shutdownFinished};
-    QVERIFY(session->postCore([&](interfaces::Wallet&) { entered.release(); release.acquire(); }));
+    QVERIFY(session->post([&](interfaces::Wallet&) { entered.release(); release.acquire(); }));
     const auto release_on_exit = qScopeGuard([&] { release.release(); });
     QTRY_VERIFY(entered.available() > 0);
     controller.closeWallet("alpha_wallet");

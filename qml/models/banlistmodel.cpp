@@ -18,8 +18,8 @@
 BanListModel::BanListModel(NodeSession& session, QObject* parent, bool backend_ready)
     : QAbstractListModel(parent),
       m_session(session),
-      m_refresh_task(session.nodeStrand(), execution::SingleFlightPolicy::Coalesce),
-      m_unban_task(session.nodeStrand(), execution::SingleFlightPolicy::RejectIfBusy),
+      m_refresh_task(session.strand(), execution::SingleFlightPolicy::Coalesce),
+      m_unban_task(session.strand(), execution::SingleFlightPolicy::RejectIfBusy),
       m_backend_ready(backend_ready)
 {
     connect(&LocaleFormat::instance(), &LocaleFormat::localeChanged, this, [this] {

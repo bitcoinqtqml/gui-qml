@@ -25,7 +25,7 @@ CoinsListModel::CoinsListModel(WalletQmlModel* parent)
 {
     if (m_session) {
         m_update_task = std::make_unique<execution::AsyncTask>(
-            m_session->coreStrand(), execution::SingleFlightPolicy::Coalesce);
+            m_session->strand(), execution::SingleFlightPolicy::Coalesce);
     }
     if (parent) {
         connect(parent, &WalletQmlModel::transactionChanged, this, &CoinsListModel::update);
@@ -240,7 +240,7 @@ bool CoinsListModel::setCoinsLocked(const QStringList& ids, bool locked)
 
     const QPointer<CoinsListModel> guard{this};
     const QPointer<WalletQmlModel> wallet_guard{m_wallet_model};
-    return m_session->postCore([targets = std::move(targets), locked, guard, wallet_guard](interfaces::Wallet& wallet) {
+    return m_session->post([targets = std::move(targets), locked, guard, wallet_guard](interfaces::Wallet& wallet) {
         std::vector<COutPoint> changed_outpoints;
         for (const auto& outpoint : targets) {
             const bool changed = locked ? wallet.lockCoin(outpoint, /*write_to_db=*/true) : wallet.unlockCoin(outpoint);

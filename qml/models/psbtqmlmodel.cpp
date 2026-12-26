@@ -224,7 +224,7 @@ PsbtQmlModel::PsbtQmlModel(std::shared_ptr<WalletSession> session, NodeSession* 
 {
     if (m_session) {
         m_wallet_task = std::make_unique<execution::AsyncTask>(
-            m_session->coreStrand(), execution::SingleFlightPolicy::CancelPrevious);
+            m_session->strand(), execution::SingleFlightPolicy::CancelPrevious);
     }
 }
 
@@ -369,7 +369,7 @@ void PsbtQmlModel::broadcast()
 
     const CTransactionRef tx{m_broadcast_tx};
     const QPointer<PsbtQmlModel> guard{this};
-    m_node_session->postNode([tx, guard](interfaces::Node& node) {
+    m_node_session->post([tx, guard](interfaces::Node& node) {
         std::string error_string;
         const node::TransactionError error{node.broadcastTransaction(
             tx, node::DEFAULT_MAX_RAW_TX_FEE_RATE.GetFeePerK(), node::DEFAULT_MAX_RAW_TX_FEE_RATE, error_string)};

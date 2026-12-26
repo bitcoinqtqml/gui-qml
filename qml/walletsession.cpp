@@ -55,7 +55,7 @@ WalletSession::WalletSession(execution::Executor& pool,
     : m_pool(pool),
       m_node_session(node_session),
       m_preferences(preferences),
-      m_core_strand(pool),
+      m_strand(pool),
       m_wallet(std::move(wallet))
 {
     if (m_wallet) {
@@ -137,10 +137,10 @@ WalletSession::~WalletSession()
     m_wallet.reset();
 }
 
-bool WalletSession::postCore(std::function<void(interfaces::Wallet&)> work)
+bool WalletSession::post(std::function<void(interfaces::Wallet&)> work)
 {
     if (!work || m_closing.load(std::memory_order_acquire)) return false;
-    return m_core_strand.post([self = shared_from_this(), work = std::move(work)] {
+    return m_strand.post([self = shared_from_this(), work = std::move(work)] {
         if (!self->m_wallet) return;
         work(*self->m_wallet);
     });
@@ -149,7 +149,7 @@ bool WalletSession::postCore(std::function<void(interfaces::Wallet&)> work)
 void WalletSession::registerHandler(std::function<std::unique_ptr<interfaces::Handler>(interfaces::Wallet&)> factory)
 {
     if (!factory || m_closing.load(std::memory_order_acquire)) return;
-    m_core_strand.post([self = shared_from_this(), factory = std::move(factory)] {
+    m_strand.post([self = shared_from_this(), factory = std::move(factory)] {
         if (!self->m_wallet) return;
         if (auto handler = factory(*self->m_wallet)) {
             self->m_handlers.push_back(std::move(handler));
@@ -160,7 +160,7 @@ void WalletSession::registerHandler(std::function<std::unique_ptr<interfaces::Ha
 void WalletSession::close(bool remove_wallet, std::function<void()> on_closed)
 {
     if (!m_closing.exchange(true, std::memory_order_acq_rel)) {
-        m_core_strand.post([self = shared_from_this(), remove_wallet] {
+        m_strand.post([self = shared_from_this(), remove_wallet] {
             for (const auto& h : self->m_handlers) {
                 if (h) h->disconnect();
             }
@@ -170,13 +170,13 @@ void WalletSession::close(bool remove_wallet, std::function<void()> on_closed)
                 self->m_wallet.reset();
             }
         });
-        m_core_strand.close();
+        m_strand.close();
     }
 
     if (!on_closed) return;
 
     auto done = std::make_shared<std::function<void()>>(std::move(on_closed));
-    m_core_strand.whenDrained([done] {
+    m_strand.whenDrained([done] {
         guithread::PostToGui([done] {
             if (*done) (*done)();
         });

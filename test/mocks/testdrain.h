@@ -15,13 +15,13 @@
 
 namespace testutil {
 
-// Wait for all tasks currently queued on `session.nodeStrand()` to finish, then
+// Wait for all tasks currently queued on `session.strand()` to finish, then
 // flush queued GUI events. Uses shared completion state so a timeout never
 // leaves a queued callback writing to destroyed stack memory.
 [[nodiscard]] inline bool DrainNodeStrand(NodeSession& session, int timeout_ms = 5'000)
 {
     auto done = std::make_shared<std::atomic_bool>(false);
-    if (!session.nodeStrand().post([done] { done->store(true, std::memory_order_release); })) {
+    if (!session.strand().post([done] { done->store(true, std::memory_order_release); })) {
         return false;
     }
     const bool drained = QTest::qWaitFor([done] { return done->load(std::memory_order_acquire); }, timeout_ms);

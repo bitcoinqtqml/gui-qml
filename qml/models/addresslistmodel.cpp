@@ -71,7 +71,7 @@ AddressListModel::AddressListModel(WalletQmlModel* parent)
 {
     if (m_session) {
         m_refresh_task = std::make_unique<execution::AsyncTask>(
-            m_session->coreStrand(), execution::SingleFlightPolicy::Coalesce);
+            m_session->strand(), execution::SingleFlightPolicy::Coalesce);
     }
     if (m_wallet_model) {
         connect(m_wallet_model, &WalletQmlModel::addressListChanged, this, &AddressListModel::refresh);
@@ -220,7 +220,7 @@ bool AddressListModel::setAddressLabel(const QString& address, const QString& la
 
     const QPointer<AddressListModel> guard{this};
     const QPointer<WalletQmlModel> wallet_guard{m_wallet_model};
-    return m_session->postCore([dest, address, label, guard, wallet_guard](interfaces::Wallet& wallet) {
+    return m_session->post([dest, address, label, guard, wallet_guard](interfaces::Wallet& wallet) {
         wallet::AddressPurpose purpose{wallet::AddressPurpose::RECEIVE};
         wallet.getAddress(dest, nullptr, &purpose);
         if (!wallet.setAddressBook(dest, label.toStdString(), purpose)) return;

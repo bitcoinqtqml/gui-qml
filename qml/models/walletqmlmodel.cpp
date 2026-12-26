@@ -861,7 +861,7 @@ void WalletQmlModel::setNodeSession(NodeSession* node_session)
     m_node_session = node_session;
     if (m_node_session && m_session) {
         const QPointer<WalletQmlModel> guard{this};
-        m_node_session->postNode([guard](interfaces::Node& node) {
+        m_node_session->post([guard](interfaces::Node& node) {
             const CFeeRate fee = node.getDustRelayFee();
             guithread::PostToGui([guard, fee] {
                 if (guard) guard->m_dust_relay_fee = fee;
@@ -881,17 +881,17 @@ void WalletQmlModel::initializeBackend()
         m_cached_available_balance = m_session->initialAvailableBalance();
         m_saved_receive_address_type = m_session->savedReceiveAddressType();
         m_balance_task = std::make_unique<execution::AsyncTask>(
-            m_session->coreStrand(), execution::SingleFlightPolicy::Coalesce);
+            m_session->strand(), execution::SingleFlightPolicy::Coalesce);
         m_fee_estimate_task = std::make_unique<execution::AsyncTask>(
-            m_session->coreStrand(), execution::SingleFlightPolicy::CancelPrevious);
+            m_session->strand(), execution::SingleFlightPolicy::CancelPrevious);
         m_external_signer_task = std::make_unique<execution::AsyncTask>(
-            m_session->coreStrand(), execution::SingleFlightPolicy::RejectIfBusy);
+            m_session->strand(), execution::SingleFlightPolicy::RejectIfBusy);
         m_receive_reload_task = std::make_unique<execution::AsyncTask>(
-            m_session->coreStrand(), execution::SingleFlightPolicy::Coalesce);
+            m_session->strand(), execution::SingleFlightPolicy::Coalesce);
         m_send_task = std::make_unique<execution::AsyncTask>(
-            m_session->coreStrand(), execution::SingleFlightPolicy::RejectIfBusy);
+            m_session->strand(), execution::SingleFlightPolicy::RejectIfBusy);
         m_psbt_save_task = std::make_unique<execution::AsyncTask>(
-            m_session->coreStrand(), execution::SingleFlightPolicy::RejectIfBusy);
+            m_session->strand(), execution::SingleFlightPolicy::RejectIfBusy);
         if (auto* prefs = m_session->preferences()) {
             const QString key = persistedReceiveAddressTypeKey();
             const QPointer<WalletQmlModel> guard{this};
@@ -980,7 +980,7 @@ void WalletQmlModel::refreshSelectedBalance()
         m_cached_selected_available_balance.reset();
     }
     const QPointer<WalletQmlModel> guard{this};
-    m_session->postCore([guard, revision, has_selected, coin_control](interfaces::Wallet& wallet) {
+    m_session->post([guard, revision, has_selected, coin_control](interfaces::Wallet& wallet) {
         const CAmount available = wallet.getAvailableBalance(coin_control);
         guithread::PostToGui([guard, revision, has_selected, available] {
             if (!guard || guard->m_stopping || revision != guard->m_selected_balance_revision) return;
@@ -1187,7 +1187,7 @@ void WalletQmlModel::setCustomFeeTarget(unsigned int target)
 
     const quint64 lookup_id = ++m_custom_fee_lookup_id;
     const QPointer<WalletQmlModel> guard{this};
-    m_session->postCore([guard, lookup_id, base_coin_control, target](interfaces::Wallet& wallet) {
+    m_session->post([guard, lookup_id, base_coin_control, target](interfaces::Wallet& wallet) {
         const wallet::CCoinControl control{NetworkTargetCoinControl(wallet, base_coin_control, target)};
         const CAmount rate = control.m_feerate ? control.m_feerate->GetFeePerK()
             : wallet.getMinimumFee(FEE_RATE_BASIS_VBYTES, control, nullptr, nullptr);
@@ -1493,7 +1493,7 @@ void WalletQmlModel::setDefaultReceiveAddressType(const QString& address_type)
             const std::string wallet_name = name().toStdString();
             const std::string type_str = address_type.toStdString();
             const QPointer<WalletQmlModel> guard{this};
-            m_node_session->postNode([guard, wallet_name, type_str](interfaces::Node& node) {
+            m_node_session->post([guard, wallet_name, type_str](interfaces::Node& node) {
                 QString error;
                 try {
                     auto preferences = node.getPersistentSetting("qml_receive_address_types");
@@ -1570,7 +1570,7 @@ bool WalletQmlModel::setCurrentPaymentRequestAddress(QString address)
     savePersistedReceiveAddress(address);
 
     const QPointer<WalletQmlModel> guard{this};
-    m_session->postCore([address, guard](interfaces::Wallet& wallet) {
+    m_session->post([address, guard](interfaces::Wallet& wallet) {
         const QString label = GetAddressLabelOnStrand(wallet, address);
         if (label.isEmpty()) return;
         guithread::PostToGui([guard, address, label] {
@@ -1647,7 +1647,7 @@ bool WalletQmlModel::ensureReceivingAddressInternal(std::optional<SecureString> 
     };
 
     const QPointer<WalletQmlModel> guard{this};
-    const bool posted = m_session->postCore(
+    const bool posted = m_session->post(
         [guard, secure_pass, next, type, explicit_type, output_type = *parsed,
          current_address, current_dest, current_paid, draft_uses_receiving, persisted_address](interfaces::Wallet& wallet) mutable {
             EnsureResult out;
@@ -1882,7 +1882,7 @@ bool WalletQmlModel::commitPaymentRequestInternal(std::optional<SecureString> pa
     };
 
     const QPointer<WalletQmlModel> guard{this};
-    const bool posted = m_session->postCore(
+    const bool posted = m_session->post(
         [guard, secure_pass, from_receiving, is_update, request_id_text,
          initial_address, initial_dest, output_type, previous_note,
          request_entry = std::move(request_entry)](interfaces::Wallet& wallet) mutable {
@@ -2072,7 +2072,7 @@ bool WalletQmlModel::removeReceiveRequest(const QString& request_id)
     if (!IsValidDestination(destination)) return false;
 
     const QPointer<WalletQmlModel> guard{this};
-    return m_session->postCore([guard, destination, request_id](interfaces::Wallet& wallet) {
+    return m_session->post([guard, destination, request_id](interfaces::Wallet& wallet) {
         const bool removed = wallet.setAddressReceiveRequest(destination, request_id.toStdString(), std::string{});
         guithread::PostToGui([guard, request_id, removed] {
             if (!guard || guard->m_stopping) return;
@@ -2163,7 +2163,7 @@ bool WalletQmlModel::updatePaymentRequest(const QString& request_id, qint64 amou
     const std::optional<QString> previous_note = QString::fromStdString(existing->recipient.noteSelf);
 
     const QPointer<WalletQmlModel> guard{this};
-    return m_session->postCore(
+    return m_session->post(
         [guard, destination, request_id, address, note, previous_note,
          updated = std::move(updated)](interfaces::Wallet& wallet) mutable {
             const bool saved = wallet.setAddressReceiveRequest(
@@ -2219,7 +2219,7 @@ void WalletQmlModel::refreshReceiveRequestPayments()
 
     const QPointer<WalletQmlModel> guard{this};
     m_receive_reconciliation_pending = true;
-    m_session->postCore([addresses, active_receiving_address,
+    m_session->post([addresses, active_receiving_address,
                          entries = std::move(current_entries), guard](interfaces::Wallet& wallet) mutable {
         ReceiveRequestPaymentScan scan;
         bool failed{false};
@@ -2342,7 +2342,7 @@ void WalletQmlModel::handleReceiveTransactionUpdate(
     };
 
     const QPointer<WalletQmlModel> guard{this};
-    const bool posted = m_session->postCore(
+    const bool posted = m_session->post(
         [guard, pending, id, change, notification_generation, notification_unit, notification_wallet,
          request_addresses, active_receiving_address,
          txids_by_address, unpaid_entries = std::move(unpaid_entries)](interfaces::Wallet& wallet) mutable {
@@ -2474,7 +2474,7 @@ void WalletQmlModel::pollUnconfirmedReceiveRequestPayments()
     const auto revision = m_receive_payment_revision;
     const QPointer<WalletQmlModel> guard{this};
     m_receive_payment_poll_pending = true;
-    m_session->postCore([txids, revision, guard](interfaces::Wallet& wallet) {
+    m_session->post([txids, revision, guard](interfaces::Wallet& wallet) {
         UnconfirmedReceiveRequestPaymentCheck check;
         bool failed{false};
         try {
@@ -2586,7 +2586,7 @@ bool WalletQmlModel::setAddressLabel(const QString& address, const QString& labe
     }
 
     const QPointer<WalletQmlModel> guard{this};
-    return m_session->postCore(
+    return m_session->post(
         [guard, destination, address, label,
          entries = std::move(entries_to_sync)](interfaces::Wallet& wallet) mutable {
             if (!WriteAddressBookLabelOnStrand(wallet, address, label)) return;
@@ -2622,7 +2622,7 @@ void WalletQmlModel::syncPaymentRequestNoteToAddress(const QString& address, con
     if (entries_to_sync.empty()) return;
 
     const QPointer<WalletQmlModel> guard{this};
-    m_session->postCore([guard, destination, entries = std::move(entries_to_sync)](interfaces::Wallet& wallet) mutable {
+    m_session->post([guard, destination, entries = std::move(entries_to_sync)](interfaces::Wallet& wallet) mutable {
         std::vector<QmlRecentRequestEntry> persisted;
         for (auto& entry : entries) {
             if (wallet.setAddressReceiveRequest(destination, QString::number(entry.id).toStdString(),
@@ -3223,7 +3223,7 @@ bool WalletQmlModel::broadcastCurrentTransaction()
     const CTransactionRef tx{m_broadcast_tx};
     m_broadcast_pending = true;
     const QPointer<WalletQmlModel> guard{this};
-    const bool posted = m_node_session->postNode([guard, tx](interfaces::Node& node) {
+    const bool posted = m_node_session->post([guard, tx](interfaces::Node& node) {
         std::string error_string;
         const node::TransactionError error{
             node.broadcastTransaction(tx, node::DEFAULT_MAX_RAW_TX_FEE_RATE.GetFeePerK(), node::DEFAULT_MAX_RAW_TX_FEE_RATE, error_string)};
@@ -3988,7 +3988,7 @@ void WalletQmlModel::setCustomFeeRate(const QString& fee_rate)
         if (const auto requested_rate = ParseCustomFeeRatePerKvB(m_custom_fee_rate, MinimumCustomFeeRatePerKvB(m_session.get()))) {
             const wallet::CCoinControl base_control{m_coin_control};
             const QPointer<WalletQmlModel> guard{this};
-            m_session->postCore([guard, lookup_id, base_control, requested = *requested_rate](interfaces::Wallet& wallet) {
+            m_session->post([guard, lookup_id, base_control, requested = *requested_rate](interfaces::Wallet& wallet) {
                 std::array<CAmount, CUSTOM_FEE_TARGETS.size()> target_rates{};
                 for (size_t i = 0; i < CUSTOM_FEE_TARGETS.size(); ++i) {
                     wallet::CCoinControl control{base_control};
