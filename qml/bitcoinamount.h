@@ -52,7 +52,7 @@ public:
 
     static QString satsToBtcString(qint64 sat);
 
-public Q_SLOTS:
+public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void flipUnit();
     void clear();
 

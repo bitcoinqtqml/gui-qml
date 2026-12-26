@@ -853,7 +853,7 @@ class WalletQmlModelTests : public QObject
 private:
     std::unique_ptr<ECC_Context> m_ecc_context;
 
-private Q_SLOTS:
+private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void initTestCase();
     void cleanupTestCase();
     void feeTargetIndex_mapsStandardTargets();

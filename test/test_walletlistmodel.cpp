@@ -92,7 +92,7 @@ class WalletListModelTests : public QObject
 private:
     QLocale m_previous_locale;
 
-private Q_SLOTS:
+private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void init();
     void cleanup();
     void listWalletDirMapsNameAndLoadStateRoles();

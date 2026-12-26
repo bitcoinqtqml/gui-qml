@@ -118,7 +118,7 @@ public:
     bool walletEnabled() const { return m_wallet_enabled; }
     QString state() const { return m_state; }
 
-public Q_SLOTS:
+public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void setIsDesktop(const bool value)
     {
         if (m_is_desktop == value) return;
@@ -5287,7 +5287,7 @@ public:
     // fixtures use the platform's fallback fonts there.
     bool supportsApplicationFonts() const { return QGuiApplication::platformName() != QStringLiteral("minimal"); }
 
-public Q_SLOTS:
+public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void applicationAvailable()
     {
         QCoreApplication::setOrganizationName(QStringLiteral("BitcoinCoreQmlTests"));

@@ -196,7 +196,7 @@ public:
     bool hideAmounts() const { return m_hide_amounts; }
     void setHideAmounts(bool hide);
 
-public Q_SLOTS:
+public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void setCustomDataDirString(const QString &new_custom_datadir_string) {
         m_custom_datadir_string = new_custom_datadir_string;
     }
