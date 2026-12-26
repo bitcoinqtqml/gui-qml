@@ -25,6 +25,7 @@
 #include <qml/models/walletqmlmodeltransaction.h>
 #include <script/signingprovider.h>
 #include <script/solver.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/mocknode.h>
 #include <test/mocks/mockwallet.h>
 #include <test/mocks/testsession.h>
@@ -995,6 +996,9 @@ private Q_SLOTS:
     void importPsbtFromFile_blocksUnauthenticatedLegacyWitnessUtxoFee();
     void importPsbtFromFile_acceptsAllWalletOwnedOutputs();
     void customFeeRateAcceptsLeadingDotAndRejectsOverflow();
+    void rebroadcastTransactionTracksPendingAndDeduplicates();
+    void rebroadcastTransactionHandlesErrorsExceptionsAndRetry();
+    void rebroadcastTransactionClearsPendingAndSuppressesLateCallbacksOnTeardown();
     void bumpTransactionOnLockedWalletRequiresPassword();
     void bumpTransactionWithPassphraseUnlocksCommitsAndRelocks();
     void bumpTransactionWithWrongPassphraseDoesNotSign();
@@ -4877,6 +4881,246 @@ void WalletQmlModelTests::customFeeRateAcceptsLeadingDotAndRejectsOverflow()
     QVERIFY(!model->customFeeRateValid());
     model->setCustomFeeRate(QStringLiteral("2100000000001"));
     QVERIFY(!model->customFeeRateValid());
+}
+
+void WalletQmlModelTests::rebroadcastTransactionTracksPendingAndDeduplicates()
+{
+    ManualExecutor executor;
+    auto wallet_backend = std::make_unique<MockWallet>();
+    MockWallet* wallet = wallet_backend.get();
+    std::vector<Txid> rebroadcasted;
+    wallet->rebroadcast_transaction_fn = [&](const Txid& txid) -> util::Expected<void, wallet::WalletError> {
+        rebroadcasted.push_back(txid);
+        return {};
+    };
+    auto session = WalletSession::Create(executor, std::move(wallet_backend));
+    WalletQmlModel model{session};
+    executor.drain();
+    QCoreApplication::processEvents();
+
+    const QString txid1 = QString::fromStdString(uint256{1}.ToString());
+    const QString txid1_upper = txid1.toUpper();
+    const QString txid2 = QString::fromStdString(uint256{2}.ToString());
+
+    QSignalSpy pending_spy{&model, &WalletQmlModel::pendingRebroadcastTxidsChanged};
+    QSignalSpy finished_spy{&model, &WalletQmlModel::transactionRebroadcastFinished};
+
+    bool pending_already_cleared_on_finish{false};
+    QObject::connect(&model, &WalletQmlModel::transactionRebroadcastFinished, &model,
+                     [&](const QString& id, const QString&) {
+                         if (id == txid1) {
+                             pending_already_cleared_on_finish = !model.pendingRebroadcastTxids().contains(txid1);
+                         }
+                     });
+
+    // Submit txid1 with uppercase hex; canonical lowercase is tracked and no work runs until stepped.
+    model.rebroadcastTransaction(txid1_upper);
+    QCOMPARE(model.pendingRebroadcastTxids(), QStringList{txid1});
+    QCOMPARE(pending_spy.count(), 1);
+    QCOMPARE(wallet->calls.rebroadcastTransaction.load(), 0);
+    QCOMPARE(finished_spy.count(), 0);
+
+    // Duplicate activation (same or mixed case) while pending is ignored with no second completion.
+    model.rebroadcastTransaction(txid1);
+    model.rebroadcastTransaction(txid1_upper);
+    QCOMPARE(model.pendingRebroadcastTxids(), QStringList{txid1});
+    QCOMPARE(pending_spy.count(), 1);
+
+    // Different txid can be queued concurrently on the wallet strand.
+    model.rebroadcastTransaction(txid2);
+    QStringList expected_both{txid1, txid2};
+    expected_both.sort();
+    QCOMPARE(model.pendingRebroadcastTxids(), expected_both);
+    QCOMPARE(pending_spy.count(), 2);
+    QCOMPARE(wallet->calls.rebroadcastTransaction.load(), 0);
+
+    // Advance worker tasks and flush GUI completions.
+    QVERIFY(executor.drain() >= 2);
+    QCoreApplication::processEvents();
+    QVERIFY(pending_already_cleared_on_finish);
+    QCOMPARE(wallet->calls.rebroadcastTransaction.load(), 2);
+    QCOMPARE(rebroadcasted.size(), size_t{2});
+    QCOMPARE(QString::fromStdString(rebroadcasted[0].ToString()), txid1);
+    QCOMPARE(QString::fromStdString(rebroadcasted[1].ToString()), txid2);
+    QVERIFY(model.pendingRebroadcastTxids().isEmpty());
+    QCOMPARE(finished_spy.count(), 2);
+    QCOMPARE(finished_spy.at(0).at(0).toString(), txid1);
+    QCOMPARE(finished_spy.at(0).at(1).toString(), QString{});
+    QCOMPARE(finished_spy.at(1).at(0).toString(), txid2);
+    QCOMPARE(finished_spy.at(1).at(1).toString(), QString{});
+
+    model.beginShutdown();
+    executor.drain();
+    QCoreApplication::processEvents();
+}
+
+void WalletQmlModelTests::rebroadcastTransactionHandlesErrorsExceptionsAndRetry()
+{
+    ManualExecutor executor;
+    auto wallet_backend = std::make_unique<MockWallet>();
+    MockWallet* wallet = wallet_backend.get();
+    auto session = WalletSession::Create(executor, std::move(wallet_backend));
+    WalletQmlModel model{session};
+    executor.drain();
+    QCoreApplication::processEvents();
+
+    const QString txid = QString::fromStdString(uint256{3}.ToString());
+    QSignalSpy finished_spy{&model, &WalletQmlModel::transactionRebroadcastFinished};
+
+    // Malformed txid fails via the unified completion path without touching worker or pending state.
+    model.rebroadcastTransaction(QStringLiteral("not-a-txid"));
+    QCOMPARE(finished_spy.count(), 1);
+    QCOMPARE(finished_spy.at(0).at(0).toString(), QStringLiteral("not-a-txid"));
+    QVERIFY(!finished_spy.at(0).at(1).toString().isEmpty());
+    QVERIFY(model.pendingRebroadcastTxids().isEmpty());
+    QCOMPARE(wallet->calls.rebroadcastTransaction.load(), 0);
+
+    // Core rejection preserves localized error text.
+    wallet->rebroadcast_transaction_fn = [](const Txid&) -> util::Expected<void, wallet::WalletError> {
+        return util::Unexpected{wallet::WalletError{
+            wallet::WalletErrorCode::GenericError,
+            bilingual_str{"raw failure", "Localized failure"}}};
+    };
+    finished_spy.clear();
+    model.rebroadcastTransaction(txid);
+    executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(finished_spy.count(), 1);
+    QCOMPARE(finished_spy.at(0).at(0).toString(), txid);
+    QCOMPARE(finished_spy.at(0).at(1).toString(), QStringLiteral("Localized failure"));
+    QVERIFY(model.pendingRebroadcastTxids().isEmpty());
+
+    // Empty backend failure message gets a non-empty fallback (never treated as success).
+    wallet->rebroadcast_transaction_fn = [](const Txid&) -> util::Expected<void, wallet::WalletError> {
+        return util::Unexpected{wallet::WalletError{wallet::WalletErrorCode::GenericError, bilingual_str{"", ""}}};
+    };
+    finished_spy.clear();
+    model.rebroadcastTransaction(txid);
+    executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(finished_spy.count(), 1);
+    QVERIFY(!finished_spy.at(0).at(1).toString().isEmpty());
+
+    // Caught std::exception and unknown exception route through the same signal.
+    wallet->rebroadcast_transaction_fn = [](const Txid&) -> util::Expected<void, wallet::WalletError> {
+        throw std::runtime_error("backend exploded");
+    };
+    finished_spy.clear();
+    model.rebroadcastTransaction(txid);
+    executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(finished_spy.count(), 1);
+    QCOMPARE(finished_spy.at(0).at(1).toString(), QStringLiteral("backend exploded"));
+
+    wallet->rebroadcast_transaction_fn = [](const Txid&) -> util::Expected<void, wallet::WalletError> {
+        throw 42;
+    };
+    finished_spy.clear();
+    model.rebroadcastTransaction(txid);
+    executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(finished_spy.count(), 1);
+    QVERIFY(!finished_spy.at(0).at(1).toString().isEmpty());
+
+    // Retry after failure succeeds cleanly.
+    wallet->rebroadcast_transaction_fn = [](const Txid&) -> util::Expected<void, wallet::WalletError> {
+        return {};
+    };
+    finished_spy.clear();
+    model.rebroadcastTransaction(txid);
+    executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(finished_spy.count(), 1);
+    QCOMPARE(finished_spy.at(0).at(0).toString(), txid);
+    QCOMPARE(finished_spy.at(0).at(1).toString(), QString{});
+    QVERIFY(model.pendingRebroadcastTxids().isEmpty());
+
+    // Refusal to queue (closed executor) clears pending state before emitting failure.
+    executor.close();
+    finished_spy.clear();
+    bool pending_cleared_on_refusal{false};
+    QObject::connect(&model, &WalletQmlModel::transactionRebroadcastFinished, &model,
+                     [&](const QString&, const QString&) {
+                         pending_cleared_on_refusal = model.pendingRebroadcastTxids().isEmpty();
+                     });
+    model.rebroadcastTransaction(txid);
+    QVERIFY(pending_cleared_on_refusal);
+    QCOMPARE(finished_spy.count(), 1);
+    QVERIFY(!finished_spy.at(0).at(1).toString().isEmpty());
+
+    model.beginShutdown();
+    QCoreApplication::processEvents();
+}
+
+void WalletQmlModelTests::rebroadcastTransactionClearsPendingAndSuppressesLateCallbacksOnTeardown()
+{
+    const QString txid = QString::fromStdString(uint256{4}.ToString());
+
+    // 1. Unload notification clears pending state and suppresses late worker completions.
+    {
+        ManualExecutor executor;
+        auto wallet_backend = std::make_unique<MockWallet>();
+        interfaces::Wallet::UnloadFn unload_cb;
+        wallet_backend->handle_unload_fn = [&](interfaces::Wallet::UnloadFn fn) {
+            unload_cb = std::move(fn);
+            return nullptr;
+        };
+        wallet_backend->rebroadcast_transaction_fn = [](const Txid&) -> util::Expected<void, wallet::WalletError> {
+            return {};
+        };
+        auto session = WalletSession::Create(executor, std::move(wallet_backend));
+        WalletQmlModel model{session};
+        executor.drain();
+        QCoreApplication::processEvents();
+        QVERIFY(static_cast<bool>(unload_cb));
+
+        QSignalSpy finished_spy{&model, &WalletQmlModel::transactionRebroadcastFinished};
+        model.rebroadcastTransaction(txid);
+        QCOMPARE(model.pendingRebroadcastTxids(), QStringList{txid});
+
+        // Unload arrives before the worker task executes.
+        unload_cb();
+        QCoreApplication::processEvents();
+        QVERIFY(model.pendingRebroadcastTxids().isEmpty());
+
+        executor.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(finished_spy.count(), 0);
+
+        // Calling rebroadcast after unload reports unavailable through the unified signal.
+        model.rebroadcastTransaction(txid);
+        QCOMPARE(finished_spy.count(), 1);
+        QVERIFY(!finished_spy.at(0).at(1).toString().isEmpty());
+
+        model.beginShutdown();
+        executor.drain();
+        QCoreApplication::processEvents();
+    }
+
+    // 2. Shutdown clears pending state and suppresses late completion; destroying the model is safe.
+    {
+        ManualExecutor executor;
+        auto wallet_backend = std::make_unique<MockWallet>();
+        wallet_backend->rebroadcast_transaction_fn = [](const Txid&) -> util::Expected<void, wallet::WalletError> {
+            return {};
+        };
+        auto session = WalletSession::Create(executor, std::move(wallet_backend));
+        auto model = std::make_unique<WalletQmlModel>(session);
+        executor.drain();
+        QCoreApplication::processEvents();
+
+        QSignalSpy finished_spy{model.get(), &WalletQmlModel::transactionRebroadcastFinished};
+        model->rebroadcastTransaction(txid);
+        QCOMPARE(model->pendingRebroadcastTxids(), QStringList{txid});
+
+        model->beginShutdown();
+        QVERIFY(model->pendingRebroadcastTxids().isEmpty());
+        model.reset();
+
+        executor.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(finished_spy.count(), 0);
+    }
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN
