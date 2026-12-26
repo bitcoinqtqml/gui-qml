@@ -5,13 +5,12 @@
 #include <qml/peerstatsutil.h>
 
 #include <protocol.h>
+#include <util/check.h>
 #include <util/time.h>
 
 #include <QObject>
 #include <QString>
 #include <QStringList>
-
-#include <cassert>
 
 using namespace std::chrono_literals;
 
@@ -34,7 +33,7 @@ QString ConnectionTypeToQString(ConnectionType conn_type, bool prepend_direction
     case ConnectionType::ADDR_FETCH: return prefix + QObject::tr("Address Fetch");
     case ConnectionType::PRIVATE_BROADCAST: return prefix + QObject::tr("Private Broadcast");
     }
-    assert(false);
+    AssertUnreachable();
 }
 
 QString NetworkToQString(Network net)
@@ -47,9 +46,9 @@ QString NetworkToQString(Network net)
     case NET_I2P: return QObject::tr("I2P", "network name");
     case NET_CJDNS: return QObject::tr("CJDNS", "network name");
     case NET_INTERNAL: return "Internal";
-    case NET_MAX: assert(false);
+    case NET_MAX: AssertUnreachable();
     }
-    assert(false);
+    AssertUnreachable();
 }
 
 QString TransportToQString(TransportProtocolType transport)

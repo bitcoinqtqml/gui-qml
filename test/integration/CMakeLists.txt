@@ -1,3 +1,7 @@
+# Copyright (c) 2026 The Bitcoin Core developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
 add_library(bitcoinqml_test_application STATIC fixture/test_application.cpp)
 target_include_directories(bitcoinqml_test_application PUBLIC
   ${PROJECT_SOURCE_DIR}

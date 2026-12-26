@@ -6,8 +6,8 @@
 
 #include <logging.h>
 #include <support/cleanse.h>
+#include <util/check.h>
 
-#include <cassert>
 #include <cstddef>
 #include <string>
 
@@ -41,7 +41,7 @@ QString GraphicsApi(QQuickWindow* window)
     case QSGRendererInterface::Direct3D12: return "Direct3D 12 via a graphics abstraction layer";
 #endif
     } // no default case, so the compiler can warn about missing cases
-    assert(false);
+    AssertUnreachable();
 }
 
 void LogQtInfo()

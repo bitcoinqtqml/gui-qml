@@ -4,7 +4,6 @@
 
 #include <qml/bitcoinunits.h>
 
-#include <cassert>
 #include <cstdlib>
 #include <limits>
 
@@ -22,7 +21,7 @@ qint64 QmlBitcoinUnits::factor(Unit unit)
     case Unit::uBTC: return 100;
     case Unit::SAT: return 1;
     }
-    assert(false);
+    std::abort();
 }
 
 int QmlBitcoinUnits::decimals(Unit unit)
@@ -33,7 +32,7 @@ int QmlBitcoinUnits::decimals(Unit unit)
     case Unit::uBTC: return 2;
     case Unit::SAT: return 0;
     }
-    assert(false);
+    std::abort();
 }
 
 QString QmlBitcoinUnits::format(Unit unit, CAmount amount, bool plussign, SeparatorStyle separators)
@@ -108,7 +107,7 @@ QString QmlBitcoinUnits::label(Unit unit)
     case Unit::uBTC: return QStringLiteral("bits");
     case Unit::SAT: return QStringLiteral("sat");
     }
-    assert(false);
+    std::abort();
 }
 
 QString QmlBitcoinUnits::label(Unit unit, CAmount amount)
@@ -126,5 +125,5 @@ QString QmlBitcoinUnits::displayLabel(Unit unit, CAmount amount)
     case Unit::SAT:
         return label(unit, amount);
     }
-    assert(false);
+    std::abort();
 }
