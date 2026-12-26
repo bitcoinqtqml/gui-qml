@@ -4824,6 +4824,121 @@ private:
     QQmlContext* m_context;
 };
 
+class QmlTestEnvironment : public QObject
+{
+public:
+    explicit QmlTestEnvironment(QObject* parent = nullptr)
+        : QObject(parent)
+    {
+        other_peer_details_model.m_node_id = 8;
+        other_peer_details_model.m_raw_address = QStringLiteral("192.0.2.1");
+        other_peer_details_model.m_address = QStringLiteral("192.0.2.1:8333");
+        peer_list_model_proxy.setPeerDetailsForTest(&peer_details_model);
+        recipients_model.setCurrent(&send_recipient);
+        wallet_model.setTransactionActivityModel(&transaction_activity_model);
+        wallet_model.setBumpModel(&bump_model);
+        wallet_model.setRecipients(&recipients_model);
+        wallet_model.setCoinsListModel(&coins_list_model);
+        wallet_model.setCurrentTransaction(&wallet_transaction);
+        wallet_model.setCurrentPaymentRequest(&payment_request);
+        wallet_controller.setSelectedWalletObject(&wallet_model);
+
+        second_recipients_model.setCurrent(&second_send_recipient);
+        second_wallet_model.setTransactionActivityModel(&second_transaction_activity_model);
+        second_wallet_model.setBumpModel(&second_bump_model);
+        second_wallet_model.setRecipients(&second_recipients_model);
+        second_wallet_model.setCoinsListModel(&second_coins_list_model);
+        second_wallet_model.setCurrentTransaction(&second_wallet_transaction);
+        second_wallet_model.setCurrentPaymentRequest(&second_payment_request);
+        second_wallet_model.setProperty("name", QStringLiteral("second"));
+
+        for (QObject* object : {
+                 static_cast<QObject*>(&test_accessibility),
+                 static_cast<QObject*>(&test_image),
+                 static_cast<QObject*>(&test_resources),
+                 static_cast<QObject*>(&options_model),
+                 static_cast<QObject*>(&chain_model),
+                 static_cast<QObject*>(&block_clock_model),
+                 static_cast<QObject*>(&node_model),
+                 static_cast<QObject*>(&peer_table_model),
+                 static_cast<QObject*>(&network_traffic_tower),
+                 static_cast<QObject*>(&network_status_model),
+                 static_cast<QObject*>(&peer_details_model),
+                 static_cast<QObject*>(&other_peer_details_model),
+                 static_cast<QObject*>(&peer_list_model_proxy),
+                 static_cast<QObject*>(&ban_list_model),
+                 static_cast<QObject*>(&wallet_transaction),
+                 static_cast<QObject*>(&payment_request),
+                 static_cast<QObject*>(&send_recipient),
+                 static_cast<QObject*>(&recipients_model),
+                 static_cast<QObject*>(&coins_list_model),
+                 static_cast<QObject*>(&transaction_activity_model),
+                 static_cast<QObject*>(&bump_model),
+                 static_cast<QObject*>(&wallet_model),
+                 static_cast<QObject*>(&wallet_controller),
+                 static_cast<QObject*>(&external_signer_model),
+                 static_cast<QObject*>(&wallet_list_model),
+                 static_cast<QObject*>(&desktop_window_behavior_model),
+                 static_cast<QObject*>(&desktop_tray_icon_controller),
+                 static_cast<QObject*>(&rpc_console_model),
+                 static_cast<QObject*>(&debug_log_model),
+                 static_cast<QObject*>(&url_opener),
+                 static_cast<QObject*>(&second_wallet_transaction),
+                 static_cast<QObject*>(&second_payment_request),
+                 static_cast<QObject*>(&second_send_recipient),
+                 static_cast<QObject*>(&second_recipients_model),
+                 static_cast<QObject*>(&second_coins_list_model),
+                 static_cast<QObject*>(&second_transaction_activity_model),
+                 static_cast<QObject*>(&second_bump_model),
+                 static_cast<QObject*>(&second_wallet_model),
+                 static_cast<QObject*>(&test_locale),
+             }) {
+            QQmlEngine::setObjectOwnership(object, QQmlEngine::CppOwnership);
+        }
+    }
+
+    TestAccessibility test_accessibility;
+    TestImage test_image;
+    TestResources test_resources;
+    MockOptionsModel options_model;
+    MockChainModel chain_model;
+    MockBlockClockModel block_clock_model;
+    MockNodeModel node_model;
+    MockPeerTableModel peer_table_model;
+    MockNetworkTrafficTower network_traffic_tower;
+    MockNetworkStatusModel network_status_model;
+    MockPeerDetailsModel peer_details_model;
+    MockPeerDetailsModel other_peer_details_model;
+    MockPeerListModelProxy peer_list_model_proxy;
+    MockBanListModel ban_list_model;
+    MockWalletQmlModelTransaction wallet_transaction;
+    MockPaymentRequest payment_request;
+    MockSendRecipient send_recipient;
+    MockRecipientsModel recipients_model;
+    MockCoinsListModel coins_list_model;
+    MockTransactionActivityModel transaction_activity_model;
+    MockBumpTransactionModel bump_model;
+    MockWalletQmlModel wallet_model;
+    MockWalletController wallet_controller;
+    MockExternalSignerModel external_signer_model;
+    MockWalletListModel wallet_list_model;
+    MockDesktopWindowBehaviorModel desktop_window_behavior_model;
+    MockDesktopTrayIconController desktop_tray_icon_controller;
+    MockRpcConsoleModel rpc_console_model;
+    MockDebugLogModel debug_log_model;
+    MockUrlOpener url_opener{std::make_shared<MockUrlOpener::State>()};
+    // A second, fully independent wallet for per-wallet view tests.
+    MockWalletQmlModelTransaction second_wallet_transaction;
+    MockPaymentRequest second_payment_request;
+    MockSendRecipient second_send_recipient;
+    MockRecipientsModel second_recipients_model;
+    MockCoinsListModel second_coins_list_model;
+    MockTransactionActivityModel second_transaction_activity_model;
+    MockBumpTransactionModel second_bump_model;
+    MockWalletQmlModel second_wallet_model;
+    TestLocale test_locale;
+};
+
 class QmlTestsSetup : public QObject
 {
     Q_OBJECT
@@ -4950,100 +5065,41 @@ public Q_SLOTS:
         engine->addImageProvider(QStringLiteral("qr"), new QRImageProvider);
         engine->addImportPath(QStringLiteral(BITCOINQML_QML_TEST_MOCKS_DIR));
         LocaleFormat::setLanguage(QString{});
-        static TestAccessibility test_accessibility;
-        static TestImage test_image;
-        static TestResources test_resources;
-        static MockOptionsModel options_model;
-        static MockChainModel chain_model;
-        static MockBlockClockModel block_clock_model;
-        static MockNodeModel node_model;
-        static MockPeerTableModel peer_table_model;
-        static MockNetworkTrafficTower network_traffic_tower;
-        static MockNetworkStatusModel network_status_model;
-        static MockPeerListModelProxy peer_list_model_proxy;
-        static MockBanListModel ban_list_model;
-        static MockPeerDetailsModel peer_details_model;
-        static MockPeerDetailsModel other_peer_details_model;
-        other_peer_details_model.m_node_id = 8;
-        other_peer_details_model.m_raw_address = QStringLiteral("192.0.2.1");
-        other_peer_details_model.m_address = QStringLiteral("192.0.2.1:8333");
-        QQmlEngine::setObjectOwnership(&peer_details_model, QQmlEngine::CppOwnership);
-        peer_list_model_proxy.setPeerDetailsForTest(&peer_details_model);
-        static MockWalletQmlModelTransaction wallet_transaction;
-        static MockPaymentRequest payment_request;
-        static MockSendRecipient send_recipient;
-        static MockRecipientsModel recipients_model;
-        static MockCoinsListModel coins_list_model;
-        static MockWalletQmlModel wallet_model;
-        static MockWalletController wallet_controller;
-        static MockExternalSignerModel external_signer_model;
-        static MockWalletListModel wallet_list_model;
-        static MockTransactionActivityModel transaction_activity_model;
-        static MockBumpTransactionModel bump_model;
-        static MockDesktopWindowBehaviorModel desktop_window_behavior_model;
-        static MockDesktopTrayIconController desktop_tray_icon_controller;
-        static MockRpcConsoleModel rpc_console_model;
-        static MockDebugLogModel debug_log_model;
-        auto* url_opener = new MockUrlOpener(std::make_shared<MockUrlOpener::State>(), engine);
-        recipients_model.setCurrent(&send_recipient);
-        wallet_model.setTransactionActivityModel(&transaction_activity_model);
-        wallet_model.setBumpModel(&bump_model);
-        wallet_model.setRecipients(&recipients_model);
-        wallet_model.setCoinsListModel(&coins_list_model);
-        wallet_model.setCurrentTransaction(&wallet_transaction);
-        wallet_model.setCurrentPaymentRequest(&payment_request);
-        wallet_controller.setSelectedWalletObject(&wallet_model);
-        // A second, fully independent wallet for per-wallet view tests.
-        static MockWalletQmlModelTransaction second_wallet_transaction;
-        static MockPaymentRequest second_payment_request;
-        static MockSendRecipient second_send_recipient;
-        static MockRecipientsModel second_recipients_model;
-        static MockCoinsListModel second_coins_list_model;
-        static MockTransactionActivityModel second_transaction_activity_model;
-        static MockBumpTransactionModel second_bump_model;
-        static MockWalletQmlModel second_wallet_model;
-        second_recipients_model.setCurrent(&second_send_recipient);
-        second_wallet_model.setTransactionActivityModel(&second_transaction_activity_model);
-        second_wallet_model.setBumpModel(&second_bump_model);
-        second_wallet_model.setRecipients(&second_recipients_model);
-        second_wallet_model.setCoinsListModel(&second_coins_list_model);
-        second_wallet_model.setCurrentTransaction(&second_wallet_transaction);
-        second_wallet_model.setCurrentPaymentRequest(&second_payment_request);
-        second_wallet_model.setProperty("name", QStringLiteral("second"));
-        engine->rootContext()->setContextProperty(QStringLiteral("optionsModel"), &options_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("chainModel"), &chain_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("blockClockModel"), &block_clock_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("nodeModel"), &node_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("debugLogModel"), &debug_log_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("testUrlOpener"), url_opener);
-        engine->rootContext()->setContextProperty(QStringLiteral("peerTableModel"), &peer_table_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("networkTrafficTower"), &network_traffic_tower);
-        engine->rootContext()->setContextProperty(QStringLiteral("testNetworkTrafficTower"), &network_traffic_tower);
-        engine->rootContext()->setContextProperty(QStringLiteral("networkStatusModel"), &network_status_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("peerListModelProxy"), &peer_list_model_proxy);
-        engine->rootContext()->setContextProperty(QStringLiteral("banListModel"), &ban_list_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("testPeerDetailsModel"), &peer_details_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("otherPeerDetailsModel"), &other_peer_details_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("walletController"), &wallet_controller);
-        engine->rootContext()->setContextProperty(QStringLiteral("externalSignerModel"), &external_signer_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("walletListModel"), &wallet_list_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("testWalletModel"), &wallet_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("testSecondWalletModel"), &second_wallet_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("testWalletTransaction"), &wallet_transaction);
-        engine->rootContext()->setContextProperty(QStringLiteral("testPaymentRequest"), &payment_request);
-        engine->rootContext()->setContextProperty(QStringLiteral("testTransactionActivityModel"), &transaction_activity_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("testSendRecipient"), &send_recipient);
-        engine->rootContext()->setContextProperty(QStringLiteral("testRecipientsModel"), &recipients_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("testCoinsListModel"), &coins_list_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("testBumpModel"), &bump_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("desktopWindowBehaviorModel"), &desktop_window_behavior_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("desktopTrayIconController"), &desktop_tray_icon_controller);
-        engine->rootContext()->setContextProperty(QStringLiteral("rpcConsoleModel"), &rpc_console_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("testAccessibility"), &test_accessibility);
-        engine->rootContext()->setContextProperty(QStringLiteral("testImage"), &test_image);
-        engine->rootContext()->setContextProperty(QStringLiteral("testResources"), &test_resources);
-        engine->rootContext()->setContextProperty(QStringLiteral("testDebugLogModel"), &debug_log_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("testLocale"), new TestLocale(engine));
+        auto* env = new QmlTestEnvironment(engine);
+        engine->rootContext()->setContextProperty(QStringLiteral("optionsModel"), &env->options_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("chainModel"), &env->chain_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("blockClockModel"), &env->block_clock_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("nodeModel"), &env->node_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("debugLogModel"), &env->debug_log_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("testUrlOpener"), &env->url_opener);
+        engine->rootContext()->setContextProperty(QStringLiteral("peerTableModel"), &env->peer_table_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("networkTrafficTower"), &env->network_traffic_tower);
+        engine->rootContext()->setContextProperty(QStringLiteral("testNetworkTrafficTower"), &env->network_traffic_tower);
+        engine->rootContext()->setContextProperty(QStringLiteral("networkStatusModel"), &env->network_status_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("peerListModelProxy"), &env->peer_list_model_proxy);
+        engine->rootContext()->setContextProperty(QStringLiteral("banListModel"), &env->ban_list_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("testPeerDetailsModel"), &env->peer_details_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("otherPeerDetailsModel"), &env->other_peer_details_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("walletController"), &env->wallet_controller);
+        engine->rootContext()->setContextProperty(QStringLiteral("externalSignerModel"), &env->external_signer_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("walletListModel"), &env->wallet_list_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("testWalletModel"), &env->wallet_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("testSecondWalletModel"), &env->second_wallet_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("testWalletTransaction"), &env->wallet_transaction);
+        engine->rootContext()->setContextProperty(QStringLiteral("testPaymentRequest"), &env->payment_request);
+        engine->rootContext()->setContextProperty(QStringLiteral("testTransactionActivityModel"), &env->transaction_activity_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("testSendRecipient"), &env->send_recipient);
+        engine->rootContext()->setContextProperty(QStringLiteral("testRecipientsModel"), &env->recipients_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("testCoinsListModel"), &env->coins_list_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("testBumpModel"), &env->bump_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("desktopWindowBehaviorModel"), &env->desktop_window_behavior_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("desktopTrayIconController"), &env->desktop_tray_icon_controller);
+        engine->rootContext()->setContextProperty(QStringLiteral("rpcConsoleModel"), &env->rpc_console_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("testAccessibility"), &env->test_accessibility);
+        engine->rootContext()->setContextProperty(QStringLiteral("testImage"), &env->test_image);
+        engine->rootContext()->setContextProperty(QStringLiteral("testResources"), &env->test_resources);
+        engine->rootContext()->setContextProperty(QStringLiteral("testDebugLogModel"), &env->debug_log_model);
+        engine->rootContext()->setContextProperty(QStringLiteral("testLocale"), &env->test_locale);
         engine->addImportPath(QStringLiteral(BITCOINQML_QML_SOURCE_DIR));
     }
 

@@ -455,7 +455,6 @@ TestCase {
     }
 
     function test_calendarFollowsAppLanguageWithLatinDigits() {
-        wait(0)
         testLocale.setLanguage("ar")
         try {
             const calendar = create(calendarComponent, rtlHost)
