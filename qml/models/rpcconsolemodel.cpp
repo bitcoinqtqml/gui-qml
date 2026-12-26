@@ -453,6 +453,7 @@ bool RpcConsoleModel::submitCommand(const QString& command, const QString& walle
 
     setRecallWarning(QString{});
     m_pending_wallet_confirmation.reset();
+    m_pending_draft_wallet_confirmation.reset();
 
     if (m_history.isEmpty() || m_history.last().command != filtered_cmd || m_history.last().wallet_name != wallet_name) {
         m_history.append(HistoryEntry{filtered_cmd, wallet_name});
@@ -503,6 +504,7 @@ QString RpcConsoleModel::recallCommandRow(int row)
     if (!entry || entry->command.isEmpty()) return {};
     m_history_idx = -1;
     m_pending_text.clear();
+    m_pending_draft_wallet_confirmation.reset();
     m_pending_wallet_confirmation = PendingWalletConfirmation{entry->command, entry->walletName, std::nullopt};
     setRecallWarning(QString{});
     return entry->command;
@@ -514,12 +516,17 @@ QString RpcConsoleModel::browseHistory(int direction, const QString& currentText
 
     if (m_history_idx == -1) {
         m_pending_text = currentText;
+        m_pending_draft_wallet_confirmation = m_pending_wallet_confirmation;
     }
 
     int new_idx = m_history_idx + direction;
     if (new_idx < 0) {
         m_history_idx = -1;
-        m_pending_wallet_confirmation.reset();
+        m_pending_wallet_confirmation = m_pending_draft_wallet_confirmation;
+        if (m_pending_wallet_confirmation.has_value()) {
+            m_pending_wallet_confirmation->warned_target_wallet.reset();
+        }
+        m_pending_draft_wallet_confirmation.reset();
         setRecallWarning(QString{});
         return m_pending_text;
     }
@@ -537,6 +544,7 @@ void RpcConsoleModel::resetHistoryNavigation()
 {
     m_history_idx = -1;
     m_pending_text.clear();
+    m_pending_draft_wallet_confirmation.reset();
     m_pending_wallet_confirmation.reset();
     setRecallWarning(QString{});
 }

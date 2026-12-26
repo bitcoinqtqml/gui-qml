@@ -166,6 +166,7 @@ private:
     QVector<HistoryEntry> m_history;
     int m_history_idx{-1};
     QString m_pending_text;
+    std::optional<PendingWalletConfirmation> m_pending_draft_wallet_confirmation;
     std::optional<PendingWalletConfirmation> m_pending_wallet_confirmation;
     QString m_recall_warning;
     QString m_last_wallet_name;

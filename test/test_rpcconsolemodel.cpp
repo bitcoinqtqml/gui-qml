@@ -204,6 +204,7 @@ private Q_SLOTS:
     void sensitiveCommandsStayRedactedInOutputAndHistoryAfterClear();
     void historyRecallRefusedOnceWhenWalletTargetChanged();
     void recallCommandRowGuardsWalletTargetChange();
+    void historyNavigationPreservesRecalledWalletConfirmation();
 };
 
 void RpcConsoleModelTests::historyNavigationOldestToNewest()
@@ -896,6 +897,55 @@ void RpcConsoleModelTests::recallCommandRowGuardsWalletTargetChange()
     QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QString{}));
     QTRY_VERIFY(!model.executing());
     QCOMPARE(mock.lastUri(), QString{});
+}
+
+void RpcConsoleModelTests::historyNavigationPreservesRecalledWalletConfirmation()
+{
+    UriCapturingNode mock;
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
+
+    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("alpha")));
+    QTRY_VERIFY(!model.executing());
+    QVERIFY(model.submitCommand(QStringLiteral("getblockcount"), QStringLiteral("beta")));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/beta"));
+
+    auto* out = model.outputModel();
+    int alpha_row = -1;
+    for (int row = 0; row < out->rowCount(); ++row) {
+        if (out->get(row).value(QStringLiteral("command")).toString() == QLatin1String("getbalance")) {
+            alpha_row = row;
+            break;
+        }
+    }
+    QVERIFY(alpha_row >= 0);
+
+    // Edit command from wallet alpha, then browse Up and back Down to the draft.
+    const QString draft = model.recallCommandRow(alpha_row);
+    QCOMPARE(draft, QStringLiteral("getbalance"));
+    QCOMPARE(model.browseHistory(1, draft), QStringLiteral("getblockcount"));
+    QCOMPARE(model.browseHistory(-1, QStringLiteral("getblockcount")), QStringLiteral("getbalance"));
+
+    // Returning to the draft must still require confirmation before running in beta.
+    QVERIFY(!model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("beta")));
+    QVERIFY(!model.executing());
+    QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("\"beta\""),
+             qPrintable(model.recallWarning()));
+
+    // Pressing Down directly from the warned draft clears the banner and must re-warn.
+    QCOMPARE(model.browseHistory(-1, QStringLiteral("getbalance")), QStringLiteral("getbalance"));
+    QVERIFY(model.recallWarning().isEmpty());
+    QVERIFY(!model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("beta")));
+    QVERIFY(!model.executing());
+    QVERIFY2(model.recallWarning().contains("\"alpha\"") && model.recallWarning().contains("\"beta\""),
+             qPrintable(model.recallWarning()));
+
+    // Confirming with a second Enter executes in beta.
+    QVERIFY(model.submitCommand(QStringLiteral("getbalance"), QStringLiteral("beta")));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/beta"));
+    QVERIFY(model.recallWarning().isEmpty());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN
