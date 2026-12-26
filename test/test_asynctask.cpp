@@ -170,7 +170,7 @@ private Q_SLOTS:
         {
             execution::AsyncTask task{worker, execution::SingleFlightPolicy::RejectIfBusy, {}, QueueTo(gui)};
             QVERIFY(task.run(
-                []() -> int { throw std::runtime_error("boom"); },
+                [] [[noreturn]] () -> int { throw std::runtime_error("boom"); },
                 [](int) { QFAIL("should not succeed"); },
                 [&](std::exception_ptr err) {
                     try {
