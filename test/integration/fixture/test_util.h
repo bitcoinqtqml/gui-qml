@@ -101,6 +101,22 @@ inline bool Click(QObject* object)
     return true;
 }
 
+inline bool RightClick(QObject* object)
+{
+    auto* item = qobject_cast<QQuickItem*>(object);
+    if (!item) {
+        qWarning() << "RightClick target is missing or not a QQuickItem:" << object;
+        return false;
+    }
+    const QString target = item->objectName();
+    QString error;
+    if (!RightClickQuickItem(item, &error)) {
+        qWarning() << "RightClick failed for" << target << ":" << error;
+        return false;
+    }
+    return true;
+}
+
 //! Click an item without a pointer handler, only to assert that nothing changes.
 inline bool ClickWithoutHandler(QObject* object)
 {
@@ -133,6 +149,12 @@ inline bool Click(BitcoinQmlApplication& app, const char* name)
 {
     auto* object = WaitForVisible(app, name);
     return object && Click(object);
+}
+
+inline bool RightClick(BitcoinQmlApplication& app, const char* name)
+{
+    auto* object = WaitForVisible(app, name);
+    return object && RightClick(object);
 }
 
 inline bool SetText(BitcoinQmlApplication& app, const char* name, const QString& text)
