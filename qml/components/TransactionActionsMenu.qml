@@ -78,11 +78,7 @@ ContextMenu {
             }
             root.rebroadcastStatus = ""
             root.rebroadcastStatusIsError = false
-            const err = root.wallet.rebroadcastTransaction(root.txid)
-            if (err.length > 0) {
-                root.rebroadcastStatus = err
-                root.rebroadcastStatusIsError = true
-            }
+            root.wallet.rebroadcastTransaction(root.txid)
         }
     }
     CoreText {

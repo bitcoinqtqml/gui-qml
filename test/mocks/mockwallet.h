@@ -162,6 +162,7 @@ public:
     std::function<FeeReason(const wallet::CCoinControl&)> get_fee_reason_fn;
     std::function<CoinsList()> list_coins_fn;
     std::function<OutputType()> get_default_address_type_fn;
+    std::function<std::unique_ptr<interfaces::Handler>(UnloadFn)> handle_unload_fn;
     std::function<std::unique_ptr<interfaces::Handler>(TransactionChangedFn)> handle_transaction_changed_fn;
     std::function<bool(const Txid&)> transaction_can_be_broadcast_fn;
     std::function<util::Expected<void, wallet::WalletError>(const Txid&)> rebroadcast_transaction_fn;
@@ -271,6 +272,11 @@ public:
     {
         ++calls.getDefaultAddressType;
         return get_default_address_type_fn ? get_default_address_type_fn() : OutputType::BECH32;
+    }
+
+    std::unique_ptr<interfaces::Handler> handleUnload(UnloadFn fn) override
+    {
+        return handle_unload_fn ? handle_unload_fn(std::move(fn)) : nullptr;
     }
 
     std::unique_ptr<interfaces::Handler> handleTransactionChanged(TransactionChangedFn fn) override

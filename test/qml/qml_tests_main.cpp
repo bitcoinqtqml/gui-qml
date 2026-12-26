@@ -1341,6 +1341,7 @@ private:
     Q_PROPERTY(QString rebroadcastResponse MEMBER m_rebroadcast_response NOTIFY walletInfoChanged)
     Q_PROPERTY(QString lastRebroadcastTxid MEMBER m_last_rebroadcast_txid NOTIFY lastRebroadcastTxidChanged)
     Q_PROPERTY(int rebroadcastTransactionCalls MEMBER m_rebroadcast_transaction_calls NOTIFY rebroadcastTransactionCallsChanged)
+    Q_PROPERTY(QStringList pendingRebroadcastTxids READ pendingRebroadcastTxids NOTIFY pendingRebroadcastTxidsChanged)
 
 public:
     enum class KeyScheme {
@@ -1851,7 +1852,9 @@ public:
         Q_EMIT paymentRequestRemoved(request_id, true);
         return true;
     }
-    Q_INVOKABLE QString rebroadcastTransaction(const QString& txid)
+    QStringList m_pending_rebroadcast_txids;
+    QStringList pendingRebroadcastTxids() const { return m_pending_rebroadcast_txids; }
+    Q_INVOKABLE void rebroadcastTransaction(const QString& txid)
     {
         ++m_rebroadcast_transaction_calls;
         m_last_rebroadcast_txid = txid;
@@ -1860,7 +1863,6 @@ public:
         QMetaObject::invokeMethod(this, [this, txid, res = m_rebroadcast_response] {
             Q_EMIT transactionRebroadcastFinished(txid, res);
         }, Qt::QueuedConnection);
-        return QString{};
     }
 
 Q_SIGNALS:
@@ -1916,6 +1918,7 @@ Q_SIGNALS:
     void psbtSaveFinished(const QString& error);
     void lastRebroadcastTxidChanged();
     void rebroadcastTransactionCallsChanged();
+    void pendingRebroadcastTxidsChanged();
     void transactionRebroadcastFinished(const QString& txid, const QString& error);
 
 private:
