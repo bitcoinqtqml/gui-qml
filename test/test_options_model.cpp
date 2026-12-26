@@ -58,7 +58,7 @@ public:
 private:
     QString m_original_organization;
     QString m_original_application;
-private Q_SLOTS:
+private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void initTestCase()
     {
         SelectParams(ChainType::REGTEST);

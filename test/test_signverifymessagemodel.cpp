@@ -71,7 +71,7 @@ class SignVerifyMessageModelTests : public QObject
 private:
     ECC_Context m_ecc_context;
 
-private Q_SLOTS:
+private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void failedUnlockAndCancelRetainsEarlierSignatureAndClearsError()
     {
         ManualExecutor executor;

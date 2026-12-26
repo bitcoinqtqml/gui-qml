@@ -101,7 +101,7 @@ Q_SIGNALS:
 private Q_SLOTS:
     void syncFromModel();
 
-private:
+private: // NOLINT(readability-redundant-access-specifiers)
     int m_node_id{-1};
     CNetAddr m_addr;
     // Owned value snapshot so getters remain safe even after peer disconnect while deleteLater() is pending.

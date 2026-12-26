@@ -37,7 +37,7 @@ public:
     SettingsIntegrationTests(BitcoinQmlApplication& app, WalletMode wallet_mode)
         : m_app{app}, m_wallet_mode{wallet_mode} {}
 
-public Q_SLOTS:
+public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void recordOpenedUrl(const QUrl& url) { m_opened_urls.append(url); }
 
 private Q_SLOTS:

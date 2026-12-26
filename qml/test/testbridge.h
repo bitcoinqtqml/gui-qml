@@ -57,7 +57,7 @@ private Q_SLOTS:
     void handleClientData();
     void handleClientDisconnected();
 
-private:
+private: // NOLINT(readability-redundant-access-specifiers)
     struct NamedObjectEntry {
         QString object_name;
         QString class_name;
