@@ -85,7 +85,8 @@ QHash<int, QByteArray> TransactionActivityModel::roleNames() const
         {DateTimeRole, "date"}, {DepthRole, "depth"},
         {LabelRole, "label"}, {StatusRole, "status"},
         {TypeRole, "type"}, {TxidRole, "txid"},
-        {CanBumpRole, "canBump"}, {ReplacesTxidRole, "replacesTxid"},
+        {CanBumpRole, "canBump"}, {CanRebroadcastRole, "canRebroadcast"},
+        {ReplacesTxidRole, "replacesTxid"},
         {ReplacedByTxidRole, "replacedByTxid"}, {TimestampRole, "timestamp"},
         {IsPendingRequestRole, "isPendingRequest"}, {RequestIdRole, "requestId"},
         {NetAmountSatRole, "netAmountSat"},
@@ -126,14 +127,18 @@ bool TransactionActivityModel::updateStatus(interfaces::Wallet& wallet, Record& 
     int blocks{0};
     int64_t block_time{0};
     const uint256 txid{uint256::FromHex(record.activity.txid.toStdString()).value()};
-    if (!wallet.tryGetTxStatus(Txid::FromUint256(txid), status, blocks, block_time)) return false;
+    if (!wallet.tryGetTxStatus(Txid::FromUint256(txid), status, blocks, block_time)) {
+        record.can_rebroadcast = false;
+        return false;
+    }
 
     record.status_known = true;
     record.depth = status.depth_in_main_chain;
     record.blocks_to_maturity = status.blocks_to_maturity;
     record.block_height = record.depth > 0 ? status.block_height : 0;
+    const bool rebroadcast_candidate = record.depth == 0 && !status.is_abandoned && record.activity.type != Type::Mined;
     bool in_mempool{true};
-    if (record.depth == 0 && !status.is_abandoned && record.activity.type != Type::Mined) {
+    if (rebroadcast_candidate) {
         interfaces::WalletTxStatus details_status{};
         std::vector<std::string> messages;
         std::vector<std::string> payment_requests;
@@ -145,6 +150,7 @@ bool TransactionActivityModel::updateStatus(interfaces::Wallet& wallet, Record& 
             in_mempool = details_in_mempool;
         }
     }
+    record.can_rebroadcast = rebroadcast_candidate && wallet.transactionCanBeBroadcast(Txid::FromUint256(txid));
     if (record.activity.type == Type::Mined) {
         record.status = !status.is_in_main_chain ? Transaction::NotAccepted
             : status.blocks_to_maturity > 0 ? Transaction::Immature : Transaction::Confirmed;
@@ -384,13 +390,18 @@ TransactionActivityModel::Snapshot TransactionActivityModel::readSnapshot(
             statuses = true;
         }
     }
+    const auto is_depth_zero_poll_candidate = [](const Record& r) {
+        return r.status_known && r.depth == 0
+            && (r.status == Transaction::Unconfirmed
+                || (r.status == Transaction::NotAccepted && r.activity.type != Type::Mined));
+    };
     const bool retry = work.poll && !snapshot.retry.isEmpty();
     const bool check_unconfirmed = work.poll && std::any_of(snapshot.records.cbegin(), snapshot.records.cend(),
-        [](const Record& r) { return r.status_known && r.depth == 0 && r.status == Transaction::Unconfirmed; });
+        is_depth_zero_poll_candidate);
     if (statuses || retry || check_unconfirmed) {
         for (auto& record : snapshot.records) {
             if (cancelled.load()) return snapshot;
-            const bool is_unconfirmed = record.status_known && record.depth == 0 && record.status == Transaction::Unconfirmed;
+            const bool is_unconfirmed = is_depth_zero_poll_candidate(record);
             if (!statuses && !snapshot.retry.contains(record.activity.txid) && !(check_unconfirmed && is_unconfirmed)) continue;
             if (updateStatus(wallet, record)) snapshot.retry.remove(record.activity.txid);
             else snapshot.retry.insert(record.activity.txid);
@@ -520,6 +531,10 @@ void TransactionActivityModel::rebuildRows()
         const QVariantMap first = single ? actions.first().toMap() : QVariantMap{};
         const QString label = single ? first.value("label").toString() : QString{};
         search << label;
+        // UI policy: hide rebroadcast for originals marked as replaced while
+        // their replacement is active. Depth-0 NotAccepted transactions remain
+        // eligible even though they are inactive.
+        const bool can_rebroadcast = record.status_known && record.can_rebroadcast && !replaced;
         const QString id = QStringLiteral("tx:") + tx.txid;
         rows.insert(id, {
             {IdRole, id}, {TxidRole, tx.txid}, {LabelRole, label},
@@ -531,7 +546,7 @@ void TransactionActivityModel::rebuildRows()
             {TypeRole, LegacyType(tx.type)}, {ActivityTypeRole, static_cast<int>(tx.type)},
             {DepthRole, record.depth}, {StatusRole, record.status},
             {StatusKnownRole, record.status_known}, {BlocksToMaturityRole, record.blocks_to_maturity},
-            {CanBumpRole, false}, {IsInactiveRole, inactive},
+            {CanBumpRole, false}, {CanRebroadcastRole, can_rebroadcast}, {IsInactiveRole, inactive},
             {ReplacesTxidRole, tx.replaces_txid}, {ReplacedByTxidRole, tx.replaced_by_txid},
             {IsPendingRole, record.status_known && !inactive && record.depth == 0},
             {IsPendingRequestRole, false}, {RequestIdRole, QString{}},
@@ -560,7 +575,7 @@ void TransactionActivityModel::rebuildRows()
                 {IsPendingRequestRole, true}, {IsPendingRole, true}, {IsInactiveRole, false},
                 {TypeRole, int(Transaction::RecvWithAddress)}, {ActivityTypeRole, int(Receive)},
                 {DepthRole, 0}, {StatusRole, int(Transaction::Unconfirmed)}, {StatusKnownRole, false},
-                {CanBumpRole, false}, {FeeKnownRole, false},
+                {CanBumpRole, false}, {CanRebroadcastRole, false}, {FeeKnownRole, false},
                 {BlocksToMaturityRole, 0},
                 {ReplacesTxidRole, QString{}}, {ReplacedByTxidRole, QString{}},
                 {ActionsRole, QVariantList{}}, {ActionCountRole, 0},

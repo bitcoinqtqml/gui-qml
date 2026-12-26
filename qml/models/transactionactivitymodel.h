@@ -87,6 +87,7 @@ public:
         SearchTextRole,
         BlocksToMaturityRole,
         CanBumpRole,
+        CanRebroadcastRole,
     };
 
     explicit TransactionActivityModel(WalletQmlModel* wallet_model);
@@ -128,6 +129,7 @@ private:
         int blocks_to_maturity{0};
         int block_height{0};
         bool status_known{false};
+        bool can_rebroadcast{false};
         CTransactionRef transaction;
         // Compact ownership flags let a detail preview use the cached
         // transaction without another wallet read or address-book scan.
