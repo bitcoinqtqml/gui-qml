@@ -35,6 +35,24 @@ TestCase {
         }
     }
 
+    Component {
+        id: hiddenBannerContainerComponent
+        Item {
+            property alias banner: nestedBanner
+            visible: false
+            width: 400
+            height: 200
+
+            ToastBanner {
+                id: nestedBanner
+                width: 360
+                tone: ToastBanner.Success
+                text: "Queued notice"
+                dismissAfter: 1
+            }
+        }
+    }
+
     function cleanup() {
         Theme.motion.resetMode()
     }
@@ -83,5 +101,127 @@ TestCase {
         banner.actionEnabled = true
         mouseClick(button)
         compare(triggered, 1)
+    }
+
+    function test_auto_dismiss_cancels_when_made_persistent_and_restarts_on_reshow() {
+        Theme.motion.mode = "full"
+        const banner = createTemporaryObject(shownBannerComponent, testWindow.contentItem, {
+            tone: ToastBanner.Success,
+            text: "Saved",
+            dismissAfter: 1
+        })
+        let dismissedCount = 0
+        banner.dismissed.connect(function() { ++dismissedCount })
+
+        // Switching to persistent cancels the running auto-dismiss countdown.
+        wait(400)
+        banner.tone = ToastBanner.Error
+        banner.text = "Persistent error"
+        banner.dismissAfter = 0
+        wait(900)
+        compare(dismissedCount, 0)
+        compare(banner.opacity, 1)
+        compare(banner.visible, true)
+
+        // Enabling auto-dismiss again triggers dismissal and fades out to hidden.
+        banner.dismissAfter = 1
+        tryCompare(banner, "visible", false, 3000)
+        compare(dismissedCount, 1)
+        compare(banner.opacity, 0)
+
+        // Hiding and reshowing resets the expired state cleanly.
+        banner.shown = false
+        banner.shown = true
+        tryCompare(banner, "opacity", 1, 1500)
+        compare(banner.visible, true)
+    }
+
+    function test_restart_dismiss_timer_extends_visible_banner_and_holds_text_during_exit_fade() {
+        Theme.motion.mode = "full"
+        const banner = createTemporaryObject(shownBannerComponent, testWindow.contentItem, {
+            objectName: "toast",
+            textObjectName: "toastText",
+            text: "First notice",
+            dismissAfter: 1
+        })
+        let dismissedCount = 0
+        banner.dismissed.connect(function() { ++dismissedCount })
+
+        wait(600)
+        banner.text = "Second notice"
+        banner.restartDismissTimer()
+        wait(600)
+        // Without restarting, the original 1s timer would have already fired at 1200ms.
+        compare(dismissedCount, 0)
+        compare(banner.opacity, 1)
+
+        // Clearing text while hiding retains the last non-empty text during the exit fade.
+        banner.shown = false
+        banner.text = ""
+        verify(banner.visible)
+        compare(findChild(banner, "toastText").text, "Second notice")
+        tryCompare(banner, "visible", false, 1500)
+        compare(banner.opacity, 0)
+    }
+
+    function test_motion_off_hides_and_shows_immediately() {
+        Theme.motion.mode = "off"
+        const banner = createTemporaryObject(bannerComponent, testWindow.contentItem)
+        compare(banner.visible, false)
+        compare(banner.opacity, 0)
+
+        banner.shown = true
+        compare(banner.visible, true)
+        compare(banner.opacity, 1)
+
+        banner.shown = false
+        compare(banner.visible, false)
+        compare(banner.opacity, 0)
+    }
+
+    function test_persistent_error_interrupting_auto_dismiss_fade_out_is_not_dismissed() {
+        Theme.motion.mode = "full"
+        const banner = createTemporaryObject(shownBannerComponent, testWindow.contentItem, {
+            tone: ToastBanner.Success,
+            text: "Rebroadcasted",
+            dismissAfter: 1
+        })
+        let dismissedCount = 0
+        let interrupted = false
+        banner.dismissed.connect(function() { ++dismissedCount })
+        banner.opacityChanged.connect(function() {
+            if (dismissedCount === 1 && !interrupted && banner.opacity < 1) {
+                interrupted = true
+                // A new persistent error arriving mid-fade must cancel the exit fade without emitting dismissed() again.
+                banner.tone = ToastBanner.Error
+                banner.text = "Rebroadcast failed"
+                banner.dismissAfter = 0
+                banner.restartDismissTimer()
+            }
+        })
+
+        tryVerify(function() { return interrupted }, 3000)
+        tryCompare(banner, "opacity", 1, 1500)
+        wait(Theme.motion.fast * 2)
+        compare(dismissedCount, 1)
+        compare(banner.visible, true)
+        compare(banner.opacity, 1)
+    }
+
+    function test_auto_dismiss_waits_until_parent_is_visible() {
+        Theme.motion.mode = "full"
+        const container = createTemporaryObject(hiddenBannerContainerComponent, testWindow.contentItem)
+        const banner = container.banner
+        let dismissedCount = 0
+        banner.dismissed.connect(function() { ++dismissedCount })
+
+        wait(1200)
+        compare(dismissedCount, 0)
+        compare(banner.opacity, 1)
+
+        container.visible = true
+        tryCompare(banner, "visible", false, 3000)
+        compare(dismissedCount, 1)
+        compare(banner.opacity, 0)
     }
 }
