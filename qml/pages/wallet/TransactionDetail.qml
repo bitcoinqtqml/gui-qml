@@ -27,6 +27,7 @@ Page {
     readonly property bool incoming: transactionData.netAmountSat > 0
     readonly property string replacedByTxid: inactive && depth <= 0 ? transactionData.replacedByTxid || "" : ""
     readonly property bool canBump: statusKnown && depth === 0 && !inactive && !!transactionData.canBump
+    readonly property bool canRebroadcast: !!transactionData.canRebroadcast
     readonly property var flow: transactionData.flow || ({})
     readonly property string inactiveLabel: replacedByTxid ? qsTr("Replaced")
         : transactionData.status === Transaction.Abandoned ? qsTr("Cancelled")
@@ -73,12 +74,18 @@ Page {
             TransactionActionsMenu {
                 id: moreMenu
                 objectName: "transactionDetailMoreMenu"
-                wallet: root.wallet
                 txid: root.txid
+                canRebroadcast: root.canRebroadcast
+                rebroadcastPending: root.wallet !== null
+                    && root.txid.length > 0
+                    && root.wallet.pendingRebroadcastTxids.indexOf(root.txid) >= 0
                 rawTransaction: function(txid) {
                     return root.wallet ? root.wallet.transactionActivityModel.rawTransaction(txid) : ""
                 }
                 onExplorerLinkRequested: function(url) { root.openExternalLink(url) }
+                onRebroadcastRequested: function(txid) {
+                    if (root.wallet && txid.length > 0) root.wallet.rebroadcastTransaction(txid)
+                }
             }
         }
     }
