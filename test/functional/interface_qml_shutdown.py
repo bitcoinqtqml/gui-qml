@@ -112,6 +112,11 @@ def read_debug_log(harness, offset=0):
 
 
 def wait_for_startup_initialization(harness, process, baseline_log_offset):
+    # Poll promptly so close/quit/SIGINT usually interrupts wallet loading in
+    # flight without adding a production pause hook. Deterministic mid-init
+    # interruption ordering is covered by test_qmlinitexecutor_api.cpp; this
+    # functional test covers the whole-process startup/shutdown lifecycle,
+    # real SIGINT delivery, clean stderr, and sanitizer exit.
     deadline = time.time() + SHUTDOWN_TIMEOUT_SECS
     while time.time() < deadline:
         if process.poll() is not None:
@@ -121,12 +126,12 @@ def wait_for_startup_initialization(harness, process, baseline_log_offset):
 
         debug_log = read_debug_log(harness, baseline_log_offset)
         if (
-            "Wallet completed loading" in debug_log
-            or "init message: Loading wallet" in debug_log
+            "init message: Loading wallet" in debug_log
+            or "Wallet completed loading" in debug_log
         ):
             return
 
-        time.sleep(0.05)
+        time.sleep(0.01)
 
     raise TimeoutError("Timed out waiting for GUI startup initialization")
 

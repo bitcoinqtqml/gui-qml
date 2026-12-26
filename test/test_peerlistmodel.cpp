@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <QtTest/QtTest>
+#include <test/mocks/testdrain.h>
 #include <test/mocks/testsession.h>
 
 #include <test/mocks/mocknode.h>
@@ -17,13 +18,6 @@
 #include <utility>
 
 namespace {
-void DrainNodeStrand(NodeSession& session)
-{
-    std::atomic_bool done{false};
-    session.nodeStrand().post([&done] { done.store(true, std::memory_order_release); });
-    [[maybe_unused]] const bool drained = QTest::qWaitFor([&] { return done.load(std::memory_order_acquire); }, 5'000);
-    QCoreApplication::processEvents();
-}
 interfaces::Node::NodesStats MakeStats(std::initializer_list<CNodeStats> node_stats)
 {
     interfaces::Node::NodesStats stats;
@@ -218,8 +212,10 @@ void PeerListModelTests::startStopAutoRefresh()
     QTRY_VERIFY_WITH_TIMEOUT(get_nodes_stats_calls.load() > calls_after_ctor, AUTO_REFRESH_TRIGGER_TIMEOUT);
 
     model.stopAutoRefresh();
-    DrainNodeStrand(ts.session);
-    DrainNodeStrand(ts.session);
+    // First drain finishes any in-flight refresh and delivers its GUI completion;
+    // second drain finishes any coalesced AsyncTask follow-up launched by that delivery.
+    QVERIFY(testutil::DrainNodeStrand(ts.session));
+    QVERIFY(testutil::DrainNodeStrand(ts.session));
     const int calls_after_stop = get_nodes_stats_calls.load();
     QTest::qWait(AUTO_REFRESH_STOP_WAIT);
     QCOMPARE(get_nodes_stats_calls.load(), calls_after_stop);
