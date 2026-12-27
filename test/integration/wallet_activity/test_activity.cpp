@@ -573,6 +573,7 @@ private Q_SLOTS:
 
         QVERIFY(qmltest::SetText(m_app, "activitySearchField", replacement_txid));
         QTRY_COMPARE(m_filter->rowCount(), 1);
+        QTRY_VERIFY(m_filter->index(0, 0).data(TransactionActivityModel::StatusKnownRole).toBool());
         const QByteArray repl_row_name = QByteArray{"activityItem_"} + replacement_txid.toLatin1();
         QVERIFY(qmltest::WaitForVisible(m_app, repl_row_name.constData()));
         QVERIFY(qmltest::RightClick(m_app, repl_row_name.constData()));

@@ -129,7 +129,8 @@ bool TransactionActivityModel::updateStatus(interfaces::Wallet& wallet, Record& 
     int64_t block_time{0};
     const uint256 txid{uint256::FromHex(record.activity.txid.toStdString()).value()};
     if (!wallet.tryGetTxStatus(Txid::FromUint256(txid), status, blocks, block_time)) {
-        record.can_rebroadcast = false;
+        // Preserve the last known cached status snapshot (including rebroadcast
+        // eligibility) when cs_wallet is transiently busy; callers queue a retry.
         return false;
     }
 

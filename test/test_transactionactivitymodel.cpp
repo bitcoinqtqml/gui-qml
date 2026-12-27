@@ -105,10 +105,10 @@ public:
     bool external_signer{false};
     std::atomic_int address_writes{0};
     std::atomic_int commits{0};
-    bool busy{false};
+    std::atomic_bool busy{false};
     bool snapshot_on_worker{false};
     uint256 tip{1};
-    int status_reads{0};
+    std::atomic_int status_reads{0};
     int label_reads{0};
     int snapshots{0};
 
@@ -324,7 +324,7 @@ private Q_SLOTS:
     void incomingPaymentWithoutRequestUsesAddressBookLabel();
     void evictedUnconfirmedPaymentBecomesInactiveAndRestoresRequest();
     void rebroadcastEligibilityTracksTransitionsAndAgreesWithDetails();
-    void rebroadcastEligibilityClearsOnFailedStatusLookupAndRetries();
+    void rebroadcastEligibilityPreservesKnownStatusWhenBusyAndRetries();
     void rebroadcastEligibilitySkipsImpossibleCandidatesAndAllowsMissingMempool();
     void rebroadcastEligibilityHidesReplacedOriginalWhileReplacementIsActive();
     void unchangedInactiveTransactionPollsDoNotRebuildRows();
@@ -1555,7 +1555,7 @@ void TransactionActivityModelTests::rebroadcastEligibilityTracksTransitionsAndAg
     QVERIFY(!f.state->blocking_read_on_gui);
 }
 
-void TransactionActivityModelTests::rebroadcastEligibilityClearsOnFailedStatusLookupAndRetries()
+void TransactionActivityModelTests::rebroadcastEligibilityPreservesKnownStatusWhenBusyAndRetries()
 {
     Fixture f;
     const auto tx = MakeTx({{50'000, true}}, {{49'000, false}}, Time(9, 15));
@@ -1563,19 +1563,62 @@ void TransactionActivityModelTests::rebroadcastEligibilityClearsOnFailedStatusLo
     f.state->can_rebroadcast[tx.tx->GetHash()] = true;
     auto* source = f.model();
     QCOMPARE(Find(*source, Id(tx)).data(Model::CanRebroadcastRole).toBool(), true);
+    QCOMPARE(source->canRebroadcastTransaction(Id(tx)), true);
     QCOMPARE(source->transactionDetails(Id(tx), true).value("canRebroadcast").toBool(), true);
 
-    // A busy wallet / failed tryGetTxStatus must clear stale eligibility and schedule retry.
+    // A transiently busy wallet / failed tryGetTxStatus must preserve the cached
+    // status snapshot (including rebroadcast eligibility) and schedule a retry,
+    // without transiently hiding the action or emitting spurious row updates.
+    QSignalSpy data_changed{source, &QAbstractItemModel::dataChanged};
     f.state->busy = true;
     source->refreshStatuses();
     Wait(source);
-    QCOMPARE(Find(*source, Id(tx)).data(Model::CanRebroadcastRole).toBool(), false);
+    source->reload();
+    Wait(source);
+    QCOMPARE(Find(*source, Id(tx)).data(Model::CanRebroadcastRole).toBool(), true);
+    QCOMPARE(source->canRebroadcastTransaction(Id(tx)), true);
+    QCOMPARE(source->transactionDetails(Id(tx), true).value("canRebroadcast").toBool(), true);
+    QCOMPARE(data_changed.count(), 0);
+
+    // A periodic poll hitting a busy wallet must neither clear eligibility nor
+    // emit spurious updates, and opening transaction details afterward still
+    // exposes rebroadcast eligibility.
+    QSignalSpy details_changed{source, &Model::transactionDetailsChanged};
+    const int reads_before_poll = f.state->status_reads.load();
+    QVERIFY2(QTest::qWaitFor([&] { return f.state->status_reads.load() > reads_before_poll; }, 5000),
+        "busy periodic poll did not attempt tryGetTxStatus");
+    Wait(source);
+    QCOMPARE(data_changed.count(), 0);
+    QCOMPARE(details_changed.count(), 0);
+    source->requestTransactionDetails(Id(tx));
+    Wait(source);
+    QCOMPARE(source->transactionDetails(Id(tx), true).value("detailsLoading").toBool(), false);
+    QCOMPARE(source->transactionDetails(Id(tx), true).value("canRebroadcast").toBool(), true);
+
+    // Once the wallet responds again, periodic retry picks up real changes.
+    f.state->can_rebroadcast[tx.tx->GetHash()] = false;
+    f.state->busy = false;
+    QTRY_COMPARE(Find(*source, Id(tx)).data(Model::CanRebroadcastRole).toBool(), false);
+    QCOMPARE(source->canRebroadcastTransaction(Id(tx)), false);
     QCOMPARE(source->transactionDetails(Id(tx), true).value("canRebroadcast").toBool(), false);
 
-    // Once the wallet responds again, periodic retry restores eligibility.
-    f.state->busy = false;
-    QTRY_COMPARE(Find(*source, Id(tx)).data(Model::CanRebroadcastRole).toBool(), true);
-    QCOMPARE(source->transactionDetails(Id(tx), true).value("canRebroadcast").toBool(), true);
+    // A brand-new transaction whose initial tryGetTxStatus fails keeps eligibility
+    // false while status is unknown, then resolves once the retry succeeds.
+    Fixture unknown;
+    unknown.state->put(tx, 0);
+    unknown.state->can_rebroadcast[tx.tx->GetHash()] = true;
+    unknown.state->busy = true;
+    auto* uninitialized = unknown.model();
+    QVERIFY(!Find(*uninitialized, Id(tx)).data(Model::StatusKnownRole).toBool());
+    QCOMPARE(Find(*uninitialized, Id(tx)).data(Model::CanRebroadcastRole).toBool(), false);
+    QCOMPARE(uninitialized->canRebroadcastTransaction(Id(tx)), false);
+    QCOMPARE(uninitialized->transactionDetails(Id(tx), true).value("canRebroadcast").toBool(), false);
+
+    unknown.state->busy = false;
+    QTRY_COMPARE(Find(*uninitialized, Id(tx)).data(Model::CanRebroadcastRole).toBool(), true);
+    QVERIFY(Find(*uninitialized, Id(tx)).data(Model::StatusKnownRole).toBool());
+    QCOMPARE(uninitialized->canRebroadcastTransaction(Id(tx)), true);
+    QCOMPARE(uninitialized->transactionDetails(Id(tx), true).value("canRebroadcast").toBool(), true);
 }
 
 void TransactionActivityModelTests::rebroadcastEligibilitySkipsImpossibleCandidatesAndAllowsMissingMempool()
