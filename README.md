@@ -145,6 +145,22 @@ cmake --build build --target bitcoinqml_unit_tests bitcoinqml_bootstrap_tests bi
 ctest --test-dir build --output-on-failure -L 'unit|qml'
 ```
 
+CTest runs each embedded `tst_*.qml` file in a separate process. Add new
+suites to `test/qml/bitcoin_qmltests.qrc`. Run them in parallel or repeat a
+single suite with the same environment and warning checks as CI.
+
+```sh
+ctest --test-dir build -L '^qml$' -j4 --output-on-failure
+ctest --test-dir build -R '^bitcoinqml_qmltests_mainrouting$' --repeat until-fail:20 --output-on-failure
+```
+
+To diagnose interactions between engines in a single process, run the
+combined binary directly. This bypasses CTest's output checks.
+
+```sh
+QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1 build/bin/bitcoinqml_qmltests -platform minimal
+```
+
 On Qt 6.3 and newer, QML component tests fail on unexpected warnings. Engine
 warnings (`QQmlEngine::warnings`) fail `bitcoinqml_qmltests` directly across
 loading, test execution, and teardown, and CTest's `FAIL_REGULAR_EXPRESSION`

@@ -26,8 +26,23 @@ def check_ctest_warnings(binary, platform, build_dir, ctest_command, enabled):
             [ctest_command, "--test-dir", metadata, "--show-only=json-v1"],
             stdout=subprocess.PIPE, text=True, timeout=30, check=True,
         )
-    test = next(test for test in json.loads(configured.stdout)["tests"] if test["name"] == "bitcoinqml_qmltests")
-    properties = {prop["name"]: prop["value"] for prop in test["properties"]}
+    # Verify every source suite runs exactly once with the same warning policy.
+    prefix = "bitcoinqml_qmltests_"
+    suites = {prefix + path.stem[4:]: path.name for path in Path(__file__).parent.glob("tst_*.qml")}
+    tests = [test for test in json.loads(configured.stdout)["tests"]
+             if test["name"].startswith("bitcoinqml_qmltests")]
+    assert sorted(test["name"] for test in tests) == sorted(suites), tests
+    properties = {}
+    for test in tests:
+        name = test["name"]
+        assert test["command"][1:] == ["-platform", platform, "-input", f":/test/qml/{suites[name]}"], test
+        policy = {prop["name"]: prop["value"] for prop in test["properties"]
+                  if prop["name"] in ("FAIL_REGULAR_EXPRESSION", "ENVIRONMENT")}
+        assert "ENVIRONMENT" in policy and ("FAIL_REGULAR_EXPRESSION" in policy) == enabled, test
+        if properties:
+            assert policy == properties, test
+        properties = policy
+
     # Use the actual configured CTest policy across all lifecycle phases so
     # deleting FAIL_REGULAR_EXPRESSION or QT_MESSAGE_PATTERN fails these probes.
     cases = {
