@@ -18,14 +18,16 @@
 
 #include <qml/asynctask.h>
 #include <qml/core_settings.h>
+#include <qml/models/applicationpreferences.h>
 #include <qml/models/core_settings_model.h>
 #include <qml/models/preferencesstore.h>
 #include <qml/models/runtimenodesettings.h>
-#include <qml/models/settings_keys.h>
 #include <qml/nodesession.h>
 
 #include <atomic>
+#include <exception>
 #include <memory>
+#include <optional>
 
 #include <QObject>
 #include <QFont>
@@ -181,16 +183,16 @@ public:
     Q_INVOKABLE QString languageLabel(const QString& locale_tag) const;
     //! Empty for a fully translated language, otherwise how partial it is.
     Q_INVOKABLE QString languageCoverageNote(const QString& locale_tag) const;
-    int displayUnit() const { return m_display_unit; }
+    int displayUnit() const { return m_display.display_unit; }
     void setDisplayUnit(int new_display_unit);
     QString displayUnitLabel() const;
     Q_INVOKABLE QString displayUnitLabelForAmount(qint64 satoshi) const;
-    QString thirdPartyTransactionUrls() const { return m_third_party_transaction_urls; }
+    QString thirdPartyTransactionUrls() const { return m_display.transaction_urls; }
     void setThirdPartyTransactionUrls(const QString& urls);
-    QString moneyFontChoice() const { return m_money_font_choice; }
+    QString moneyFontChoice() const { return m_display.money_font; }
     void setMoneyFontChoice(const QString& choice);
     QFont moneyFont() const;
-    bool hideAmounts() const { return m_hide_amounts; }
+    bool hideAmounts() const { return m_display.hide_amounts; }
     void setHideAmounts(bool hide);
 
 public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
@@ -256,18 +258,19 @@ private:
     std::shared_ptr<std::atomic<OptionsQmlModel*>> m_alive;
     execution::AsyncTask m_signer_task;
     execution::AsyncTask m_datadir_task;
-    struct Snapshot;
-    static Snapshot readSnapshot(RuntimeNodeSettings::Snapshot core, QSettings& settings);
-    void applySnapshot(Snapshot snapshot);
+    void applySnapshot(RuntimeNodeSettings::Snapshot snapshot, std::optional<ApplicationPreferences> display);
     void runCommand(RuntimeNodeSettings::Command command, std::function<void(bool)> on_finished = {},
-                    std::function<QString(QSettings&)> gui_command = {});
+                    std::optional<QString> language = std::nullopt);
+    void finishCommand(const QString& error, std::exception_ptr failure);
+    void emitPreferenceChanges(const ApplicationPreferences& previous);
+    void persistPreference(ApplicationPreferences::Field field);
     void setPending(bool pending);
     void setError(const QString& error);
-    void persistGuiSetting(const QString& key, const QVariant& value);
     bool m_ready{false};
     bool m_pending{false};
     int m_pending_commands{0};
     quint64 m_command_revision{0};
+    quint64 m_preference_revision{0};
     bool m_stopping{false};
     bool m_applying_snapshot{false};
     bool m_validation_pending{false};
@@ -307,10 +310,8 @@ private:
     QString m_language;
     QStringList m_available_languages;
     QHash<QString, int> m_translation_coverage;
-    int m_display_unit{0};
-    QString m_third_party_transaction_urls;
-    QString m_money_font_choice;
-    bool m_hide_amounts{false};
+    QString m_chain;
+    ApplicationPreferences m_display;
     DirtySnapshot m_core_change_dirty_snapshot;
     QVariantMap m_core_setting_statuses;
 

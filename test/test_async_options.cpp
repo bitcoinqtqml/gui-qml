@@ -176,6 +176,59 @@ private Q_SLOTS:
         }
     }
 
+    void displayPreferencesDoNotReadNodeSettings()
+    {
+        Fixture fixture;
+        std::atomic<int> reads{0};
+        fixture.node.get_persistent_setting_fn = [&](const std::string& name) {
+            ++reads;
+            return fixture.args.GetPersistentSetting(name);
+        };
+        TestNodeSession ts{fixture.node};
+        OptionsQmlModel model(ts.session, ts.preferences, fixture.args);
+        QTRY_VERIFY(model.settingsReady() && !model.settingsPending());
+        const int initial_reads = reads.load();
+        QVERIFY(initial_reads > 0);
+        const int unit = (model.displayUnit() + 1) % 4;
+        const bool hide = !model.hideAmounts();
+        const QString font = model.moneyFontChoice() == QStringLiteral("embedded")
+            ? QStringLiteral("best_system") : QStringLiteral("embedded");
+        const QString urls = QStringLiteral("https://example.org/tx/%s");
+        model.setDisplayUnit(unit);
+        model.setHideAmounts(hide);
+        model.setMoneyFontChoice(font);
+        model.setThirdPartyTransactionUrls(urls);
+        QTRY_VERIFY(!model.settingsPending());
+        QVERIFY2(model.settingsError().isEmpty(), qPrintable(model.settingsError()));
+        QCOMPARE(reads.load(), initial_reads);
+        QSettings settings;
+        QCOMPARE(settings.value(SettingsKeys::DISPLAY_UNIT).toInt(), unit);
+        QCOMPARE(settings.value(SettingsKeys::HIDE_AMOUNTS).toBool(), hide);
+        QCOMPARE(settings.value(SettingsKeys::MONEY_FONT_CHOICE).toString(), font);
+        QCOMPARE(settings.value(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS).toString(), urls);
+        QVERIFY(!QFile::exists(fixture.directory.filePath("settings.json")));
+    }
+
+    void displayEditDoesNotDiscardPendingConnectionRollback()
+    {
+        Fixture fixture;
+        TestNodeSession ts{fixture.node};
+        OptionsQmlModel model(ts.session, ts.preferences, fixture.args);
+        QTRY_VERIFY(model.settingsReady() && !model.settingsPending());
+        const bool listen = model.listen();
+        const bool hide = !model.hideAmounts();
+        QVERIFY(QDir{}.mkdir(fixture.directory.filePath("settings.json.tmp")));
+        model.setListen(!listen);
+        QCOMPARE(model.listen(), !listen);
+        model.setHideAmounts(hide);
+        QTRY_VERIFY(!model.settingsPending());
+        QVERIFY(!model.settingsError().isEmpty());
+        QCOMPARE(model.listen(), listen);
+        QVERIFY(!model.connectionSettingsDirty());
+        QCOMPARE(model.hideAmounts(), hide);
+        QCOMPARE(QSettings{}.value(SettingsKeys::HIDE_AMOUNTS).toBool(), hide);
+    }
+
     void mappingDrainDoesNotBlockGuiOrAcceptMoreCommands()
     {
         Fixture fixture;
