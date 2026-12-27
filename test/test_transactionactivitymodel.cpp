@@ -328,6 +328,7 @@ private Q_SLOTS:
     void rebroadcastEligibilitySkipsImpossibleCandidatesAndAllowsMissingMempool();
     void rebroadcastEligibilityHidesReplacedOriginalWhileReplacementIsActive();
     void unchangedInactiveTransactionPollsDoNotRebuildRows();
+    void feeBumpEligibilityRefreshesDuringUnchangedPolls();
 };
 
 void TransactionActivityModelTests::formatsDisplayAmountsForLocale()
@@ -1689,6 +1690,42 @@ void TransactionActivityModelTests::unchangedInactiveTransactionPollsDoNotRebuil
     f.state->can_rebroadcast[evicted.tx->GetHash()] = false;
     QTRY_COMPARE(Find(*source, Id(evicted)).data(Model::CanRebroadcastRole).toBool(), false);
     QVERIFY(!data_changed.isEmpty());
+}
+
+void TransactionActivityModelTests::feeBumpEligibilityRefreshesDuringUnchangedPolls()
+{
+    Fixture f;
+    const auto tx = MakeTx({{50'000, true}}, {{49'000, false, false, 1}}, Time(9, 15));
+    f.state->put(tx, 0);
+    f.state->in_mempool[tx.tx->GetHash()] = true;
+    f.state->can_rebroadcast[tx.tx->GetHash()] = true;
+    f.state->can_bump_default = true;
+
+    auto* source = f.model();
+    source->requestTransactionDetails(Id(tx));
+    Wait(source);
+    QCOMPARE(source->transactionDetails(Id(tx), true).value("canBump").toBool(), true);
+
+    QSignalSpy data_changed{source, &QAbstractItemModel::dataChanged};
+    QSignalSpy model_reset{source, &QAbstractItemModel::modelReset};
+    QSignalSpy details_changed{source, &Model::transactionDetailsChanged};
+
+    const int bump_reads_after_load = f.state->bump_reads.load();
+    QVERIFY2(QTest::qWaitFor([&] { return f.state->bump_reads.load() >= bump_reads_after_load + 2; }, 5000),
+        "selected transaction bump eligibility was not polled");
+    Wait(source);
+
+    // Unchanged fee-bump polls must not rebuild rows or emit spurious detail updates.
+    QCOMPARE(data_changed.count(), 0);
+    QCOMPARE(model_reset.count(), 0);
+    QCOMPARE(details_changed.count(), 0);
+
+    // An external mempool descendant changes canBump without changing status or rebroadcast eligibility.
+    f.state->can_bump_default = false;
+    QTRY_COMPARE(source->transactionDetails(Id(tx), true).value("canBump").toBool(), false);
+    QCOMPARE(details_changed.count(), 1);
+    QCOMPARE(data_changed.count(), 0);
+    QCOMPARE(model_reset.count(), 0);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

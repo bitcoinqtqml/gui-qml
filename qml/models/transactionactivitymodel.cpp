@@ -419,7 +419,25 @@ TransactionActivityModel::Snapshot TransactionActivityModel::readSnapshot(
     }
     snapshot.rows_changed = work.reload || work.labels || work.statuses || status_changed || !work.transactions.isEmpty();
     snapshot.details_changed = work.details || snapshot.rows_changed;
-    if (snapshot.detail_txid.isEmpty() || !snapshot.details_changed || cancelled.load()) return snapshot;
+    if (snapshot.detail_txid.isEmpty() || cancelled.load()) return snapshot;
+    if (!snapshot.details_changed) {
+        if (work.poll) {
+            const auto it = snapshot.records.constFind(snapshot.detail_txid);
+            if (it != snapshot.records.cend()
+                && it->status_known
+                && it->status == Transaction::Unconfirmed
+                && it->activity.replaced_by_txid.isEmpty()) {
+                if (const auto hash = uint256::FromHex(snapshot.detail_txid.toStdString())) {
+                    const bool can_bump = wallet.transactionCanBeBumped(Txid::FromUint256(*hash));
+                    if (can_bump != snapshot.can_bump) {
+                        snapshot.can_bump = can_bump;
+                        snapshot.details_changed = true;
+                    }
+                }
+            }
+        }
+        return snapshot;
+    }
 
     // A send-result link may arrive before its queued transaction notification.
     const auto hash = uint256::FromHex(snapshot.detail_txid.toStdString());
