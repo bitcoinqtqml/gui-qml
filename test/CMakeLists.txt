@@ -191,15 +191,33 @@ target_include_directories(bitcoinqml_qmltests
 )
 
 set(qml_test_platform minimal)
-add_test(NAME bitcoinqml_qmltests COMMAND bitcoinqml_qmltests -platform ${qml_test_platform})
-set_tests_properties(bitcoinqml_qmltests PROPERTIES TIMEOUT 600)
+# Run each embedded suite in a fresh process. Keep the no-argument binary
+# available for reproducing failures across multiple engines.
+set(qml_manifest "${CMAKE_CURRENT_SOURCE_DIR}/qml/bitcoin_qmltests.qrc")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${qml_manifest}")
+file(STRINGS "${qml_manifest}" qml_entries REGEX "<file>tst_[^<]+[.]qml</file>")
+set(qml_tests)
+foreach(entry IN LISTS qml_entries)
+  string(REGEX MATCH "tst_([^<]+)[.]qml" resource "${entry}")
+  set(suite "bitcoinqml_qmltests_${CMAKE_MATCH_1}")
+  add_test(NAME ${suite} COMMAND bitcoinqml_qmltests
+    -platform ${qml_test_platform} -input ":/test/qml/${resource}")
+  list(APPEND qml_tests ${suite})
+endforeach()
+if(NOT qml_tests)
+  message(FATAL_ERROR "No QML test suites found in ${qml_manifest}")
+endif()
+set_tests_properties(${qml_tests} PROPERTIES LABELS qml TIMEOUT 120)
+# 13 tests build all 12 showcase pages. This suite alone took up to 116s in Linux CI.
+set_tests_properties(bitcoinqml_qmltests_designsystem PROPERTIES TIMEOUT 300)
+
 # Keep warning enforcement disabled on Qt 6.2 to match qml_tests_main.cpp.
 if(Qt6_VERSION VERSION_GREATER_EQUAL 6.3)
   # Fail on any unexpected Qt/QML warning or critical message across startup,
   # initTestCase, test functions, cleanupTestCase, and teardown. Qt Test
   # suppresses QWARN for messages matched by ignoreWarning(). Never silence
   # qml, js, or default categories via QT_LOGGING_RULES.
-  set_tests_properties(bitcoinqml_qmltests PROPERTIES
+  set_tests_properties(${qml_tests} PROPERTIES
     FAIL_REGULAR_EXPRESSION "(QWARN[ ]*:|QCRITICAL[ ]*:|\\[(warning|critical)\\] )")
 endif()
 
@@ -213,12 +231,11 @@ set_tests_properties(bitcoinqml_qmlwarning_tests PROPERTIES TIMEOUT 120 LABELS q
 set(gui_test_environment "QT_QPA_PLATFORM=minimal;QT_QUICK_BACKEND=software;QML_DISABLE_DISK_CACHE=1")
 set_tests_properties(bitcoinqml_unit_tests bitcoinqml_bootstrap_tests bitcoinqml_test_directory_checks
   bitcoinqml_process_checks qml_scenario_runner PROPERTIES LABELS unit)
-set_tests_properties(bitcoinqml_qmltests PROPERTIES LABELS qml)
-set_tests_properties(bitcoinqml_unit_tests bitcoinqml_bootstrap_tests bitcoinqml_qmltests PROPERTIES
+set_tests_properties(bitcoinqml_unit_tests bitcoinqml_bootstrap_tests ${qml_tests} PROPERTIES
   ENVIRONMENT "${gui_test_environment}")
 # Include severity and category so CTest's warning check distinguishes
 # console.warn()/qWarning() from console.log()/qDebug() outside QTest.
-set_property(TEST bitcoinqml_qmltests APPEND PROPERTY ENVIRONMENT
+set_property(TEST ${qml_tests} APPEND PROPERTY ENVIRONMENT
   "QT_MESSAGE_PATTERN=[%{type}] %{category}: %{message}")
 
 get_target_property(qt_lib_type Qt6::Core TYPE)

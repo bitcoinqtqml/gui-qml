@@ -140,7 +140,7 @@ jobs:
           export XDG_RUNTIME_DIR
           XDG_RUNTIME_DIR=$(mktemp -d /tmp/qml-ci-XXXXXX)
           trap 'rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
-          python3 build-check/bitcoin/test/with_sanitizer_env.py ctest --test-dir build-check --output-on-failure --output-junit "$PWD/build-check/ctest.xml"
+          python3 build-check/bitcoin/test/with_sanitizer_env.py ctest --test-dir build-check --parallel 2 --output-on-failure --output-junit "$PWD/build-check/ctest.xml"
           python3 build-check/bitcoin/test/with_sanitizer_env.py python3 test/functional/interface_qml_shutdown.py --case 'onboarding-*' --case 'wallet-loading-*'
       - name: Upload diagnostics
         uses: actions/upload-artifact@v7
@@ -250,7 +250,7 @@ jobs:
           mkdir -p build/test-reports /tmp/qml-cores
           sudo sysctl -w kernel.core_pattern=/tmp/qml-cores/core.%e.%p || true
           ulimit -c unlimited
-          ${{ matrix.test_wrapper }} ctest --test-dir build --output-on-failure \
+          ${{ matrix.test_wrapper }} ctest --test-dir build --parallel 4 --output-on-failure \
             --output-junit "${PWD}/build/test-reports/ctest.xml"
 
       - name: Print crash backtraces
