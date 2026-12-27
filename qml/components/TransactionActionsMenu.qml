@@ -16,6 +16,8 @@ ContextMenu {
     property string txid: ""
     // Returns the raw transaction hex for txid, or "" when unavailable.
     property var rawTransaction: null
+    property bool canRebroadcast: false
+    property bool rebroadcastPending: false
     property string itemObjectNamePrefix: "transaction"
     property var clipboard: Clipboard
     readonly property var explorerLinks: {
@@ -27,6 +29,7 @@ ContextMenu {
     // Explorer links send the transaction ID to a third party, so the host
     // confirms them.
     signal explorerLinkRequested(string url)
+    signal rebroadcastRequested(string txid)
 
     ContextMenuButton {
         objectName: root.itemObjectNamePrefix + "CopyTransactionId"
@@ -46,6 +49,19 @@ ContextMenu {
         }
     }
     ContextMenuDivider {
+        objectName: root.itemObjectNamePrefix + "RebroadcastDivider"
+        visible: root.canRebroadcast
+    }
+    ContextMenuButton {
+        objectName: root.itemObjectNamePrefix + "RebroadcastTransaction"
+        visible: root.canRebroadcast
+        enabled: !root.rebroadcastPending
+        text: qsTr("Rebroadcast transaction")
+        iconSource: "qrc:/icons/refresh.svg"
+        onTriggered: root.rebroadcastRequested(root.txid)
+    }
+    ContextMenuDivider {
+        objectName: root.itemObjectNamePrefix + "ExplorerDivider"
         visible: root.explorerLinks.length > 0
     }
     // A positioner keeps Repeater delegates out of the Qt 6.4 layout engine.

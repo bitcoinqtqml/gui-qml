@@ -41,7 +41,7 @@ private Q_SLOTS:
     void settings_persistAcrossInstances();
     void notificationsRequireOptInAndPersist();
 
-private:
+private: // NOLINT(readability-redundant-access-specifiers)
     // Use a unique org/app name so tests don't pollute the user's real settings.
     void setTestAppName();
     void clearTestSettings();

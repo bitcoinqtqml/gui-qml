@@ -1651,7 +1651,7 @@ void NodeModelTests::onlyPassiveRuntimeMessagesGoToDesktop()
     message_box(bilingual_str{"Warning", "Translated"}, CClientUIInterface::ICON_WARNING);
     QCOMPARE(notifications, QStringList({QStringLiteral("Warning"), QStringLiteral("Translated")}));
     QVERIFY(!model.runtimeDialogVisible());
-    for (auto style : {CClientUIInterface::SECURE, CClientUIInterface::MSG_ERROR, CClientUIInterface::BTN_OK}) {
+    for (auto style : {CClientUIInterface::MODAL, CClientUIInterface::MSG_ERROR, CClientUIInterface::BTN_OK}) {
         message_box(bilingual_str{"Private", "Private"}, style);
         QCOMPARE(notifications.size(), 2);
         QVERIFY(model.runtimeDialogVisible());

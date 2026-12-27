@@ -194,6 +194,7 @@
         <file>pages/wallet/ActivityRow.qml</file>
         <file>pages/wallet/ActivityIcon.qml</file>
         <file>pages/wallet/ActivityRequestBadge.qml</file>
+        <file>pages/wallet/RebroadcastFeedback.qml</file>
         <file>pages/wallet/TransactionDetail.qml</file>
         <file>pages/wallet/AddressList.qml</file>
         <file>pages/wallet/AddressDetails.qml</file>
@@ -270,6 +271,7 @@
         <file alias="check-bold">res/icons/check-bold.png</file>
         <file alias="check">res/icons/check.png</file>
         <file alias="copy.svg">res/src/copy.svg</file>
+        <file alias="refresh.svg">res/src/refresh.svg</file>
         <file alias="check.svg">res/src/check.svg</file>
         <file alias="coinbase.svg">res/src/coinbase.svg</file>
         <file alias="coinbase">res/icons/coinbase.png</file>

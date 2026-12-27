@@ -32,7 +32,7 @@ private Q_SLOTS:
     void qmlBitcoinUnits_satFormat_negative();
     void qmlBitcoinUnits_btcFormat_roundtrip();
 
-private:
+private: // NOLINT(readability-redundant-access-specifiers)
     // Use a test-only settings group to avoid polluting real user settings.
     static const inline QString TEST_GROUP = "DisplaySettingsTest";
 };

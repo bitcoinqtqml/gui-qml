@@ -42,7 +42,7 @@ public:
     QQueue<float> receivedRateList() const { return m_received_rate_list; }
     QQueue<float> sentRateList() const { return m_sent_rate_list; }
 
-public Q_SLOTS:
+public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void setActive(bool active);
 
     Q_INVOKABLE void updateFilterWindowSize(int new_size);

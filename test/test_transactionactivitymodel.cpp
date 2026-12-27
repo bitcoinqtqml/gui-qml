@@ -94,6 +94,10 @@ public:
     std::map<Txid, CTransactionRef> flow_parents;
     std::atomic_int parent_reads{0};
     std::atomic_int bump_reads{0};
+    std::atomic_int rebroadcast_reads{0};
+    std::map<Txid, bool> can_rebroadcast;
+    bool broadcast_enabled{true};
+    bool can_bump_default{true};
     std::atomic_bool blocking_read_on_gui{false};
     std::atomic_bool fail_history{false};
     std::shared_ptr<ReadGate> history_gate, parent_gate, bump_gate;
@@ -204,12 +208,20 @@ public:
         put(*send_draft, 0);
         notify(*send_draft, CT_NEW);
     }
+    bool transactionCanBeBroadcast(const Txid& id) override
+    {
+        blockingRead();
+        ++rebroadcast_reads;
+        if (!broadcast_enabled) return false;
+        const auto it = can_rebroadcast.find(id);
+        return it != can_rebroadcast.end() && it->second;
+    }
     bool transactionCanBeBumped(const Txid&) override
     {
         blockingRead();
         if (bump_gate) bump_gate->wait();
         ++bump_reads;
-        return true;
+        return can_bump_default;
     }
     std::unique_ptr<interfaces::Handler> handleTransactionChanged(TransactionChangedFn callback) override
     {
@@ -311,6 +323,12 @@ private Q_SLOTS:
     void loadsFlowLazilyAndRefreshesOutputAssociations();
     void incomingPaymentWithoutRequestUsesAddressBookLabel();
     void evictedUnconfirmedPaymentBecomesInactiveAndRestoresRequest();
+    void rebroadcastEligibilityTracksTransitionsAndAgreesWithDetails();
+    void rebroadcastEligibilityClearsOnFailedStatusLookupAndRetries();
+    void rebroadcastEligibilitySkipsImpossibleCandidatesAndAllowsMissingMempool();
+    void rebroadcastEligibilityHidesReplacedOriginalWhileReplacementIsActive();
+    void unchangedInactiveTransactionPollsDoNotRebuildRows();
+    void feeBumpEligibilityRefreshesDuringUnchangedPolls();
 };
 
 void TransactionActivityModelTests::formatsDisplayAmountsForLocale()
@@ -1483,6 +1501,231 @@ void TransactionActivityModelTests::evictedUnconfirmedPaymentBecomesInactiveAndR
     QVERIFY(!updated.data(Model::IsPendingRole).toBool());
     QCOMPARE(proxy.pendingBalanceSat(), qint64{0});
     QCOMPARE(source->requestCount(), 1);
+}
+
+void TransactionActivityModelTests::rebroadcastEligibilityTracksTransitionsAndAgreesWithDetails()
+{
+    Fixture f;
+    f.state->can_bump_default = false;
+    const auto outgoing = MakeTx({{50'000, true}}, {{49'000, false}}, Time(9, 15));
+    const auto incoming = MakeTx({{60'000, false}}, {{59'000, true, false, 2}}, Time(9, 16));
+    f.state->put(outgoing, 0);
+    f.state->put(incoming, 0);
+    f.state->can_rebroadcast[outgoing.tx->GetHash()] = false;
+    f.state->can_rebroadcast[incoming.tx->GetHash()] = true;
+    f.request(Request(1, "unpaid-rebroadcast-address"));
+
+    auto* source = f.model();
+    QVERIFY(!f.state->blocking_read_on_gui);
+    QCOMPARE(Find(*source, Id(outgoing)).data(Model::CanRebroadcastRole).toBool(), false);
+    QCOMPARE(source->transactionDetails(Id(outgoing), true).value("canRebroadcast").toBool(), false);
+    QCOMPARE(Find(*source, Id(incoming)).data(Model::CanRebroadcastRole).toBool(), true);
+    QCOMPARE(source->transactionDetails(Id(incoming), true).value("canRebroadcast").toBool(), true);
+    // Payment requests are never rebroadcastable.
+    bool saw_request{false};
+    for (int i = 0; i < source->rowCount(); ++i) {
+        if (source->index(i).data(Model::IsPendingRequestRole).toBool()) {
+            saw_request = true;
+            QCOMPARE(source->index(i).data(Model::CanRebroadcastRole).toBool(), false);
+        }
+    }
+    QVERIFY(saw_request);
+
+    // Transition false -> true -> false on outgoing, and verify CanRebroadcastRole notification.
+    QSignalSpy changed{source, &QAbstractItemModel::dataChanged};
+    f.state->can_rebroadcast[outgoing.tx->GetHash()] = true;
+    source->refreshStatuses();
+    Wait(source);
+    QCOMPARE(Find(*source, Id(outgoing)).data(Model::CanRebroadcastRole).toBool(), true);
+    QCOMPARE(source->transactionDetails(Id(outgoing), true).value("canRebroadcast").toBool(), true);
+    QCOMPARE(source->transactionDetails(Id(outgoing), true).value("canBump").toBool(), false);
+    QVERIFY(std::any_of(changed.cbegin(), changed.cend(), [](const QVariantList& args) {
+        return args.at(2).value<QList<int>>().contains(Model::CanRebroadcastRole);
+    }));
+
+    // Disabled wallet broadcasting clears eligibility across both incoming and outgoing.
+    changed.clear();
+    f.state->broadcast_enabled = false;
+    source->refreshStatuses();
+    Wait(source);
+    QCOMPARE(Find(*source, Id(outgoing)).data(Model::CanRebroadcastRole).toBool(), false);
+    QCOMPARE(source->transactionDetails(Id(outgoing), true).value("canRebroadcast").toBool(), false);
+    QCOMPARE(Find(*source, Id(incoming)).data(Model::CanRebroadcastRole).toBool(), false);
+    QCOMPARE(source->transactionDetails(Id(incoming), true).value("canRebroadcast").toBool(), false);
+    QVERIFY(!f.state->blocking_read_on_gui);
+}
+
+void TransactionActivityModelTests::rebroadcastEligibilityClearsOnFailedStatusLookupAndRetries()
+{
+    Fixture f;
+    const auto tx = MakeTx({{50'000, true}}, {{49'000, false}}, Time(9, 15));
+    f.state->put(tx, 0);
+    f.state->can_rebroadcast[tx.tx->GetHash()] = true;
+    auto* source = f.model();
+    QCOMPARE(Find(*source, Id(tx)).data(Model::CanRebroadcastRole).toBool(), true);
+    QCOMPARE(source->transactionDetails(Id(tx), true).value("canRebroadcast").toBool(), true);
+
+    // A busy wallet / failed tryGetTxStatus must clear stale eligibility and schedule retry.
+    f.state->busy = true;
+    source->refreshStatuses();
+    Wait(source);
+    QCOMPARE(Find(*source, Id(tx)).data(Model::CanRebroadcastRole).toBool(), false);
+    QCOMPARE(source->transactionDetails(Id(tx), true).value("canRebroadcast").toBool(), false);
+
+    // Once the wallet responds again, periodic retry restores eligibility.
+    f.state->busy = false;
+    QTRY_COMPARE(Find(*source, Id(tx)).data(Model::CanRebroadcastRole).toBool(), true);
+    QCOMPARE(source->transactionDetails(Id(tx), true).value("canRebroadcast").toBool(), true);
+}
+
+void TransactionActivityModelTests::rebroadcastEligibilitySkipsImpossibleCandidatesAndAllowsMissingMempool()
+{
+    Fixture f;
+    const auto confirmed = MakeTx({{50'000, true}}, {{49'000, false, false, 1}}, Time(9, 10));
+    const auto conflicted = MakeTx({{50'000, true}}, {{49'000, false, false, 2}}, Time(9, 11));
+    const auto abandoned = MakeTx({{50'000, true}}, {{49'000, false, false, 3}}, Time(9, 12));
+    auto coinbase = MakeTx({}, {{3'125'000, true, false, 4}}, Time(9, 13));
+    coinbase.is_coinbase = true;
+    const auto not_in_mempool = MakeTx({{50'000, true}}, {{49'000, false, false, 5}}, Time(9, 14));
+
+    f.state->put(confirmed, 1);
+    f.state->put(conflicted, -1);
+    f.state->put(abandoned, 0);
+    f.state->statuses[abandoned.tx->GetHash()].is_abandoned = true;
+    f.state->put(coinbase, 0);
+    f.state->put(not_in_mempool, 0);
+    f.state->in_mempool[not_in_mempool.tx->GetHash()] = false;
+
+    for (const auto& tx : {confirmed, conflicted, abandoned, coinbase, not_in_mempool}) {
+        f.state->can_rebroadcast[tx.tx->GetHash()] = true;
+    }
+
+    auto* source = f.model();
+    // Only the depth-0 non-abandoned non-coinbase transaction should have queried Core.
+    QCOMPARE(f.state->rebroadcast_reads.load(), 1);
+    QCOMPARE(Find(*source, Id(confirmed)).data(Model::CanRebroadcastRole).toBool(), false);
+    QCOMPARE(Find(*source, Id(conflicted)).data(Model::CanRebroadcastRole).toBool(), false);
+    QCOMPARE(Find(*source, Id(abandoned)).data(Model::CanRebroadcastRole).toBool(), false);
+    QCOMPARE(Find(*source, Id(coinbase)).data(Model::CanRebroadcastRole).toBool(), false);
+
+    // Depth-0 NotAccepted (missing from mempool) is inactive yet still rebroadcastable.
+    const auto evicted_row = Find(*source, Id(not_in_mempool));
+    QCOMPARE(evicted_row.data(Model::StatusRole).toInt(), int(Transaction::NotAccepted));
+    QVERIFY(evicted_row.data(Model::IsInactiveRole).toBool());
+    QCOMPARE(evicted_row.data(Model::CanRebroadcastRole).toBool(), true);
+    QCOMPARE(source->transactionDetails(Id(not_in_mempool), true).value("canRebroadcast").toBool(), true);
+}
+
+void TransactionActivityModelTests::rebroadcastEligibilityHidesReplacedOriginalWhileReplacementIsActive()
+{
+    Fixture f;
+    auto original = MakeTx({{100'000, true}}, {{99'000, false, false, 1}}, Time(9, 15));
+    auto replacement = MakeTx({{100'000, true}}, {{98'000, false, false, 1}}, Time(9, 15, 13));
+    original.replaced_by_txid = Txid::FromHex(Id(replacement).toStdString());
+    replacement.replaces_txid = Txid::FromHex(Id(original).toStdString());
+
+    f.state->put(original, 0);
+    f.state->put(replacement, 0);
+    // Core's predicate may still report true for the replaced original; UI policy hides it.
+    f.state->can_rebroadcast[original.tx->GetHash()] = true;
+    f.state->can_rebroadcast[replacement.tx->GetHash()] = true;
+
+    auto* source = f.model();
+    QCOMPARE(Find(*source, Id(original)).data(Model::CanRebroadcastRole).toBool(), false);
+    QCOMPARE(source->transactionDetails(Id(original), true).value("canRebroadcast").toBool(), false);
+    QVERIFY(source->hasTransaction(Id(original)));
+    QCOMPARE(source->canRebroadcastTransaction(Id(original)), false);
+    QCOMPARE(Find(*source, Id(replacement)).data(Model::CanRebroadcastRole).toBool(), true);
+    QCOMPARE(source->transactionDetails(Id(replacement), true).value("canRebroadcast").toBool(), true);
+    QVERIFY(source->hasTransaction(Id(replacement)));
+    QCOMPARE(source->canRebroadcastTransaction(Id(replacement)), true);
+    QVERIFY(!source->hasTransaction(QStringLiteral("unknown-txid")));
+    QCOMPARE(source->canRebroadcastTransaction(QStringLiteral("unknown-txid")), false);
+}
+
+void TransactionActivityModelTests::unchangedInactiveTransactionPollsDoNotRebuildRows()
+{
+    Fixture f;
+    const auto evicted = MakeTx({{50'000, true}}, {{49'000, false, false, 1}}, Time(9, 14));
+    auto replaced = MakeTx({{100'000, true}}, {{99'000, false, false, 2}}, Time(9, 15));
+    const auto replacement = MakeTx({{100'000, true}}, {{98'000, false, false, 2}}, Time(9, 15, 13));
+    replaced.replaced_by_txid = Txid::FromHex(Id(replacement).toStdString());
+
+    f.state->put(evicted, 0);
+    f.state->in_mempool[evicted.tx->GetHash()] = false;
+    f.state->can_rebroadcast[evicted.tx->GetHash()] = true;
+
+    f.state->put(replaced, 0);
+    f.state->in_mempool[replaced.tx->GetHash()] = false;
+    f.state->can_rebroadcast[replaced.tx->GetHash()] = true;
+
+    f.state->put(replacement, 1);
+
+    auto* source = f.model();
+    QCOMPARE(Find(*source, Id(evicted)).data(Model::StatusRole).toInt(), int(Transaction::NotAccepted));
+    QCOMPARE(Find(*source, Id(evicted)).data(Model::CanRebroadcastRole).toBool(), true);
+    QCOMPARE(Find(*source, Id(replaced)).data(Model::StatusRole).toInt(), int(Transaction::NotAccepted));
+    QCOMPARE(Find(*source, Id(replaced)).data(Model::CanRebroadcastRole).toBool(), false);
+
+    QSignalSpy data_changed{source, &QAbstractItemModel::dataChanged};
+    QSignalSpy model_reset{source, &QAbstractItemModel::modelReset};
+    QSignalSpy rows_inserted{source, &QAbstractItemModel::rowsInserted};
+    QSignalSpy rows_removed{source, &QAbstractItemModel::rowsRemoved};
+    QSignalSpy details_changed{source, &Model::transactionDetailsChanged};
+
+    const int reads_after_load = f.state->rebroadcast_reads.load();
+    // Wait for multiple periodic poll cycles (past the initial baseline-tip poll) to inspect the evicted transaction.
+    QVERIFY2(QTest::qWaitFor([&] { return f.state->rebroadcast_reads.load() >= reads_after_load + 3; }, 5000),
+        "evicted transaction was not polled");
+    Wait(source);
+
+    // Unchanged status/eligibility polls must not rebuild rows or emit model change signals.
+    QCOMPARE(data_changed.count(), 0);
+    QCOMPARE(model_reset.count(), 0);
+    QCOMPARE(rows_inserted.count(), 0);
+    QCOMPARE(rows_removed.count(), 0);
+    QCOMPARE(details_changed.count(), 0);
+
+    // Once eligibility actually changes, the next poll updates the row.
+    f.state->can_rebroadcast[evicted.tx->GetHash()] = false;
+    QTRY_COMPARE(Find(*source, Id(evicted)).data(Model::CanRebroadcastRole).toBool(), false);
+    QVERIFY(!data_changed.isEmpty());
+}
+
+void TransactionActivityModelTests::feeBumpEligibilityRefreshesDuringUnchangedPolls()
+{
+    Fixture f;
+    const auto tx = MakeTx({{50'000, true}}, {{49'000, false, false, 1}}, Time(9, 15));
+    f.state->put(tx, 0);
+    f.state->in_mempool[tx.tx->GetHash()] = true;
+    f.state->can_rebroadcast[tx.tx->GetHash()] = true;
+    f.state->can_bump_default = true;
+
+    auto* source = f.model();
+    source->requestTransactionDetails(Id(tx));
+    Wait(source);
+    QCOMPARE(source->transactionDetails(Id(tx), true).value("canBump").toBool(), true);
+
+    QSignalSpy data_changed{source, &QAbstractItemModel::dataChanged};
+    QSignalSpy model_reset{source, &QAbstractItemModel::modelReset};
+    QSignalSpy details_changed{source, &Model::transactionDetailsChanged};
+
+    const int bump_reads_after_load = f.state->bump_reads.load();
+    QVERIFY2(QTest::qWaitFor([&] { return f.state->bump_reads.load() >= bump_reads_after_load + 2; }, 5000),
+        "selected transaction bump eligibility was not polled");
+    Wait(source);
+
+    // Unchanged fee-bump polls must not rebuild rows or emit spurious detail updates.
+    QCOMPARE(data_changed.count(), 0);
+    QCOMPARE(model_reset.count(), 0);
+    QCOMPARE(details_changed.count(), 0);
+
+    // An external mempool descendant changes canBump without changing status or rebroadcast eligibility.
+    f.state->can_bump_default = false;
+    QTRY_COMPARE(source->transactionDetails(Id(tx), true).value("canBump").toBool(), false);
+    QCOMPARE(details_changed.count(), 1);
+    QCOMPARE(data_changed.count(), 0);
+    QCOMPARE(model_reset.count(), 0);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

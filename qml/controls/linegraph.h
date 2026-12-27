@@ -36,7 +36,7 @@ class LineGraph : public QQuickPaintedItem
         float maxValue() const { return m_max_value; };
         QQueue<float> valueList() const { return m_value_list; };
 
-    public Q_SLOTS:
+    public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
         void setBackgroundColor(QColor color);
         void setBorderColor(QColor color);
         void setGradientColor(QColor color);

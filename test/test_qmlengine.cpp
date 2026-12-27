@@ -28,7 +28,7 @@ private Q_SLOTS:
     void mainEngine_blocksNetwork();
     void mainEngine_loadsLocalImages();
 
-private:
+private: // NOLINT(readability-redundant-access-specifiers)
     std::unique_ptr<const NetworkStyle> m_network_style;
 };
 

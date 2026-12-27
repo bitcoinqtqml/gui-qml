@@ -150,7 +150,7 @@ public:
 
     Q_INVOKABLE void answerRuntimeDialog(unsigned int button);
 
-public Q_SLOTS:
+public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void initializeResult(bool success, interfaces::BlockAndHeaderTipInfo tip_info, bool initial_block_download = false, bool shutdown_requested = false);
     void handleRunawayException(const QString& message);
 

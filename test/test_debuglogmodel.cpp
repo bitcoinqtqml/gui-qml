@@ -79,7 +79,7 @@ private Q_SLOTS:
     void logAvailableTracksReadFailures();
     void fileLoggingOff_readsNothingAndSaysWhy();
 
-private:
+private: // NOLINT(readability-redundant-access-specifiers)
     FakeUrlOpener m_url_opener;
 };
 

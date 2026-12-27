@@ -130,7 +130,7 @@ public:
     Q_INVOKABLE void resetHistoryNavigation();
     Q_INVOKABLE void clear();
 
-public Q_SLOTS:
+public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void onNodeInitialized();
 
 Q_SIGNALS:

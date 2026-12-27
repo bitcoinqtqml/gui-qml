@@ -87,6 +87,7 @@ public:
         SearchTextRole,
         BlocksToMaturityRole,
         CanBumpRole,
+        CanRebroadcastRole,
     };
 
     explicit TransactionActivityModel(WalletQmlModel* wallet_model);
@@ -101,6 +102,8 @@ public:
     int requestCount() const { return rowCount() - transactionCount(); }
 
     Q_INVOKABLE QString rawTransaction(const QString& txid) const;
+    Q_INVOKABLE bool hasTransaction(const QString& txid) const;
+    Q_INVOKABLE bool canRebroadcastTransaction(const QString& txid) const;
     Q_INVOKABLE QString paymentRequestUri(const QString& request_id) const;
     Q_INVOKABLE void reload();
     // Status reads are cached. A busy wallet never changes a row to failed.
@@ -128,6 +131,7 @@ private:
         int blocks_to_maturity{0};
         int block_height{0};
         bool status_known{false};
+        bool can_rebroadcast{false};
         CTransactionRef transaction;
         // Compact ownership flags let a detail preview use the cached
         // transaction without another wallet read or address-book scan.
