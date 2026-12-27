@@ -8,12 +8,8 @@
 #include <common/args.h>
 #include <common/settings.h>
 #include <common/system.h>
-#include <interfaces/node.h>
-#include <mapport.h>
 #include <qml/bitcoinunits.h>
-#include <net.h>
 #include <qml/core_settings.h>
-#include <node/chainstatemanager_args.h>
 #include <qml/datadir.h>
 #include <qml/guiconstants.h>
 #include <qml/legacy_settings_migration.h>
@@ -108,65 +104,21 @@ QVariantMap CoreSettingStatusesForNames(const QVariantMap& statuses, const QStri
 }
 } // namespace
 
-struct OptionsQmlModel::Snapshot {
-    QmlCoreSettings::Values core;
-    QmlCoreSettings::Values effective_core;
-    QVariantMap statuses;
-    int dbcache;
-    int mempool;
-    int effective_mempool;
-    int threads;
-    QString signer;
-    QString data_dir;
-    QString default_data_dir;
-    QString custom_data_dir;
-    QString language;
+struct OptionsQmlModel::Snapshot : RuntimeNodeSettings::Snapshot {
     int display_unit;
     QString transaction_urls;
     QString money_font;
     bool hide_amounts;
 };
 
-OptionsQmlModel::Snapshot OptionsQmlModel::readSnapshot(interfaces::Node& node, ArgsManager& args, QSettings& settings)
+OptionsQmlModel::Snapshot OptionsQmlModel::readSnapshot(RuntimeNodeSettings::Snapshot core, QSettings& settings)
 {
-    Snapshot result;
-    result.core = QmlCoreSettings::LoadDisplayValues(node, args);
-    result.effective_core = result.core;
-    result.effective_mempool = SettingTo<int64_t>(QmlCoreSettings::DisplaySettingValue(node, args, QStringLiteral("maxmempool"))).value_or(DEFAULT_MAX_MEMPOOL_SIZE_MB);
-    result.statuses = QmlCoreSettings::BuildCoreSettingStatuses(args, QmlCoreSettings::CoreSettingNames());
-    // Startup interactions remain effective until restart. Once the user saves
-    // an override, show that saved request while retaining the source/status
-    // explaining the running node's startup adjustment.
-    const auto saved_override = [&](const QString& name) {
-        const auto status = result.statuses.value(name).toMap();
-        return status.value(QStringLiteral("startupAdjusted")).toBool()
-            && status.value(QStringLiteral("hasRwSetting")).toBool();
-    };
-    const auto display_value = [&](const QString& name) {
-        return saved_override(name) ? node.getPersistentSetting(name.toStdString())
-                                    : QmlCoreSettings::DisplaySettingValue(node, args, name);
-    };
-    if (saved_override(QStringLiteral("listen"))) result.core.listen = SettingToBool(display_value(QStringLiteral("listen"))).value_or(result.core.listen);
-    if (saved_override(QStringLiteral("natpmp"))) result.core.natpmp = SettingToBool(display_value(QStringLiteral("natpmp"))).value_or(result.core.natpmp);
-    result.dbcache = SettingTo<int64_t>(display_value(QStringLiteral("dbcache"))).value_or(DEFAULT_KERNEL_CACHE / 1_MiB);
-    result.mempool = SettingTo<int64_t>(display_value(QStringLiteral("maxmempool"))).value_or(DEFAULT_MAX_MEMPOOL_SIZE_MB);
-    result.threads = SettingTo<int64_t>(display_value(QStringLiteral("par"))).value_or(DEFAULT_SCRIPTCHECK_THREADS);
-    result.signer = QString::fromStdString(SettingToString(QmlCoreSettings::DisplaySettingValue(node, args, QStringLiteral("signer"))).value_or(""));
-    const QString gui_data_dir = QmlDataDir::ReadGuiDataDir();
-    const QString active_data_dir = QString::fromStdString(args.GetDataDirBase().utf8string());
-    result.default_data_dir = QmlDataDir::DefaultDataDirString();
-    result.data_dir = !active_data_dir.isEmpty() &&
-        (QmlDataDir::HasExplicitDataDirArg(args) || QmlDataDir::IsDefaultDataDir(gui_data_dir))
-        ? active_data_dir : gui_data_dir;
-    if (!QmlDataDir::IsDefaultDataDir(result.data_dir)) result.custom_data_dir = result.data_dir;
-    result.language = QString::fromStdString(SettingToString(QmlCoreSettings::DisplaySettingValue(node, args, QStringLiteral("lang"))).value_or(""));
-    if (result.language.isEmpty() && !QmlCoreSettings::IsCommandLineOverridden(args, QStringLiteral("lang"))) {
+    Snapshot result{std::move(core), 0, {}, {}, false};
+    if (result.language.isEmpty() && result.allow_language_fallback) {
         result.language = settings.value(SettingsKeys::LANGUAGE,
-            QmlLegacySettings::ReadLegacyGuiLanguage(QString::fromStdString(args.GetChainTypeString()))).toString();
+            QmlLegacySettings::ReadLegacyGuiLanguage(result.chain)).toString();
     }
-    const QString command_line_language = QString::fromStdString(args.GetArg("-lang", ""));
-    if (!command_line_language.isEmpty()) result.language = command_line_language;
-    const int fallback = QmlLegacySettings::ReadLegacyGuiDisplayUnit(QString::fromStdString(args.GetChainTypeString()), 0);
+    const int fallback = QmlLegacySettings::ReadLegacyGuiDisplayUnit(result.chain, 0);
     result.display_unit = NormalizeDisplayUnit(settings.value(SettingsKeys::DISPLAY_UNIT, fallback).toInt());
     result.transaction_urls = settings.value(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS, "").toString();
     result.money_font = settings.value(SettingsKeys::MONEY_FONT_CHOICE, MONEY_FONT_EMBEDDED).toString();
@@ -176,9 +128,8 @@ OptionsQmlModel::Snapshot OptionsQmlModel::readSnapshot(interfaces::Node& node, 
 }
 
 OptionsQmlModel::OptionsQmlModel(NodeSession& session, PreferencesStore& preferences, ArgsManager& args)
-    : m_session{session},
+    : m_runtime{session, args, preferences.strand()},
       m_preferences{preferences},
-      m_args{args},
       m_alive{std::make_shared<std::atomic<OptionsQmlModel*>>(this)},
       m_signer_task{preferences.strand(), execution::SingleFlightPolicy::CancelPrevious},
       m_datadir_task{preferences.strand(), execution::SingleFlightPolicy::RejectIfBusy}
@@ -192,7 +143,7 @@ OptionsQmlModel::OptionsQmlModel(NodeSession& session, PreferencesStore& prefere
     m_core_settings.setAfterChangeHandler([this](const QmlCoreSettings::Change& change, CoreSettingsModel::ChangeOrigin) {
         if (!m_applying_snapshot) applyRuntimeCoreChange(change, m_core_change_dirty_snapshot);
     });
-    runCommand([](interfaces::Node&, ArgsManager&, QSettings&) { return QString{}; });
+    runCommand({});
 }
 
 OptionsQmlModel::~OptionsQmlModel()
@@ -303,21 +254,27 @@ void OptionsQmlModel::applySnapshot(Snapshot snapshot)
     if (initial) Q_EMIT settingsReadyChanged();
 }
 
-void OptionsQmlModel::runCommand(std::function<QString(interfaces::Node&, ArgsManager&, QSettings&)> command,
-                                 std::function<void(bool)> on_finished)
+void OptionsQmlModel::runCommand(RuntimeNodeSettings::Command command,
+                                 std::function<void(bool)> on_finished,
+                                 std::function<QString(QSettings&)> gui_command)
 {
     if (m_stopping) return;
     if (m_pending_commands++ == 0) setError({});
     const quint64 revision = ++m_command_revision;
     setPending(true);
-    const bool posted = m_session.postWithPreferences(m_preferences,
-        [alive = m_alive, args = &m_args,
-         command = std::move(command), on_finished = std::move(on_finished), revision](interfaces::Node& node, QSettings& settings) mutable {
+    // Both posts use the same FIFO. The second sees the completed Core
+    // operation, so a failed language override never updates the GUI key.
+    auto core = std::make_shared<RuntimeNodeSettings::Result>();
+    const bool posted = m_runtime.post(std::move(command), [core](auto result) { *core = std::move(result); }) &&
+        m_preferences.post([alive = m_alive, core, gui_command = std::move(gui_command),
+                            on_finished = std::move(on_finished), revision](QSettings& settings) mutable {
             std::optional<std::pair<Snapshot, QString>> result;
-            std::exception_ptr failure;
+            std::exception_ptr failure = core->failure;
             try {
-                const QString error = command(node, *args, settings);
-                result.emplace(readSnapshot(node, *args, settings), error);
+                if (core->snapshot) {
+                    if (core->error.isEmpty() && gui_command) core->error = gui_command(settings);
+                    result.emplace(readSnapshot(std::move(*core->snapshot), settings), core->error);
+                }
             } catch (...) {
                 failure = std::current_exception();
             }
@@ -427,14 +384,7 @@ void OptionsQmlModel::emitDirtySignals(const DirtySnapshot& before)
 void OptionsQmlModel::applyRuntimeCoreChange(const QmlCoreSettings::Change& change, const DirtySnapshot& before)
 {
     if (!change.accepted || !QmlCoreSettings::ValuesChanged(change)) return;
-    const QmlCoreSettings::Session session{change.after};
-    runCommand([session, name = change.setting_name](interfaces::Node& node, ArgsManager& args, QSettings&) {
-        QString error;
-        const bool saved = QmlCoreSettings::PersistSettings(args, {name, name + QStringLiteral("-prev")},
-            [&] { return session.writeToArgs(args, name); }, &error);
-        if (saved && name == QStringLiteral("natpmp")) node.mapPort(session.values().natpmp);
-        return error;
-    });
+    runCommand(RuntimeNodeSettings::SaveCore(change.setting_name, change.after));
     QmlCoreSettings::EmitCoreSettingSignals(*this, change);
     emitDirtySignals(before);
 }
@@ -459,13 +409,7 @@ bool OptionsQmlModel::canEditCoreSetting(const QString& name) const
 bool OptionsQmlModel::writeCoreSettingOverride(const QString& name, const common::SettingsValue& value)
 {
     if (!canEditCoreSetting(name)) return false;
-    runCommand([name, value](interfaces::Node& node, ArgsManager& args, QSettings&) {
-        QString error;
-        const bool saved = QmlCoreSettings::PersistSettings(args, {name},
-            [&] { return QmlCoreSettings::WriteCoreSettingOverride(args, name, value); }, &error);
-        if (saved && name == QStringLiteral("signer")) node.forceSetting("signer", value);
-        return error;
-    });
+    runCommand(RuntimeNodeSettings::SaveOverride(name, value));
     return true;
 }
 
@@ -586,24 +530,10 @@ bool OptionsQmlModel::commitProxyDraft(bool proxy_enabled, const QString& proxy_
     const bool can_edit_tor = canEditCoreSetting(QStringLiteral("onion"));
     if (!can_edit_proxy && !can_edit_tor) return false;
 
-    QStringList keys;
-    if (can_edit_proxy) keys << QStringLiteral("proxy") << QStringLiteral("proxy-prev");
-    if (can_edit_tor) keys << QStringLiteral("onion") << QStringLiteral("onion-prev");
-
-    runCommand([can_edit_proxy, can_edit_tor, proxy_enabled, trimmed_proxy, tor_enabled, trimmed_tor, keys](
-                   interfaces::Node&, ArgsManager& args, QSettings&) {
-        QString error;
-        QmlCoreSettings::PersistSettings(args, keys, [&] {
-            if (can_edit_proxy && !QmlCoreSettings::WriteProxySetting(args, QStringLiteral("proxy"), proxy_enabled, trimmed_proxy)) {
-                return false;
-            }
-            if (can_edit_tor && !QmlCoreSettings::WriteProxySetting(args, QStringLiteral("onion"), tor_enabled, trimmed_tor)) {
-                return false;
-            }
-            return true;
-        }, &error);
-        return error;
-    }, [this](bool ok) {
+    std::optional<RuntimeNodeSettings::Proxy> proxy, onion;
+    if (can_edit_proxy) proxy = RuntimeNodeSettings::Proxy{proxy_enabled, trimmed_proxy};
+    if (can_edit_tor) onion = RuntimeNodeSettings::Proxy{tor_enabled, trimmed_tor};
+    runCommand(RuntimeNodeSettings::SaveProxies(proxy, onion), [this](bool ok) {
         Q_EMIT proxyDraftSaved(ok);
     });
     return true;
@@ -658,17 +588,10 @@ void OptionsQmlModel::setExternalSignerPath(const QString& path)
     m_external_signer_path = normalized_path;
     Q_EMIT externalSignerPathChanged(m_external_signer_path);
     emitDirtySignals(before);
-    runCommand([normalized_path](interfaces::Node& node, ArgsManager& args, QSettings&) {
-        QString error = SignerPathError(normalized_path);
-        if (!error.isEmpty()) return error;
-        const common::SettingsValue value = normalized_path.isEmpty()
-            ? common::SettingsValue{} : common::SettingsValue{normalized_path.toStdString()};
-        if (QmlCoreSettings::PersistSettings(args, {QStringLiteral("signer")},
-                [&] { return QmlCoreSettings::WriteCoreSettingOverride(args, QStringLiteral("signer"), value); }, &error)) {
-            node.forceSetting("signer", value);
-        }
-        return error;
-    });
+    const common::SettingsValue value = normalized_path.isEmpty()
+        ? common::SettingsValue{} : common::SettingsValue{normalized_path.toStdString()};
+    runCommand(RuntimeNodeSettings::SaveOverride(QStringLiteral("signer"), value,
+        [normalized_path] { return SignerPathError(normalized_path); }));
 }
 
 QString OptionsQmlModel::normalizeSignerPath(const QString& path)
@@ -896,7 +819,7 @@ QString OptionsQmlModel::languageCoverageNote(const QString& locale_tag) const
 void OptionsQmlModel::persistGuiSetting(const QString& key, const QVariant& value)
 {
     if (!m_ready || m_stopping || m_validation_pending) return;
-    runCommand([key, value](interfaces::Node&, ArgsManager&, QSettings& settings) {
+    runCommand({}, {}, [key, value](QSettings& settings) {
         return SaveGuiSetting(settings, key, value);
     });
 }
@@ -906,12 +829,9 @@ void OptionsQmlModel::setLanguage(const QString& new_language)
     if (!canEditCoreSetting(QStringLiteral("lang")) || new_language == m_language) return;
     m_language = new_language;
     Q_EMIT languageChanged();
-    runCommand([new_language](interfaces::Node&, ArgsManager& args, QSettings& settings) {
-        QString error;
-        if (QmlCoreSettings::PersistSettings(args, {QStringLiteral("lang")}, [&] {
-                return QmlCoreSettings::WriteCoreSettingOverride(args, QStringLiteral("lang"), common::SettingsValue{new_language.toStdString()});
-            }, &error)) error = SaveGuiSetting(settings, SettingsKeys::LANGUAGE, new_language);
-        return error;
+    runCommand(RuntimeNodeSettings::SaveOverride(QStringLiteral("lang"), common::SettingsValue{new_language.toStdString()}),
+               {}, [new_language](QSettings& settings) {
+        return SaveGuiSetting(settings, SettingsKeys::LANGUAGE, new_language);
     });
 }
 

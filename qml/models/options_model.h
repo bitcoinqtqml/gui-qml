@@ -20,6 +20,7 @@
 #include <qml/core_settings.h>
 #include <qml/models/core_settings_model.h>
 #include <qml/models/preferencesstore.h>
+#include <qml/models/runtimenodesettings.h>
 #include <qml/models/settings_keys.h>
 #include <qml/nodesession.h>
 
@@ -35,10 +36,6 @@
 #include <QVariantMap>
 #include <QVariantList>
 #include <QUrl>
-
-namespace interfaces {
-class Node;
-}
 
 /** Model for Bitcoin client options. */
 class OptionsQmlModel : public QObject
@@ -253,18 +250,17 @@ private:
         bool restart{false};
     };
 
-    NodeSession& m_session;
+    RuntimeNodeSettings m_runtime;
     PreferencesStore& m_preferences;
-    ArgsManager& m_args;
     CoreSettingsModel m_core_settings;
     std::shared_ptr<std::atomic<OptionsQmlModel*>> m_alive;
     execution::AsyncTask m_signer_task;
     execution::AsyncTask m_datadir_task;
     struct Snapshot;
-    static Snapshot readSnapshot(interfaces::Node& node, ArgsManager& args, QSettings& settings);
+    static Snapshot readSnapshot(RuntimeNodeSettings::Snapshot core, QSettings& settings);
     void applySnapshot(Snapshot snapshot);
-    void runCommand(std::function<QString(interfaces::Node&, ArgsManager&, QSettings&)> command,
-                    std::function<void(bool)> on_finished = {});
+    void runCommand(RuntimeNodeSettings::Command command, std::function<void(bool)> on_finished = {},
+                    std::function<QString(QSettings&)> gui_command = {});
     void setPending(bool pending);
     void setError(const QString& error);
     void persistGuiSetting(const QString& key, const QVariant& value);

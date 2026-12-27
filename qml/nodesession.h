@@ -17,8 +17,6 @@
 #include <utility>
 #include <vector>
 
-class PreferencesStore;
-class QSettings;
 class WalletSession;
 
 namespace interfaces {
@@ -42,10 +40,6 @@ public:
 
     // Schedule work on a caller-owned strand on this session's pool.
     bool postOn(execution::Strand& strand, std::function<void(interfaces::Node&)> work);
-
-    // Schedule work on PreferencesStore's strand with both Node and preferences access.
-    bool postWithPreferences(PreferencesStore& preferences,
-                             std::function<void(interfaces::Node&, QSettings&)> work);
 
     // Run the console stop RPC independently of blocked queries.
     bool requestRpcStop();
