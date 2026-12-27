@@ -769,10 +769,14 @@ Change Session::changePrune(bool prune)
 Change Session::changePruneSizeGB(int prune_size_gb)
 {
     Change change = beginChange(QStringLiteral("prune"));
-    if (!canEdit(QStringLiteral("prune")) || prune_size_gb < 1 || prune_size_gb == m_values.prune_size_gb) return finishChange(std::move(change), false);
+    const int64_t target_mib = PruneGBToMiB(prune_size_gb);
+    if (!canEdit(QStringLiteral("prune")) || prune_size_gb < 1 ||
+        (prune_size_gb == m_values.prune_size_gb && m_values.prune_target_mib == target_mib)) {
+        return finishChange(std::move(change), false);
+    }
     markTouched(QStringLiteral("prune"));
     m_values.prune_size_gb = prune_size_gb;
-    m_values.prune_target_mib = PruneGBToMiB(prune_size_gb);
+    m_values.prune_target_mib = target_mib;
     return finishChange(std::move(change), true);
 }
 
