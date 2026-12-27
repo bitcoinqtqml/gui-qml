@@ -144,6 +144,7 @@ private:
     Q_PROPERTY(bool rebroadcastFeedbackIsError READ rebroadcastFeedbackIsError NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(int rebroadcastFeedbackSequence READ rebroadcastFeedbackSequence NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(PsbtQmlModel* importedPsbt READ importedPsbt CONSTANT)
+    Q_PROPERTY(QVariantList availableReceiveAddressTypes READ availableReceiveAddressTypes NOTIFY availableReceiveAddressTypesChanged)
 
 public:
     explicit WalletQmlModel(std::shared_ptr<WalletSession> session, WalletPreferences preferences = {}, QObject* parent = nullptr);
@@ -213,7 +214,7 @@ public:
     Q_INVOKABLE bool sendTransaction();
     Q_INVOKABLE bool sendTransactionWithPassphrase(const QString& passphrase);
     Q_INVOKABLE bool broadcastCurrentTransaction();
-    Q_INVOKABLE QVariantList availableReceiveAddressTypes() const;
+    QVariantList availableReceiveAddressTypes() const;
     Q_INVOKABLE QString defaultReceiveAddressType() const;
     Q_INVOKABLE QString estimatedFeeForTarget(unsigned int target_blocks) const;
     Q_INVOKABLE int feeTargetIndex(unsigned int target_blocks) const;
@@ -322,6 +323,7 @@ Q_SIGNALS:
     void walletUnloaded();
     void settingsErrorChanged();
     void addressListChanged();
+    void availableReceiveAddressTypesChanged();
     // Forwarded on the GUI thread; models must not read wallet state from the
     // Core callback while it holds the wallet lock.
     void transactionChanged(const QString& txid, int change);
@@ -372,6 +374,7 @@ private:
     void clearTransactionStatus();
     void setTransactionStatus(const QString& error, bool needs_unlock = false);
     void setSettingsError(const QString& error);
+    void setSupportedReceiveAddressTypes(std::vector<OutputType> types);
     void clearPendingRebroadcasts();
     void finishRebroadcastTransaction(const QString& txid, const QString& error);
 
@@ -405,6 +408,7 @@ private:
     std::deque<RebroadcastNotice> m_rebroadcast_feedback;
     int m_rebroadcast_feedback_sequence{0};
     CFeeRate m_dust_relay_fee{DUST_RELAY_TX_FEE};
+    std::vector<OutputType> m_supported_receive_address_types;
     bool m_stopping{false};
     NodeSession* m_node_session{nullptr};
     TransactionActivityModel* m_transaction_activity_model{nullptr};

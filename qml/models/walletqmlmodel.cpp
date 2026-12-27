@@ -301,6 +301,27 @@ bool CheckCommittedTxAccepted(interfaces::Wallet& wallet, const Txid& txid)
     return status.depth_in_main_chain > 0 || in_mempool;
 }
 
+// Core picks a change type from the recipients, then Taproot, SegWit and the
+// default address type. A wallet that only watches nested SegWit or legacy
+// addresses may have no change descriptor of that type, so use one it has.
+void ApplyChangeTypeFallback(interfaces::Wallet& wallet, const std::vector<wallet::CRecipient>& recipients,
+                             wallet::CCoinControl& coin_control)
+{
+    const wallet::CWallet* raw_wallet{wallet.wallet()};
+    if (coin_control.m_change_type || !raw_wallet) return;
+    // An import can change the active descriptors meanwhile.
+    LOCK(raw_wallet->cs_wallet);
+    if (raw_wallet->m_default_change_type) return;
+    const auto has_change = [&](OutputType type) { return raw_wallet->GetScriptPubKeyMan(type, /*internal=*/true) != nullptr; };
+    if (has_change(raw_wallet->TransactionChangeType(std::nullopt, recipients))) return;
+    for (const OutputType type : {OutputType::BECH32M, OutputType::BECH32, OutputType::P2SH_SEGWIT, OutputType::LEGACY}) {
+        if (has_change(type)) {
+            coin_control.m_change_type = type;
+            return;
+        }
+    }
+}
+
 CAmount MinimumCustomFeeRatePerKvB(const WalletSession* session)
 {
     return session ? session->minimumRelayFeePerKvB() : DEFAULT_MIN_RELAY_TX_FEE;
@@ -867,6 +888,7 @@ void WalletQmlModel::initializeBackend()
         m_dust_relay_fee = m_session->dustRelayFee();
         m_cached_balance = m_session->initialBalance();
         m_cached_available_balance = m_session->initialAvailableBalance();
+        m_supported_receive_address_types = m_session->supportedReceiveAddressTypes();
         m_balance_task = std::make_unique<execution::AsyncTask>(
             m_session->strand(), execution::SingleFlightPolicy::Coalesce);
         m_fee_estimate_task = std::make_unique<execution::AsyncTask>(
@@ -1422,7 +1444,7 @@ QVariantList WalletQmlModel::availableReceiveAddressTypes() const
     }
 
     QVariantList types;
-    for (const OutputType type : m_session->supportedReceiveAddressTypes()) {
+    for (const OutputType type : m_supported_receive_address_types) {
         QVariantMap item;
         item.insert(QStringLiteral("id"), OutputTypeId(type));
         item.insert(QStringLiteral("label"), OutputTypeLabel(type));
@@ -1430,6 +1452,13 @@ QVariantList WalletQmlModel::availableReceiveAddressTypes() const
         types.append(item);
     }
     return types;
+}
+
+void WalletQmlModel::setSupportedReceiveAddressTypes(std::vector<OutputType> types)
+{
+    if (m_supported_receive_address_types == types) return;
+    m_supported_receive_address_types = std::move(types);
+    Q_EMIT availableReceiveAddressTypesChanged();
 }
 
 QString WalletQmlModel::defaultReceiveAddressType() const
@@ -2697,7 +2726,6 @@ void WalletQmlModel::requestFeeEstimatesNow()
     const int remainder_index = m_send_recipients->recipients().indexOf(m_maximum_recipient);
     const quint64 request_id = ++m_fee_estimate_request_id;
     const wallet::CCoinControl base_coin_control{m_coin_control};
-    const OutputType preview_change_type{base_coin_control.m_change_type.value_or(m_session->defaultAddressType())};
     const bool custom_fee_enabled{m_custom_fee_enabled};
     const std::optional<CAmount> custom_fee_rate_per_kvb{
         ParseCustomFeeRatePerKvB(m_custom_fee_rate, MinimumCustomFeeRatePerKvB(m_session.get()))};
@@ -2720,22 +2748,26 @@ void WalletQmlModel::requestFeeEstimatesNow()
     };
 
     const quint64 selected_revision = m_selected_balance_revision;
-    m_session->run(*m_fee_estimate_task, [remainder_index, recipients = *recipients, base_coin_control, preview_change_type, custom_fee_enabled, custom_fee_rate_per_kvb](interfaces::Wallet& wallet, const std::atomic_bool& cancelled) {
+    m_session->run(*m_fee_estimate_task, [remainder_index, recipients = *recipients, base_coin_control, custom_fee_enabled, custom_fee_rate_per_kvb](interfaces::Wallet& wallet, const std::atomic_bool& cancelled) {
         FeeEstimateResult out;
 
         if (cancelled.load(std::memory_order_acquire)) {
             return out;
         }
 
+        wallet::CCoinControl effective_coin_control{base_coin_control};
+        ApplyChangeTypeFallback(wallet, recipients, effective_coin_control);
+        const OutputType preview_change_type{effective_coin_control.m_change_type.value_or(wallet.getDefaultAddressType())};
+
         out.balance = wallet.getBalance();
         out.available_balance = wallet.getAvailableBalance(wallet::CCoinControl{});
-        if (base_coin_control.HasSelected()) {
-            out.selected_available_balance = wallet.getAvailableBalance(base_coin_control);
+        if (effective_coin_control.HasSelected()) {
+            out.selected_available_balance = wallet.getAvailableBalance(effective_coin_control);
         }
 
         for (const unsigned int target : STANDARD_FEE_TARGETS) {
             if (cancelled.load(std::memory_order_acquire)) break;
-            const wallet::CCoinControl target_coin_control{NetworkTargetCoinControl(wallet, base_coin_control, target)};
+            const wallet::CCoinControl target_coin_control{NetworkTargetCoinControl(wallet, effective_coin_control, target)};
             if (NetworkFeeEstimateUnavailable(wallet, target_coin_control)) {
                 out.unavailable_targets.insert(target);
                 continue;
@@ -2752,7 +2784,7 @@ void WalletQmlModel::requestFeeEstimatesNow()
         if (!cancelled.load(std::memory_order_acquire) && custom_fee_enabled && custom_fee_rate_per_kvb.has_value()) {
             if (const auto estimate = EstimateCustomPreviewFee(wallet,
                                                                recipients,
-                                                               base_coin_control,
+                                                               effective_coin_control,
                                                                preview_change_type,
                                                                *custom_fee_rate_per_kvb, remainder_index)) {
                 out.custom_estimate = *estimate;
@@ -2972,10 +3004,13 @@ bool WalletQmlModel::prepareTransactionInternal(std::optional<SecureString> pass
                 });
             }, relock};
 
-            const CAmount balance = wallet.getAvailableBalance(coin_control);
+            wallet::CCoinControl effective_coin_control{coin_control};
+            ApplyChangeTypeFallback(wallet, vec_send, effective_coin_control);
+
+            const CAmount balance = wallet.getAvailableBalance(effective_coin_control);
             if (maximum_index < 0 && balance < total) {
                 relock_guard.relock();
-                out.error = coin_control.HasSelected()
+                out.error = effective_coin_control.HasSelected()
                     ? tr("Selected inputs do not cover the amount plus fee")
                     : tr("The wallet does not have enough balance for this transaction.");
                 return out;
@@ -2983,8 +3018,8 @@ bool WalletQmlModel::prepareTransactionInternal(std::optional<SecureString> pass
 
             const bool sign = !wallet.privateKeysDisabled();
             const auto result = maximum_index >= 0
-                ? CreateSendAllTransaction(wallet, vec_send, coin_control, maximum_index, sign)
-                : wallet.createTransaction(vec_send, coin_control, sign, /*change_pos=*/std::nullopt);
+                ? CreateSendAllTransaction(wallet, vec_send, effective_coin_control, maximum_index, sign)
+                : wallet.createTransaction(vec_send, effective_coin_control, sign, /*change_pos=*/std::nullopt);
             if (!result) {
                 relock_guard.relock();
                 out.error = LocalizedString(util::ErrorString(result));
@@ -2995,7 +3030,7 @@ bool WalletQmlModel::prepareTransactionInternal(std::optional<SecureString> pass
             out.tx = result->tx;
             out.fee = result->fee;
             out.change_pos = result->change_pos;
-            out.sweeps_wallet = !result->change_pos && TransactionSweepsAvailableFunds(wallet, *result->tx, coin_control);
+            out.sweeps_wallet = !result->change_pos && TransactionSweepsAvailableFunds(wallet, *result->tx, effective_coin_control);
             out.can_send = sign || wallet.hasExternalSigner();
             out.raw_flow = BuildRawTransactionFlowOnStrand(wallet, result->tx, /*psbt=*/nullptr, reviewed_addresses);
             relock_guard.relock();
@@ -4186,6 +4221,20 @@ void WalletQmlModel::subscribeToWalletSignals()
             guithread::PostToGui([guard] {
                 if (guard && !guard->m_stopping) Q_EMIT guard->addressListChanged();
             });
+        });
+    });
+    m_session->registerHandler([guard, session = std::weak_ptr<WalletSession>{m_session}](interfaces::Wallet& wallet) {
+        return wallet.handleCanGetAddressesChanged([guard, session] {
+            if (auto locked = session.lock()) {
+                locked->post([guard](interfaces::Wallet& w) {
+                    auto types = WalletSession::SupportedReceiveAddressTypes(w);
+                    guithread::PostToGui([guard, types = std::move(types)]() mutable {
+                        if (guard && !guard->m_stopping) {
+                            guard->setSupportedReceiveAddressTypes(std::move(types));
+                        }
+                    });
+                });
+            }
         });
     });
     // Sample rescan state at the callback, before a queued delivery can
