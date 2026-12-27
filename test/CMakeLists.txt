@@ -226,10 +226,8 @@ if(NOT qml_tests)
   message(FATAL_ERROR "No QML test suites found in ${qml_manifest}")
 endif()
 set_tests_properties(${qml_tests} PROPERTIES LABELS qml TIMEOUT 120)
-# Keep the previous timeout until we have timings for the individual suites.
-set(design_system_tests ${qml_tests})
-list(FILTER design_system_tests INCLUDE REGEX "^bitcoinqml_qmltests_designsystem(_|$)")
-set_tests_properties(${design_system_tests} PROPERTIES TIMEOUT 300)
+# Keep the longer timeout until we have CI timings for the shared showcase.
+set_tests_properties(bitcoinqml_qmltests_designsystem PROPERTIES TIMEOUT 300)
 
 # Keep warning enforcement disabled on Qt 6.2 to match qml_tests_main.cpp.
 if(Qt6_VERSION VERSION_GREATER_EQUAL 6.3)
