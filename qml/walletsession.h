@@ -10,7 +10,6 @@
 #include <qml/guithread.h>
 #include <qml/strand.h>
 
-#include <common/args.h>
 #include <consensus/amount.h>
 #include <outputtype.h>
 #include <policy/feerate.h>
@@ -34,7 +33,6 @@ class Wallet;
 } // namespace interfaces
 
 class NodeSession;
-class PreferencesStore;
 
 // Sole owner and single-writer gateway for one open interfaces::Wallet.
 // All Core wallet access is serialized FIFO on m_strand. Registered
@@ -46,9 +44,7 @@ public:
     static std::shared_ptr<WalletSession> Create(
         execution::Executor& pool,
         std::unique_ptr<interfaces::Wallet> wallet,
-        NodeSession* node_session = nullptr,
-        PreferencesStore* preferences = nullptr,
-        ArgsManager& args = gArgs);
+        NodeSession* node_session = nullptr);
 
     ~WalletSession();
 
@@ -119,18 +115,14 @@ public:
     bool initialIsLocked() const noexcept { return m_initial_is_locked; }
     OutputType defaultAddressType() const noexcept { return m_default_address_type; }
     const std::vector<OutputType>& supportedReceiveAddressTypes() const noexcept { return m_supported_receive_address_types; }
-    std::optional<OutputType> configuredAddressType() const noexcept { return m_configured_address_type; }
     CAmount initialBalance() const noexcept { return m_initial_balance; }
     CAmount initialAvailableBalance() const noexcept { return m_initial_available_balance; }
     CAmount minimumRelayFeePerKvB() const noexcept { return m_minimum_relay_fee_per_kvb; }
     CFeeRate dustRelayFee() const noexcept { return m_dust_relay_fee; }
-    const QString& savedReceiveAddressType() const noexcept { return m_saved_receive_address_type; }
 
     execution::Strand& strand() noexcept { return m_strand; }
     execution::Executor& pool() noexcept { return m_pool; }
     NodeSession* nodeSession() noexcept { return m_node_session; }
-    PreferencesStore* preferences() noexcept { return m_preferences; }
-    ArgsManager& args() noexcept { return m_args; }
 
     // Debug/TSan assertion helper: true iff running on this session's strand.
     bool onStrand() const noexcept { return m_strand.onCurrentThread(); }
@@ -138,14 +130,10 @@ public:
 private:
     WalletSession(execution::Executor& pool,
                   std::unique_ptr<interfaces::Wallet> wallet,
-                  NodeSession* node_session,
-                  PreferencesStore* preferences,
-                  ArgsManager& args);
+                  NodeSession* node_session);
 
     execution::Executor& m_pool;
     NodeSession* m_node_session{nullptr};
-    PreferencesStore* m_preferences{nullptr};
-    ArgsManager& m_args;
     execution::Strand m_strand;
     std::unique_ptr<interfaces::Wallet> m_wallet;
     std::vector<std::unique_ptr<interfaces::Handler>> m_handlers;
@@ -159,12 +147,10 @@ private:
     bool m_initial_is_locked{false};
     OutputType m_default_address_type{OutputType::BECH32};
     std::vector<OutputType> m_supported_receive_address_types;
-    std::optional<OutputType> m_configured_address_type;
     CAmount m_initial_balance{0};
     CAmount m_initial_available_balance{0};
     CAmount m_minimum_relay_fee_per_kvb{DEFAULT_MIN_RELAY_TX_FEE};
     CFeeRate m_dust_relay_fee{DUST_RELAY_TX_FEE};
-    QString m_saved_receive_address_type;
     std::atomic_bool m_closing{false};
 };
 

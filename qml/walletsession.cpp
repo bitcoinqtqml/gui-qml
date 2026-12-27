@@ -6,12 +6,10 @@
 
 #include <qml/nodesession.h>
 
-#include <common/args.h>
 #include <interfaces/chain.h>
 #include <interfaces/handler.h>
 #include <interfaces/node.h>
 #include <interfaces/wallet.h>
-#include <univalue.h>
 #include <wallet/coincontrol.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/wallet.h>
@@ -41,23 +39,17 @@ bool WalletUsesMultiKeyDescriptor(const wallet::CWallet& wallet)
 std::shared_ptr<WalletSession> WalletSession::Create(
     execution::Executor& pool,
     std::unique_ptr<interfaces::Wallet> wallet,
-    NodeSession* node_session,
-    PreferencesStore* preferences,
-    ArgsManager& args)
+    NodeSession* node_session)
 {
     if (!wallet) return {};
-    return std::shared_ptr<WalletSession>(new WalletSession(pool, std::move(wallet), node_session, preferences, args));
+    return std::shared_ptr<WalletSession>(new WalletSession(pool, std::move(wallet), node_session));
 }
 
 WalletSession::WalletSession(execution::Executor& pool,
                              std::unique_ptr<interfaces::Wallet> wallet,
-                             NodeSession* node_session,
-                             PreferencesStore* preferences,
-                             ArgsManager& args)
+                             NodeSession* node_session)
     : m_pool(pool),
       m_node_session(node_session),
-      m_preferences(preferences),
-      m_args(args),
       m_strand(pool),
       m_wallet(std::move(wallet))
 {
@@ -100,30 +92,7 @@ WalletSession::WalletSession(execution::Executor& pool,
                 m_supported_receive_address_types.push_back(type);
             }
         }
-        if (m_args.IsArgSet("-addresstype")) {
-            if (const auto configured = ParseOutputType(m_args.GetArg("-addresstype", ""))) {
-                m_configured_address_type = *configured;
-            }
-        }
-        if (m_node_session) {
-            auto& node = m_node_session->m_node;
-            m_dust_relay_fee = node.getDustRelayFee();
-            if (!m_configured_address_type.has_value()) {
-                const auto addr_type = node.getPersistentSetting("addresstype");
-                if (addr_type.isStr()) {
-                    if (const auto configured = ParseOutputType(addr_type.get_str())) {
-                        m_configured_address_type = *configured;
-                    }
-                }
-            }
-            const auto preferences_val = m_args.GetPersistentSetting("qml_receive_address_types");
-            if (preferences_val.isObject()) {
-                const auto& value = preferences_val[raw_name];
-                if (value.isStr()) {
-                    m_saved_receive_address_type = QString::fromStdString(value.get_str());
-                }
-            }
-        }
+        if (m_node_session) m_dust_relay_fee = m_node_session->m_node.getDustRelayFee();
     }
 }
 

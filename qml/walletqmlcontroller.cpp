@@ -42,12 +42,17 @@
 #include <QStringList>
 #include <QTimer>
 
+struct LoadedWallet {
+    std::shared_ptr<WalletSession> session;
+    WalletPreferences preferences;
+};
+
 struct WalletLoadNotifications {
     std::mutex mutex;
     std::atomic_bool stopping{false};
-    std::vector<std::shared_ptr<WalletSession>> sessions;
+    std::vector<LoadedWallet> sessions;
 
-    std::vector<std::shared_ptr<WalletSession>> takePendingSessions()
+    std::vector<LoadedWallet> takePendingSessions()
     {
         const std::lock_guard lock{mutex};
         return std::exchange(sessions, {});
@@ -55,8 +60,16 @@ struct WalletLoadNotifications {
 };
 
 namespace {
+LoadedWallet PrepareWallet(NodeSession& node_session, std::unique_ptr<interfaces::Wallet> wallet, PreferencesStore& store)
+{
+    auto session = WalletSession::Create(node_session.pool(), std::move(wallet), &node_session);
+    if (!session) return {};
+    WalletPreferences preferences{session->walletName(), store, &gArgs};
+    return {std::move(session), std::move(preferences)};
+}
+
 struct WalletCommandResult {
-    std::shared_ptr<WalletSession> session;
+    LoadedWallet loaded;
     QString error;
     QString warnings;
     QString resolved_target;
@@ -583,8 +596,9 @@ void WalletQmlController::removeWalletModel(WalletQmlModel* wallet_model, bool r
     retireWallet(wallet_model, remove);
 }
 
-WalletQmlModel* WalletQmlController::addOrSelectWalletModel(std::shared_ptr<WalletSession> session, bool select)
+WalletQmlModel* WalletQmlController::addOrSelectWalletModel(LoadedWallet loaded, bool select)
 {
+    auto& session = loaded.session;
     if (!session) {
         return nullptr;
     }
@@ -632,7 +646,7 @@ WalletQmlModel* WalletQmlController::addOrSelectWalletModel(std::shared_ptr<Wall
         m_known_wallet_names.append(loaded_wallet_name);
     }
 
-    auto wallet_model = new WalletQmlModel(std::move(session));
+    auto wallet_model = new WalletQmlModel(std::move(session), std::move(loaded.preferences));
     wallet_model->moveToThread(this->thread());
     registerWalletModel(wallet_model);
     const bool should_select = select || m_selected_wallet == m_empty_wallet;
@@ -696,19 +710,19 @@ void WalletQmlController::createWalletAsync(const QString& name,
                 }
             }
         } else {
-            out.session = WalletSession::Create(node_session->pool(), std::move(*wallet), node_session, preferences);
+            out.loaded = PrepareWallet(*node_session, std::move(*wallet), *preferences);
         }
         return out;
     }, [this, wallet_name, load_action, report_create_error](WalletCommandResult out) {
         if (m_deferred_wallet_name == wallet_name) m_deferred_wallet_name.clear();
         setWalletLoadWarnings(out.warnings);
         setWalletLoadInProgress(false);
-        if (!out.session) {
+        if (!out.loaded.session) {
             if (report_create_error) setWalletCreateError(out.error);
             else setWalletLoadError(out.error);
             return;
         }
-        WalletQmlModel* wallet_model = addOrSelectWalletModel(std::move(out.session));
+        WalletQmlModel* wallet_model = addOrSelectWalletModel(std::move(out.loaded));
         if (load_action == WalletLoadAction::Load) Q_EMIT walletLoadSucceeded(wallet_model);
         else if (load_action == WalletLoadAction::Create) Q_EMIT walletCreateSucceeded(wallet_model);
     }, [this, wallet_name, report_create_error](std::exception_ptr) {
@@ -1132,17 +1146,17 @@ void WalletQmlController::startWalletImport(const QString& path)
             out.shutdown_requested = node.shutdownRequested();
         } else {
             out.imported_key_scheme = WalletQmlModel::keySchemeDisplayText(WalletQmlModel::keySchemeForWallet(**wallet));
-            out.session = WalletSession::Create(node_session->pool(), std::move(*wallet), node_session, preferences);
+            out.loaded = PrepareWallet(*node_session, std::move(*wallet), *preferences);
         }
         return out;
     }, [this](WalletCommandResult out) {
         setWalletLoadWarnings(out.warnings);
-        if (!out.session) {
+        if (!out.loaded.session) {
             failWalletImport(out.error.isEmpty() ? tr("Wallet import failed.") : out.error, out.shutdown_requested);
             return;
         }
-        setLastImportedWalletInfo(out.session->walletName(), out.imported_key_scheme);
-        WalletQmlModel* wallet_model = addOrSelectWalletModel(std::move(out.session), /*select=*/m_selected_wallet == m_empty_wallet);
+        setLastImportedWalletInfo(out.loaded.session->walletName(), out.imported_key_scheme);
+        WalletQmlModel* wallet_model = addOrSelectWalletModel(std::move(out.loaded), /*select=*/m_selected_wallet == m_empty_wallet);
         // Core announces the wallet before restoreWallet() returns, so only
         // this result marks the end of the import.
         setImportingWalletName(QString());
@@ -1161,8 +1175,9 @@ void WalletQmlController::consumeWalletNotifications()
     for (auto& session : loaded_sessions) handleLoadWallet(std::move(session));
 }
 
-void WalletQmlController::handleLoadWallet(std::shared_ptr<WalletSession> session)
+void WalletQmlController::handleLoadWallet(LoadedWallet loaded)
 {
+    auto& session = loaded.session;
     // Multi-step create flows (currently watch-only) finish setup from the
     // worker result before publishing the wallet model.
     if (session && !m_deferred_wallet_name.isEmpty() &&
@@ -1172,7 +1187,7 @@ void WalletQmlController::handleLoadWallet(std::shared_ptr<WalletSession> sessio
     }
     // External wallet loads (e.g. RPC createwallet/loadwallet) must not steal
     // the active selection from a wallet already selected in the UI.
-    addOrSelectWalletModel(std::move(session), /*select=*/false);
+    addOrSelectWalletModel(std::move(loaded), /*select=*/false);
 }
 
 void WalletQmlController::initialize()
@@ -1187,7 +1202,7 @@ void WalletQmlController::initialize()
         std::unique_ptr<interfaces::Handler> load_wallet_handler;
         QString wallet_dir;
         QStringList known_wallet_names;
-        std::vector<std::shared_ptr<WalletSession>> initial_sessions;
+        std::vector<LoadedWallet> initial_sessions;
     };
     const auto target = m_drain_target;
     auto notifications = m_load_notifications;
@@ -1200,12 +1215,12 @@ void WalletQmlController::initialize()
                 [target, notifications, node_session, preferences](std::unique_ptr<interfaces::Wallet> wallet) {
                     if (!wallet) return;
                     if (notifications->stopping) return;
-                    auto session = WalletSession::Create(node_session->pool(), std::move(wallet), node_session, preferences);
-                    if (!session) return;
+                    auto loaded = PrepareWallet(*node_session, std::move(wallet), *preferences);
+                    if (!loaded.session) return;
                     {
                         std::lock_guard lock(notifications->mutex);
                         if (notifications->stopping) return;
-                        notifications->sessions.push_back(std::move(session));
+                        notifications->sessions.push_back(std::move(loaded));
                     }
                     guithread::PostToGui([target] {
                         if (auto* self = target->load(std::memory_order_acquire)) {
@@ -1222,8 +1237,8 @@ void WalletQmlController::initialize()
             auto wallets = node.walletLoader().getWallets();
             result->initial_sessions.reserve(wallets.size());
             for (auto& wallet : wallets) {
-                if (auto session = WalletSession::Create(node_session->pool(), std::move(wallet), node_session, preferences)) {
-                    result->initial_sessions.push_back(std::move(session));
+                if (auto loaded = PrepareWallet(*node_session, std::move(wallet), *preferences); loaded.session) {
+                    result->initial_sessions.push_back(std::move(loaded));
                 }
             }
 
@@ -1244,8 +1259,8 @@ void WalletQmlController::initialize()
                             handler->reset();
                         });
                     }
-                    for (auto& session : result->initial_sessions) {
-                        if (session) session->close(/*remove_wallet=*/false);
+                    for (auto& loaded : result->initial_sessions) {
+                        if (loaded.session) loaded.session->close(/*remove_wallet=*/false);
                     }
                     result->initial_sessions.clear();
                     return;
@@ -1269,13 +1284,13 @@ void WalletQmlController::initialize()
 
                 QStringList loaded_wallet_names;
                 loaded_wallet_names.reserve(static_cast<qsizetype>(result->initial_sessions.size()));
-                for (auto& session : result->initial_sessions) {
+                for (auto& [session, wallet_preferences] : result->initial_sessions) {
                     const QString wallet_name = session->walletName();
                     loaded_wallet_names.append(wallet_name);
                     if (!wallet_name.isEmpty() && !self->m_known_wallet_names.contains(wallet_name)) {
                         self->m_known_wallet_names.append(wallet_name);
                     }
-                    auto* wallet_model = new WalletQmlModel(std::move(session));
+                    auto* wallet_model = new WalletQmlModel(std::move(session), std::move(wallet_preferences));
                     self->registerWalletModel(wallet_model);
                     self->applyWalletDisplayName(wallet_model);
                     self->m_wallets.push_back(wallet_model);
@@ -1374,7 +1389,7 @@ void WalletQmlController::startWalletLoad(const QString& path, const QString& wa
         if (!wallet) {
             out.error = QString::fromStdString(util::ErrorString(wallet).translated);
         } else {
-            out.session = WalletSession::Create(node_session->pool(), std::move(*wallet), node_session, preferences);
+            out.loaded = PrepareWallet(*node_session, std::move(*wallet), *preferences);
         }
         return out;
     }, [this, preset_target](WalletCommandResult out) {
@@ -1384,7 +1399,7 @@ void WalletQmlController::startWalletLoad(const QString& path, const QString& wa
             Q_EMIT walletMigrationRequired(out.resolved_target);
             return;
         }
-        if (!out.session) {
+        if (!out.loaded.session) {
             const QString error = out.error.isEmpty() ? tr("Wallet could not be opened.") : out.error;
             setWalletLoadError(error);
             const QString state_target = out.resolved_target.isEmpty() ? preset_target : out.resolved_target;
@@ -1393,7 +1408,7 @@ void WalletQmlController::startWalletLoad(const QString& path, const QString& wa
             }
             return;
         }
-        WalletQmlModel* wallet_model = addOrSelectWalletModel(std::move(out.session));
+        WalletQmlModel* wallet_model = addOrSelectWalletModel(std::move(out.loaded));
         Q_EMIT walletLoadSucceeded(wallet_model);
     }, [this, preset_target](std::exception_ptr) {
         setWalletLoadInProgress(false);
@@ -1441,7 +1456,7 @@ void WalletQmlController::startWalletMigration(const QString& path, SecureString
             out.error = QString::fromStdString(util::ErrorString(result).translated);
             if (out.error.isEmpty()) out.error = tr("Wallet update failed.");
         } else if (result->wallet) {
-            out.session = WalletSession::Create(node_session->pool(), std::move(result->wallet), node_session, preferences);
+            out.loaded = PrepareWallet(*node_session, std::move(result->wallet), *preferences);
         }
         return out;
     }, [this](WalletCommandResult out) {
@@ -1455,7 +1470,7 @@ void WalletQmlController::startWalletMigration(const QString& path, SecureString
             Q_EMIT walletMigrationFailed();
             return;
         }
-        addOrSelectWalletModel(std::move(out.session), /*select=*/true);
+        addOrSelectWalletModel(std::move(out.loaded), /*select=*/true);
         clearWalletMigrationStatus();
         Q_EMIT walletMigrationSucceeded();
     }, [this](std::exception_ptr) {

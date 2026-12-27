@@ -16,6 +16,7 @@
 #include <qml/models/signverifymessagemodel.h>
 #include <qml/models/transactionactivitymodel.h>
 #include <qml/models/walletbackupmodel.h>
+#include <qml/models/walletpreferences.h>
 #include <qml/models/walletqmlmodeltransaction.h>
 #include <qml/models/walletsecuritymodel.h>
 #include <qml/nodesession.h>
@@ -143,7 +144,7 @@ private:
     Q_PROPERTY(PsbtQmlModel* importedPsbt READ importedPsbt CONSTANT)
 
 public:
-    explicit WalletQmlModel(std::shared_ptr<WalletSession> session, QObject* parent = nullptr);
+    explicit WalletQmlModel(std::shared_ptr<WalletSession> session, WalletPreferences preferences = {}, QObject* parent = nullptr);
     WalletQmlModel(QObject *parent = nullptr);
     ~WalletQmlModel();
 
@@ -369,10 +370,9 @@ private:
     void setSettingsError(const QString& error);
     void clearPendingRebroadcasts();
     void finishRebroadcastTransaction(const QString& txid, const QString& error);
-    QString persistedReceiveAddressTypeKey() const;
-    void savePersistedReceiveAddress(const QString& address);
 
     std::shared_ptr<WalletSession> m_session;
+    WalletPreferences m_preferences;
     std::unique_ptr<execution::AsyncTask> m_balance_task;
     std::unique_ptr<execution::AsyncTask> m_fee_estimate_task;
     std::unique_ptr<execution::AsyncTask> m_external_signer_task;
@@ -395,8 +395,6 @@ private:
     std::deque<RebroadcastNotice> m_rebroadcast_feedback;
     int m_rebroadcast_feedback_sequence{0};
     CFeeRate m_dust_relay_fee{DUST_RELAY_TX_FEE};
-    QString m_saved_receive_address_type;
-    QString m_persisted_receive_address;
     bool m_stopping{false};
     NodeSession* m_node_session{nullptr};
     TransactionActivityModel* m_transaction_activity_model{nullptr};
