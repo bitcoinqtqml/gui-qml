@@ -160,35 +160,31 @@ def run_case(action):
 
 
 def run_startup_error_case(action):
-    try:
-        import fcntl
-    except ImportError:
-        print("SKIPPED: datadir lock startup-error scenarios require POSIX fcntl")
-        return 77
-
     with tempfile.TemporaryDirectory(prefix="qml-startup-<b>-") as tmpdir:
         harness = QmlTestHarness(tmpdir=tmpdir, extra_args=["-regtest", "-disablewallet", "-qml_onboarded=0"])
         try:
             harness.start()
             gui = harness.driver
             walk_onboarding_to_connection(gui)
-            network_dir = Path(harness.datadir) / "regtest"
-            network_dir.mkdir(exist_ok=True)
-            with (network_dir / ".lock").open("a+") as lock:
-                fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                gui.click("onboardingConnectionButton")
-                gui.wait_for_property("preInitStartupErrorPopup", "visible", True)
-                message = gui.get_text("preInitStartupErrorMessage")
-                assert "Cannot obtain a lock" in message, message
-                assert "<b>" in message, message
-                text_format = gui.get_property("preInitStartupErrorMessage", "textFormat")
-                assert text_format in (0, "PlainText"), text_format
-                if action == "acknowledge":
-                    gui.click("preInitStartupErrorCloseButton")
-                else:
-                    gui.close_window()
-                _, stderr = harness.process.communicate(timeout=30)
-                assert harness.process.returncode == (1 if action == "acknowledge" else 0), stderr.decode("utf8", errors="replace")
+            # Trigger a post-onboarding InitConfig error whose message includes
+            # the <b> directory path; mid-onboarding .lock conflicts are handled
+            # inline on OnboardingConnection instead of opening this popup.
+            missing_blocks = Path(harness.datadir) / "missing-<b>-blocks"
+            with (Path(harness.datadir) / "bitcoin.conf").open("a", encoding="utf8") as conf:
+                conf.write(f"\nblocksdir={missing_blocks}\n")
+            gui.click("onboardingConnectionButton")
+            gui.wait_for_property("preInitStartupErrorPopup", "visible", True)
+            message = gui.get_text("preInitStartupErrorMessage")
+            assert "blocks directory" in message, message
+            assert "<b>" in message, message
+            text_format = gui.get_property("preInitStartupErrorMessage", "textFormat")
+            assert text_format in (0, "PlainText"), text_format
+            if action == "acknowledge":
+                gui.click("preInitStartupErrorCloseButton")
+            else:
+                gui.close_window()
+            _, stderr = harness.process.communicate(timeout=30)
+            assert harness.process.returncode == (1 if action == "acknowledge" else 0), stderr.decode("utf8", errors="replace")
         finally:
             harness.stop()
 

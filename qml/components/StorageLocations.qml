@@ -13,14 +13,18 @@ ColumnLayout {
     required property var settingsModel
     property int minimumStorageRequiredGB: 0
     property string validationError: ""
+    readonly property string previewError: root.settingsModel.previewError || ""
     readonly property string storageAvailableText: root.settingsModel.storageAvailableText || ""
     readonly property int storageAvailableGB: root.settingsModel.storageAvailableGB || 0
     readonly property string storageErrorText: root.settingsModel.storageErrorText || ""
     readonly property bool storageCheckPending: root.settingsModel.storageCheckPending || false
     readonly property bool hasStorageResult: root.storageAvailableText.length > 0 && root.storageErrorText.length === 0 && !root.storageCheckPending
-    readonly property bool selectedLocationBelowMinimum: root.validationError.length === 0 && root.minimumStorageRequiredGB > 0 && root.hasStorageResult && root.storageAvailableGB < root.minimumStorageRequiredGB
-    readonly property string selectedLocationStorageError: root.selectedLocationBelowMinimum ? qsTr("Not enough storage available.") : ""
-    readonly property bool validSelection: !root.settingsModel.validationPending && validationError.length === 0 && storageErrorText.length === 0 && !storageCheckPending && !selectedLocationBelowMinimum
+    readonly property bool selectedLocationBelowMinimum: root.validationError.length === 0 && root.previewError.length === 0 && root.minimumStorageRequiredGB > 0 && root.hasStorageResult && root.storageAvailableGB < root.minimumStorageRequiredGB
+    readonly property string selectedLocationStorageError: root.selectedLocationBelowMinimum
+        ? qsTr("Not enough storage available.") : root.settingsModel.submissionError
+    readonly property bool validSelection: !root.settingsModel.validationPending && validationError.length === 0
+        && previewError.length === 0 && storageErrorText.length === 0 && !storageCheckPending
+        && !selectedLocationBelowMinimum && !root.settingsModel.submissionPending
 
     function locationDescription(baseDescription, selected) {
         if (!selected || !root.hasStorageResult) return baseDescription
@@ -53,6 +57,7 @@ ColumnLayout {
         objectName: "storageDefaultLocationOption"
         Layout.fillWidth: true
         surfaceSelectionStyle: true
+        enabled: !root.settingsModel.submissionPending
         text: qsTr("Default")
         selected: root.settingsModel.dataDir === root.settingsModel.getDefaultDataDirString
         description: root.locationDescription(qsTr("Your application directory."), checked)
@@ -68,6 +73,7 @@ ColumnLayout {
         objectName: "storageCustomLocationOption"
         Layout.fillWidth: true
         surfaceSelectionStyle: true
+        enabled: !root.settingsModel.submissionPending
         text: qsTr("Custom")
         description: root.locationDescription(qsTr("Choose the directory and storage device."), checked)
         customDir: root.settingsModel.customDataDir
@@ -90,6 +96,7 @@ ColumnLayout {
         objectName: "onboardingChooseLocationButton"
         Layout.alignment: Qt.AlignHCenter
         Layout.topMargin: 6
+        enabled: !root.settingsModel.submissionPending
         text: qsTr("Choose location…")
         onClicked: folderDialog.open()
     }
@@ -111,15 +118,15 @@ ColumnLayout {
     }
     CoreText {
         Layout.fillWidth: true
-        visible: root.validationError.length > 0
-        text: root.validationError
+        visible: root.validationError.length > 0 || root.previewError.length > 0
+        text: root.validationError.length > 0 ? root.validationError : root.previewError
         color: Theme.color.dangerText
         horizontalAlignment: Text.AlignLeft
         textStyle: Theme.text.description
     }
     CoreText {
         Layout.fillWidth: true
-        visible: root.validationError.length === 0 && root.storageErrorText.length > 0
+        visible: root.validationError.length === 0 && root.previewError.length === 0 && root.storageErrorText.length > 0
         text: root.storageErrorText
         color: Theme.color.dangerText
         horizontalAlignment: Text.AlignLeft
@@ -127,8 +134,8 @@ ColumnLayout {
     }
     CoreText {
         Layout.fillWidth: true
-        visible: root.validationError.length === 0 && root.storageErrorText.length === 0 && (root.storageCheckPending || root.settingsModel.validationPending)
-        text: qsTr("Checking available storage…")
+        visible: root.validationError.length === 0 && root.previewError.length === 0 && root.storageErrorText.length === 0 && (root.storageCheckPending || root.settingsModel.validationPending || root.settingsModel.submissionPending)
+        text: root.settingsModel.submissionPending ? qsTr("Checking data directory…") : qsTr("Checking available storage…")
         color: Theme.color.neutral7
         horizontalAlignment: Text.AlignLeft
         textStyle: Theme.text.description

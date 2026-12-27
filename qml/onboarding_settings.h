@@ -6,6 +6,8 @@
 #define BITCOIN_QML_ONBOARDING_SETTINGS_H
 
 #include <qml/core_settings.h>
+#include <util/fs.h>
+#include <util/fs_helpers.h>
 
 #include <QByteArray>
 #include <QSet>
@@ -13,6 +15,7 @@
 #include <QString>
 #include <QVariantMap>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -86,6 +89,21 @@ struct ProfileSummary {
     bool has_wallet_data{false};
 };
 
+enum class DirectoryLockState {
+    Available,
+    Locked,
+    ErrorWrite,
+};
+
+struct DirectoryLockCheckResult {
+    DirectoryLockState state{DirectoryLockState::Available};
+    QString directory;
+    bool is_blocks_dir{false};
+    QString error;
+};
+
+using DirectoryLockProbe = std::function<util::LockResult(const fs::path& directory, const fs::path& lockfile_name)>;
+
 struct PreviewResult {
     bool ok{false};
     QString error;
@@ -98,6 +116,7 @@ struct PreviewResult {
     QString resolved_chain;
     //! Core's network directory name, e.g. "regtest" or "signet_<hash>".
     QString resolved_network_dir;
+    QString resolved_blocks_dir;
     QString resolved_settings_path;
     QmlCoreSettings::Values values;
     int64_t prune_target_mib{0};
@@ -128,6 +147,7 @@ bool CaptureSettingsFileBackup(ArgsManager& args, SettingsFileBackup& backup, QS
 bool PrepareSettingsDirectory(const PendingApply& pending, QString* error = nullptr);
 GuiSettingsStore CurrentGuiSettingsStore();
 OnboardingStartupStatus ResolveOnboardingStartupStatus(const std::vector<std::string>& argv, bool can_listen_ipc);
+DirectoryLockCheckResult CheckResolvedDataDirLock(const QString& resolved_data_dir, const QString& resolved_network_dir, const QString& resolved_blocks_dir, const DirectoryLockProbe& probe = {});
 PreviewResult Preview(const std::vector<std::string>& argv, bool can_listen_ipc, const DataDirSelection& data_dir);
 PreviewResult Preview(const std::vector<std::string>& argv, bool can_listen_ipc, const QString& data_dir);
 bool MarkQmlOnboarded(ArgsManager& args, QString* error = nullptr);

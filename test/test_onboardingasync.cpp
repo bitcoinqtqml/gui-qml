@@ -62,6 +62,13 @@ private Q_SLOTS:
     void reselectDefaultDataDirRefreshesPreview();
     void changingDirectoryResetsNetworkChoices();
     void blockedConfigReadKeepsGuiResponsiveAndRejectsStaleSelection();
+    void lockCheckNonExistentAndCleanDirsDoNotCreateFiles();
+    void lockCheckDetectsLockedBlocksDir();
+    void storageSubmissionChecksLockAndRetries();
+    void midOnboardingLockBlocksFinishAndPreservesSelections();
+    void cancelSubmissionPreventsLateApproval_data();
+    void cancelSubmissionPreventsLateApproval();
+    void lockCheckFollowsConfigRedirectedDataDir();
 };
 
 void OnboardingAsyncTests::prepareAfterShutdownReportsFailure_data()
@@ -459,6 +466,297 @@ void OnboardingAsyncTests::blockedConfigReadKeepsGuiResponsiveAndRejectsStaleSel
     model.beginShutdown();
     QTRY_COMPARE(drained.count(), 1);
 #endif
+}
+
+void OnboardingAsyncTests::lockCheckNonExistentAndCleanDirsDoNotCreateFiles()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    const QString missing_dir = directory.filePath("does_not_exist");
+    const std::vector<std::string> argv{"bitcoin-qt", "-regtest"};
+
+    const auto missing_preview = QmlOnboardingSettings::Preview(argv, false, missing_dir);
+    QVERIFY2(missing_preview.ok, qPrintable(missing_preview.error));
+    QVERIFY(!QFileInfo::exists(missing_dir));
+
+    const auto missing_lock = QmlOnboardingSettings::CheckResolvedDataDirLock(
+        missing_preview.resolved_data_dir, missing_preview.resolved_network_dir, missing_preview.resolved_blocks_dir);
+    QCOMPARE(missing_lock.state, QmlOnboardingSettings::DirectoryLockState::Available);
+    QVERIFY(missing_lock.error.isEmpty());
+    QVERIFY(!QFileInfo::exists(missing_dir));
+
+    const QString clean_dir = directory.filePath("clean_existing");
+    const QString clean_net_dir = QDir(clean_dir).filePath("regtest");
+    QVERIFY(QDir().mkpath(clean_net_dir));
+
+    const auto clean_preview = QmlOnboardingSettings::Preview(Arguments(clean_dir), false, clean_dir);
+    QVERIFY2(clean_preview.ok, qPrintable(clean_preview.error));
+    const auto clean_lock = QmlOnboardingSettings::CheckResolvedDataDirLock(
+        clean_preview.resolved_data_dir, clean_preview.resolved_network_dir, clean_preview.resolved_blocks_dir);
+    QCOMPARE(clean_lock.state, QmlOnboardingSettings::DirectoryLockState::Available);
+    QVERIFY(clean_lock.error.isEmpty());
+    QVERIFY(!QFileInfo::exists(QDir(clean_net_dir).filePath(".lock")));
+
+    // With an existing unlocked .lock file, real util::LockDirectory(..., probe_only=true)
+    // succeeds without leaving a persistent lock behind.
+    QVERIFY(WriteFile(QDir(clean_net_dir).filePath(".lock"), {}));
+    const auto unlocked_lock = QmlOnboardingSettings::CheckResolvedDataDirLock(
+        clean_preview.resolved_data_dir, clean_preview.resolved_network_dir, clean_preview.resolved_blocks_dir);
+    QCOMPARE(unlocked_lock.state, QmlOnboardingSettings::DirectoryLockState::Available);
+    QVERIFY(unlocked_lock.error.isEmpty());
+}
+
+void OnboardingAsyncTests::lockCheckDetectsLockedBlocksDir()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString data_dir = directory.filePath("data");
+    const QString blocks_root = directory.filePath("blocks_root");
+    const QString blocks_net_dir = QDir(blocks_root).filePath("regtest/blocks");
+    QVERIFY(QDir().mkpath(blocks_net_dir));
+    QVERIFY(WriteFile(QDir(blocks_net_dir).filePath(".lock"), {}));
+
+    const std::vector<std::string> argv{
+        "bitcoin-qt", "-regtest", "-blocksdir=" + blocks_root.toStdString()};
+
+    auto probe = [&](const fs::path& dir, const fs::path& lockfile) {
+        if (lockfile == ".lock" && fs::PathToString(dir) == blocks_net_dir.toStdString()) {
+            return util::LockResult::ErrorLock;
+        }
+        return util::LockResult::Success;
+    };
+
+    // Even when the selected custom datadir does not exist yet, Preview resolves
+    // the explicit -blocksdir and CheckResolvedDataDirLock detects its lock.
+    const auto preview = QmlOnboardingSettings::Preview(argv, false, data_dir);
+    QVERIFY2(preview.ok, qPrintable(preview.error));
+    QCOMPARE(preview.resolved_blocks_dir, QDir::cleanPath(blocks_net_dir));
+    const auto result = QmlOnboardingSettings::CheckResolvedDataDirLock(
+        preview.resolved_data_dir, preview.resolved_network_dir, preview.resolved_blocks_dir, probe);
+    QCOMPARE(result.state, QmlOnboardingSettings::DirectoryLockState::Locked);
+    QCOMPARE(result.directory, QDir::cleanPath(blocks_net_dir));
+    QVERIFY(result.is_blocks_dir);
+    QVERIFY(result.error.contains(result.directory));
+    QVERIFY(!result.error.isEmpty());
+    QVERIFY(!QFileInfo::exists(data_dir));
+}
+
+void OnboardingAsyncTests::storageSubmissionChecksLockAndRetries()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString locked_dir = directory.filePath("locked");
+    const QString unlocked_dir = directory.filePath("unlocked");
+    QVERIFY(QDir().mkpath(QDir(locked_dir).filePath("regtest")));
+    QVERIFY(WriteFile(QDir(locked_dir).filePath("regtest/.lock"), {}));
+    QVERIFY(QDir().mkpath(unlocked_dir));
+
+    auto probe_result = std::make_shared<std::atomic<util::LockResult>>(util::LockResult::ErrorLock);
+    QmlOnboardingSettings::DirectoryLockProbe probe = [probe_result](const fs::path&, const fs::path&) {
+        return probe_result->load(std::memory_order_acquire);
+    };
+
+    execution::ThreadPool test_pool;
+    const std::vector<std::string> argv{"bitcoin-qt", "-regtest"};
+    OnboardingOptionsModel model(test_pool, argv, false, nullptr, probe);
+    QTRY_VERIFY(!model.validationPending());
+
+    QVERIFY(model.selectCustomDataDir(locked_dir));
+    QTRY_VERIFY(!model.validationPending());
+    QTRY_VERIFY(!model.storageCheckPending());
+    QVERIFY(model.canFinish());
+    QVERIFY(model.submissionError().isEmpty());
+
+    QSignalSpy approved(&model, &OnboardingOptionsModel::storageLocationApproved);
+    model.requestStorageLocationNext();
+    QTRY_VERIFY(!model.submissionPending());
+    QCOMPARE(approved.count(), 0);
+    QVERIFY(!model.submissionError().isEmpty());
+    QVERIFY(model.canFinish());
+
+    QVERIFY(model.selectCustomDataDir(unlocked_dir));
+    QVERIFY(model.submissionError().isEmpty());
+    QTRY_VERIFY(model.canFinish());
+    QVERIFY(model.selectCustomDataDir(locked_dir));
+    QTRY_VERIFY(model.canFinish());
+    QVERIFY(model.submissionError().isEmpty());
+
+    // A permissions failure is retryable without changing the selection.
+    probe_result->store(util::LockResult::ErrorWrite);
+    model.requestStorageLocationNext();
+    QTRY_VERIFY(!model.submissionPending());
+    QVERIFY(!model.submissionError().isEmpty());
+    QVERIFY(model.previewError().isEmpty());
+    QVERIFY(model.canFinish());
+    QCOMPARE(approved.count(), 0);
+
+    probe_result->store(util::LockResult::Success);
+    model.requestStorageLocationNext();
+    QTRY_COMPARE(approved.count(), 1);
+    QVERIFY(model.submissionError().isEmpty());
+
+    QSignalSpy drained(&model, &OnboardingOptionsModel::shutdownFinished);
+    model.beginShutdown();
+    QTRY_COMPARE(drained.count(), 1);
+}
+
+void OnboardingAsyncTests::midOnboardingLockBlocksFinishAndPreservesSelections()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QVERIFY(QDir(directory.path()).mkpath("regtest"));
+    QVERIFY(WriteFile(directory.filePath("regtest/.lock"), {}));
+
+    auto probe_result = std::make_shared<std::atomic<util::LockResult>>(util::LockResult::Success);
+    QmlOnboardingSettings::DirectoryLockProbe probe = [probe_result](const fs::path&, const fs::path&) {
+        return probe_result->load(std::memory_order_acquire);
+    };
+
+    execution::ThreadPool test_pool;
+    OnboardingOptionsModel model(test_pool, Arguments(directory.path()), false, nullptr, probe);
+    QTRY_VERIFY(model.canFinish());
+
+    // Edit onboarding choices before a parallel node starts mid-onboarding.
+    model.setServer(true);
+    model.setPruneSizeGB(7);
+    QVERIFY(model.server());
+    QCOMPARE(model.pruneSizeGB(), 7);
+
+    probe_result->store(util::LockResult::ErrorLock, std::memory_order_release);
+    QSignalSpy approved(&model, &OnboardingOptionsModel::finishApproved);
+    model.requestFinish();
+    QTRY_VERIFY(!model.submissionPending());
+    QCOMPARE(approved.count(), 0);
+    QVERIFY(!model.submissionError().isEmpty());
+    QVERIFY(model.canFinish());
+    QVERIFY(model.server());
+    QCOMPARE(model.pruneSizeGB(), 7);
+
+    probe_result->store(util::LockResult::Success, std::memory_order_release);
+    model.requestFinish();
+    QTRY_COMPARE(approved.count(), 1);
+    QVERIFY(model.server());
+    QCOMPARE(model.pruneSizeGB(), 7);
+
+    QSignalSpy drained(&model, &OnboardingOptionsModel::shutdownFinished);
+    model.beginShutdown();
+    QTRY_COMPARE(drained.count(), 1);
+}
+
+void OnboardingAsyncTests::cancelSubmissionPreventsLateApproval_data()
+{
+    QTest::addColumn<bool>("change_directory");
+    QTest::newRow("back-from-start") << false;
+    QTest::newRow("change-directory-during-next") << true;
+}
+
+void OnboardingAsyncTests::cancelSubmissionPreventsLateApproval()
+{
+    QFETCH(bool, change_directory);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QVERIFY(QDir(directory.path()).mkpath("regtest"));
+    QVERIFY(WriteFile(directory.filePath("regtest/.lock"), {}));
+
+    auto gate_enabled = std::make_shared<std::atomic_bool>(false);
+    auto entered = std::make_shared<QSemaphore>();
+    auto release = std::make_shared<QSemaphore>();
+    const auto unlock_gate = qScopeGuard([release] { release->release(); });
+
+    QmlOnboardingSettings::DirectoryLockProbe probe = [gate_enabled, entered, release](const fs::path&, const fs::path&) {
+        if (gate_enabled->load(std::memory_order_acquire)) {
+            entered->release();
+            release->tryAcquire(1, 10000);
+        }
+        return util::LockResult::Success;
+    };
+
+    execution::ThreadPool test_pool;
+    OnboardingOptionsModel model(test_pool, Arguments(directory.path()), false, nullptr, probe);
+    QTRY_VERIFY(model.canFinish());
+
+    gate_enabled->store(true, std::memory_order_release);
+    QSignalSpy approved(&model, &OnboardingOptionsModel::finishApproved);
+    QSignalSpy next(&model, &OnboardingOptionsModel::storageLocationApproved);
+    if (change_directory) {
+        model.requestStorageLocationNext();
+    } else {
+        model.requestFinish();
+    }
+    QVERIFY(model.submissionPending());
+    QVERIFY(!model.canFinish());
+    model.requestFinish();
+    model.requestStorageLocationNext();
+    QTRY_VERIFY(entered->available() > 0);
+    entered->acquire();
+
+    bool heartbeat{false};
+    QTimer::singleShot(0, &model, [&] { heartbeat = true; });
+    QTRY_VERIFY(heartbeat);
+
+    if (change_directory) {
+        QVERIFY(model.selectCustomDataDir(directory.filePath("replacement")));
+    } else {
+        model.cancelSubmission();
+    }
+    gate_enabled->store(false);
+    release->release();
+    QTRY_VERIFY(!model.submissionPending());
+    QTRY_VERIFY(model.canFinish());
+    QCOMPARE(next.count(), 0);
+    // A subsequent submission on the same strand waits for the cancelled probe.
+    model.requestStorageLocationNext();
+    QTRY_COMPARE(next.count(), 1);
+    QCOMPARE(approved.count(), 0);
+
+    QSignalSpy drained(&model, &OnboardingOptionsModel::shutdownFinished);
+    model.beginShutdown();
+    QTRY_COMPARE(drained.count(), 1);
+}
+
+void OnboardingAsyncTests::lockCheckFollowsConfigRedirectedDataDir()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString conf_dir = directory.filePath("conf_source");
+    const QString redirected_dir = directory.filePath("redirected_node");
+    const QString redirected_net_dir = QDir(redirected_dir).filePath("regtest");
+    QVERIFY(QDir().mkpath(conf_dir));
+    QVERIFY(QDir().mkpath(redirected_net_dir));
+    QVERIFY(WriteFile(QDir(redirected_net_dir).filePath(".lock"), {}));
+    const QString conf_path = QDir(conf_dir).filePath("bitcoin.conf");
+    QVERIFY(WriteFile(conf_path, QByteArray{"regtest=1\ndatadir="} + redirected_dir.toUtf8() + "\n"));
+
+    const std::vector<std::string> argv{"bitcoin-qt", "-conf=" + conf_path.toStdString()};
+    auto probed_dirs = std::make_shared<QStringList>();
+    auto probe_result = std::make_shared<std::atomic<util::LockResult>>(util::LockResult::ErrorLock);
+    QmlOnboardingSettings::DirectoryLockProbe probe = [probed_dirs, probe_result](const fs::path& dir, const fs::path& lockfile) {
+        if (lockfile == ".lock") {
+            probed_dirs->append(QDir::cleanPath(QString::fromStdString(fs::PathToString(dir))));
+        }
+        return probe_result->load(std::memory_order_acquire);
+    };
+
+    execution::ThreadPool test_pool;
+    OnboardingOptionsModel model(test_pool, argv, false, nullptr, probe);
+    QTRY_VERIFY(model.canFinish());
+
+    QSignalSpy approved(&model, &OnboardingOptionsModel::storageLocationApproved);
+    model.requestStorageLocationNext();
+    QTRY_VERIFY(!model.submissionPending());
+    QCOMPARE(approved.count(), 0);
+    QVERIFY(!model.submissionError().isEmpty());
+    QVERIFY2(probed_dirs->contains(QDir::cleanPath(redirected_net_dir)), qPrintable(probed_dirs->join(", ")));
+
+    probe_result->store(util::LockResult::Success, std::memory_order_release);
+    model.requestStorageLocationNext();
+    QTRY_COMPARE(approved.count(), 1);
+    QVERIFY(model.submissionError().isEmpty());
+
+    QSignalSpy drained(&model, &OnboardingOptionsModel::shutdownFinished);
+    model.beginShutdown();
+    QTRY_COMPARE(drained.count(), 1);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

@@ -21,16 +21,18 @@
 #include <limits>
 #include <utility>
 
-OnboardingOptionsModel::OnboardingOptionsModel(execution::Executor& executor, std::vector<std::string> argv, bool can_listen_ipc, QObject* parent)
+OnboardingOptionsModel::OnboardingOptionsModel(execution::Executor& executor, std::vector<std::string> argv, bool can_listen_ipc, QObject* parent, QmlOnboardingSettings::DirectoryLockProbe lock_probe)
     : QObject{parent}
     , m_strand{executor}
     , m_drain_target{std::make_shared<std::atomic<OnboardingOptionsModel*>>(this)}
     , m_startup_task{m_strand, execution::SingleFlightPolicy::RejectIfBusy}
     , m_preview_task{m_strand, execution::SingleFlightPolicy::CancelPrevious}
     , m_storage_task{m_strand, execution::SingleFlightPolicy::CancelPrevious}
+    , m_lock_check_task{m_strand, execution::SingleFlightPolicy::CancelPrevious}
     , m_prepare_task{m_strand, execution::SingleFlightPolicy::RejectIfBusy}
     , m_argv{std::move(argv)}
     , m_can_listen_ipc{can_listen_ipc}
+    , m_lock_probe{std::move(lock_probe)}
     , m_data_dir{QmlDataDir::DefaultDataDirString()}
     , m_resolved_data_dir{QmlDataDir::DefaultDataDirString()}
 {
@@ -84,9 +86,11 @@ void OnboardingOptionsModel::beginShutdown()
     m_stopping = true;
     ++m_preview_request_id;
     ++m_storage_request_id;
+    cancelSubmission();
     m_startup_task.stop();
     m_preview_task.stop();
     m_storage_task.stop();
+    m_lock_check_task.stop();
     if (m_drained) {
         QMetaObject::invokeMethod(this, &OnboardingOptionsModel::shutdownFinished, Qt::QueuedConnection);
     } else if (m_preparing) {
@@ -120,6 +124,7 @@ OnboardingOptionsModel::~OnboardingOptionsModel()
     m_startup_task.stop();
     m_preview_task.stop();
     m_storage_task.stop();
+    m_lock_check_task.stop();
     m_prepare_task.stop();
     m_strand.close();
 }
@@ -135,9 +140,11 @@ void OnboardingOptionsModel::prepareNode(ArgsManager& args, std::function<bool(c
     m_stopping = true;
     ++m_preview_request_id;
     ++m_storage_request_id;
+    cancelSubmission();
     m_startup_task.stop();
     m_preview_task.stop();
     m_storage_task.stop();
+    m_lock_check_task.stop();
     Q_EMIT canFinishChanged();
     m_prepare_task.run(
         [&args, request = applyRequest(), prepare_node = std::move(prepare_node)] {
@@ -524,6 +531,80 @@ void OnboardingOptionsModel::setPreviewError(const QString& error)
     Q_EMIT canFinishChanged();
 }
 
+void OnboardingOptionsModel::requestStorageLocationNext()
+{
+    submit(Submission::StorageLocation);
+}
+
+void OnboardingOptionsModel::requestFinish()
+{
+    submit(Submission::Finish);
+}
+
+void OnboardingOptionsModel::cancelSubmission()
+{
+    ++m_lock_check_request_id;
+    if (submissionPending()) m_lock_check_task.cancel();
+    if (!submissionPending() && m_submission_error.isEmpty()) return;
+    m_submission = Submission::None;
+    m_submission_error.clear();
+    Q_EMIT submissionChanged();
+    Q_EMIT canFinishChanged();
+}
+
+void OnboardingOptionsModel::submit(Submission submission)
+{
+    // A previous failure describes only that attempt. The same action can retry.
+    if (!canFinish()) return;
+    const auto request_id = ++m_lock_check_request_id;
+    m_submission = submission;
+    m_submission_error.clear();
+    Q_EMIT submissionChanged();
+    Q_EMIT canFinishChanged();
+
+    m_lock_check_task.run(
+        [resolved_data_dir = m_resolved_data_dir,
+         resolved_network_dir = m_resolved_network_dir,
+         resolved_blocks_dir = m_resolved_blocks_dir,
+         lock_probe = m_lock_probe] {
+            return QmlOnboardingSettings::CheckResolvedDataDirLock(
+                resolved_data_dir, resolved_network_dir, resolved_blocks_dir, lock_probe);
+        },
+        [this, request_id](const QmlOnboardingSettings::DirectoryLockCheckResult& result) {
+            applyDataDirLockCheckResult(request_id, result);
+        },
+        [this, request_id](std::exception_ptr) {
+            QmlOnboardingSettings::DirectoryLockCheckResult result;
+            result.state = QmlOnboardingSettings::DirectoryLockState::ErrorWrite;
+            result.error = tr("The selected directory could not be checked.");
+            applyDataDirLockCheckResult(request_id, result);
+        });
+}
+
+void OnboardingOptionsModel::applyDataDirLockCheckResult(uint64_t request_id, const QmlOnboardingSettings::DirectoryLockCheckResult& result)
+{
+    if (request_id != m_lock_check_request_id || m_stopping) return;
+
+    const auto submission = m_submission;
+    m_submission = Submission::None;
+    if (result.state == QmlOnboardingSettings::DirectoryLockState::Locked && !result.is_blocks_dir) {
+        m_submission_error = submission == Submission::StorageLocation
+            ? tr("Bitcoin Core is using this directory. Close the other instance or choose a different directory.")
+            : tr("Bitcoin Core is using this directory. Close the other instance, then select Start.");
+    } else if (result.state != QmlOnboardingSettings::DirectoryLockState::Available) {
+        m_submission_error = result.error.isEmpty() ? tr("The selected directory could not be checked.") : result.error;
+    }
+    Q_EMIT submissionChanged();
+    Q_EMIT canFinishChanged();
+
+    if (request_id != m_lock_check_request_id || !m_submission_error.isEmpty() || !canFinish()) return;
+    if (submission == Submission::StorageLocation) {
+        Q_EMIT storageLocationApproved();
+    } else if (submission == Submission::Finish) {
+        Q_EMIT finishApproved();
+    }
+}
+
 void OnboardingOptionsModel::applyPreviewValues(const QmlCoreSettings::Values& values, const QVariantMap& statuses)
 {
     m_core_settings.applyPreviewValuesPreservingTouched(values, statuses);
@@ -535,6 +616,7 @@ void OnboardingOptionsModel::refreshPreview()
     ++m_preview_request_id;
     ++m_storage_request_id;
     setPreviewPending(true);
+    cancelSubmission();
     if (!m_preview_in_flight) startPreview();
 }
 
@@ -584,6 +666,7 @@ void OnboardingOptionsModel::applyPreview(const QmlOnboardingSettings::PreviewRe
     m_resolved_data_dir = preview.resolved_data_dir.isEmpty() ? m_data_dir : preview.resolved_data_dir;
     m_resolved_chain = preview.resolved_chain;
     m_resolved_network_dir = preview.resolved_network_dir;
+    m_resolved_blocks_dir = preview.resolved_blocks_dir;
     m_resolved_settings_path = preview.resolved_settings_path;
     m_effective_reset = preview.effective_reset;
     m_assumed_blockchain_size = preview.assumed_blockchain_size;

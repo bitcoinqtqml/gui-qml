@@ -115,6 +115,7 @@ TestCase {
         compare(ApplicationModels.optionsModel, null)
         compare(ApplicationModels.onboardingOptionsModel, optionsModel)
         optionsModel.clearCoreSettingStatusesForTest()
+        optionsModel.cancelSubmission()
         optionsModel.existingProfile = false
         optionsModel.prune = true
         optionsModel.pruneSizeGB = 2
@@ -124,6 +125,7 @@ TestCase {
     }
 
     function cleanup() {
+        optionsModel.cancelSubmission()
         Theme.motion.mode = motionMode
         ApplicationModels.setPreInitForTest(false)
         compare(ApplicationModels.optionsModel, optionsModel)
@@ -1157,5 +1159,73 @@ TestCase {
         compare(optionsModel.pruneSizeGB, 2)
         compare(reduceOption.checked, true)
         compare(customOption.checked, false)
+    }
+
+    function test_storage_submission_error_follows_selected_option_and_allows_retry() {
+        optionsModel.useDefaultDataDir()
+        const page = createTemporaryObject(storageLocation, this)
+        verify(page !== null)
+        let nextCount = 0
+        page.next.connect(function() { ++nextCount })
+        const button = findChild(page, "onboardingStorageLocationButton")
+        const defaultOption = findChild(page, "storageDefaultLocationOption")
+        const customOption = findChild(page, "storageCustomLocationOption")
+        const chooseLocation = findChild(page, "onboardingChooseLocationButton")
+        compare(defaultOption.showErrorText, false)
+        optionsModel.setSubmissionForTest(true, "")
+        compare(button.enabled, false)
+        compare(defaultOption.enabled, false)
+        compare(customOption.enabled, false)
+        compare(chooseLocation.enabled, false)
+        optionsModel.setSubmissionForTest(false, "Directory in use.")
+        compare(defaultOption.errorText, "Directory in use.")
+        compare(customOption.showErrorText, false)
+        compare(button.enabled, true)
+        compare(defaultOption.enabled, true)
+        compare(customOption.enabled, true)
+        compare(chooseLocation.enabled, true)
+
+        button.clicked()
+        compare(nextCount, 1)
+        compare(defaultOption.showErrorText, false)
+
+        optionsModel.selectCustomDataDir("/tmp/locked-custom")
+        optionsModel.setSubmissionForTest(false, "Custom directory in use.")
+        compare(defaultOption.showErrorText, false)
+        compare(customOption.errorText, "Custom directory in use.")
+        compare(button.enabled, true)
+        page.backClicked()
+        compare(customOption.showErrorText, false)
+    }
+
+    function test_connection_submission_disables_editing_only_while_pending() {
+        const page = createTemporaryObject(connection, this)
+        verify(page !== null)
+        const start = findChild(page, "onboardingConnectionButton")
+        const settings = findChild(page, "connectionSettingsButton")
+        const error = findChild(page, "onboardingConnectionSubmissionError")
+        let finishApprovedCount = 0
+        const onApproved = function() { ++finishApprovedCount }
+        optionsModel.finishApproved.connect(onApproved)
+        try {
+            compare(error.visible, false)
+            optionsModel.setSubmissionForTest(true, "")
+            compare(start.enabled, false)
+            compare(settings.enabled, false)
+            optionsModel.setSubmissionForTest(false, "Directory in use.")
+            compare(error.text, "Directory in use.")
+            compare(error.visible, true)
+            compare(start.enabled, true)
+            compare(settings.enabled, true)
+            optionsModel.requestFinish()
+            compare(finishApprovedCount, 1)
+            compare(error.visible, false)
+            optionsModel.setSubmissionForTest(false, "Directory in use.")
+            compare(error.visible, true)
+            page.backClicked()
+            compare(error.visible, false)
+        } finally {
+            optionsModel.finishApproved.disconnect(onApproved)
+        }
     }
 }

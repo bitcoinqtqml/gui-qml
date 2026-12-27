@@ -839,6 +839,137 @@ def run_nested_settings_path_flow(absolute):
         cleanup_test_directory(tmpdir)
 
 
+def run_locked_datadir_at_storage_location_flow():
+    tmpdir = create_test_directory(prefix="qml_lock_loc_", dir="/tmp")
+    datadir = os.path.join(tmpdir, "node0")
+    rpc_port = pick_unused_port()
+    p2p_port = pick_unused_port()
+    write_datadir(datadir, rpc_port, p2p_port)
+
+    bitcoind = subprocess.Popen(
+        [find_bitcoind(), f"-datadir={datadir}"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    harness = None
+    gui = None
+    try:
+        wait_for_rpc(rpc_port)
+        harness = QmlTestHarness(
+            datadir=datadir,
+            reset_settings=False,
+            start_onboarded=False,
+            extra_args=["-regtest", "-disablewallet"],
+        )
+        harness.start()
+        gui = harness.driver
+        gui.wait_for_page("onboardingCover", timeout_ms=10000)
+        click_onboarding_button(gui, "onboardingCoverButton")
+        gui.wait_for_page("onboardingStrengthen", timeout_ms=5000)
+        click_onboarding_button(gui, "onboardingStrengthenButton")
+        gui.wait_for_page("onboardingBlockchain", timeout_ms=5000)
+        click_onboarding_button(gui, "onboardingBlockchainButton")
+        gui.wait_for_page("onboardingBlockclock", timeout_ms=5000)
+        click_onboarding_button(gui, "onboardingBlockclockButton")
+        gui.wait_for_page("onboardingStorageLocation", timeout_ms=5000)
+
+        gui.wait_for_property("storageCustomLocationOption", "checked", True, timeout_ms=5000)
+        assert not gui.get_property("storageCustomLocationOption", "showErrorText")
+        click_onboarding_button(gui, "onboardingStorageLocationButton")
+        gui.wait_for_property("storageCustomLocationOption", "showErrorText", True, timeout_ms=5000)
+        assert "using this directory" in gui.get_property("storageCustomLocationOption", "errorText")
+        gui.wait_for_property("onboardingStorageLocationButton", "enabled", True, timeout_ms=5000)
+
+        stop_bitcoind(bitcoind, rpc_port)
+        bitcoind = None
+
+        click_onboarding_button(gui, "onboardingStorageLocationButton")
+        gui.wait_for_page("onboardingStorageAmount", timeout_ms=5000)
+        click_onboarding_button(gui, "onboardingStorageAmountButton")
+        gui.wait_for_page("onboardingConnection", timeout_ms=5000)
+        click_onboarding_button(gui, "onboardingConnectionButton")
+        gui = harness.wait_for_main_window_reconnect()
+        assert_node_shell_visible(gui)
+    except Exception:
+        if gui is not None:
+            dump_qml_tree(gui)
+        raise
+    finally:
+        stop_bitcoind(bitcoind, rpc_port)
+        if harness is not None:
+            harness.stop(cleanup=False)
+        cleanup_test_directory(tmpdir)
+
+
+def run_mid_onboarding_lock_blocks_submit_and_recovers_flow():
+    tmpdir = create_test_directory(prefix="qml_lock_mid_", dir="/tmp")
+    datadir = os.path.join(tmpdir, "node0")
+    rpc_port = pick_unused_port()
+    p2p_port = pick_unused_port()
+    write_datadir(datadir, rpc_port, p2p_port)
+
+    bitcoind = None
+    harness = QmlTestHarness(
+        datadir=datadir,
+        reset_settings=False,
+        start_onboarded=False,
+        no_listen_arg=False,
+        extra_args=["-regtest", "-disablewallet"],
+    )
+    gui = None
+    try:
+        harness.start()
+        gui = harness.driver
+        click_existing_profile_to_connection(gui, datadir, expect_custom_storage=False)
+
+        gui.click("connectionSettingsButton")
+        gui.wait_for_page("connectionSettingsPage", timeout_ms=5000)
+        gui.wait_for_property("natpmpSwitch", "checked", False, timeout_ms=5000)
+        gui.click("natpmpSwitch")
+        gui.wait_for_property("natpmpSwitch", "checked", True, timeout_ms=5000)
+        gui.click("onboardingConnectionSettingsCloseButton")
+        gui.wait_for_page("onboardingConnectionButton", timeout_ms=5000)
+
+        settings_path = os.path.join(datadir, "regtest", "settings.json")
+        assert not os.path.exists(settings_path), settings_path
+
+        # Start another node against the same datadir mid-onboarding.
+        bitcoind = subprocess.Popen(
+            [find_bitcoind(), f"-datadir={datadir}"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        wait_for_rpc(rpc_port)
+
+        click_onboarding_button(gui, "onboardingConnectionButton")
+        gui.wait_for_property("onboardingConnectionSubmissionError", "visible", True, timeout_ms=5000)
+        assert "using this directory" in gui.get_property("onboardingConnectionSubmissionError", "text")
+        gui.wait_for_property("onboardingConnectionButton", "enabled", True, timeout_ms=5000)
+        if os.path.exists(settings_path):
+            locked_settings = read_settings_json(datadir)
+            assert "qml_onboarded" not in locked_settings, locked_settings
+            assert "natpmp" not in locked_settings, locked_settings
+
+        stop_bitcoind(bitcoind, rpc_port)
+        bitcoind = None
+
+        click_onboarding_button(gui, "onboardingConnectionButton")
+        gui = harness.wait_for_main_window_reconnect()
+        assert_node_shell_visible(gui)
+
+        settings = read_settings_json(datadir)
+        assert settings.get("qml_onboarded") is True, settings
+        assert settings.get("natpmp") is True, settings
+    except Exception:
+        if gui is not None:
+            dump_qml_tree(gui)
+        raise
+    finally:
+        stop_bitcoind(bitcoind, rpc_port)
+        harness.stop(cleanup=False)
+        cleanup_test_directory(tmpdir)
+
+
 if __name__ == "__main__":
     raise SystemExit(run_scenarios('Pre-init onboarding engine and persisted configuration boundaries', [
         scenario("wallet-onboarding", 4, run_wallet_enabled_flow),
@@ -855,4 +986,6 @@ if __name__ == "__main__":
         scenario("onboarded-override-settings", 2, run_qml_onboarded_override_reloads_saved_settings_flow),
         scenario("nested-settings-relative", 2, run_nested_settings_path_flow, False),
         scenario("nested-settings-absolute", 2, run_nested_settings_path_flow, True),
+        scenario("locked-datadir-storage-location", 2, run_locked_datadir_at_storage_location_flow),
+        scenario("mid-onboarding-datadir-lock", 2, run_mid_onboarding_lock_blocks_submit_and_recovers_flow),
     ]))

@@ -2938,6 +2938,8 @@ class MockOptionsModel : public QObject
     Q_PROPERTY(QObject* coreSettings READ coreSettings CONSTANT)
     Q_PROPERTY(QVariantMap coreSettingStatuses READ coreSettingStatuses NOTIFY coreSettingStatusesChanged)
     Q_PROPERTY(QString previewError MEMBER m_preview_error NOTIFY previewErrorChanged)
+    Q_PROPERTY(QString submissionError MEMBER m_submission_error NOTIFY submissionChanged)
+    Q_PROPERTY(bool submissionPending MEMBER m_submission_pending NOTIFY submissionChanged)
     Q_PROPERTY(bool canFinish READ canFinish NOTIFY canFinishChanged)
     Q_PROPERTY(int assumedBlockchainSize MEMBER m_assumed_blockchain_size NOTIFY assumedSizesChanged)
     Q_PROPERTY(int assumedChainstateSize MEMBER m_assumed_chainstate_size NOTIFY assumedSizesChanged)
@@ -3008,6 +3010,8 @@ public:
     bool m_wallet_settings_dirty{false};
     bool m_restart_required{false};
     QString m_preview_error;
+    QString m_submission_error;
+    bool m_submission_pending{false};
     int m_assumed_blockchain_size{610};
     int m_assumed_chainstate_size{12};
     bool m_existing_profile{false};
@@ -3083,7 +3087,7 @@ public:
         Q_EMIT maxMempoolSizeMBChanged(value);
     }
     QString getDefaultDataDirString() const { return QStringLiteral("/tmp/bitcoin-default"); }
-    bool canFinish() const { return m_preview_error.isEmpty() && !m_storage_check_pending && m_storage_error_text.isEmpty(); }
+    bool canFinish() const { return m_preview_error.isEmpty() && !m_storage_check_pending && m_storage_error_text.isEmpty() && !m_submission_pending; }
     QString storageStatus() const
     {
         if (m_storage_check_pending) return QStringLiteral("checking");
@@ -3153,6 +3157,26 @@ public:
     Q_INVOKABLE QString validateCustomDataDir(const QString& path) const { return path == m_data_dir ? QString{} : QStringLiteral("The directory has not been checked."); }
     Q_INVOKABLE bool selectCustomDataDir(const QString& dir) { setCustomDataDirString(dir); m_data_dir = dir; Q_EMIT dataDirChanged(); return true; }
     Q_INVOKABLE void useDefaultDataDir() { m_data_dir = getDefaultDataDirString(); Q_EMIT dataDirChanged(); }
+    Q_INVOKABLE void requestStorageLocationNext()
+    {
+        if (!canFinish()) return;
+        setSubmissionForTest(false, {});
+        Q_EMIT storageLocationApproved();
+    }
+    Q_INVOKABLE void requestFinish()
+    {
+        if (!canFinish()) return;
+        setSubmissionForTest(false, {});
+        Q_EMIT finishApproved();
+    }
+    Q_INVOKABLE void cancelSubmission() { setSubmissionForTest(false, {}); }
+    Q_INVOKABLE void setSubmissionForTest(bool pending, const QString& error)
+    {
+        m_submission_pending = pending;
+        m_submission_error = error;
+        Q_EMIT submissionChanged();
+        Q_EMIT canFinishChanged();
+    }
     Q_INVOKABLE void setStorageStatusForTest(bool pending, int available_gb, const QString& error_text, const QString& warning_text) {
         m_storage_check_pending = pending;
         m_storage_available_gb = available_gb;
@@ -3343,6 +3367,9 @@ Q_SIGNALS:
     void restartRequiredChanged();
     void coreSettingStatusesChanged();
     void previewErrorChanged();
+    void submissionChanged();
+    void storageLocationApproved();
+    void finishApproved();
     void canFinishChanged();
     void assumedSizesChanged();
     void storageStatusChanged();
