@@ -7,7 +7,9 @@
 
 #include <QString>
 
+#include <functional>
 #include <memory>
+#include <vector>
 
 class ArgsManager;
 class PreferencesStore;
@@ -20,23 +22,38 @@ public:
     WalletPreferences() = default;
     WalletPreferences(const QString& wallet_name, PreferencesStore& store, ArgsManager* args = nullptr);
 
-    const QString& preferredReceiveAddressType() const { return m_preferred_type; }
+    bool isReady() const;
+    void whenReady(std::function<void()> callback);
+
+    QString preferredReceiveAddressType() const;
     const QString& configuredAddressType() const { return m_configured_type; }
     void setPreferredReceiveAddressType(const QString& type);
 
     // A reservation is an address to validate against the wallet, never a
     // choice of default type for future addresses.
-    QString reservedReceiveAddress() const { return *m_reservation; }
+    QString reservedReceiveAddress() const;
     void setReservedReceiveAddress(const QString& address);
 
+    void beginShutdown();
+    void drain(std::function<void()> on_drained) const;
+
 private:
+    struct State {
+        QString preferred_type;
+        QString reservation;
+        bool preferred_overridden{false};
+        bool reservation_overridden{false};
+        bool ready{true};
+        bool stopping{false};
+        std::vector<std::function<void()>> ready_callbacks;
+    };
+
     PreferencesStore* m_store{nullptr};
     ArgsManager* m_args{nullptr};
     QString m_wallet_name;
-    QString m_preferred_type;
     QString m_configured_type;
     QString m_reservation_key;
-    std::shared_ptr<QString> m_reservation{std::make_shared<QString>()};
+    std::shared_ptr<State> m_state{std::make_shared<State>()};
 };
 
 #endif // BITCOIN_QML_MODELS_WALLETPREFERENCES_H

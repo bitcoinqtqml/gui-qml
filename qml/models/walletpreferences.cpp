@@ -15,6 +15,7 @@
 
 #include <exception>
 #include <string>
+#include <utility>
 
 namespace {
 constexpr char RECEIVE_ADDRESS_TYPES_SETTING[]{"qml_receive_address_types"};
@@ -26,30 +27,75 @@ WalletPreferences::WalletPreferences(const QString& wallet_name, PreferencesStor
       m_wallet_name(wallet_name),
       m_reservation_key(QStringLiteral("receiveAddressReservations/w_%1").arg(QString::fromLatin1(wallet_name.toUtf8().toHex())))
 {
-    if (args) {
-        auto configured = ParseOutputType(args->GetArg("-addresstype", ""));
-        if (!configured) {
-            const auto setting = args->GetPersistentSetting("addresstype");
-            if (setting.isStr()) configured = ParseOutputType(setting.get_str());
-        }
-        if (configured) m_configured_type = QString::fromStdString(FormatOutputType(*configured));
-        const auto types = args->GetPersistentSetting(RECEIVE_ADDRESS_TYPES_SETTING);
-        if (types.isObject()) {
-            const auto& type = types[wallet_name.toStdString()];
-            if (type.isStr()) m_preferred_type = QString::fromStdString(type.get_str());
+    if (args && args->IsArgSet("-addresstype")) {
+        if (const auto configured = ParseOutputType(args->GetArg("-addresstype", ""))) {
+            m_configured_type = QString::fromStdString(FormatOutputType(*configured));
         }
     }
 
-    store.post([key = m_reservation_key, reservation = m_reservation](QSettings& settings) {
-        const QString saved = settings.value(key).toString();
-        guithread::PostToGui([reservation, saved] { *reservation = saved; });
+    m_state->ready = false;
+    const bool posted = store.post([key = m_reservation_key, wallet_name = m_wallet_name, args = m_args, state = m_state](QSettings& settings) {
+        const QString saved_reservation = settings.value(key).toString();
+        QString saved_preferred;
+        if (args) {
+            const auto types = args->GetPersistentSetting(RECEIVE_ADDRESS_TYPES_SETTING);
+            if (types.isObject()) {
+                const auto& type = types[wallet_name.toStdString()];
+                if (type.isStr()) saved_preferred = QString::fromStdString(type.get_str());
+            }
+        }
+        guithread::PostToGui([state, saved_reservation, saved_preferred] {
+            if (!state->reservation_overridden) state->reservation = saved_reservation;
+            if (!state->preferred_overridden) state->preferred_type = saved_preferred;
+            state->ready = true;
+            if (state->stopping) {
+                state->ready_callbacks.clear();
+                return;
+            }
+            auto callbacks = std::exchange(state->ready_callbacks, {});
+            for (auto& callback : callbacks) callback();
+        });
     });
+    if (!posted) {
+        m_state->ready = true;
+    }
+}
+
+bool WalletPreferences::isReady() const
+{
+    return !m_state || m_state->ready;
+}
+
+void WalletPreferences::whenReady(std::function<void()> callback)
+{
+    if (!callback) return;
+    if (!m_state) {
+        callback();
+        return;
+    }
+    if (m_state->stopping) return;
+    if (m_state->ready) {
+        callback();
+        return;
+    }
+    m_state->ready_callbacks.push_back(std::move(callback));
+}
+
+QString WalletPreferences::preferredReceiveAddressType() const
+{
+    return m_state ? m_state->preferred_type : QString{};
+}
+
+QString WalletPreferences::reservedReceiveAddress() const
+{
+    return m_state ? m_state->reservation : QString{};
 }
 
 void WalletPreferences::setReservedReceiveAddress(const QString& address)
 {
-    // Detach even on clear so a late initial read cannot undo this change.
-    m_reservation = std::make_shared<QString>(address);
+    if (!m_state || m_state->stopping) return;
+    m_state->reservation = address;
+    m_state->reservation_overridden = true;
     if (!m_store) return;
     m_store->post([key = m_reservation_key, address](QSettings& settings) {
         if (address.isEmpty()) settings.remove(key);
@@ -60,9 +106,11 @@ void WalletPreferences::setReservedReceiveAddress(const QString& address)
 
 void WalletPreferences::setPreferredReceiveAddressType(const QString& type)
 {
+    if (!m_state || m_state->stopping) return;
     // Reselecting the same type retries a failed write.
-    m_preferred_type = type;
-    if (!m_args) return;
+    m_state->preferred_type = type;
+    m_state->preferred_overridden = true;
+    if (!m_args || !m_store) return;
     ArgsManager& args = *m_args;
     const std::string wallet_name = m_wallet_name.toStdString();
     const std::string type_str = type.toStdString();
@@ -90,5 +138,27 @@ void WalletPreferences::setPreferredReceiveAddressType(const QString& type)
     if (!submitted) {
         LogWarning("Failed to save preferred receive address type '%s' for wallet '%s': preferences store is closing",
                    type_str, wallet_name);
+    }
+}
+
+void WalletPreferences::beginShutdown()
+{
+    if (!m_state) return;
+    m_state->stopping = true;
+    m_state->ready_callbacks.clear();
+}
+
+void WalletPreferences::drain(std::function<void()> on_drained) const
+{
+    if (!on_drained) return;
+    if (!m_store) {
+        guithread::PostToGui(std::move(on_drained));
+        return;
+    }
+    auto deliver = [on_drained = std::move(on_drained)] {
+        guithread::PostToGui(on_drained);
+    };
+    if (!m_store->strand().post(deliver)) {
+        m_store->strand().whenDrained(std::move(deliver));
     }
 }

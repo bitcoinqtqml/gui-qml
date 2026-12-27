@@ -316,6 +316,7 @@ class WalletQmlControllerTests : public QObject
 private Q_SLOTS:
     void initTestCase();
     void shutdownDrainsWalletQueueAndPlaceholder();
+    void shutdownDrainsPendingWalletPreferences();
     void shutdownRetiresQueuedLoadNotificationOffGui();
     void shutdownReleasesNotificationsBeforeMigrationRollback();
     void shutdownWaitsForNotificationRetirement();
@@ -413,6 +414,48 @@ void WalletQmlControllerTests::shutdownDrainsWalletQueueAndPlaceholder()
     release.release();
     QTRY_COMPARE(drained.size(), 1);
     QVERIFY(session->isClosing());
+}
+
+void WalletQmlControllerTests::shutdownDrainsPendingWalletPreferences()
+{
+    FakeWallet::State state;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    loader.get_wallets_fn = [&] {
+        std::vector<std::unique_ptr<interfaces::Wallet>> wallets;
+        wallets.push_back(std::make_unique<FakeWallet>("alpha_wallet", &state));
+        return wallets;
+    };
+    ConfigureExpectedControllerInitialization(node, loader);
+    DrainingWalletController controller(node);
+    controller.initialize();
+
+    struct Gate {
+        QSemaphore entered;
+        QSemaphore release;
+    };
+    auto gate = std::make_shared<Gate>();
+    QVERIFY(controller.testSession().preferences.strand().post([gate] {
+        gate->entered.release();
+        gate->release.acquire();
+    }));
+    const auto release_on_exit = qScopeGuard([gate] { gate->release.release(); });
+    QTRY_VERIFY(gate->entered.available() > 0);
+
+    const auto session = controller.selectedWallet()->walletSession();
+    QVERIFY(session != nullptr);
+    QSignalSpy drained{&controller, &WalletQmlController::walletsDrained};
+    controller.beginShutdown();
+    QTRY_VERIFY(session->isClosing());
+    bool heartbeat{false};
+    QTimer::singleShot(0, &controller, [&] { heartbeat = true; });
+    QTRY_VERIFY(heartbeat);
+    QVERIFY(drained.empty());
+    QVERIFY(!controller.setWalletDisplayName(QStringLiteral("alpha_wallet"), QStringLiteral("Renamed")));
+
+    gate->release.release();
+    QTRY_COMPARE(drained.size(), 1);
 }
 
 void WalletQmlControllerTests::shutdownRetiresQueuedLoadNotificationOffGui()

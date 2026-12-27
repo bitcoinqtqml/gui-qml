@@ -427,6 +427,9 @@ QString WalletQmlController::walletDisplayName(const QString& path) const
 
 bool WalletQmlController::setWalletDisplayName(const QString& path, const QString& display_name)
 {
+    if (m_shutting_down) {
+        return false;
+    }
     const QString trimmed_path = path.trimmed();
     if (trimmed_path.isEmpty()) {
         return false;
@@ -540,10 +543,28 @@ void WalletQmlController::retireWallet(WalletQmlModel* model, bool remove)
 
 void WalletQmlController::checkShutdownFinished()
 {
-    if (m_shutting_down && m_controller_drained && m_notifications_drained && m_retiring_wallets.empty() && !m_shutdown_complete) {
-        m_shutdown_complete = true;
-        Q_EMIT walletsDrained();
+    if (!m_shutting_down || !m_controller_drained || !m_notifications_drained || !m_retiring_wallets.empty() || m_shutdown_complete) {
+        return;
     }
+    if (!m_preferences_drained) {
+        if (!m_preferences_draining) {
+            m_preferences_draining = true;
+            auto deliver = [target = m_drain_target] {
+                guithread::PostToGui([target] {
+                    if (auto* self = target->load(std::memory_order_acquire)) {
+                        self->m_preferences_drained = true;
+                        self->checkShutdownFinished();
+                    }
+                });
+            };
+            if (!m_preferences.strand().post(deliver)) {
+                m_preferences.strand().whenDrained(std::move(deliver));
+            }
+        }
+        return;
+    }
+    m_shutdown_complete = true;
+    Q_EMIT walletsDrained();
 }
 
 void WalletQmlController::registerWalletModel(WalletQmlModel* wallet_model)

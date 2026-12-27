@@ -354,6 +354,7 @@ private:
     void refreshSecurityState();
     bool prepareTransactionInternal(std::optional<SecureString> passphrase);
     bool ensureReceivingAddressInternal(std::optional<SecureString> passphrase, bool next, const QString& address_type);
+    void clearPendingReceiveAddress();
     bool commitPaymentRequestInternal(std::optional<SecureString> passphrase, bool from_receiving);
     void refreshReceiveRequestPayments();
     void removeReceiveRequestPayment(const Txid& txid);
@@ -373,6 +374,12 @@ private:
 
     std::shared_ptr<WalletSession> m_session;
     WalletPreferences m_preferences;
+    struct PendingReceiveAddress {
+        std::optional<SecureString> passphrase;
+        bool next{false};
+        QString address_type;
+    };
+    std::optional<PendingReceiveAddress> m_pending_receive_address;
     std::unique_ptr<execution::AsyncTask> m_balance_task;
     std::unique_ptr<execution::AsyncTask> m_fee_estimate_task;
     std::unique_ptr<execution::AsyncTask> m_external_signer_task;

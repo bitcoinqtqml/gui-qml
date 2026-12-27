@@ -1001,6 +1001,8 @@ void WalletQmlModel::beginShutdown(bool remove_wallet)
     m_stopping = true;
     const bool was_available{available()};
     m_unload_requested->store(true);
+    clearPendingReceiveAddress();
+    m_preferences.beginShutdown();
     clearPendingRebroadcasts();
     clearRebroadcastFeedback();
     if (was_available) Q_EMIT availableChanged();
@@ -1021,17 +1023,18 @@ void WalletQmlModel::beginShutdown(bool remove_wallet)
     if (m_imported_psbt_model) m_imported_psbt_model->detachWallet();
     m_sign_verify_message_model->detachWallet();
     m_sign_verify_message_model->setSecurityStateChangedFn({});
+    const QPointer<WalletQmlModel> guard{this};
+    auto finish = [guard] {
+        if (!guard) return;
+        guard->m_preferences.drain([guard] {
+            if (guard) Q_EMIT guard->shutdownFinished();
+        });
+    };
     if (m_session) {
         auto session = m_session;
-        const QPointer<WalletQmlModel> guard{this};
-        session->close(remove_wallet, [guard] {
-            if (guard) Q_EMIT guard->shutdownFinished();
-        });
+        session->close(remove_wallet, std::move(finish));
     } else {
-        const QPointer<WalletQmlModel> guard{this};
-        guithread::PostToGui([guard] {
-            if (guard) Q_EMIT guard->shutdownFinished();
-        });
+        finish();
     }
 }
 
@@ -1484,7 +1487,7 @@ QString WalletQmlModel::receiveAddressTypeLabel(const QString& address_type) con
 
 bool WalletQmlModel::setCurrentPaymentRequestAddress(QString address)
 {
-    if (!m_session || !m_current_payment_request || address.isEmpty()) {
+    if (m_stopping || !m_session || !m_current_payment_request || address.isEmpty()) {
         return false;
     }
 
@@ -1554,6 +1557,15 @@ bool WalletQmlModel::ensureReceivingAddressWithPassphrase(const QString& passphr
         next, address_type);
 }
 
+void WalletQmlModel::clearPendingReceiveAddress()
+{
+    if (!m_pending_receive_address) return;
+    if (m_pending_receive_address->passphrase.has_value()) {
+        QmlUtil::ClearSecureString(*m_pending_receive_address->passphrase);
+    }
+    m_pending_receive_address.reset();
+}
+
 bool WalletQmlModel::ensureReceivingAddressInternal(std::optional<SecureString> passphrase, bool next, const QString& address_type)
 {
     auto clear_pass = [&] {
@@ -1562,12 +1574,45 @@ bool WalletQmlModel::ensureReceivingAddressInternal(std::optional<SecureString> 
             passphrase.reset();
         }
     };
-    if (!available() || !m_session || !m_receiving_address) {
+    if (m_stopping || !available() || !m_session || !m_receiving_address) {
         clear_pass();
         return false;
     }
-    const QString type = address_type.isEmpty() ? defaultReceiveAddressType() : address_type;
     const auto available_types = availableReceiveAddressTypes();
+    if (available_types.empty()) {
+        clear_pass();
+        return false;
+    }
+    if (!address_type.isEmpty()) {
+        if (std::none_of(available_types.begin(), available_types.end(), [&](const QVariant& item) {
+            return item.toMap().value(QStringLiteral("id")).toString() == address_type;
+        }) || !ParseOutputType(address_type.toStdString())) {
+            clear_pass();
+            return false;
+        }
+    }
+    const bool needs_preferences = !m_preferences.isReady()
+        && (address_type.isEmpty() || (m_receiving_address->address().isEmpty() && !next));
+    if (needs_preferences) {
+        const bool had_pending = m_pending_receive_address.has_value();
+        clearPendingReceiveAddress();
+        m_pending_receive_address.emplace(PendingReceiveAddress{std::move(passphrase), next, address_type});
+        if (!had_pending) {
+            const QPointer<WalletQmlModel> guard{this};
+            m_preferences.whenReady([guard] {
+                if (!guard || guard->m_stopping || !guard->m_pending_receive_address) return;
+                PendingReceiveAddress pending = std::move(*guard->m_pending_receive_address);
+                guard->m_pending_receive_address.reset();
+                if (!guard->ensureReceivingAddressInternal(std::move(pending.passphrase), pending.next, pending.address_type)
+                    && !guard->m_stopping) {
+                    Q_EMIT guard->receivingAddressFinished(false, false, QString{});
+                }
+            });
+        }
+        return true;
+    }
+    clearPendingReceiveAddress();
+    const QString type = address_type.isEmpty() ? defaultReceiveAddressType() : address_type;
     if (std::none_of(available_types.begin(), available_types.end(), [&](const QVariant& item) {
         return item.toMap().value(QStringLiteral("id")).toString() == type;
     })) {
@@ -2482,7 +2527,7 @@ void WalletQmlModel::updateReceivedPaymentRequestAmounts()
 
 void WalletQmlModel::usePaymentRequestAsTemplate(const QString& request_id)
 {
-    if (!m_current_payment_request || !m_receive_requests) return;
+    if (m_stopping || !m_current_payment_request || !m_receive_requests) return;
     const auto entry = m_receive_requests->entryById(request_id);
     if (!entry) return;
     const CTxDestination destination = DecodeDestination(entry->recipient.address);

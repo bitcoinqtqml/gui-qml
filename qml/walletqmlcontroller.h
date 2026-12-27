@@ -199,6 +199,8 @@ private:
     bool m_shutting_down{false};
     bool m_controller_drained{false};
     bool m_notifications_drained{false};
+    bool m_preferences_draining{false};
+    bool m_preferences_drained{false};
     bool m_shutdown_complete{false};
     QString m_wallet_dir;
     QStringList m_known_wallet_names;
