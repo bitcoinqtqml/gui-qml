@@ -10,6 +10,8 @@
 #include <QString>
 #include <QtGlobal>
 
+enum class OutputType;
+
 QT_BEGIN_NAMESPACE
 class QQuickWindow;
 QT_END_NAMESPACE
@@ -31,6 +33,8 @@ void LogQtInfo();
 
 SecureString SecureStringFromQString(const QString& value);
 void ClearSecureString(SecureString& value);
+
+QString OutputTypeLabel(OutputType type);
 
 } // namespace QmlUtil
 
