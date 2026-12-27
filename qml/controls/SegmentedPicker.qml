@@ -81,6 +81,7 @@ TabBar {
                 : (root.objectName.length > 0 ? root.objectName + "Option_" + index : "")
             width: Math.max(0, (root.availableWidth - root.spacing * (root.model.length - 1)) / Math.max(1, root.model.length))
             height: root.availableHeight
+            enabled: typeof optionData !== "object" || optionData === null || optionData.enabled !== false
             activeFocusOnTab: checked
             autoExclusive: true
             checked: index === root.currentIndex
@@ -110,7 +111,8 @@ TabBar {
         contentItem: CoreText {
             text: segment.text
             textStyle: segment.checked ? Theme.text.captionStrong : Theme.text.caption
-            color: segment.checked ? Theme.color.accentForeground : Theme.color.neutral9
+            color: !segment.enabled ? Theme.color.disabledContent
+                : segment.checked ? Theme.color.accentForeground : Theme.color.neutral9
 
             Behavior on color {
                 enabled: Theme.motion.animated

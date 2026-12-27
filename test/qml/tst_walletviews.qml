@@ -476,4 +476,101 @@ TestCase {
         verify(popup !== null)
         compare(popup.message, "This transaction is already in your wallet history. View it in Activity.")
     }
+
+    function openWalletSettings(page, view) {
+        page.openSettingsRoute("wallet")
+        tryVerify(function() { return page.walletSettingsHost !== null })
+        tryCompare(view.settingsStack, "parent", page.walletSettingsHost)
+    }
+
+    function descriptorExport(id, label) {
+        return {
+            id: id,
+            label: label,
+            description: "",
+            scriptName: "wpkh",
+            xpub: "tpubDD7VgqKs35ZQein21QPXtb5o8tUngVN1FK5L",
+            descriptor: "wpkh(tpubDD7VgqKs35ZQein21QPXtb5o8tUngVN1FK5L/<0;1>/*)#hv6zap77",
+            descriptorParts: {},
+            extendedKey: "",
+            fingerprint: "621f5481",
+            derivationPath: "m/84h/1h/0h",
+            receiveChain: "0",
+            changeChain: "1",
+            coversChange: true
+        }
+    }
+
+    function test_descriptors_row_opens_list_and_detail() {
+        testWalletModel.resetWalletSettingsTestState()
+        const page = createShell()
+        const first = page.viewForWallet(testWalletModel)
+        openWalletSettings(page, first)
+        const stack = first.settingsStack
+        const row = findChild(stack, "walletDescriptorsRow")
+        verify(row !== null)
+        compare(row.visible, false)
+
+        try {
+            testWalletModel.setDescriptorExportsForTest([descriptorExport("bech32m", "Taproot"), descriptorExport("bech32", "SegWit")], [])
+            tryCompare(row, "visible", true)
+            row.clicked()
+            tryCompare(stack, "depth", 2)
+            compare(stack.currentItem.objectName, "walletDescriptorsPage")
+            findChild(stack.currentItem, "descriptorsType_bech32").clicked()
+            tryCompare(stack, "depth", 3)
+            compare(stack.currentItem.objectName, "walletDescriptorDetailPage")
+            compare(stack.currentItem.addressType, "bech32")
+            stack.resetToRoot()
+        } finally {
+            testWalletModel.resetWalletSettingsTestState()
+        }
+    }
+
+    function test_descriptors_row_opens_single_descriptor_directly() {
+        testWalletModel.resetWalletSettingsTestState()
+        try {
+            testWalletModel.setDescriptorExportsForTest([descriptorExport("bech32", "SegWit")], [])
+            const page = createShell()
+            const first = page.viewForWallet(testWalletModel)
+            openWalletSettings(page, first)
+            const stack = first.settingsStack
+            findChild(stack, "walletDescriptorsRow").clicked()
+            tryCompare(stack, "depth", 2)
+            compare(stack.currentItem.objectName, "walletDescriptorDetailPage")
+            compare(stack.currentItem.payload, descriptorExport("bech32", "SegWit").descriptor)
+            verify(stack.currentItem.standalone)
+            verify(findChild(stack.currentItem, "descriptorsCopyAll").visible)
+
+            // Previous keys are only shown in the list.
+            stack.resetToRoot()
+            testWalletModel.setDescriptorExportsForTest([descriptorExport("bech32", "SegWit")], [descriptorExport("bech32", "SegWit")])
+            findChild(stack, "walletDescriptorsRow").clicked()
+            tryCompare(stack, "depth", 2)
+            compare(stack.currentItem.objectName, "walletDescriptorsPage")
+            stack.resetToRoot()
+        } finally {
+            testWalletModel.resetWalletSettingsTestState()
+        }
+    }
+
+    function test_descriptors_row_lists_previous_keys_without_an_active_descriptor() {
+        testWalletModel.resetWalletSettingsTestState()
+        try {
+            testWalletModel.setDescriptorExportsForTest([], [descriptorExport("bech32", "SegWit")])
+            const page = createShell()
+            const first = page.viewForWallet(testWalletModel)
+            openWalletSettings(page, first)
+            const stack = first.settingsStack
+            const row = findChild(stack, "walletDescriptorsRow")
+            tryCompare(row, "visible", true)
+            row.clicked()
+            tryCompare(stack, "depth", 2)
+            compare(stack.currentItem.objectName, "walletDescriptorsPage")
+            verify(findChild(stack.currentItem, "descriptorsType_inactive0") !== null)
+            stack.resetToRoot()
+        } finally {
+            testWalletModel.resetWalletSettingsTestState()
+        }
+    }
 }

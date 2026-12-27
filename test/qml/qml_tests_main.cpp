@@ -1256,6 +1256,62 @@ public:
     Q_INVOKABLE void clear() {}
 };
 
+class MockWalletDescriptorsModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool canShow READ canShow NOTIFY changed)
+    Q_PROPERTY(QVariantList activeExports READ activeExports NOTIFY changed)
+    Q_PROPERTY(QVariantList inactiveExports READ inactiveExports NOTIFY changed)
+    Q_PROPERTY(int omittedImportCount READ omittedImportCount NOTIFY importDataChanged)
+    Q_PROPERTY(QString importJson READ importJson NOTIFY importDataChanged)
+    Q_PROPERTY(bool importDataLoading READ importDataLoading NOTIFY importDataChanged)
+
+public:
+    explicit MockWalletDescriptorsModel(QObject* parent = nullptr)
+        : QObject(parent)
+    {
+    }
+
+    bool canShow() const { return !m_active_exports.isEmpty() || !m_inactive_exports.isEmpty(); }
+    QVariantList activeExports() const { return m_active_exports; }
+    QVariantList inactiveExports() const { return m_inactive_exports; }
+    int omittedImportCount() const { return m_omitted_import_count; }
+    QString importJson() const { return m_import_json; }
+    bool importDataLoading() const { return false; }
+
+    Q_INVOKABLE void refresh() {}
+    Q_INVOKABLE void ensureImportData() {}
+
+    void setExportsForTest(const QVariantList& active, const QVariantList& inactive)
+    {
+        m_active_exports = active;
+        m_inactive_exports = inactive;
+        m_import_json = (!active.isEmpty() || !inactive.isEmpty()) ? QStringLiteral("[]") : QString{};
+        Q_EMIT changed();
+        Q_EMIT importDataChanged();
+    }
+
+    void reset()
+    {
+        m_active_exports.clear();
+        m_inactive_exports.clear();
+        m_omitted_import_count = 0;
+        m_import_json.clear();
+        Q_EMIT changed();
+        Q_EMIT importDataChanged();
+    }
+
+Q_SIGNALS:
+    void changed();
+    void importDataChanged();
+
+private:
+    QVariantList m_active_exports;
+    QVariantList m_inactive_exports;
+    int m_omitted_import_count{0};
+    QString m_import_json;
+};
+
 class MockWalletQmlModel : public QObject
 {
     Q_OBJECT
@@ -1297,6 +1353,7 @@ private:
     Q_PROPERTY(QObject* receiveRequests READ receiveRequests CONSTANT)
     Q_PROPERTY(bool receiveRequestReconciliationPending MEMBER m_receive_request_reconciliation_pending NOTIFY receiveRequestReconciliationPendingChanged)
     Q_PROPERTY(MockAddressListModel* addressListModel READ addressListModel CONSTANT)
+    Q_PROPERTY(MockWalletDescriptorsModel* descriptors READ descriptors CONSTANT)
     Q_PROPERTY(bool hasExternalSigner MEMBER m_has_external_signer NOTIFY walletInfoChanged)
     Q_PROPERTY(int displayUnit MEMBER m_display_unit NOTIFY displayUnitChanged)
     Q_PROPERTY(int targetBlocks READ targetBlocks WRITE setTargetBlocks NOTIFY targetBlocksChanged)
@@ -1469,6 +1526,15 @@ public:
     QObject* detailPaymentRequest() { return &m_detail_payment_request; }
     QObject* receiveRequests() { return &m_receive_requests; }
     MockAddressListModel* addressListModel() { return &m_address_list_model; }
+    MockWalletDescriptorsModel* descriptors()
+    {
+        QQmlEngine::setObjectOwnership(&m_descriptors, QQmlEngine::CppOwnership);
+        return &m_descriptors;
+    }
+    Q_INVOKABLE void setDescriptorExportsForTest(const QVariantList& exports, const QVariantList& inactive)
+    {
+        m_descriptors.setExportsForTest(exports, inactive);
+    }
     Q_INVOKABLE QVariantList availableReceiveAddressTypes() const
     {
         return {
@@ -1803,6 +1869,7 @@ public:
     }
     Q_INVOKABLE void resetWalletSettingsTestState()
     {
+        m_descriptors.reset();
         m_last_backup_path.clear();
         m_backup_wallet_calls = 0;
         m_key_scheme = QStringLiteral("Descriptor");
@@ -2051,6 +2118,7 @@ private:
     int m_discard_current_transaction_calls{0};
     int m_import_psbt_calls{0};
     MockAddressListModel m_address_list_model;
+    MockWalletDescriptorsModel m_descriptors;
 };
 
 class MockWalletQmlModelTransaction : public QObject

@@ -78,6 +78,7 @@ add_executable(bitcoinqml_unit_tests
   test_bumptransactionmodel.cpp
   test_walletmanager.cpp
   test_walletbackupmodel.cpp
+  test_walletdescriptorsmodel.cpp
   test_walletsecuritymodel.cpp
   test_walletsession.cpp
   test_display_settings.cpp
