@@ -94,6 +94,7 @@ private Q_SLOTS:
 #if defined(Q_OS_UNIX) && !defined(Q_OS_DARWIN)
     void serverNameIsInThePrivateRuntimeDirectory();
     void noPrivateRuntimeDirectoryDisablesTheHandOff();
+    void overlongRuntimeDirectoryDisablesTheHandOff();
 #endif
 
     void sendWithoutReceiverReportsNoReceiver();
@@ -108,13 +109,14 @@ private Q_SLOTS:
     void connectionsBeyondTheLimitAreBusy();
     void receiverClosingWithoutReplyIsAFailure();
     void listenRefusesALiveReceiver();
+    void destroyingServerWithOpenConnectionIsClean();
 #ifdef Q_OS_UNIX
     void listenReplacesAStaleSocket();
     void socketIsPrivateToTheUser();
     void lockIsKeptWhenNoInstanceIsListening();
 #endif
 
-private:
+private: // NOLINT(readability-redundant-access-specifiers)
     QString uniqueName();
 
     QTemporaryDir m_dir;
@@ -271,6 +273,22 @@ void PaymentUriServerTests::noPrivateRuntimeDirectoryDisablesTheHandOff()
     QString error;
     QVERIFY(!server.listen({}, error));
     QVERIFY(!error.isEmpty());
+}
+
+void PaymentUriServerTests::overlongRuntimeDirectoryDisablesTheHandOff()
+{
+    const QByteArray runtime_env{qgetenv("XDG_RUNTIME_DIR")};
+    const auto restore = qScopeGuard([&] {
+        if (runtime_env.isNull()) qunsetenv("XDG_RUNTIME_DIR"); else qputenv("XDG_RUNTIME_DIR", runtime_env);
+    });
+    const QString long_dir{m_dir.filePath(QString(static_cast<qsizetype>(sizeof(sockaddr_un::sun_path)), QLatin1Char('r')))};
+    QVERIFY(QDir().mkpath(long_dir));
+    QVERIFY(::chmod(QFile::encodeName(long_dir).constData(), 0700) == 0);
+    qputenv("XDG_RUNTIME_DIR", QFile::encodeName(long_dir));
+
+    QVERIFY(PaymentUriIpc::ServerName(m_dir.path()).isEmpty());
+    QCOMPARE(PaymentUriIpc::LockDataDirOrHandOver(fs::PathFromString(m_dir.path().toStdString()), SAMPLE_URIS, 10s, 1s, 1s).status,
+             PaymentUriIpc::SendStatus::NoReceiver);
 }
 #endif
 
@@ -490,6 +508,25 @@ void PaymentUriServerTests::listenRefusesALiveReceiver()
 
     QCOMPARE(SendFromThread(name, SAMPLE_URIS).status, PaymentUriIpc::SendStatus::Queued);
     QCOMPARE(received.count(), 1);
+}
+
+void PaymentUriServerTests::destroyingServerWithOpenConnectionIsClean()
+{
+    const QString name{uniqueName()};
+    QLocalSocket client;
+    {
+        PaymentUriServer server;
+        QString error;
+        QVERIFY2(server.listen(name, error), qPrintable(error));
+
+        client.connectToServer(name);
+        QVERIFY(client.waitForConnected(1000));
+        client.write(PaymentUriIpc::EncodeRequest(SAMPLE_URIS).left(10));
+        client.flush();
+        QCoreApplication::processEvents();
+    }
+    QTRY_COMPARE(client.state(), QLocalSocket::UnconnectedState);
+    QCOMPARE(PaymentUriIpc::SendRequests(name, SAMPLE_URIS, 1s, 1s).status, PaymentUriIpc::SendStatus::NoReceiver);
 }
 
 #ifdef Q_OS_UNIX

@@ -25,6 +25,8 @@ class GuiProcessChecksTest(unittest.TestCase):
             "Running initialization in thread",
             'qt.qpa.fonts: Populating font family aliases took 41 ms. Replace uses of missing font family "Sans Serif" with one that exists to avoid this cost.',
             'Populating font family aliases took 7 ms. Replace uses of missing font family "Sans Serif" with one that exists to avoid this cost.',
+            "QStandardPaths: XDG_RUNTIME_DIR not set, defaulting to '/tmp/runtime-root'",
+            "qt.core.qstandardpaths: QStandardPaths: XDG_RUNTIME_DIR not set, defaulting to '/tmp/runtime-codex'",
         )
         for message in messages:
             for source in ("", " (qml/bitcoin.cpp:123)"):

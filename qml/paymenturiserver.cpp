@@ -9,6 +9,7 @@
 #include <QCryptographicHash>
 #include <QDeadlineTimer>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -19,6 +20,11 @@
 #include <QtEndian>
 
 #include <algorithm>
+#include <utility>
+
+#ifdef Q_OS_UNIX
+#include <sys/un.h>
+#endif
 
 namespace PaymentUriIpc {
 namespace {
@@ -64,7 +70,18 @@ QString ServerName(const QString& network_data_dir)
 #if defined(Q_OS_UNIX) && !defined(Q_OS_DARWIN)
     // In the shared temporary directory another account could bind the name first.
     const QString runtime_dir{QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)};
-    return runtime_dir.isEmpty() ? QString() : QDir(runtime_dir).filePath(name);
+    if (runtime_dir.isEmpty()) return {};
+    QString full_path{QDir(runtime_dir).filePath(name)};
+    if (QFile::encodeName(full_path).size() >= static_cast<qsizetype>(sizeof(sockaddr_un::sun_path))) {
+        return {};
+    }
+    return full_path;
+#elif defined(Q_OS_DARWIN)
+    const QString full_path{QDir(QDir::tempPath()).filePath(name)};
+    if (QFile::encodeName(full_path).size() >= static_cast<qsizetype>(sizeof(sockaddr_un::sun_path))) {
+        return {};
+    }
+    return name;
 #else
     return name;
 #endif
@@ -197,6 +214,7 @@ SendResult LockDataDirOrHandOver(const fs::path& network_data_dir, const QString
                                  std::chrono::milliseconds reply_timeout)
 {
     const QString server_name{ServerName(QString::fromStdString(fs::PathToString(network_data_dir)))};
+    if (server_name.isEmpty()) return {SendStatus::NoReceiver, {}};
     const QDeadlineTimer deadline{owner_wait};
     while (true) {
         const SendResult result{SendRequests(server_name, uris, connect_timeout, reply_timeout)};
@@ -216,7 +234,26 @@ PaymentUriServer::PaymentUriServer(QObject* parent)
     connect(m_server, &QLocalServer::newConnection, this, &PaymentUriServer::acceptConnections);
 }
 
-PaymentUriServer::~PaymentUriServer() = default;
+PaymentUriServer::~PaymentUriServer()
+{
+    m_accepting = false;
+    if (m_server) {
+        m_server->disconnect(this);
+        m_server->close();
+    }
+    const auto connections = std::move(m_connections);
+    m_connections.clear();
+    for (auto it = connections.begin(); it != connections.end(); ++it) {
+        if (it->timer) {
+            it->timer->stop();
+            it->timer->disconnect(this);
+        }
+        if (it.key()) {
+            it.key()->disconnect(this);
+            it.key()->abort();
+        }
+    }
+}
 
 bool PaymentUriServer::listen(const QString& server_name, QString& error)
 {
