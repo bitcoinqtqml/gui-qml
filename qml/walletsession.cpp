@@ -42,19 +42,22 @@ std::shared_ptr<WalletSession> WalletSession::Create(
     execution::Executor& pool,
     std::unique_ptr<interfaces::Wallet> wallet,
     NodeSession* node_session,
-    PreferencesStore* preferences)
+    PreferencesStore* preferences,
+    ArgsManager& args)
 {
     if (!wallet) return {};
-    return std::shared_ptr<WalletSession>(new WalletSession(pool, std::move(wallet), node_session, preferences));
+    return std::shared_ptr<WalletSession>(new WalletSession(pool, std::move(wallet), node_session, preferences, args));
 }
 
 WalletSession::WalletSession(execution::Executor& pool,
                              std::unique_ptr<interfaces::Wallet> wallet,
                              NodeSession* node_session,
-                             PreferencesStore* preferences)
+                             PreferencesStore* preferences,
+                             ArgsManager& args)
     : m_pool(pool),
       m_node_session(node_session),
       m_preferences(preferences),
+      m_args(args),
       m_strand(pool),
       m_wallet(std::move(wallet))
 {
@@ -97,8 +100,8 @@ WalletSession::WalletSession(execution::Executor& pool,
                 m_supported_receive_address_types.push_back(type);
             }
         }
-        if (gArgs.IsArgSet("-addresstype")) {
-            if (const auto configured = ParseOutputType(gArgs.GetArg("-addresstype", ""))) {
+        if (m_args.IsArgSet("-addresstype")) {
+            if (const auto configured = ParseOutputType(m_args.GetArg("-addresstype", ""))) {
                 m_configured_address_type = *configured;
             }
         }
@@ -113,7 +116,7 @@ WalletSession::WalletSession(execution::Executor& pool,
                     }
                 }
             }
-            const auto preferences_val = node.getPersistentSetting("qml_receive_address_types");
+            const auto preferences_val = m_args.GetPersistentSetting("qml_receive_address_types");
             if (preferences_val.isObject()) {
                 const auto& value = preferences_val[raw_name];
                 if (value.isStr()) {

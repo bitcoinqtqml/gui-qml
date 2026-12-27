@@ -10,7 +10,9 @@
 #include <qml/threadpool.h>
 #include <qml/walletsession.h>
 
+#include <common/args.h>
 #include <interfaces/wallet.h>
+#include <univalue.h>
 
 #include <memory>
 
@@ -33,16 +35,25 @@ struct TestNodeSession {
 // WalletQmlModel so reverse-order destruction tears down the model first, then
 // closes the session and joins pool threads cleanly.
 struct TestWalletSession {
+    ArgsManager default_args;
     execution::ThreadPool pool{execution::ThreadPool::Config{.min_threads = 2}};
     PreferencesStore preferences;
     std::unique_ptr<NodeSession> node_session;
     std::shared_ptr<WalletSession> session;
 
-    explicit TestWalletSession(std::unique_ptr<interfaces::Wallet> wallet, interfaces::Node* node = nullptr)
+    explicit TestWalletSession(std::unique_ptr<interfaces::Wallet> wallet,
+                               interfaces::Node* node = nullptr,
+                               ArgsManager* args = nullptr)
         : preferences(pool),
-          node_session(node ? std::make_unique<NodeSession>(pool, *node) : nullptr),
-          session(WalletSession::Create(pool, std::move(wallet), node_session.get(), &preferences))
+          node_session(node ? std::make_unique<NodeSession>(pool, *node) : nullptr)
     {
+        if (!args) {
+            default_args.LockSettings([](common::Settings& settings) {
+                settings.forced_settings["settings"] = false;
+            });
+        }
+        session = WalletSession::Create(pool, std::move(wallet), node_session.get(), &preferences,
+                                        args ? *args : default_args);
     }
 };
 
