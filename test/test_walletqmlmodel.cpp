@@ -5128,6 +5128,8 @@ void WalletQmlModelTests::rebroadcastFeedbackQueuePreservesErrorsUntilDismissedA
 {
     const QString txid_a = QString::fromStdString(uint256{5}.ToString());
     const QString txid_b = QString::fromStdString(uint256{6}.ToString());
+    const QString txid_c = QString::fromStdString(uint256{7}.ToString());
+    const QString txid_d = QString::fromStdString(uint256{8}.ToString());
 
     ManualExecutor executor;
     auto wallet_backend = std::make_unique<MockWallet>();
@@ -5143,15 +5145,22 @@ void WalletQmlModelTests::rebroadcastFeedbackQueuePreservesErrorsUntilDismissedA
     QCoreApplication::processEvents();
     QVERIFY(!model.hasRebroadcastFeedback());
 
-    // 1. Error stays active when a subsequent success arrives; dismissing promotes the queued success.
+    // 1. Error stays active when later results arrive; queued errors take priority over
+    // transient successes so repeated successes cannot postpone an error.
     wallet->rebroadcast_transaction_fn = [&](const Txid& id) -> util::Expected<void, wallet::WalletError> {
-        if (QString::fromStdString(id.ToString()) == txid_a) {
+        const QString hex = QString::fromStdString(id.ToString());
+        if (hex == txid_a) {
             return util::Unexpected{wallet::WalletError{wallet::WalletErrorCode::GenericError, bilingual_str{"Mempool full", "Mempool full"}}};
+        }
+        if (hex == txid_c) {
+            return util::Unexpected{wallet::WalletError{wallet::WalletErrorCode::GenericError, bilingual_str{"Missing inputs", "Missing inputs"}}};
         }
         return {};
     };
-    model.rebroadcastTransaction(txid_a);
-    model.rebroadcastTransaction(txid_b);
+    model.rebroadcastTransaction(txid_a); // Error A (active)
+    model.rebroadcastTransaction(txid_b); // Success B (queued)
+    model.rebroadcastTransaction(txid_c); // Error C (queued ahead of Success B)
+    model.rebroadcastTransaction(txid_d); // Success D (replaces queued Success B)
     executor.drain();
     QCoreApplication::processEvents();
 
@@ -5163,10 +5172,18 @@ void WalletQmlModelTests::rebroadcastFeedbackQueuePreservesErrorsUntilDismissedA
     const int seq_before_dismiss = model.rebroadcastFeedbackSequence();
     model.dismissRebroadcastFeedback();
     QVERIFY(model.hasRebroadcastFeedback());
-    QVERIFY(!model.rebroadcastFeedbackIsError());
-    QCOMPARE(model.rebroadcastFeedbackTxid(), txid_b);
-    QCOMPARE(model.rebroadcastFeedbackError(), QString{});
+    QVERIFY(model.rebroadcastFeedbackIsError());
+    QCOMPARE(model.rebroadcastFeedbackTxid(), txid_c);
+    QCOMPARE(model.rebroadcastFeedbackError(), QStringLiteral("Missing inputs"));
     QVERIFY(model.rebroadcastFeedbackSequence() > seq_before_dismiss);
+
+    const int seq_before_second_dismiss = model.rebroadcastFeedbackSequence();
+    model.dismissRebroadcastFeedback();
+    QVERIFY(model.hasRebroadcastFeedback());
+    QVERIFY(!model.rebroadcastFeedbackIsError());
+    QCOMPARE(model.rebroadcastFeedbackTxid(), txid_d);
+    QCOMPARE(model.rebroadcastFeedbackError(), QString{});
+    QVERIFY(model.rebroadcastFeedbackSequence() > seq_before_second_dismiss);
 
     // 2. Repeated success replaces the transient success and bumps sequence; error replaces success immediately.
     const int seq_after_first_success = model.rebroadcastFeedbackSequence();

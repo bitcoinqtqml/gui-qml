@@ -3953,11 +3953,22 @@ void WalletQmlModel::finishRebroadcastTransaction(const QString& txid, const QSt
         ++m_rebroadcast_feedback_sequence;
         Q_EMIT rebroadcastFeedbackChanged();
     } else if (m_rebroadcast_feedback.front().isError()) {
-        // Keep an active error visible until explicitly dismissed; queue later results behind it.
-        m_rebroadcast_feedback.push_back(std::move(notice));
+        // Keep an active error visible until explicitly dismissed. Keep queued
+        // errors in FIFO order ahead of at most one trailing transient success
+        // so repeated successes never postpone an error.
+        if (notice.isError()) {
+            const auto insert_pos = !m_rebroadcast_feedback.back().isError()
+                ? m_rebroadcast_feedback.end() - 1
+                : m_rebroadcast_feedback.end();
+            m_rebroadcast_feedback.insert(insert_pos, std::move(notice));
+        } else if (!m_rebroadcast_feedback.back().isError()) {
+            m_rebroadcast_feedback.back() = std::move(notice);
+        } else {
+            m_rebroadcast_feedback.push_back(std::move(notice));
+        }
     } else {
-        // A newer result replaces a transient success so a newer error is never delayed or
-        // dismissed by the previous success timer, and repeated successes restart the timer.
+        // Active notice is a transient success; by invariant no errors are queued
+        // behind it, so a newer result replaces it directly.
         m_rebroadcast_feedback.front() = std::move(notice);
         ++m_rebroadcast_feedback_sequence;
         Q_EMIT rebroadcastFeedbackChanged();

@@ -1912,7 +1912,16 @@ public:
             ++m_rebroadcast_feedback_sequence;
             Q_EMIT rebroadcastFeedbackChanged();
         } else if (m_rebroadcast_feedback.head().isError()) {
-            m_rebroadcast_feedback.enqueue(std::move(notice));
+            if (notice.isError()) {
+                const auto insert_index = !m_rebroadcast_feedback.last().isError()
+                    ? m_rebroadcast_feedback.size() - 1
+                    : m_rebroadcast_feedback.size();
+                m_rebroadcast_feedback.insert(insert_index, std::move(notice));
+            } else if (!m_rebroadcast_feedback.last().isError()) {
+                m_rebroadcast_feedback.last() = std::move(notice);
+            } else {
+                m_rebroadcast_feedback.enqueue(std::move(notice));
+            }
         } else {
             m_rebroadcast_feedback.head() = std::move(notice);
             ++m_rebroadcast_feedback_sequence;

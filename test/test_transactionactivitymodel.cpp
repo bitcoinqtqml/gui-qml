@@ -327,6 +327,7 @@ private Q_SLOTS:
     void rebroadcastEligibilityClearsOnFailedStatusLookupAndRetries();
     void rebroadcastEligibilitySkipsImpossibleCandidatesAndAllowsMissingMempool();
     void rebroadcastEligibilityHidesReplacedOriginalWhileReplacementIsActive();
+    void unchangedInactiveTransactionPollsDoNotRebuildRows();
 };
 
 void TransactionActivityModelTests::formatsDisplayAmountsForLocale()
@@ -1639,6 +1640,55 @@ void TransactionActivityModelTests::rebroadcastEligibilityHidesReplacedOriginalW
     QCOMPARE(source->canRebroadcastTransaction(Id(replacement)), true);
     QVERIFY(!source->hasTransaction(QStringLiteral("unknown-txid")));
     QCOMPARE(source->canRebroadcastTransaction(QStringLiteral("unknown-txid")), false);
+}
+
+void TransactionActivityModelTests::unchangedInactiveTransactionPollsDoNotRebuildRows()
+{
+    Fixture f;
+    const auto evicted = MakeTx({{50'000, true}}, {{49'000, false, false, 1}}, Time(9, 14));
+    auto replaced = MakeTx({{100'000, true}}, {{99'000, false, false, 2}}, Time(9, 15));
+    const auto replacement = MakeTx({{100'000, true}}, {{98'000, false, false, 2}}, Time(9, 15, 13));
+    replaced.replaced_by_txid = Txid::FromHex(Id(replacement).toStdString());
+
+    f.state->put(evicted, 0);
+    f.state->in_mempool[evicted.tx->GetHash()] = false;
+    f.state->can_rebroadcast[evicted.tx->GetHash()] = true;
+
+    f.state->put(replaced, 0);
+    f.state->in_mempool[replaced.tx->GetHash()] = false;
+    f.state->can_rebroadcast[replaced.tx->GetHash()] = true;
+
+    f.state->put(replacement, 1);
+
+    auto* source = f.model();
+    QCOMPARE(Find(*source, Id(evicted)).data(Model::StatusRole).toInt(), int(Transaction::NotAccepted));
+    QCOMPARE(Find(*source, Id(evicted)).data(Model::CanRebroadcastRole).toBool(), true);
+    QCOMPARE(Find(*source, Id(replaced)).data(Model::StatusRole).toInt(), int(Transaction::NotAccepted));
+    QCOMPARE(Find(*source, Id(replaced)).data(Model::CanRebroadcastRole).toBool(), false);
+
+    QSignalSpy data_changed{source, &QAbstractItemModel::dataChanged};
+    QSignalSpy model_reset{source, &QAbstractItemModel::modelReset};
+    QSignalSpy rows_inserted{source, &QAbstractItemModel::rowsInserted};
+    QSignalSpy rows_removed{source, &QAbstractItemModel::rowsRemoved};
+    QSignalSpy details_changed{source, &Model::transactionDetailsChanged};
+
+    const int reads_after_load = f.state->rebroadcast_reads.load();
+    // Wait for multiple periodic poll cycles (past the initial baseline-tip poll) to inspect the evicted transaction.
+    QVERIFY2(QTest::qWaitFor([&] { return f.state->rebroadcast_reads.load() >= reads_after_load + 3; }, 5000),
+        "evicted transaction was not polled");
+    Wait(source);
+
+    // Unchanged status/eligibility polls must not rebuild rows or emit model change signals.
+    QCOMPARE(data_changed.count(), 0);
+    QCOMPARE(model_reset.count(), 0);
+    QCOMPARE(rows_inserted.count(), 0);
+    QCOMPARE(rows_removed.count(), 0);
+    QCOMPARE(details_changed.count(), 0);
+
+    // Once eligibility actually changes, the next poll updates the row.
+    f.state->can_rebroadcast[evicted.tx->GetHash()] = false;
+    QTRY_COMPARE(Find(*source, Id(evicted)).data(Model::CanRebroadcastRole).toBool(), false);
+    QVERIFY(!data_changed.isEmpty());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

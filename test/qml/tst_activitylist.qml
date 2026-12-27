@@ -470,6 +470,46 @@ TestCase {
         compare(testWalletModel.hasRebroadcastFeedback, false)
     }
 
+    function test_rebroadcast_menu_syncs_updates_during_opening_animation() {
+        Theme.motion.mode = "full"
+        try {
+            const entries = rows()
+            for (const entry of entries) {
+                if (entry.txid === "single") entry.canRebroadcast = true
+            }
+            testTransactionActivityModel.setRows(entries)
+            const page = createPage()
+            const menu = findChild(page, "activityRowContextMenu")
+            const item = findRow(page, "single")
+
+            // Eligibility change while the context menu enter transition is still running.
+            mouseClick(item, item.width / 2, item.height / 2, Qt.RightButton)
+            verify(menu.visible)
+            verify(!menu.opened)
+            const updated = rows()
+            for (const entry of updated) {
+                if (entry.txid === "single") entry.canRebroadcast = false
+            }
+            testTransactionActivityModel.setRows(updated)
+            tryCompare(menu, "opened", true)
+            compare(findChild(menu.contentItem, "activityRebroadcastTransaction").visible, false)
+            menu.close()
+            tryCompare(menu, "visible", false)
+
+            // Transaction removal while the context menu enter transition is still running closes it.
+            testTransactionActivityModel.setRows(entries)
+            settleActivityList(page)
+            const reopenedItem = findRow(page, "single")
+            mouseClick(reopenedItem, reopenedItem.width / 2, reopenedItem.height / 2, Qt.RightButton)
+            verify(menu.visible)
+            verify(!menu.opened)
+            testTransactionActivityModel.setRows(entries.filter(function(e) { return e.txid !== "single" }))
+            tryCompare(menu, "visible", false)
+        } finally {
+            Theme.motion.resetMode()
+        }
+    }
+
     function test_request_copy_waits_for_payment_scan() {
         testWalletModel.receiveRequestReconciliationPending = true
         const page = createPage()

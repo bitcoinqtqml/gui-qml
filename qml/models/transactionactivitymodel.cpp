@@ -14,6 +14,7 @@
 #include <QDateTime>
 
 #include <exception>
+#include <tuple>
 #include <utility>
 
 namespace {
@@ -393,21 +394,30 @@ TransactionActivityModel::Snapshot TransactionActivityModel::readSnapshot(
     const auto is_depth_zero_poll_candidate = [](const Record& r) {
         return r.status_known && r.depth == 0
             && (r.status == Transaction::Unconfirmed
-                || (r.status == Transaction::NotAccepted && r.activity.type != Type::Mined));
+                || (r.status == Transaction::NotAccepted
+                    && r.activity.type != Type::Mined
+                    && r.activity.replaced_by_txid.isEmpty()));
     };
     const bool retry = work.poll && !snapshot.retry.isEmpty();
     const bool check_unconfirmed = work.poll && std::any_of(snapshot.records.cbegin(), snapshot.records.cend(),
         is_depth_zero_poll_candidate);
+    bool status_changed{false};
     if (statuses || retry || check_unconfirmed) {
+        const auto status_state = [](const Record& r) {
+            return std::make_tuple(
+                r.status_known, r.status, r.depth, r.blocks_to_maturity, r.block_height, r.can_rebroadcast);
+        };
         for (auto& record : snapshot.records) {
             if (cancelled.load()) return snapshot;
             const bool is_unconfirmed = is_depth_zero_poll_candidate(record);
             if (!statuses && !snapshot.retry.contains(record.activity.txid) && !(check_unconfirmed && is_unconfirmed)) continue;
+            const auto before = status_state(record);
             if (updateStatus(wallet, record)) snapshot.retry.remove(record.activity.txid);
             else snapshot.retry.insert(record.activity.txid);
+            if (status_state(record) != before) status_changed = true;
         }
     }
-    snapshot.rows_changed = work.reload || work.labels || statuses || retry || check_unconfirmed || !work.transactions.isEmpty();
+    snapshot.rows_changed = work.reload || work.labels || work.statuses || status_changed || !work.transactions.isEmpty();
     snapshot.details_changed = work.details || snapshot.rows_changed;
     if (snapshot.detail_txid.isEmpty() || !snapshot.details_changed || cancelled.load()) return snapshot;
 

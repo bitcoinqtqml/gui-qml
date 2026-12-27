@@ -537,7 +537,7 @@ Page {
     }
 
     function syncOpenRowMenu() {
-        if (!activityRowMenu.opened || !root.wallet || activityRowMenu.txid.length === 0) return
+        if (!activityRowMenu.visible || !root.wallet || activityRowMenu.txid.length === 0) return
         const model = root.wallet.transactionActivityModel
         if (!model.hasTransaction(activityRowMenu.txid)) {
             activityRowMenu.close()
@@ -547,8 +547,8 @@ Page {
     }
 
     Connections {
-        // Observe activity updates only while the row context menu is open.
-        target: activityRowMenu.opened && root.wallet ? root.wallet.transactionActivityModel : null
+        // Observe activity updates while the row context menu is opening or open.
+        target: activityRowMenu.visible && root.wallet ? root.wallet.transactionActivityModel : null
         function onDataChanged() { root.syncOpenRowMenu() }
         function onModelReset() { root.syncOpenRowMenu() }
         function onRowsRemoved() { root.syncOpenRowMenu() }
