@@ -34,6 +34,7 @@
 #include <qml/datelocale.h>
 #include <qml/clipboard.h>
 #include <qml/datadir.h>
+#include <qml/descriptorhighlighter.h>
 #include <qml/filepaths.h>
 #include <qml/globalsettings.h>
 #include <qml/motionpreference.h>
@@ -378,6 +379,7 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     qmlRegisterSingletonInstance<LocaleFormat>("org.bitcoincore.qt", 1, 0, "LocaleFormat", &LocaleFormat::instance());
     qmlRegisterType<BlockClockDial>("org.bitcoincore.qt", 1, 0, "BlockClockDial");
     qmlRegisterType<LineGraph>("org.bitcoincore.qt", 1, 0, "LineGraph");
+    qmlRegisterType<DescriptorHighlighter>("org.bitcoincore.qt", 1, 0, "DescriptorHighlighter");
     qmlRegisterUncreatableType<PeerDetailsModel>("org.bitcoincore.qt", 1, 0, "PeerDetailsModel", "");
     qmlRegisterUncreatableType<DebugLogModel>("org.bitcoincore.qt", 1, 0, "DebugLogModel", "");
     qmlRegisterUncreatableType<RpcConsoleModel>("org.bitcoincore.qt", 1, 0, "RpcConsoleModel", "");

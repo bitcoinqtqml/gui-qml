@@ -49,6 +49,7 @@
 #include <vector>
 
 #include <qml/applocale.h>
+#include <qml/descriptorhighlighter.h>
 #include <qml/bitcoinamount.h>
 #include <qml/buttonkeyactivation.h>
 #include <qml/components/blockclockdial.h>
@@ -5995,6 +5996,7 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
         qmlRegisterType<IntegerInputValidator>("org.bitcoincore.qt", 1, 0, "IntegerInputValidator");
         qmlRegisterType<BlockClockDial>("org.bitcoincore.qt", 1, 0, "BlockClockDial");
         qmlRegisterType<LineGraph>("org.bitcoincore.qt", 1, 0, "LineGraph");
+        qmlRegisterType<DescriptorHighlighter>("org.bitcoincore.qt", 1, 0, "DescriptorHighlighter");
     }
 
     void processDeferredDeletes()
