@@ -635,6 +635,7 @@ class MockFileDialog : public QObject
     Q_PROPERTY(QUrl selectedFile MEMBER m_selected_file NOTIFY selectedFileChanged)
     Q_PROPERTY(bool visible MEMBER m_visible NOTIFY visibleChanged)
     Q_PROPERTY(int openCalls MEMBER m_open_calls NOTIFY openCallsChanged)
+    Q_PROPERTY(bool confirmOverwrite MEMBER m_confirm_overwrite NOTIFY confirmOverwriteChanged)
 
 public:
     enum FileMode { OpenFile, SaveFile, Directory };
@@ -649,6 +650,7 @@ public:
     QUrl m_selected_file;
     bool m_visible{false};
     int m_open_calls{0};
+    bool m_confirm_overwrite{true};
 
     Q_INVOKABLE void open()
     {
@@ -675,6 +677,7 @@ public:
     }
 
 Q_SIGNALS:
+    void confirmOverwriteChanged();
     void titleChanged();
     void fileModeChanged();
     void defaultSuffixChanged();
