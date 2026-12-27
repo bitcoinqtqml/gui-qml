@@ -623,6 +623,32 @@ TestCase {
         }
     }
 
+    function test_history_recovery_banner() {
+        try {
+            const page = createPage()
+            const banner = findChild(page, "activityHistoryRecoveryBanner")
+            verify(!banner.visible)
+            testWalletModel.historyRecoveryProgress = 40
+            testWalletModel.historyRecovery = "running"
+            verify(banner.visible)
+            verify(findChild(page, "activityHistoryRecoveryMessage").text.indexOf("40% done") > 0)
+            verify(!findChild(page, "activityHistoryRecoveryBannerPrimaryButton").visible)
+            testWalletModel.historyRecovery = "failed"
+            const retry = findChild(page, "activityHistoryRecoveryBannerPrimaryButton")
+            tryVerify(function() { return retry.visible })
+            mouseClick(retry)
+            compare(walletManager.retryHistoryRecoveryCalls, 1)
+            testWalletModel.historyRecovery = "incomplete"
+            verify(findChild(page, "activityHistoryRecoveryMessage").text.indexOf("Import it again") > 0)
+            testWalletModel.historyRecovery = ""
+            testWalletModel.historyRecoveryProgress = -1
+            verify(!banner.visible)
+        } finally {
+            testWalletModel.historyRecovery = ""
+            testWalletModel.historyRecoveryProgress = -1
+        }
+    }
+
     function test_whole_row_highlights_and_opens_transaction_data() {
         return [
             {tag: "note", txid: "single", target: "activityRowLabel"},

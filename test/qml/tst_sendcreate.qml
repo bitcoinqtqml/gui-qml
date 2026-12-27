@@ -63,6 +63,7 @@ TestCase {
         testWalletModel.targetBlocks = 6
         testWalletModel.prepareTransactionResult = true
         testWalletModel.sendAmountExhaustsBalance = false
+        testWalletModel.historyRecovery = ""
         testWalletModel.currentTransactionCanSend = true
         testWalletModel.currentTransactionCanBroadcast = false
         testWalletModel.currentTransactionIsImportedPsbt = false
@@ -446,6 +447,34 @@ TestCase {
             compare(review.replacesValues, replaces, uri)
             findChild(review, "paymentRequestReviewDiscardButton").clicked()
             tryCompare(review, "opened", false)
+        }
+    }
+
+    function test_send_pauses_while_import_recovers() {
+        try {
+            const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem)
+            verify(page !== null)
+            page.width = testCase.width
+            page.height = testCase.height
+            page.visible = true
+            const banner = findChild(page, "sendHistoryRecoveryBanner")
+            const review = findChild(page, "sendReviewButton")
+            testRecipientsModel.allValid = true
+            tryCompare(review, "enabled", true)
+            verify(!banner.visible)
+
+            for (const state of ["running", "failed"]) {
+                testWalletModel.historyRecovery = state
+                verify(banner.visible)
+                compare(review.enabled, false)
+            }
+            verify(findChild(page, "sendHistoryRecoveryMessage").text.indexOf("Sending is paused") >= 0)
+
+            testWalletModel.historyRecovery = "incomplete"
+            verify(!banner.visible)
+            compare(review.enabled, true)
+        } finally {
+            testWalletModel.historyRecovery = ""
         }
     }
 

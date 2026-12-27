@@ -26,6 +26,7 @@
 #include <qml/models/sendrecipientslistmodel.h>
 #include <qml/models/walletqmlmodel.h>
 #include <qml/models/walletqmlmodeltransaction.h>
+#include <script/descriptor.h>
 #include <script/signingprovider.h>
 #include <script/solver.h>
 #include <test/mocks/manualexecutor.h>
@@ -34,7 +35,9 @@
 #include <test/mocks/testsession.h>
 #include <txmempool.h>
 #include <wallet/coincontrol.h>
+#include <wallet/sqlite.h>
 #include <wallet/types.h>
+#include <wallet/wallet.h>
 
 #include <QDir>
 #include <QFile>
@@ -192,6 +195,12 @@ class ReviewMockWallet : public MockWallet
 public:
     explicit ReviewMockWallet(wallet::CWallet* raw_wallet = nullptr) : m_raw_wallet{raw_wallet} {}
     wallet::CWallet* wallet() override { return m_raw_wallet; }
+    bool canGetAddresses() override { return m_raw_wallet ? m_raw_wallet->CanGetAddresses() : MockWallet::canGetAddresses(); }
+    std::unique_ptr<interfaces::Handler> handleCanGetAddressesChanged(CanGetAddressesChangedFn fn) override
+    {
+        if (!m_raw_wallet) return MockWallet::handleCanGetAddressesChanged(std::move(fn));
+        return interfaces::MakeSignalHandler(m_raw_wallet->NotifyCanGetAddressesChanged.connect(fn));
+    }
     util::Result<wallet::CreatedTransactionResult> createTransaction(const std::vector<wallet::CRecipient>& recipients,
         const wallet::CCoinControl& coin_control, bool sign, std::optional<unsigned int> change_pos) override
     {
@@ -216,6 +225,20 @@ public:
 private:
     wallet::CWallet* m_raw_wallet;
 };
+
+void AddActiveDescriptor(wallet::CWallet& wallet, const std::string& descriptor, bool internal)
+{
+    FlatSigningProvider keys;
+    std::string error;
+    auto parsed{Parse(descriptor, keys, error, /*require_checksum=*/false)};
+    QVERIFY2(parsed.size() == 1, error.c_str());
+    const OutputType type{*parsed.front()->GetOutputType()};
+    LOCK(wallet.cs_wallet);
+    wallet::WalletDescriptor w_desc{std::move(parsed.front()), /*creation_time=*/0, /*range_start=*/0, /*range_end=*/10, /*next_index=*/0};
+    const auto spk_manager{wallet.AddWalletDescriptor(w_desc, keys, /*label=*/"", internal)};
+    QVERIFY(spk_manager);
+    wallet.AddActiveScriptPubKeyMan(spk_manager->get().GetID(), type, internal);
+}
 
 [[nodiscard]] bool DrainWalletStrand(WalletQmlModel& model)
 {
@@ -1026,6 +1049,10 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void walletPreferencesSerializesReopenBehindQueuedWrite();
     void receiveWaitsForSavedReservationBeforeGeneratingAddress();
     void walletShutdownDrainsAndSuppressesPreferenceWrites();
+    void importedAddressTypeIsUsedForReceiveAndChange_data();
+    void importedAddressTypeIsUsedForReceiveAndChange();
+    void changeTypeFollowsRecipientWhenWalletHasIt();
+    void receiveAddressTypesFollowActiveDescriptors();
     void receiveAddressTypeDefaultPersistsPerWallet();
     void receiveAddressTypeNoSettings_data();
     void receiveAddressTypeNoSettings();
@@ -1100,6 +1127,7 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void encryptWalletUpdatesSecurityState();
     void changeWalletPassphraseForwardsPasswords();
     void backupWalletForwardsPath();
+    void newAddressesPausedWhileImportRecovers();
     void signVerifyMessageRejectsNonP2PKHAddress();
     void signVerifyMessageSignsWithLegacyP2PKHAddress();
     void signVerifyMessageSignsEmptyMessage();
@@ -1199,10 +1227,64 @@ void WalletQmlModelTests::backupWalletForwardsPath()
     QVERIFY(dir.isValid());
     const QString target = dir.filePath("fake-wallet.bak");
 
+    QSignalSpy first_finished(model->backup(), &WalletBackupModel::backupFinished);
     QVERIFY(model->backupWallet(target));
-    QTRY_COMPARE(wallet->backup_calls, 1);
-    QTRY_VERIFY(QFileInfo::exists(target));
+    QTRY_COMPARE(first_finished.count(), 1);
+    QCOMPARE(wallet->backup_calls, 1);
+    QVERIFY(QFileInfo::exists(target));
+    QVERIFY(!model->backup()->busy());
     QVERIFY(model->settingsError().isEmpty());
+
+    // A backup would not carry the state that finishes an interrupted import.
+    model->setHistoryRecovery(QStringLiteral("running"));
+    QVERIFY(!model->backupWallet(dir.filePath("blocked.bak")));
+    QCOMPARE(wallet->backup_calls, 1);
+    QVERIFY(model->settingsError().contains("hasn't finished"));
+
+    // One that can't finish by itself can still be backed up.
+    int expected_calls = 1;
+    for (const QString& state : {QStringLiteral("failed"), QStringLiteral("incomplete")}) {
+        model->setHistoryRecovery(state);
+        QSignalSpy finished(model->backup(), &WalletBackupModel::backupFinished);
+        QVERIFY(model->backupWallet(dir.filePath(state + ".bak")));
+        QTRY_COMPARE(finished.count(), 1);
+        QVERIFY(!model->backup()->busy());
+        ++expected_calls;
+        QCOMPARE(wallet->backup_calls, expected_calls);
+    }
+}
+
+void WalletQmlModelTests::newAddressesPausedWhileImportRecovers()
+{
+    auto [wallet, model] = MakePasswordWalletModel();
+    QSignalSpy paused_spy(model.get(), &WalletQmlModel::historyRecoveryChanged);
+
+    // The rescan may not have reached an address that was already used.
+    for (const QString& state : {QStringLiteral("running"), QStringLiteral("failed")}) {
+        model->setHistoryRecovery(state);
+        QVERIFY(model->newAddressesPaused());
+        QVERIFY(!model->ensureReceivingAddress());
+        QVERIFY(!model->ensureReceivingAddress(true));
+        QVERIFY(!model->commitPaymentRequest());
+        QVERIFY(!model->prepareTransaction());
+        QVERIFY(model->transactionError().contains("hasn't finished"));
+        QVERIFY(!model->transactionNeedsUnlock());
+    }
+    QVERIFY(DrainWalletStrand(*model));
+    QCOMPARE(wallet->get_new_destination_calls, 0);
+    QCOMPARE(paused_spy.count(), 2);
+
+    // Nothing is left to rescan.
+    for (const QString& state : {QStringLiteral("incomplete"), QString{}}) {
+        model->setHistoryRecovery(state);
+        QVERIFY(!model->newAddressesPaused());
+    }
+    QSignalSpy addr_spy(model.get(), &WalletQmlModel::receivingAddressFinished);
+    QVERIFY(model->ensureReceivingAddress());
+    QTRY_COMPARE(addr_spy.count(), 1);
+    QCOMPARE(wallet->get_new_destination_calls, 1);
+    QVERIFY(!model->prepareTransaction());
+    QVERIFY(!model->transactionError().contains("hasn't finished"));
 }
 
 void WalletQmlModelTests::availableReceiveAddressTypesHideUnavailableTaproot()
@@ -1465,6 +1547,115 @@ void WalletQmlModelTests::walletShutdownDrainsAndSuppressesPreferenceWrites()
     QString error;
     QVERIFY2(fixture.readSavedPreferences(saved, error), qPrintable(error));
     QCOMPARE(saved[TEST_WALLET_NAME].get_str(), std::string("bech32"));
+}
+
+void WalletQmlModelTests::importedAddressTypeIsUsedForReceiveAndChange_data()
+{
+    QTest::addColumn<QString>("script");
+    QTest::addColumn<QString>("type");
+    QTest::addColumn<bool>("change_type_set");
+    QTest::newRow("nested segwit") << QStringLiteral("sh(wpkh(%1))") << QStringLiteral("p2sh-segwit") << true;
+    QTest::newRow("legacy") << QStringLiteral("pkh(%1)") << QStringLiteral("legacy") << true;
+    QTest::newRow("segwit") << QStringLiteral("wpkh(%1)") << QStringLiteral("bech32") << false;
+}
+
+void WalletQmlModelTests::importedAddressTypeIsUsedForReceiveAndChange()
+{
+    QFETCH(QString, script);
+    QFETCH(QString, type);
+    QFETCH(bool, change_type_set);
+    ChainSelectionGuard chain_guard{ChainType::REGTEST};
+    node::NodeContext node_context;
+    auto chain = interfaces::MakeChain(node_context);
+    wallet::CWallet raw_wallet{chain.get(), "imported", wallet::MakeInMemoryWalletDatabase()};
+    raw_wallet.SetWalletFlag(wallet::WALLET_FLAG_DESCRIPTORS | wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS);
+    const QString tpub{"tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4FyWuejifB9jusQ46QzG87VKp"};
+    AddActiveDescriptor(raw_wallet, script.arg(tpub + "/0/*").toStdString(), /*internal=*/false);
+    AddActiveDescriptor(raw_wallet, script.arg(tpub + "/1/*").toStdString(), /*internal=*/true);
+    auto [wallet, model] = MakeWalletModel(nullptr, &raw_wallet);
+
+    const QVariantList types = model->availableReceiveAddressTypes();
+    QCOMPARE(types.size(), 1);
+    QCOMPARE(types.front().toMap().value("id").toString(), type);
+    QCOMPARE(model->defaultReceiveAddressType(), type);
+
+    std::optional<std::optional<OutputType>> change_type;
+    QVERIFY(DrainWalletStrand(*model));
+    wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>&, const wallet::CCoinControl& coin_control,
+                                        bool, int& change_pos, CAmount& fee) -> util::Result<CTransactionRef> {
+        change_type = coin_control.m_change_type;
+        change_pos = -1;
+        fee = 250;
+        return MakeTransactionRef(CMutableTransaction{});
+    };
+    SetValidRecipient(*model, VALID_REGTEST_ADDRESS);
+    QSignalSpy prepared(model.get(), &WalletQmlModel::prepareTransactionFinished);
+    QVERIFY(model->prepareTransaction());
+    QTRY_COMPARE(prepared.count(), 1);
+    QVERIFY(change_type.has_value());
+    QCOMPARE(change_type->has_value(), change_type_set);
+    if (change_type_set) QCOMPARE(QString::fromStdString(FormatOutputType(**change_type)), type);
+}
+
+void WalletQmlModelTests::changeTypeFollowsRecipientWhenWalletHasIt()
+{
+    ChainSelectionGuard chain_guard{ChainType::REGTEST};
+    node::NodeContext node_context;
+    auto chain = interfaces::MakeChain(node_context);
+    wallet::CWallet raw_wallet{chain.get(), "imported", wallet::MakeInMemoryWalletDatabase()};
+    raw_wallet.SetWalletFlag(wallet::WALLET_FLAG_DESCRIPTORS | wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS);
+    const QString tpub{"tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4FyWuejifB9jusQ46QzG87VKp"};
+    AddActiveDescriptor(raw_wallet, QStringLiteral("pkh(%1/1/*)").arg(tpub).toStdString(), /*internal=*/true);
+    AddActiveDescriptor(raw_wallet, QStringLiteral("sh(wpkh(%1/3/*))").arg(tpub).toStdString(), /*internal=*/true);
+    auto [wallet, model] = MakeWalletModel(nullptr, &raw_wallet);
+
+    std::optional<std::optional<OutputType>> change_type;
+    QVERIFY(DrainWalletStrand(*model));
+    wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>&, const wallet::CCoinControl& coin_control,
+                                        bool, int& change_pos, CAmount& fee) -> util::Result<CTransactionRef> {
+        change_type = coin_control.m_change_type;
+        change_pos = -1;
+        fee = 250;
+        return MakeTransactionRef(CMutableTransaction{});
+    };
+    // Core matches a legacy recipient with legacy change.
+    CKey key;
+    key.MakeNewKey(/*fCompressed=*/true);
+    SetValidRecipient(*model, QString::fromStdString(EncodeDestination(PKHash{key.GetPubKey()})));
+    QSignalSpy prepared(model.get(), &WalletQmlModel::prepareTransactionFinished);
+    QVERIFY(model->prepareTransaction());
+    QTRY_COMPARE(prepared.count(), 1);
+    QVERIFY(change_type.has_value());
+    QVERIFY(!change_type->has_value());
+
+    // Core would pick SegWit change, which this wallet does not have.
+    change_type.reset();
+    SetValidRecipient(*model, VALID_REGTEST_ADDRESS);
+    QVERIFY(model->prepareTransaction());
+    QTRY_COMPARE(prepared.count(), 2);
+    QVERIFY(change_type.has_value());
+    QCOMPARE(*change_type, std::optional<OutputType>{OutputType::P2SH_SEGWIT});
+}
+
+void WalletQmlModelTests::receiveAddressTypesFollowActiveDescriptors()
+{
+    ChainSelectionGuard chain_guard{ChainType::REGTEST};
+    node::NodeContext node_context;
+    auto chain = interfaces::MakeChain(node_context);
+    wallet::CWallet raw_wallet{chain.get(), "imported", wallet::MakeInMemoryWalletDatabase()};
+    raw_wallet.SetWalletFlag(wallet::WALLET_FLAG_DESCRIPTORS | wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS);
+    const QString tpub{"tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4FyWuejifB9jusQ46QzG87VKp"};
+    AddActiveDescriptor(raw_wallet, QStringLiteral("sh(wpkh(%1/0/*))").arg(tpub).toStdString(), /*internal=*/false);
+    auto [wallet, model] = MakeWalletModel(nullptr, &raw_wallet);
+    QVERIFY(DrainWalletStrand(*model));
+    QCOMPARE(model->property("availableReceiveAddressTypes").toList().size(), 1);
+
+    QSignalSpy changed{model.get(), &WalletQmlModel::availableReceiveAddressTypesChanged};
+    AddActiveDescriptor(raw_wallet, QStringLiteral("pkh(%1/2/*)").arg(tpub).toStdString(), /*internal=*/false);
+    QTRY_COMPARE_WITH_TIMEOUT(changed.count(), 1, 5000);
+    const QVariantList types = model->property("availableReceiveAddressTypes").toList();
+    QCOMPARE(types.size(), 2);
+    QCOMPARE(types.back().toMap().value("id").toString(), QString("legacy"));
 }
 
 void WalletQmlModelTests::receiveAddressTypeDefaultPersistsPerWallet()
