@@ -1429,7 +1429,27 @@ bool WalletQmlModel::backupWallet(const QString& path)
         setSettingsError(tr("Choose a location for the wallet backup."));
         return false;
     }
+    // A backup restored elsewhere loses the state that finishes the import.
+    // An import that can't finish by itself may be backed up as it is.
+    if (m_history_recovery == QStringLiteral("running")) {
+        setSettingsError(tr("This wallet's import hasn't finished, so a backup could be missing older transactions. Back it up once the import is done."));
+        return false;
+    }
     return m_backup_model->backupWallet(path);
+}
+
+bool WalletQmlModel::newAddressesPaused() const
+{
+    // An incomplete import has no rescan to wait for.
+    return m_history_recovery == QStringLiteral("running") || m_history_recovery == QStringLiteral("failed");
+}
+
+void WalletQmlModel::setHistoryRecovery(const QString& state, int progress)
+{
+    if (m_history_recovery == state && m_history_recovery_progress == progress) return;
+    m_history_recovery = state;
+    m_history_recovery_progress = progress;
+    Q_EMIT historyRecoveryChanged();
 }
 
 void WalletQmlModel::clearSettingsError()
@@ -1590,7 +1610,7 @@ bool WalletQmlModel::ensureReceivingAddressInternal(std::optional<SecureString> 
             passphrase.reset();
         }
     };
-    if (m_stopping || !available() || !m_session || !m_receiving_address) {
+    if (m_stopping || !available() || !m_session || !m_receiving_address || newAddressesPaused()) {
         clear_pass();
         return false;
     }
@@ -1793,7 +1813,7 @@ bool WalletQmlModel::commitPaymentRequestInternal(std::optional<SecureString> pa
             passphrase.reset();
         }
     };
-    if (!available() || !m_session || !m_current_payment_request) {
+    if (!available() || !m_session || !m_current_payment_request || newAddressesPaused()) {
         clear_pass();
         return false;
     }
@@ -2912,6 +2932,10 @@ bool WalletQmlModel::prepareTransactionInternal(std::optional<SecureString> pass
     clearTransactionStatus();
     if (m_session && !available()) {
         return fail_sync(tr("This wallet is closing."));
+    }
+    // Change could go to an address the rescan hasn't reached.
+    if (newAddressesPaused()) {
+        return fail_sync(tr("This wallet's import hasn't finished, so it can't send yet."));
     }
     if (!m_session || !m_send_task || !m_send_recipients || m_send_recipients->recipients().empty()) {
         return fail_sync(tr("Enter at least one valid recipient to continue."));

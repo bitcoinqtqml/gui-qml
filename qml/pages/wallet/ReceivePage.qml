@@ -19,6 +19,7 @@ Page {
     property bool pendingNextAddress: false
     property string pendingAddressType: ""
     property string addressErrorText: ""
+    readonly property bool newAddressesPaused: !!wallet && wallet.newAddressesPaused === true
     readonly property real pageSidePadding: SizeClass.isCompact(width) ? Theme.space.pageCompact : Theme.space.pageRegular
     readonly property real headerContentWidth: Math.max(0, Math.min(660, width - pageSidePadding * 2))
     readonly property alias requestModal: requestModal
@@ -32,7 +33,7 @@ Page {
     property bool pendingPassphraseUnlock: false
 
     function ensureReceivingAddress(next, type) {
-        if (!wallet) return
+        if (!wallet || newAddressesPaused) return
         pendingNextAddress = !!next
         pendingAddressType = type || ""
         pendingAddressRequest = true
@@ -140,7 +141,7 @@ Page {
                             }) : []
                             currentValue: root.wallet && root.wallet.receivingAddress
                                 ? root.wallet.receivingAddress.addressType.toLowerCase() : ""
-                            enabled: ApplicationModels.walletManager.initialized
+                            enabled: ApplicationModels.walletManager.initialized && !root.newAddressesPaused
                             onActivated: function(value) {
                                 receiveAddressTypeMenu.close()
                                 root.ensureReceivingAddress(false, value)
@@ -184,6 +185,13 @@ Page {
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignHCenter
                 spacing: 24
+                HistoryRecoveryBanner {
+                    objectName: "receiveHistoryRecoveryBanner"
+                    purpose: HistoryRecoveryBanner.Purpose.Receive
+                    wallet: root.wallet
+                    Layout.fillWidth: true
+                    messageObjectName: "receiveHistoryRecoveryMessage"
+                }
                 PaymentRequestCard {
                     id: card
                     Layout.preferredWidth: 532
@@ -194,7 +202,7 @@ Page {
                     request: root.request
                     addressErrorText: root.addressErrorText
                     clipboard: root.clipboard
-                    enabled: ApplicationModels.walletManager.initialized
+                    enabled: ApplicationModels.walletManager.initialized && !root.newAddressesPaused
                     onRetryAddressRequested: root.ensureReceivingAddress(root.pendingNextAddress, root.pendingAddressType)
                     onNewAddressRequested: root.ensureReceivingAddress(true, "")
                     onPickedAddressCancelled: {
@@ -284,6 +292,10 @@ Page {
             root.pendingCardReset = true
             Qt.callLater(root.syncVisibleState)
         }
+    }
+    onNewAddressesPausedChanged: {
+        root.addressErrorText = ""
+        if (!newAddressesPaused && root.visible) root.prepareReceivingAddress()
     }
     onWalletChanged: {
         root.addressErrorText = ""

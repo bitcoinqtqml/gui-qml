@@ -145,6 +145,12 @@ private:
     Q_PROPERTY(int rebroadcastFeedbackSequence READ rebroadcastFeedbackSequence NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(PsbtQmlModel* importedPsbt READ importedPsbt CONSTANT)
     Q_PROPERTY(QVariantList availableReceiveAddressTypes READ availableReceiveAddressTypes NOTIFY availableReceiveAddressTypesChanged)
+    //! Finishing an import a crash interrupted: "running", "failed", "incomplete", or empty.
+    Q_PROPERTY(QString historyRecovery READ historyRecovery NOTIFY historyRecoveryChanged)
+    //! Percent done while running, or -1.
+    Q_PROPERTY(int historyRecoveryProgress READ historyRecoveryProgress NOTIFY historyRecoveryChanged)
+    //! Until the rescan ends, an address it hasn't reached may have been used.
+    Q_PROPERTY(bool newAddressesPaused READ newAddressesPaused NOTIFY historyRecoveryChanged)
 
 public:
     explicit WalletQmlModel(std::shared_ptr<WalletSession> session, WalletPreferences preferences = {}, QObject* parent = nullptr);
@@ -281,6 +287,10 @@ public:
     bool currentTransactionCanBroadcast() const { return m_current_transaction && m_broadcast_tx; }
     QString currentTransactionReviewMessage() const { return m_current_transaction_review_message; }
     QString settingsError() const { return m_settings_error; }
+    QString historyRecovery() const { return m_history_recovery; }
+    int historyRecoveryProgress() const { return m_history_recovery_progress; }
+    bool newAddressesPaused() const;
+    void setHistoryRecovery(const QString& state, int progress = -1);
     void setNodeSession(NodeSession* node_session);
     void setTransactionNotifications(std::optional<int> display_unit, bool include_wallet);
 
@@ -324,6 +334,7 @@ Q_SIGNALS:
     void settingsErrorChanged();
     void addressListChanged();
     void availableReceiveAddressTypesChanged();
+    void historyRecoveryChanged();
     // Forwarded on the GUI thread; models must not read wallet state from the
     // Core callback while it holds the wallet lock.
     void transactionChanged(const QString& txid, int change);
@@ -465,6 +476,8 @@ private:
     bool m_transaction_needs_unlock{false};
     QString m_settings_error;
     QString m_display_name;
+    QString m_history_recovery;
+    int m_history_recovery_progress{-1};
     // Core callbacks can precede both GUI dispatch and wallet-strand completion.
     // Invalidate queued notifications whenever the presentation policy changes.
     std::shared_ptr<std::atomic<quint64>> m_notification_generation{std::make_shared<std::atomic<quint64>>(0)};

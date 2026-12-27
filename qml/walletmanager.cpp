@@ -13,33 +13,49 @@
 #include <qml/models/walletqmlmodel.h>
 #include <qml/urlopener.h>
 #include <qml/util.h>
+#include <qml/viewonlyimport.h>
 #include <qml/walletsession.h>
 
+#include <chain.h>
 #include <common/args.h>
 #include <common/settings.h>
+#include <interfaces/chain.h>
+#include <interfaces/handler.h>
 #include <interfaces/node.h>
-#include <key_io.h>
-#include <script/descriptor.h>
+#include <interfaces/wallet.h>
 #include <support/allocators/secure.h>
 #include <univalue.h>
+#include <util/fs.h>
 #include <util/result.h>
-#include <util/time.h>
+#include <wallet/context.h>
 #include <wallet/imports.h>
+#include <wallet/scan.h>
+#include <wallet/wallet.h>
 #include <wallet/walletutil.h>
 #include <util/translation.h>
 
 #include <algorithm>
 #include <atomic>
+#include <filesystem>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
+#include <vector>
 
+#include <QByteArray>
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QMetaObject>
 #include <QQmlEngine>
+#include <QPointer>
 #include <QRegularExpression>
+#include <QScopeGuard>
+#include <QSettings>
 #include <QStringList>
 #include <QTimer>
 
@@ -213,6 +229,175 @@ QString ResolveManagedWalletReference(interfaces::WalletLoader& loader, const QS
 
     return load_target;
 }
+
+// The lowest height from which the node has every block up to the tip, or
+// nullopt when it has them all. A pruned node dropped the older ones, and an
+// assumeutxo node may not have them yet.
+std::optional<int> FirstStoredHeight(interfaces::Chain& chain)
+{
+    // Like the wallet's check at load, only walk the blocks when some can be missing.
+    if (!chain.havePruned() && !chain.hasAssumedValidChain()) return std::nullopt;
+    const std::optional<int> tip{chain.getHeight()};
+    if (!tip) return std::nullopt;
+    int height{*tip};
+    while (height > 0 && chain.haveBlockOnDisk(height - 1)) --height;
+    if (height == 0) return std::nullopt;
+    return height;
+}
+
+// The import rescans from the oldest timestamp, so it needs the blocks from then.
+bool ScanBlocksMissing(interfaces::Chain& chain, std::optional<int> first_stored, std::optional<int64_t> oldest)
+{
+    int height{0};
+    if (!first_stored || !oldest ||
+        !chain.findFirstBlockWithTimeAndHeight(*oldest - TIMESTAMP_WINDOW, 0, interfaces::FoundBlock().height(height))) {
+        return false;
+    }
+    return height < *first_stored;
+}
+
+// The oldest birth time whose rescan starts at a stored block, or nullopt for any.
+std::optional<int64_t> EarliestScanTime(interfaces::Chain& chain)
+{
+    const std::optional<int> first{FirstStoredHeight(chain)};
+    int64_t max_time{0};
+    // One lookup, since getBlockHash() asserts if the chain got shorter in between.
+    if (!first || !chain.findFirstBlockWithTimeAndHeight(0, *first - 1, interfaces::FoundBlock().maxTime(max_time))) return std::nullopt;
+    // The rescan starts at the first block with a later maximum time than this, less the window.
+    return max_time + TIMESTAMP_WINDOW + 1;
+}
+
+std::optional<fs::path> RemoveWalletFiles(const std::string& name, const std::vector<fs::path>& files)
+{
+    std::optional<fs::path> left;
+    for (const fs::path& file : files) {
+        std::error_code error;
+        // A file that isn't there, like an unused journal, gives no error.
+        if (!fs::remove(file, error) && error) left = file.parent_path();
+    }
+    std::error_code error;
+    // Removed only when empty. Files left in it that are not the database stay.
+    if (!name.empty() && !files.empty() && !left) fs::remove(files.front().parent_path(), error);
+    return left;
+}
+
+// remove() only unloads the wallet. Its files are deleted too, so the name can
+// be used again. Returns the directory of database files that couldn't be.
+std::optional<fs::path> DiscardCreatedWallet(interfaces::WalletLoader& loader, std::unique_ptr<interfaces::Wallet> wallet)
+{
+    const std::string name{wallet->getWalletName()};
+    wallet::WalletContext* context{loader.context()};
+    std::shared_ptr<wallet::CWallet> shared{context ? wallet::GetWallet(*context, name) : nullptr};
+    wallet->remove();
+    wallet.reset();
+    if (!shared) return std::nullopt;
+    const std::vector<fs::path> files{shared->GetDatabase().Files()};
+    // The database closes once the last reference is gone.
+    wallet::WaitForDeleteWallet(std::move(shared));
+    return RemoveWalletFiles(name, files);
+}
+
+QString UndeletedWalletText(const fs::path& directory)
+{
+    //: %1 is a folder.
+    return WalletManager::tr("Its wallet files couldn't be deleted, so its name stays taken. Delete them from %1 to use it again.")
+        .arg(QString::fromStdString(fs::PathToString(directory)));
+}
+
+// A view-only import saves its descriptors before it rescans. The wallet's
+// best block is already the tip then, so after a crash it would load without
+// the older transactions. This records where the rescan starts until it ends,
+// and whether every descriptor was saved.
+struct PendingImport {
+    int64_t start{0};
+    bool installed{false};
+};
+
+// The marker belongs to the wallet file, not to its name.
+std::string WalletPath(interfaces::WalletLoader& loader, const std::string& wallet_name)
+{
+    const fs::path path{fs::PathFromString(loader.getWalletDir()) / fs::PathFromString(wallet_name)};
+    std::error_code error;
+    const fs::path canonical{fs::weakly_canonical(path, error)};
+    return fs::PathToString(error ? path : canonical);
+}
+
+QString PendingImportKey(const std::string& wallet_path)
+{
+    return QStringLiteral("pendingViewOnlyImports/%1").arg(QString::fromLatin1(QByteArray::fromStdString(wallet_path).toHex()));
+}
+
+bool WritePendingImport(QSettings& settings, const std::string& wallet_path, std::optional<PendingImport> pending)
+{
+    const QString key{PendingImportKey(wallet_path)};
+    settings.remove(key);
+    if (pending) {
+        settings.setValue(key + QStringLiteral("/start"), qlonglong(pending->start));
+        settings.setValue(key + QStringLiteral("/installed"), pending->installed);
+    }
+    settings.sync();
+    return settings.status() == QSettings::NoError;
+}
+
+std::optional<PendingImport> ReadPendingImport(QSettings& settings, const std::string& wallet_path)
+{
+    const QString key{PendingImportKey(wallet_path)};
+    const QVariant start{settings.value(key + QStringLiteral("/start"))};
+    if (!start.isValid()) return std::nullopt;
+    return PendingImport{start.toLongLong(), settings.value(key + QStringLiteral("/installed")).toBool()};
+}
+
+// What the wallet takes as now for an import: the median time of the tip.
+int64_t ChainNow(interfaces::WalletLoader& loader)
+{
+    wallet::WalletContext* context{loader.context()};
+    int64_t time{0};
+    if (context && context->chain) {
+        interfaces::Chain& chain{*context->chain};
+        // One lookup, since getBlockHash() asserts if the chain got shorter in between.
+        if (const std::optional<int> height{chain.getHeight()};
+            height && chain.findFirstBlockWithTimeAndHeight(0, *height, interfaces::FoundBlock().mtpTime(time))) {
+            return time;
+        }
+    }
+    return QDateTime::currentSecsSinceEpoch();
+}
+
+ImportRescanResult ResumeImport(interfaces::Node& node, const std::string& wallet_name, int64_t time, RescanControl& control,
+                                const std::function<void(int)>& progress)
+{
+    using Status = ImportRescanResult::Status;
+    wallet::WalletContext* context{node.walletLoader().context()};
+    const std::shared_ptr<wallet::CWallet> wallet{context ? wallet::GetWallet(*context, wallet_name) : nullptr};
+    if (!wallet) return {Status::Stopped};
+    wallet::WalletRescanReserver reserver{*wallet};
+    // Another rescan of this wallet is running.
+    if (!reserver.reserve()) return {Status::Failed};
+    if (!control.attach([&wallet] { wallet->Scanner().Abort(); })) return {Status::Stopped};
+    // The abort refers to this frame, and Scan can throw.
+    const auto detach{qScopeGuard([&control] { control.detach(); })};
+    const auto progress_handler{interfaces::MakeSignalHandler(
+        wallet->ShowProgress.connect([&progress](const std::string&, int percent) { progress(percent); }))};
+    int start_height{0};
+    uint256 start_block;
+    if (!wallet->chain().findFirstBlockWithTimeAndHeight(time - TIMESTAMP_WINDOW, 0,
+                                                         interfaces::FoundBlock().hash(start_block).height(start_height))) {
+        return {Status::Done};
+    }
+    const wallet::ScanResult result{wallet->Scanner().Scan(start_block, start_height, /*max_height=*/{}, reserver, /*save_progress=*/true)};
+    if (result.status == wallet::ScanResult::SUCCESS) return {Status::Done};
+    if (result.status == wallet::ScanResult::FAILURE) return {Status::Failed};
+    int64_t last_time{0};
+    const bool checkpoint{result.last_failed_block.IsNull() && !result.last_scanned_block.IsNull() &&
+                          wallet->chain().findBlock(result.last_scanned_block, interfaces::FoundBlock().time(last_time))};
+    return {Status::Stopped, checkpoint ? std::optional<int64_t>{last_time} : std::nullopt};
+}
+
+QString ImportErrorText(const wallet::ImportError& error)
+{
+    const bilingual_str& message{error.wallet_error.message};
+    return QString::fromStdString(message.translated.empty() ? message.original : message.translated);
+}
 } // namespace
 
 OpenWalletsModel::OpenWalletsModel(QObject* parent)
@@ -278,19 +463,51 @@ void OpenWalletsModel::removeWallet(WalletQmlModel* wallet)
     endRemoveRows();
 }
 
-WalletManager::WalletManager(NodeSession& session, PreferencesStore& preferences, const UrlOpener& url_opener, QObject* parent)
+bool RescanControl::attach(std::function<void()> abort)
+{
+    const std::lock_guard lock{m_mutex};
+    if (m_cancelled) return false;
+    m_abort = std::move(abort);
+    return true;
+}
+
+void RescanControl::detach()
+{
+    const std::lock_guard lock{m_mutex};
+    m_abort = nullptr;
+}
+
+void RescanControl::cancel()
+{
+    const std::lock_guard lock{m_mutex};
+    m_cancelled = true;
+    if (m_abort) m_abort();
+}
+
+bool RescanControl::cancelled() const
+{
+    const std::lock_guard lock{m_mutex};
+    return m_cancelled;
+}
+
+WalletManager::WalletManager(NodeSession& session, PreferencesStore& preferences, const UrlOpener& url_opener, QObject* parent,
+                             ResumeImportFn resume_import)
     : QObject(parent)
     , m_session(session)
     , m_preferences(preferences)
-    , m_lifecycle_strand(session.pool())
+    , m_lifecycle_strand(std::make_shared<execution::Strand>(session.pool()))
+    , m_import_rescan_strand(session.pool())
     , m_drain_target(std::make_shared<std::atomic<WalletManager*>>(this))
-    , m_command_task(m_lifecycle_strand, execution::SingleFlightPolicy::RejectIfBusy)
+    , m_inflight_preferences_ops(std::make_shared<std::atomic<int>>(0))
+    , m_command_task(*m_lifecycle_strand, execution::SingleFlightPolicy::RejectIfBusy)
     , m_signer_task(session.pool(), execution::SingleFlightPolicy::CancelPrevious)
+    , m_history_start_task(session.strand(), execution::SingleFlightPolicy::CancelPrevious)
     , m_empty_wallet(new WalletQmlModel(this))
     , m_selected_wallet(m_empty_wallet)
     , m_load_notifications(std::make_shared<WalletLoadNotifications>())
     , m_protected_wallet_paths(std::make_shared<ProtectedWalletPaths>())
     , m_url_opener(url_opener)
+    , m_resume_import_fn(std::move(resume_import))
 {
     QQmlEngine::setObjectOwnership(m_empty_wallet, QQmlEngine::CppOwnership);
     m_backup_file_guard->protected_dirs = [protected_paths = m_protected_wallet_paths]() {
@@ -617,8 +834,20 @@ void WalletManager::beginShutdown()
     const auto wallets = m_wallets;
     for (auto* wallet : wallets) removeWalletModel(wallet);
     retireWallet(m_empty_wallet, false);
+    if (m_import_control) m_import_control->cancel();
+    for (const auto& [name, control] : m_import_rescans) control->cancel();
     m_command_task.stop();
     m_signer_task.stop();
+    m_history_start_task.stop();
+    m_import_rescan_strand.close();
+    m_import_rescan_strand.whenDrained([target = m_drain_target] {
+        guithread::PostToGui([target] {
+            if (auto* self = target->load(std::memory_order_acquire)) {
+                self->m_import_rescans_drained = true;
+                self->checkShutdownFinished();
+            }
+        });
+    });
     // Release queued load notifications and disconnect the load-wallet handler
     // directly on the elastic pool rather than m_lifecycle_strand: an in-flight
     // migration rollback on m_lifecycle_strand may wait for already-notified
@@ -638,8 +867,8 @@ void WalletManager::beginShutdown()
     })) {
         m_notifications_drained = true;
     }
-    m_lifecycle_strand.close();
-    m_lifecycle_strand.whenDrained([target = m_drain_target] {
+    m_lifecycle_strand->close();
+    m_lifecycle_strand->whenDrained([target = m_drain_target] {
         guithread::PostToGui([target] {
             if (auto* self = target->load(std::memory_order_acquire)) {
                 self->m_manager_drained = true;
@@ -668,7 +897,9 @@ void WalletManager::retireWallet(WalletQmlModel* model, bool remove)
 
 void WalletManager::checkShutdownFinished()
 {
-    if (!m_shutting_down || !m_manager_drained || !m_notifications_drained || !m_retiring_wallets.empty() || m_shutdown_complete) {
+    if (!m_shutting_down || !m_manager_drained || !m_notifications_drained || !m_import_rescans_drained ||
+        m_inflight_preferences_ops->load(std::memory_order_acquire) != 0 ||
+        !m_retiring_wallets.empty() || m_shutdown_complete) {
         return;
     }
     if (!m_preferences_drained) {
@@ -702,6 +933,132 @@ void WalletManager::registerWalletModel(WalletQmlModel* wallet_model)
     connect(wallet_model, &WalletQmlModel::walletUnloaded, this, [this, wallet_model]() {
         removeWalletModel(wallet_model);
     }, Qt::QueuedConnection);
+    resumeInterruptedImport(wallet_model);
+}
+
+void WalletManager::resumeInterruptedImport(WalletQmlModel* wallet_model)
+{
+    if (!wallet_model || m_shutting_down) return;
+    const QString name{wallet_model->name()};
+    // A cancelled job belonged to a model that closed. It still runs, and stops at once.
+    if (const auto it{m_import_rescans.find(name)}; it != m_import_rescans.end() && !it->second->cancelled()) return;
+    if (m_pending_import_lookups.contains(name)) return;
+    m_pending_import_lookups.insert(name);
+
+    const QPointer<WalletQmlModel> model{wallet_model};
+    const auto target = m_drain_target;
+    const auto inflight = m_inflight_preferences_ops;
+    auto finish_lookup = [target, inflight, model, name](std::string path, std::optional<PendingImport> pending) {
+        guithread::PostToGui([target, inflight, model, name, path = std::move(path), pending] {
+            inflight->fetch_sub(1, std::memory_order_acq_rel);
+            auto* self = target->load(std::memory_order_acquire);
+            if (!self) return;
+            self->m_pending_import_lookups.remove(name);
+            if (self->m_shutting_down) {
+                self->checkShutdownFinished();
+                return;
+            }
+            if (!model || !model->available() || !pending) return;
+            // Rescanning can't add the descriptors that were never saved.
+            if (!pending->installed) {
+                model->setHistoryRecovery(QStringLiteral("incomplete"));
+                return;
+            }
+            self->startHistoryRecoveryRescan(model, name, path, pending->start);
+        });
+    };
+
+    inflight->fetch_add(1, std::memory_order_acq_rel);
+    if (!m_session.post([preferences = &m_preferences, name, finish_lookup](interfaces::Node& node) {
+        const std::string path{WalletPath(node.walletLoader(), name.toStdString())};
+        if (!preferences->post([path, finish_lookup](QSettings& settings) {
+            finish_lookup(path, ReadPendingImport(settings, path));
+        })) {
+            finish_lookup(path, std::nullopt);
+        }
+    })) {
+        m_pending_import_lookups.remove(name);
+        inflight->fetch_sub(1, std::memory_order_acq_rel);
+    }
+}
+
+void WalletManager::startHistoryRecoveryRescan(WalletQmlModel* wallet_model, const QString& name,
+                                                     const std::string& path, int64_t start)
+{
+    if (!wallet_model || m_shutting_down) return;
+    if (const auto it{m_import_rescans.find(name)}; it != m_import_rescans.end() && !it->second->cancelled()) return;
+    auto control{std::make_shared<RescanControl>()};
+    m_import_rescans[name] = control;
+    wallet_model->setHistoryRecovery(QStringLiteral("running"));
+
+    const QPointer<WalletQmlModel> model{wallet_model};
+    const auto target = m_drain_target;
+    const auto inflight = m_inflight_preferences_ops;
+    auto progress = [model](int percent) {
+        guithread::PostToGui([model, percent] {
+            if (model && model->historyRecovery() == QStringLiteral("running")) {
+                model->setHistoryRecovery(QStringLiteral("running"), percent < 100 ? percent : -1);
+            }
+        });
+    };
+    const auto post_finished = [target, inflight, name, control, model](bool failed, bool decrement_inflight) {
+        guithread::PostToGui([target, inflight, name, control, model, failed, decrement_inflight] {
+            if (decrement_inflight) inflight->fetch_sub(1, std::memory_order_acq_rel);
+            if (auto* self = target->load(std::memory_order_acquire)) {
+                const auto it{self->m_import_rescans.find(name)};
+                if (it != self->m_import_rescans.end() && it->second == control) self->m_import_rescans.erase(it);
+                if (model) model->setHistoryRecovery(failed ? QStringLiteral("failed") : QString{});
+                self->checkShutdownFinished();
+            }
+        });
+    };
+
+    if (!m_session.postOn(m_import_rescan_strand,
+        [resume = m_resume_import_fn, preferences = &m_preferences, inflight,
+         name_str = name.toStdString(), path, start, control, progress = std::move(progress),
+         post_finished](interfaces::Node& node) mutable {
+            using Status = ImportRescanResult::Status;
+            ImportRescanResult result{Status::Failed};
+            try {
+                result = resume
+                    ? resume(name_str, start, *control, progress)
+                    : ResumeImport(node, name_str, start, *control, progress);
+            } catch (const std::exception&) {
+                result = {Status::Failed};
+            }
+
+            const bool failed{result.status != Status::Done};
+            std::optional<std::optional<PendingImport>> marker_update;
+            if (result.status == Status::Done) {
+                marker_update = std::optional<PendingImport>{std::nullopt};
+            } else if (result.status == Status::Stopped && result.checkpoint && *result.checkpoint > start) {
+                // The next rescan starts a window before the last block read.
+                marker_update = std::optional<PendingImport>{PendingImport{*result.checkpoint, /*installed=*/true}};
+            }
+
+            if (marker_update) {
+                inflight->fetch_add(1, std::memory_order_acq_rel);
+                if (!preferences->post([path, next = *marker_update, failed, post_finished](QSettings& settings) {
+                    WritePendingImport(settings, path, next);
+                    post_finished(failed, /*decrement_inflight=*/true);
+                })) {
+                    post_finished(failed, /*decrement_inflight=*/true);
+                }
+            } else {
+                // The marker stays otherwise, so the next load tries again.
+                post_finished(failed, /*decrement_inflight=*/false);
+            }
+        })) {
+        const auto it{m_import_rescans.find(name)};
+        if (it != m_import_rescans.end() && it->second == control) m_import_rescans.erase(it);
+        wallet_model->setHistoryRecovery(QStringLiteral("failed"));
+    }
+}
+
+void WalletManager::retryHistoryRecovery(WalletQmlModel* wallet)
+{
+    if (!wallet || m_shutting_down || wallet->historyRecovery() != QStringLiteral("failed")) return;
+    resumeInterruptedImport(wallet);
 }
 
 void WalletManager::removeWalletModel(WalletQmlModel* wallet_model, bool remove)
@@ -742,6 +1099,7 @@ void WalletManager::removeWalletModel(WalletQmlModel* wallet_model, bool remove)
                                   WalletListModel::LoadState::Closed,
                                   QString{});
     setWalletLoaded(next_selected_wallet != nullptr);
+    if (const auto it{m_import_rescans.find(wallet_name)}; it != m_import_rescans.end()) it->second->cancel();
     retireWallet(wallet_model, remove);
 }
 
@@ -831,9 +1189,7 @@ void WalletManager::createWalletAsync(const QString& name,
                                             WalletSetupFn setup_wallet)
 {
     const QString wallet_name = name.trimmed();
-    if (setup_wallet) {
-        m_deferred_wallet_name = wallet_name;
-    }
+    m_deferred_wallet_name = wallet_name;
     setWalletLoadInProgress(true);
 
     if (!m_session.run(m_command_task, [node_session = &m_session,
@@ -848,20 +1204,21 @@ void WalletManager::createWalletAsync(const QString& name,
             const auto error = util::ErrorString(wallet);
             out.error = QString::fromStdString(error.translated.empty() ? error.original : error.translated);
             if (out.error.isEmpty()) out.error = tr("Wallet creation failed.");
-        } else if (setup_wallet && !(out.error = setup_wallet(**wallet)).isEmpty()) {
-            (*wallet)->remove();
-            // Core's remove() unloads the wallet from memory but leaves the
-            // newly created blank wallet directory on disk (#737). Remove it
-            // when possible, or tell the user clearly if it could not be removed.
-            const QString wallet_dir_str = QString::fromStdString(node.walletLoader().getWalletDir());
-            if (!wallet_dir_str.isEmpty() && !wallet_name.isEmpty()) {
-                QDir created_dir(QDir(wallet_dir_str).filePath(wallet_name));
-                if (created_dir.exists() && !created_dir.removeRecursively()) {
-                    out.error = tr("%1 A blank wallet was left on disk at %2.").arg(out.error, created_dir.absolutePath());
-                }
-            }
         } else {
-            out.loaded = PrepareWallet(*node_session, std::move(*wallet), *preferences);
+            const std::string path{WalletPath(node.walletLoader(), wallet_name.toStdString())};
+            // A marker left by a wallet deleted outside the app isn't this one's.
+            // Posted on the FIFO preferences strand before the model loads so
+            // resumeInterruptedImport() always observes the cleared state.
+            preferences->post([path](QSettings& settings) {
+                WritePendingImport(settings, path, std::nullopt);
+            });
+            if (setup_wallet && !(out.error = setup_wallet(**wallet)).isEmpty()) {
+                if (const auto left{DiscardCreatedWallet(node.walletLoader(), std::move(*wallet))}) {
+                    out.error += QLatin1Char(' ') + UndeletedWalletText(*left);
+                }
+            } else {
+                out.loaded = PrepareWallet(*node_session, std::move(*wallet), *preferences);
+            }
         }
         return out;
     }, [this, wallet_name, load_action, report_create_error](WalletCommandResult out) {
@@ -974,7 +1331,8 @@ bool WalletManager::createExternalSignerWallet(const QString& name)
     return true;
 }
 
-void WalletManager::createWatchOnlyWallet(const QString &name, const QString &xpub)
+void WalletManager::createWatchOnlyWallet(const QString& name, const QString& import_text, qint64 birth_time,
+                                          const QString& address_type)
 {
     if (walletWorkerBusy()) {
         return;
@@ -986,11 +1344,25 @@ void WalletManager::createWatchOnlyWallet(const QString &name, const QString &xp
         return;
     }
 
-    const std::string xpub_str = xpub.trimmed().toStdString();
-    CExtPubKey ext_pubkey = DecodeExtPubKey(xpub_str);
-    if (!ext_pubkey.pubkey.IsValid()) {
-        setWalletLoadError(tr("Invalid extended public key."));
+    ViewOnlyImport input{ParseViewOnlyImport(import_text, address_type)};
+    if (input.kind == ViewOnlyImport::Kind::Empty) {
+        setWalletLoadError(tr("Enter descriptors, or an extended public key (xpub)."));
         return;
+    }
+    if (!input.error.isEmpty()) {
+        setWalletLoadError(input.error);
+        return;
+    }
+    if (input.requests.empty()) {
+        setWalletLoadError(tr("Choose the address type of this key."));
+        return;
+    }
+    if (!input.undated.empty()) {
+        if (birth_time < 0) {
+            setWalletLoadError(tr("Choose when this wallet was created."));
+            return;
+        }
+        for (const size_t index : input.undated) input.requests[index].timestamp = birth_time;
     }
 
     const QString name_error = walletNameAvailabilityError(name);
@@ -999,44 +1371,351 @@ void WalletManager::createWatchOnlyWallet(const QString &name, const QString &xp
         return;
     }
 
+    const QString wallet_name = name.trimmed();
     const uint64_t creation_flags = wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS |
                                     wallet::WALLET_FLAG_DESCRIPTORS |
                                     wallet::WALLET_FLAG_BLANK_WALLET;
-    std::vector<std::pair<std::string, bool>> descriptors = {
-        {"wpkh(" + xpub_str + "/0/*)", /*internal=*/false},
-        {"wpkh(" + xpub_str + "/1/*)", /*internal=*/true},
+    // Only undated requests take the chosen date, so a dated one can need pruned blocks whatever the date.
+    std::optional<int64_t> oldest_dated;
+    for (size_t i = 0; i < input.requests.size(); ++i) {
+        const std::optional<int64_t>& time{input.requests[i].timestamp};
+        if (time && std::ranges::find(input.undated, i) == input.undated.end()) {
+            oldest_dated = std::min(oldest_dated.value_or(*time), *time);
+        }
+    }
+    const std::optional<int64_t> chosen_date{input.undated.empty() ? std::nullopt : std::optional{birth_time}};
+    auto requests = std::make_shared<std::vector<wallet::ImportDescriptorRequest>>(std::move(input.requests));
+    auto control{std::make_shared<RescanControl>()};
+    m_import_control = control;
+    setImportProgress(-1);
+    m_deferred_wallet_name = wallet_name;
+    setWalletLoadInProgress(true);
+
+    const auto target = m_drain_target;
+    const auto inflight = m_inflight_preferences_ops;
+    auto post_finish = [target, inflight, wallet_name, control](std::string path, LoadedWallet loaded,
+                                                                QString error, QString warnings,
+                                                                bool decrement_inflight = false) {
+        guithread::PostToGui([target, inflight, wallet_name, path = std::move(path), control,
+                              loaded = std::move(loaded), error = std::move(error),
+                              warnings = std::move(warnings), decrement_inflight]() mutable {
+            if (decrement_inflight) inflight->fetch_sub(1, std::memory_order_acq_rel);
+            if (auto* self = target->load(std::memory_order_acquire)) {
+                self->finishWatchOnlyCreate(wallet_name, path, control, std::move(loaded), error, warnings);
+            } else {
+                loaded.preferences.beginShutdown();
+                if (loaded.session) loaded.session->close(/*remove_wallet=*/false);
+            }
+        });
     };
 
-    createWalletAsync(name.trimmed(),
-                      SecureString{},
-                      creation_flags,
-                      WalletLoadAction::Create,
-                      /*report_create_error=*/false,
-                      [descriptors = std::move(descriptors)](interfaces::Wallet& wallet) {
-        std::vector<wallet::ImportDescriptorRequest> requests;
-        requests.reserve(descriptors.size());
-        for (const auto& [desc_str, internal] : descriptors) {
-            const std::string checksum = GetDescriptorChecksum(desc_str);
-            if (checksum.empty()) {
-                return WalletManager::tr("Failed to import descriptors into watch-only wallet.");
+    const auto lifecycle_strand = m_lifecycle_strand;
+    if (!m_session.postOn(*lifecycle_strand,
+        [lifecycle_strand, node_session = &m_session, preferences = &m_preferences, target, inflight,
+         wallet_name, oldest_dated, chosen_date, requests = std::move(requests),
+         control, post_finish](interfaces::Node& node) mutable {
+            // Checked before the wallet file exists, so another date can be tried with the same name.
+            if (wallet::WalletContext* context = node.walletLoader().context(); context && context->chain) {
+                const std::optional<int> first_stored{FirstStoredHeight(*context->chain)};
+                if (ScanBlocksMissing(*context->chain, first_stored, oldest_dated)) {
+                    post_finish({}, {},
+                        tr("This node doesn't have the blocks from when these descriptors were created, so it can't find their older transactions. Import them on a node that has all blocks."),
+                        {});
+                    return;
+                }
+                if (ScanBlocksMissing(*context->chain, first_stored, chosen_date)) {
+                    // The node pruned since the form offered this date, so offer the new oldest one.
+                    guithread::PostToGui([target] {
+                        if (auto* self = target->load(std::memory_order_acquire)) {
+                            self->refreshImportHistoryStart();
+                        }
+                    });
+                    post_finish({}, {},
+                        tr("This node doesn't have the blocks from when this wallet was created, so it can't find the older transactions. Choose a later date, or import it on a node that has all blocks."),
+                        {});
+                    return;
+                }
             }
-            wallet::ImportDescriptorRequest req;
-            req.descriptor = desc_str + "#" + checksum;
-            req.active = true;
-            req.internal = internal;
-            req.range = std::pair<int64_t, int64_t>{0, 0};
-            req.next_index = 0;
-            requests.push_back(std::move(req));
-        }
 
-        const auto results = wallet.importDescriptors(requests);
-        // A watch-only wallet needs both external and internal descriptors;
-        // succeeding with only one would leave a half-created wallet.
-        if (results.size() != requests.size() ||
-            std::any_of(results.begin(), results.end(), [](const auto& r) { return r.has_error(); })) {
-            return WalletManager::tr("Failed to import descriptors into watch-only wallet.");
-        }
-        return QString{};
+            std::vector<bilingual_str> warnings;
+            auto wallet = node.walletLoader().createWallet(wallet_name.toStdString(), SecureString{}, creation_flags, warnings);
+            const QString warnings_text = JoinWarnings(warnings);
+            if (!wallet) {
+                const auto error = util::ErrorString(wallet);
+                QString error_text = QString::fromStdString(error.translated.empty() ? error.original : error.translated);
+                if (error_text.isEmpty()) error_text = tr("Wallet creation failed.");
+                post_finish({}, {}, std::move(error_text), warnings_text);
+                return;
+            }
+
+            const std::string path{WalletPath(node.walletLoader(), wallet_name.toStdString())};
+            // Resolved here, so the marker starts where the wallet's rescan does.
+            const int64_t start{ResolveImportTimes(*requests, ChainNow(node.walletLoader()))};
+            auto created_wallet = std::make_shared<std::unique_ptr<interfaces::Wallet>>(std::move(*wallet));
+
+            // Persist the pending-import marker on PreferencesStore's strand without blocking
+            // m_lifecycle_strand, then resume descriptor import back on m_lifecycle_strand.
+            // Keep inflight incremented until the GUI completion callback runs so shutdown
+            // cannot emit walletsDrained() while a worker or queued GUI callback owns session.
+            inflight->fetch_add(1, std::memory_order_acq_rel);
+            if (!preferences->post([lifecycle_strand, node_session, preferences, target, wallet_name,
+                                    path, start, warnings_text, created_wallet, requests, control,
+                                    post_finish](QSettings& settings) mutable {
+                const bool marker_ok = WritePendingImport(settings, path, PendingImport{start, /*installed=*/false});
+                const bool posted_resume = node_session->postOn(*lifecycle_strand,
+                    [node_session, preferences, target, wallet_name, path, start,
+                     warnings_text, created_wallet, requests, control, marker_ok,
+                     post_finish](interfaces::Node& node) mutable {
+                        const QString cancelled{tr("The import was cancelled, and its wallet was deleted.")};
+                        QString error;
+                        bool keep_wallet{false};
+                        bool write_final_marker{false};
+                        std::optional<PendingImport> final_marker;
+
+                        if (!marker_ok) {
+                            error = tr("The app couldn't save its settings, which it needs to finish the import if it closes during it. Check that its settings can be written, then try again.");
+                        } else if (!control->attach([w = created_wallet->get()] { w->abortRescan(); })) {
+                            error = cancelled;
+                        } else {
+                            // The abort refers to this wallet, which is gone once this returns or throws.
+                            const auto detach{qScopeGuard([&control] { control->detach(); })};
+                            try {
+                                std::vector<wallet::ImportResult> results;
+                                {
+                                    // The rescan starts after every request is handled, even when some failed.
+                                    bool checked{false};
+                                    interfaces::Wallet& w = **created_wallet;
+                                    const auto progress{w.handleShowProgress([&, control, target, preferences](const std::string&, int percent) {
+                                        if (!std::exchange(checked, true)) {
+                                            const wallet::CWallet* raw_wallet{w.wallet()};
+                                            if (raw_wallet && DescriptorsSaved(*raw_wallet, *requests)) {
+                                                preferences->post([path, start](QSettings& s) {
+                                                    WritePendingImport(s, path, PendingImport{start, /*installed=*/true});
+                                                });
+                                            }
+                                        }
+                                        // Starting a rescan clears an earlier abort.
+                                        if (control->cancelled()) w.abortRescan();
+                                        guithread::PostToGui([target, percent] {
+                                            if (auto* self = target->load(std::memory_order_acquire)) {
+                                                self->setImportProgress(percent < 100 ? percent : -1);
+                                            }
+                                        });
+                                    })};
+                                    // Imports the descriptors, then rescans from the oldest timestamp.
+                                    results = w.importDescriptors(*requests);
+                                }
+                                if (control->cancelled()) {
+                                    error = cancelled;
+                                } else {
+                                    for (const wallet::ImportResult& result : results) {
+                                        if (result.has_error()) {
+                                            error = ImportErrorText(*result.error);
+                                            break;
+                                        }
+                                    }
+                                    if (error.isEmpty() && node.shutdownRequested()) {
+                                        // Shutdown stops the rescan early without an error. The next start finishes it.
+                                        write_final_marker = true;
+                                        final_marker = PendingImport{start, /*installed=*/true};
+                                        keep_wallet = true;
+                                        error = tr("The import will finish the next time the app starts.");
+                                    }
+                                }
+                            } catch (const std::exception&) {
+                                keep_wallet = false;
+                                error = tr("Wallet creation failed.");
+                            }
+                        }
+
+                        LoadedWallet loaded;
+                        if (error.isEmpty()) {
+                            write_final_marker = true;
+                            final_marker = std::nullopt;
+                            loaded = PrepareWallet(*node_session, std::move(*created_wallet), *preferences);
+                        } else if (!keep_wallet) {
+                            if (const auto left{DiscardCreatedWallet(node.walletLoader(), std::move(*created_wallet))}) {
+                                // The marker stays, so the leftover wallet loads with a warning.
+                                error += QLatin1Char(' ') + UndeletedWalletText(*left);
+                            } else if (marker_ok) {
+                                write_final_marker = true;
+                                final_marker = std::nullopt;
+                            }
+                        } else {
+                            // Keep the wallet files on disk, just drop the temporary handle on shutdown.
+                            created_wallet->reset();
+                        }
+
+                        if (write_final_marker) {
+                            if (!preferences->post([path, final_marker, loaded,
+                                                    error, warnings_text, post_finish](QSettings& s) mutable {
+                                WritePendingImport(s, path, final_marker);
+                                post_finish(path, std::move(loaded), std::move(error), warnings_text, /*decrement_inflight=*/true);
+                            })) {
+                                post_finish(path, std::move(loaded), std::move(error), warnings_text, /*decrement_inflight=*/true);
+                            }
+                        } else {
+                            post_finish(path, std::move(loaded), std::move(error), warnings_text, /*decrement_inflight=*/true);
+                        }
+                    });
+                if (!posted_resume) {
+                    // Shutting down: drop the temporary wallet handle off-GUI and unblock drain.
+                    created_wallet->reset();
+                    post_finish(path, {}, tr("The import will finish the next time the app starts."), warnings_text, /*decrement_inflight=*/true);
+                }
+            })) {
+                QString error = tr("The app couldn't save its settings, which it needs to finish the import if it closes during it. Check that its settings can be written, then try again.");
+                if (const auto left{DiscardCreatedWallet(node.walletLoader(), std::move(*created_wallet))}) {
+                    error += QLatin1Char(' ') + UndeletedWalletText(*left);
+                }
+                post_finish(path, {}, std::move(error), warnings_text, /*decrement_inflight=*/true);
+            }
+        })) {
+        if (m_deferred_wallet_name == wallet_name) m_deferred_wallet_name.clear();
+        if (m_import_control == control) m_import_control.reset();
+        setWalletLoadInProgress(false);
+    }
+}
+
+void WalletManager::finishWatchOnlyCreate(const QString& wallet_name,
+                                          const std::string& path,
+                                          const std::shared_ptr<RescanControl>& import_control,
+                                          LoadedWallet loaded,
+                                          const QString& error,
+                                          const QString& warnings)
+{
+    if (m_deferred_wallet_name == wallet_name) m_deferred_wallet_name.clear();
+    if (m_import_control == import_control) m_import_control.reset();
+    setImportProgress(-1);
+    if (m_shutting_down) {
+        setWalletLoadInProgress(false);
+        loaded.preferences.beginShutdown();
+        if (loaded.session) loaded.session->close(/*remove_wallet=*/false);
+        checkShutdownFinished();
+        return;
+    }
+    setWalletLoadWarnings(warnings);
+
+    // A cancel can arrive after the worker last checked for one. Keep the
+    // controller busy until the cancelled wallet is unloaded and deleted so
+    // the same name cannot be retried mid-deletion.
+    if (loaded.session && import_control && import_control->cancelled()) {
+        setWalletLoadError(tr("The import was cancelled, and its wallet was deleted."));
+        loaded.preferences.beginShutdown();
+        discardWalletSession(std::move(loaded.session), wallet_name, path);
+        checkShutdownFinished();
+        return;
+    }
+
+    setWalletLoadInProgress(false);
+
+    if (!loaded.session) {
+        setWalletLoadError(error);
+        checkShutdownFinished();
+        return;
+    }
+
+    WalletQmlModel* wallet_model = addOrSelectWalletModel(std::move(loaded));
+    if (wallet_model) {
+        Q_EMIT walletCreateSucceeded(wallet_model);
+    }
+    checkShutdownFinished();
+}
+
+void WalletManager::discardWalletSession(std::shared_ptr<WalletSession> session,
+                                               const QString& wallet_name,
+                                               const std::string& path)
+{
+    if (!session) return;
+    const auto target = m_drain_target;
+    const auto inflight = m_inflight_preferences_ops;
+    const std::string name_str = wallet_name.toStdString();
+
+    const auto lifecycle_strand = m_lifecycle_strand;
+    inflight->fetch_add(1, std::memory_order_acq_rel);
+    if (!m_session.postOn(*lifecycle_strand,
+        [lifecycle_strand, target, inflight, session, name_str, path](interfaces::Node& node) mutable {
+            wallet::WalletContext* context{node.walletLoader().context()};
+            auto shared_wallet = std::make_shared<std::shared_ptr<wallet::CWallet>>(
+                context ? wallet::GetWallet(*context, name_str) : nullptr);
+            auto files = std::make_shared<std::vector<fs::path>>(
+                *shared_wallet ? (*shared_wallet)->GetDatabase().Files() : std::vector<fs::path>{});
+
+            session->close(/*remove_wallet=*/true, [lifecycle_strand, target, inflight, name_str, path, files, shared_wallet]() {
+                auto* self = target->load(std::memory_order_acquire);
+                if (!self) {
+                    shared_wallet->reset();
+                    inflight->fetch_sub(1, std::memory_order_acq_rel);
+                    return;
+                }
+                if (!self->m_session.postOn(*lifecycle_strand,
+                    [preferences = &self->m_preferences, target, inflight, name_str, path, files, shared_wallet](interfaces::Node&) {
+                        if (*shared_wallet) {
+                            wallet::WaitForDeleteWallet(std::move(*shared_wallet));
+                        }
+                        const auto left{RemoveWalletFiles(name_str, *files)};
+                        const QString undeleted = left ? UndeletedWalletText(*left) : QString{};
+                        if (!left) {
+                            if (preferences->post([target, inflight, path](QSettings& s) {
+                                WritePendingImport(s, path, std::nullopt);
+                                guithread::PostToGui([target, inflight] {
+                                    inflight->fetch_sub(1, std::memory_order_acq_rel);
+                                    if (auto* ctrl = target->load(std::memory_order_acquire)) {
+                                        ctrl->setWalletLoadInProgress(false);
+                                        ctrl->checkShutdownFinished();
+                                    }
+                                });
+                            })) {
+                                return;
+                            }
+                        }
+                        guithread::PostToGui([target, inflight, undeleted] {
+                            inflight->fetch_sub(1, std::memory_order_acq_rel);
+                            if (auto* ctrl = target->load(std::memory_order_acquire)) {
+                                if (!undeleted.isEmpty()) {
+                                    ctrl->setWalletLoadError(tr("The import was cancelled.") + QLatin1Char(' ') + undeleted);
+                                }
+                                ctrl->setWalletLoadInProgress(false);
+                                ctrl->checkShutdownFinished();
+                            }
+                        });
+                    })) {
+                    // Shutting down: drop shared_wallet off-GUI if the pool is still accepting work.
+                    if (!self->m_session.pool().post([shared_wallet, target, inflight]() {
+                        shared_wallet->reset();
+                        guithread::PostToGui([target, inflight] {
+                            inflight->fetch_sub(1, std::memory_order_acq_rel);
+                            if (auto* ctrl = target->load(std::memory_order_acquire)) {
+                                ctrl->setWalletLoadInProgress(false);
+                                ctrl->checkShutdownFinished();
+                            }
+                        });
+                    })) {
+                        shared_wallet->reset();
+                        inflight->fetch_sub(1, std::memory_order_acq_rel);
+                        self->setWalletLoadInProgress(false);
+                        self->checkShutdownFinished();
+                    }
+                }
+            });
+        })) {
+        inflight->fetch_sub(1, std::memory_order_acq_rel);
+        session->close(/*remove_wallet=*/true);
+        setWalletLoadInProgress(false);
+        checkShutdownFinished();
+    }
+}
+
+void WalletManager::refreshImportHistoryStart()
+{
+    m_session.run(m_history_start_task, [](interfaces::Node& node) {
+        wallet::WalletContext* context{node.walletLoader().context()};
+        if (!context || !context->chain) return qint64{-1};
+        return qint64{EarliestScanTime(*context->chain).value_or(-1)};
+    }, [this](qint64 start) {
+        if (m_import_history_start == start) return;
+        m_import_history_start = start;
+        Q_EMIT importHistoryStartChanged();
     });
 }
 
@@ -1084,10 +1763,21 @@ void WalletManager::clearWalletMigrationStatus()
     setWalletMigrationError(QString());
 }
 
-bool WalletManager::validateXpub(const QString& xpub) const
+QVariantMap WalletManager::describeViewOnlyImport(const QString& import_text, const QString& address_type) const
 {
-    CExtPubKey ext_pubkey = DecodeExtPubKey(xpub.trimmed().toStdString());
-    return ext_pubkey.pubkey.IsValid();
+    return DescribeViewOnlyImport(import_text, address_type);
+}
+
+void WalletManager::cancelViewOnlyImport()
+{
+    if (m_import_control) m_import_control->cancel();
+}
+
+void WalletManager::setImportProgress(int progress)
+{
+    if (m_import_progress == progress) return;
+    m_import_progress = progress;
+    Q_EMIT importProgressChanged();
 }
 
 void WalletManager::requestOpenWalletSettings(WalletQmlModel* wallet)
@@ -1285,38 +1975,99 @@ void WalletManager::startWalletImport(const QString& path)
 
     setImportingWalletName(restore_wallet_name);
 
-    if (!m_session.run(m_command_task, [node_session = &m_session,
-                             preferences = &m_preferences, normalized_path, restore_wallet_name](interfaces::Node& node) {
-        WalletCommandResult out;
-        std::vector<bilingual_str> warnings;
-        auto wallet = node.walletLoader().restoreWallet(fs::PathFromString(normalized_path.toStdString()),
-            restore_wallet_name.toStdString(), warnings, true);
-        out.warnings = JoinWarnings(warnings);
-        if (!wallet) {
-            out.error = QString::fromStdString(util::ErrorString(wallet).translated);
-            out.shutdown_requested = node.shutdownRequested();
+    const auto target = m_drain_target;
+    const auto inflight = m_inflight_preferences_ops;
+    const auto lifecycle_strand = m_lifecycle_strand;
+    auto post_restore = [lifecycle_strand, node_session = &m_session, preferences = &m_preferences,
+                         target, inflight, normalized_path, restore_wallet_name]() {
+        if (!node_session->postOn(*lifecycle_strand,
+            [node_session, preferences, target, inflight,
+             normalized_path, restore_wallet_name](interfaces::Node& node) {
+                WalletCommandResult out;
+                try {
+                    std::vector<bilingual_str> warnings;
+                    auto wallet = node.walletLoader().restoreWallet(fs::PathFromString(normalized_path.toStdString()),
+                        restore_wallet_name.toStdString(), warnings, true);
+                    out.warnings = JoinWarnings(warnings);
+                    if (!wallet) {
+                        out.error = QString::fromStdString(util::ErrorString(wallet).translated);
+                        out.shutdown_requested = node.shutdownRequested();
+                    } else {
+                        out.imported_key_scheme = WalletQmlModel::keySchemeDisplayText(WalletQmlModel::keySchemeForWallet(**wallet));
+                        out.loaded = PrepareWallet(*node_session, std::move(*wallet), *preferences);
+                    }
+                } catch (const std::exception&) {
+                    out.error = tr("Wallet import failed.");
+                }
+                guithread::PostToGui([target, inflight, out = std::move(out)]() mutable {
+                    inflight->fetch_sub(1, std::memory_order_acq_rel);
+                    if (auto* self = target->load(std::memory_order_acquire)) {
+                        self->finishWalletImport(std::move(out.loaded), out.error, out.warnings,
+                                                 out.imported_key_scheme, out.shutdown_requested);
+                    } else {
+                        out.loaded.preferences.beginShutdown();
+                        if (out.loaded.session) out.loaded.session->close(/*remove_wallet=*/false);
+                    }
+                });
+            })) {
+            guithread::PostToGui([target, inflight] {
+                inflight->fetch_sub(1, std::memory_order_acq_rel);
+                if (auto* self = target->load(std::memory_order_acquire)) {
+                    self->setImportingWalletName(QString());
+                    self->checkShutdownFinished();
+                }
+            });
+        }
+    };
+
+    inflight->fetch_add(1, std::memory_order_acq_rel);
+    // A marker left by a wallet deleted outside the app isn't the restored one's. Cleared
+    // before the restore loads the wallet, and only when nothing is there, since restoring
+    // over an existing wallet fails and that wallet may still need its marker.
+    if (!m_session.post([preferences = &m_preferences, restore_wallet_name, post_restore](interfaces::Node& node) {
+        const std::string wallet_target{WalletPath(node.walletLoader(), restore_wallet_name.toStdString())};
+        std::error_code exists_error;
+        if (fs::status(fs::PathFromString(wallet_target), exists_error).type() == fs::file_type::not_found) {
+            if (!preferences->post([wallet_target, post_restore](QSettings& settings) {
+                WritePendingImport(settings, wallet_target, std::nullopt);
+                post_restore();
+            })) {
+                post_restore();
+            }
         } else {
-            out.imported_key_scheme = WalletQmlModel::keySchemeDisplayText(WalletQmlModel::keySchemeForWallet(**wallet));
-            out.loaded = PrepareWallet(*node_session, std::move(*wallet), *preferences);
+            post_restore();
         }
-        return out;
-    }, [this](WalletCommandResult out) {
-        setWalletLoadWarnings(out.warnings);
-        if (!out.loaded.session) {
-            failWalletImport(out.error.isEmpty() ? tr("Wallet import failed.") : out.error, out.shutdown_requested);
-            return;
-        }
-        setLastImportedWalletInfo(out.loaded.session->walletName(), out.imported_key_scheme);
-        WalletQmlModel* wallet_model = addOrSelectWalletModel(std::move(out.loaded), /*select=*/m_selected_wallet == m_empty_wallet);
-        // Core announces the wallet before restoreWallet() returns, so only
-        // this result marks the end of the import.
-        setImportingWalletName(QString());
-        Q_EMIT walletImportSucceeded(wallet_model);
-    }, [this](std::exception_ptr) {
-        failWalletImport(tr("Wallet import failed."));
     })) {
-        setImportingWalletName(QString());
+        post_restore();
     }
+}
+
+void WalletManager::finishWalletImport(LoadedWallet loaded,
+                                       const QString& error,
+                                       const QString& warnings,
+                                       const QString& imported_key_scheme,
+                                       bool shutdown_requested)
+{
+    if (m_shutting_down) {
+        setImportingWalletName(QString());
+        loaded.preferences.beginShutdown();
+        if (loaded.session) loaded.session->close(/*remove_wallet=*/false);
+        checkShutdownFinished();
+        return;
+    }
+    setWalletLoadWarnings(warnings);
+    if (!loaded.session) {
+        failWalletImport(error.isEmpty() ? tr("Wallet import failed.") : error, shutdown_requested);
+        checkShutdownFinished();
+        return;
+    }
+    setLastImportedWalletInfo(loaded.session->walletName(), imported_key_scheme);
+    WalletQmlModel* wallet_model = addOrSelectWalletModel(std::move(loaded), /*select=*/m_selected_wallet == m_empty_wallet);
+    // Core announces the wallet before restoreWallet() returns, so only
+    // this result marks the end of the import.
+    setImportingWalletName(QString());
+    Q_EMIT walletImportSucceeded(wallet_model);
+    checkShutdownFinished();
 }
 
 void WalletManager::consumeWalletNotifications()
@@ -1333,6 +2084,7 @@ void WalletManager::handleLoadWallet(LoadedWallet loaded)
     // worker result before publishing the wallet model.
     if (session && !m_deferred_wallet_name.isEmpty() &&
         session->walletName() == m_deferred_wallet_name) {
+        loaded.preferences.beginShutdown();
         session->close(/*remove_wallet=*/false);
         return;
     }
@@ -1357,7 +2109,7 @@ void WalletManager::initialize()
     };
     const auto target = m_drain_target;
     auto notifications = m_load_notifications;
-    const bool posted = m_session.postOn(m_lifecycle_strand,
+    const bool posted = m_session.postOn(*m_lifecycle_strand,
         [target, notifications,
          node_session = &m_session, preferences = &m_preferences](interfaces::Node& node) mutable {
             if (notifications->stopping) return;

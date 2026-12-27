@@ -18,8 +18,13 @@
 #include <support/allocators/secure.h>
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
 
 #include <QAbstractListModel>
 #include <QHash>
@@ -27,6 +32,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QSet>
+#include <QVariantMap>
 
 struct LoadedWallet;
 struct WalletLoadNotifications;
@@ -57,6 +63,30 @@ private:
     std::vector<WalletQmlModel*> m_wallets;
 };
 
+//! Lets the GUI thread stop a wallet rescan that runs on a worker.
+class RescanControl
+{
+public:
+    //! Sets how to stop the rescan. False once cancelled.
+    bool attach(std::function<void()> abort);
+    void detach();
+    void cancel();
+    bool cancelled() const;
+
+private:
+    mutable std::mutex m_mutex;
+    std::function<void()> m_abort;
+    bool m_cancelled{false};
+};
+
+//! How a rescan that finishes an interrupted import ended.
+struct ImportRescanResult {
+    enum class Status { Done, Stopped, Failed };
+    Status status{Status::Stopped};
+    //! For a stopped rescan, the time of the last block it read, if none failed before it.
+    std::optional<int64_t> checkpoint{};
+};
+
 class WalletManager : public QObject
 {
     Q_OBJECT
@@ -80,9 +110,18 @@ class WalletManager : public QObject
     Q_PROPERTY(QString lastImportedWalletName READ lastImportedWalletName NOTIFY lastImportedWalletInfoChanged)
     Q_PROPERTY(QString lastImportedWalletKeyScheme READ lastImportedWalletKeyScheme NOTIFY lastImportedWalletInfoChanged)
     Q_PROPERTY(QString walletLocationOpenError READ walletLocationOpenError NOTIFY walletLocationOpenErrorChanged)
+    //! How much of its rescan a view-only import has done, in percent, or -1.
+    Q_PROPERTY(int importProgress READ importProgress NOTIFY importProgressChanged)
+    //! The oldest birth time, in seconds, whose transactions this node can find, or -1 for any.
+    Q_PROPERTY(qint64 importHistoryStart READ importHistoryStart NOTIFY importHistoryStartChanged)
 
 public:
-    explicit WalletManager(NodeSession& session, PreferencesStore& preferences, const UrlOpener& url_opener, QObject* parent = nullptr);
+    //! Rescans a loaded wallet from time (seconds), reporting progress in percent.
+    using ResumeImportFn = std::function<ImportRescanResult(const std::string& wallet_name, int64_t time, RescanControl& control,
+                                                            const std::function<void(int)>& progress)>;
+
+    explicit WalletManager(NodeSession& session, PreferencesStore& preferences, const UrlOpener& url_opener, QObject* parent = nullptr,
+                           ResumeImportFn resume_import = {});
     ~WalletManager() override;
 
     Q_INVOKABLE void setSelectedWallet(QString path, QString wallet_format = QString());
@@ -92,13 +131,20 @@ public:
     Q_INVOKABLE bool setWalletDisplayName(const QString& path, const QString& display_name);
     Q_INVOKABLE void createSingleSigWallet(const QString &name, const QString &passphrase);
     Q_INVOKABLE bool createExternalSignerWallet(const QString& name);
-    Q_INVOKABLE void createWatchOnlyWallet(const QString &name, const QString &xpub);
+    //! birth_time is when undated descriptors were created, in seconds, or -1 if unknown.
+    //! address_type ("bech32", ...) is for a key that does not say its own.
+    Q_INVOKABLE void createWatchOnlyWallet(const QString& name, const QString& import_text, qint64 birth_time = -1,
+                                           const QString& address_type = {});
     Q_INVOKABLE void importWallet(const QString& path);
     Q_INVOKABLE void clearWalletCreateStatus();
     Q_INVOKABLE void clearWalletLoadStatus();
     Q_INVOKABLE void migrateWallet(const QString& path, const QString& passphrase = QString());
     Q_INVOKABLE void clearWalletMigrationStatus();
-    Q_INVOKABLE bool validateXpub(const QString& xpub) const;
+    Q_INVOKABLE QVariantMap describeViewOnlyImport(const QString& import_text, const QString& address_type = {}) const;
+    //! Stops a view-only import. Its wallet is deleted.
+    Q_INVOKABLE void cancelViewOnlyImport();
+    //! Updates importHistoryStart, which changes as the node prunes or syncs.
+    Q_INVOKABLE void refreshImportHistoryStart();
     Q_INVOKABLE QString normalizeWalletPath(const QString& path) const;
     Q_INVOKABLE bool walletPathExists(const QString& path) const;
     Q_INVOKABLE QString walletNameAvailabilityError(const QString& name) const;
@@ -107,6 +153,8 @@ public:
     Q_INVOKABLE void requestOpenWalletSettings(WalletQmlModel* wallet);
     Q_INVOKABLE void requestOpenReceive(WalletQmlModel* wallet);
     Q_INVOKABLE void requestClosePaymentRequestDetail(WalletQmlModel* wallet);
+    //! Starts again the rescan that finishes an interrupted import, after it failed.
+    Q_INVOKABLE void retryHistoryRecovery(WalletQmlModel* wallet);
 
     WalletQmlModel* selectedWallet() const;
     QList<QObject*> openWallets() const;
@@ -132,6 +180,8 @@ public:
     QString lastImportedWalletName() const { return m_last_imported_wallet_name; }
     QString lastImportedWalletKeyScheme() const { return m_last_imported_wallet_key_scheme; }
     QString walletLocationOpenError() const { return m_wallet_location_open_error; }
+    int importProgress() const { return m_import_progress; }
+    qint64 importHistoryStart() const { return m_import_history_start; }
     // The signer checks that external signer wallet creation relies on.
     void setExternalSignerModel(ExternalSignerModel* model);
 
@@ -171,6 +221,8 @@ Q_SIGNALS:
     void openReceiveRequested(WalletQmlModel* wallet);
     void closePaymentRequestDetailRequested(WalletQmlModel* wallet);
     void walletLocationOpenErrorChanged();
+    void importProgressChanged();
+    void importHistoryStartChanged();
 
 public Q_SLOTS:
     void initialize();
@@ -186,6 +238,8 @@ private:
     void consumeWalletNotifications();
     WalletQmlModel* addOrSelectWalletModel(LoadedWallet loaded, bool select = true);
     void registerWalletModel(WalletQmlModel* wallet_model);
+    void resumeInterruptedImport(WalletQmlModel* wallet_model);
+    void startHistoryRecoveryRescan(WalletQmlModel* wallet_model, const QString& name, const std::string& path, int64_t start);
     void removeWalletModel(WalletQmlModel* wallet_model, bool remove = false);
     void retireWallet(WalletQmlModel* wallet_model, bool remove);
     void checkShutdownFinished();
@@ -196,7 +250,21 @@ private:
                            WalletLoadAction load_action,
                            bool report_create_error,
                            WalletSetupFn setup_wallet = {});
+    void finishWatchOnlyCreate(const QString& wallet_name,
+                               const std::string& path,
+                               const std::shared_ptr<RescanControl>& import_control,
+                               LoadedWallet loaded,
+                               const QString& error,
+                               const QString& warnings);
+    void discardWalletSession(std::shared_ptr<WalletSession> session,
+                              const QString& wallet_name,
+                              const std::string& path);
     void startWalletImport(const QString& path);
+    void finishWalletImport(LoadedWallet loaded,
+                            const QString& error,
+                            const QString& warnings,
+                            const QString& imported_key_scheme,
+                            bool shutdown_requested);
     void startWalletLoad(const QString& path, const QString& wallet_format = QString());
     void startWalletMigration(const QString& path, SecureString passphrase);
     QString inferRestoreWalletName(const QString& normalized_path) const;
@@ -221,6 +289,7 @@ private:
     void publishWalletInfo(WalletQmlModel* wallet_model);
     void subscribeWalletInfo(WalletQmlModel* wallet_model);
     void setWalletLocationOpenError(const QString& error);
+    void setImportProgress(int progress);
 
     bool m_initialized{false};
     bool m_initializing{false};
@@ -229,6 +298,7 @@ private:
     bool m_notifications_drained{false};
     bool m_preferences_draining{false};
     bool m_preferences_drained{false};
+    bool m_import_rescans_drained{false};
     bool m_shutdown_complete{false};
     QString m_wallet_dir;
     QStringList m_known_wallet_names;
@@ -236,10 +306,13 @@ private:
     QSet<QString> m_retiring_wallet_names;
     NodeSession& m_session;
     PreferencesStore& m_preferences;
-    execution::Strand m_lifecycle_strand;
+    std::shared_ptr<execution::Strand> m_lifecycle_strand;
+    execution::Strand m_import_rescan_strand;
     std::shared_ptr<std::atomic<WalletManager*>> m_drain_target;
+    std::shared_ptr<std::atomic<int>> m_inflight_preferences_ops;
     execution::AsyncTask m_command_task;
     execution::AsyncTask m_signer_task;
+    execution::AsyncTask m_history_start_task;
     QHash<QString, QString> m_display_names;
     WalletQmlModel* m_empty_wallet;
     WalletQmlModel* m_selected_wallet;
@@ -267,6 +340,13 @@ private:
     QString m_wallet_location_open_error;
     QPointer<ExternalSignerModel> m_external_signer;
     const UrlOpener& m_url_opener;
+    ResumeImportFn m_resume_import_fn;
+    //! Rescans that finish a view-only import a crash interrupted, by wallet name.
+    std::map<QString, std::shared_ptr<RescanControl>> m_import_rescans;
+    QSet<QString> m_pending_import_lookups;
+    std::shared_ptr<RescanControl> m_import_control;
+    int m_import_progress{-1};
+    qint64 m_import_history_start{-1};
 
     // Suppress the global wallet-loaded notification while a multi-step create
     // flow (watch-only) finishes setup. The worker result publishes the wallet
