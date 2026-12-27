@@ -41,6 +41,7 @@
 #include <qml/guiargs.h>
 #include <qml/legacy_settings_migration.h>
 #include <qml/localeformat.h>
+#include <qml/localeinteger.h>
 #include <qml/onboarding_settings.h>
 #include <qml/controllers/paymenturicontroller.h>
 #include <qml/paymenturihandler.h>
@@ -370,6 +371,7 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
         return new QmlAppLocale;
     });
     qmlRegisterType<QmlFileDialog>("org.bitcoincore.qt", 1, 0, "AppFileDialog");
+    qmlRegisterType<IntegerInputValidator>("org.bitcoincore.qt", 1, 0, "IntegerInputValidator");
     qmlRegisterSingletonInstance<LocaleFormat>("org.bitcoincore.qt", 1, 0, "LocaleFormat", &LocaleFormat::instance());
     qmlRegisterType<BlockClockDial>("org.bitcoincore.qt", 1, 0, "BlockClockDial");
     qmlRegisterType<LineGraph>("org.bitcoincore.qt", 1, 0, "LineGraph");
