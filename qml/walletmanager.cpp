@@ -60,6 +60,11 @@ struct WalletLoadNotifications {
     }
 };
 
+struct ProtectedWalletPaths {
+    std::mutex mutex;
+    std::vector<QString> dirs;
+};
+
 namespace {
 LoadedWallet PrepareWallet(NodeSession& node_session, std::unique_ptr<interfaces::Wallet> wallet, PreferencesStore& store)
 {
@@ -284,9 +289,36 @@ WalletManager::WalletManager(NodeSession& session, PreferencesStore& preferences
     , m_empty_wallet(new WalletQmlModel(this))
     , m_selected_wallet(m_empty_wallet)
     , m_load_notifications(std::make_shared<WalletLoadNotifications>())
+    , m_protected_wallet_paths(std::make_shared<ProtectedWalletPaths>())
     , m_url_opener(url_opener)
 {
     QQmlEngine::setObjectOwnership(m_empty_wallet, QQmlEngine::CppOwnership);
+    m_backup_file_guard->protected_dirs = [protected_paths = m_protected_wallet_paths]() {
+        const std::lock_guard lock{protected_paths->mutex};
+        return protected_paths->dirs;
+    };
+    m_backup_file_guard->wallet_files = [protected_paths = m_protected_wallet_paths]() {
+        std::vector<QString> dirs;
+        {
+            const std::lock_guard lock{protected_paths->mutex};
+            dirs = protected_paths->dirs;
+        }
+        std::vector<QString> files;
+        for (const QString& dir : dirs) {
+            if (dir.isEmpty()) continue;
+            const QFileInfo info{dir};
+            if (info.isFile()) {
+                files.push_back(dir);
+                continue;
+            }
+            if (!info.isDir()) continue;
+            QDirIterator it(dir, {QStringLiteral("wallet.dat")}, QDir::Files, QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                files.push_back(it.next());
+            }
+        }
+        return files;
+    };
     m_empty_wallet->setNodeSession(&m_session);
     m_preferences.post([target = m_drain_target](QSettings& settings) {
         QHash<QString, QString> aliases;
@@ -399,19 +431,45 @@ QString WalletManager::walletLocationPath(const WalletQmlModel* wallet) const
     if (!wallet || wallet == m_empty_wallet) {
         return {};
     }
+    return walletLocationPath(wallet->name().trimmed());
+}
 
-    const QString wallet_name{wallet->name().trimmed()};
-    if (wallet_name.isEmpty()) {
+QString WalletManager::walletLocationPath(const QString& name) const
+{
+    if (name.isEmpty()) {
         return {};
     }
 
-    QFileInfo wallet_path{wallet_name};
+    QFileInfo wallet_path{name};
     if (!wallet_path.isAbsolute()) {
         const QDir wallet_dir{m_wallet_dir};
-        wallet_path = QFileInfo{wallet_dir.filePath(wallet_name)};
+        wallet_path = QFileInfo{wallet_dir.filePath(name)};
     }
 
     return wallet_path.absoluteFilePath();
+}
+
+void WalletManager::syncBackupFileGuard()
+{
+    std::vector<QString> dirs;
+    if (!m_wallet_dir.isEmpty()) {
+        dirs.push_back(m_wallet_dir);
+    }
+    {
+        QMutexLocker locker(&m_wallets_mutex);
+        for (const WalletQmlModel* loaded : m_wallets) {
+            if (!loaded || loaded == m_empty_wallet) continue;
+            // Keep the exact wallet name: trimming could name a different folder.
+            const QString location = walletLocationPath(loaded->name());
+            if (!location.isEmpty()) dirs.push_back(location);
+        }
+    }
+    for (const QString& retiring : m_retiring_wallet_names) {
+        const QString location = walletLocationPath(retiring);
+        if (!location.isEmpty()) dirs.push_back(location);
+    }
+    const std::lock_guard lock{m_protected_wallet_paths->mutex};
+    m_protected_wallet_paths->dirs = std::move(dirs);
 }
 
 bool WalletManager::openWalletLocation(WalletQmlModel* wallet)
@@ -597,9 +655,11 @@ void WalletManager::retireWallet(WalletQmlModel* model, bool remove)
     m_retiring_wallets.insert(model);
     const auto name = model->name();
     if (model != m_empty_wallet) m_retiring_wallet_names.insert(name);
+    syncBackupFileGuard();
     connect(model, &WalletQmlModel::shutdownFinished, this, [this, model, name] {
         m_retiring_wallets.remove(model);
         m_retiring_wallet_names.remove(name);
+        syncBackupFileGuard();
         if (model != m_empty_wallet) model->deleteLater();
         checkShutdownFinished();
     });
@@ -748,6 +808,7 @@ WalletQmlModel* WalletManager::addOrSelectWalletModel(LoadedWallet loaded, bool 
         m_wallets.push_back(wallet_model);
     }
     m_open_wallets_model.appendWallet(wallet_model);
+    syncBackupFileGuard();
     Q_EMIT openWalletsChanged();
     subscribeWalletInfo(wallet_model);
     Q_EMIT walletLoadStateChanged(loaded_wallet_name,
@@ -1360,17 +1421,6 @@ void WalletManager::initialize()
                 self->m_handler_load_wallet = std::move(result->load_wallet_handler);
                 self->m_wallet_dir = std::move(result->wallet_dir);
                 self->m_known_wallet_names = std::move(result->known_wallet_names);
-                if (!self->m_wallet_dir.isEmpty()) {
-                    const QString wallet_dir = self->m_wallet_dir;
-                    self->m_backup_file_guard->wallet_files = [wallet_dir]() {
-                        std::vector<QString> files;
-                        QDirIterator it(wallet_dir, {QStringLiteral("wallet.dat")}, QDir::Files, QDirIterator::Subdirectories);
-                        while (it.hasNext()) {
-                            files.push_back(it.next());
-                        }
-                        return files;
-                    };
-                }
 
                 QStringList loaded_wallet_names;
                 loaded_wallet_names.reserve(static_cast<qsizetype>(result->initial_sessions.size()));
@@ -1386,6 +1436,7 @@ void WalletManager::initialize()
                     self->m_wallets.push_back(wallet_model);
                     self->subscribeWalletInfo(wallet_model);
                 }
+                self->syncBackupFileGuard();
                 for (const QString& wallet_name : loaded_wallet_names) {
                     Q_EMIT self->walletLoadStateChanged(wallet_name,
                                                         WalletListModel::LoadState::Open,

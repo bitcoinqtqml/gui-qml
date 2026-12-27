@@ -18,6 +18,7 @@ ColumnLayout {
     readonly property int omittedCount: descriptorsModel ? descriptorsModel.omittedImportCount : 0
     readonly property string importJson: descriptorsModel ? descriptorsModel.importJson : ""
     readonly property bool importDataLoading: !!descriptorsModel && descriptorsModel.importDataLoading
+    readonly property bool exportBusy: !!root.wallet && !!root.wallet.backup && root.wallet.backup.exportingWatchOnly
 
     // Counting means exporting every descriptor, so request it only while shown.
     function requestImportData() {
@@ -46,7 +47,7 @@ ColumnLayout {
     NeutralButton {
         objectName: "descriptorsCopyAll"
         buttonSize: NeutralButton.Large
-        enabled: !root.importDataLoading && root.importJson.length > 0
+        enabled: !root.exportBusy && !root.importDataLoading && root.importJson.length > 0
         Layout.fillWidth: true
         //: Copies every descriptor as JSON for Bitcoin Core's importdescriptors command.
         text: copyAllTimer.running ? qsTr("Copied") : qsTr("Copy all for Bitcoin Core")

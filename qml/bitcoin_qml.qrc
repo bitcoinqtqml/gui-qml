@@ -204,6 +204,7 @@
         <file>pages/wallet/SendComplete.qml</file>
         <file>pages/wallet/SpeedUpComplete.qml</file>
         <file>pages/wallet/WalletCoins.qml</file>
+        <file>pages/wallet/BackupWalletPopup.qml</file>
         <file>pages/wallet/DescriptorCopyAll.qml</file>
         <file>pages/wallet/DescriptorPrivacyNote.qml</file>
         <file>pages/wallet/WalletDescriptorDetail.qml</file>

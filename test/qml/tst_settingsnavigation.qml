@@ -1705,4 +1705,24 @@ TestCase {
             }
         }
     }
+
+    function test_walletSettingsStackClosesBackupWhenWalletChanges() {
+        testWalletModel.resetWalletSettingsTestState()
+        const stack = createTemporaryObject(walletSettingsStackComponent, settingsWindow.contentItem)
+        verify(stack !== null)
+        try {
+            const popup = findChild(stack, "backupWalletPopup")
+            const dialog = findChild(stack, "walletSettingsBackupDialog")
+            findChild(stack, "walletBackupRow").clicked()
+            tryCompare(popup, "opened", true)
+            findChild(popup, "backupChangeLocation").clicked()
+            compare(dialog.visible, true)
+
+            stack.wallet = testSecondWalletModel
+            tryCompare(popup, "visible", false)
+            compare(dialog.visible, false)
+        } finally {
+            testWalletModel.resetWalletSettingsTestState()
+        }
+    }
 }

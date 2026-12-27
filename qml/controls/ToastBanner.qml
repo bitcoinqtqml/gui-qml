@@ -120,7 +120,8 @@ Rectangle {
             textStyle: root.messageTextStyle
             horizontalAlignment: root.iconSource.toString() !== "" ? Text.AlignLeft : Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
-            wrapMode: Text.WordWrap
+            // Breaks inside a word only when it is too long for a line, such as a path.
+            wrapMode: Text.Wrap
         }
 
         LinkButton {

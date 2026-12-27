@@ -91,6 +91,10 @@ void QmlFileDialogTests::folderUrlsRoundTripThroughFiles()
     const QUrl file{paths.fileUrlInFolder(folder, "activity.csv")};
     QCOMPARE(file.toString(QUrl::FullyEncoded), QString{"file:///home/a%23b/activity.csv"});
     QCOMPARE(paths.folderUrlOfFile(file), folder);
+    QCOMPARE(paths.fileUrlFromPath(QStringLiteral("/home/a#b/activity.csv")), file);
+    QCOMPARE(paths.folderUrlFromPath(QStringLiteral("/home/a#b/activity.csv")), folder);
+    QCOMPARE(paths.folderUrlFromPath(QString{}), paths.homeFolderUrl());
+    QCOMPARE(paths.localFilePath(file.toString()), QStringLiteral("/home/a#b/activity.csv"));
 
     const QUrl share{"file://server/share"};
     const QUrl csv{paths.fileUrlInFolder(share, "activity #1%20.csv")};

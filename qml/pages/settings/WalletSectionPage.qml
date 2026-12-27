@@ -9,6 +9,7 @@ import org.bitcoincore.qt 1.0
 
 import "../../controls"
 import "../../components"
+import "../wallet"
 
 SettingsPage {
     id: root
@@ -18,10 +19,14 @@ SettingsPage {
 
     property var wallet: null
     property string errorText: ""
+    property string resultText: ""
+    property bool resultSuccess: false
     readonly property bool walletLoaded: root.wallet !== null
     readonly property bool noWalletsAvailable: ApplicationModels.walletManager.noWalletsFound
     readonly property bool canManagePassphrase: root.wallet !== null && root.wallet.canManagePassphrase
     readonly property bool canShowDescriptors: root.walletLoaded && !!root.wallet && !!root.wallet.descriptors && root.wallet.descriptors.canShow
+    readonly property bool backupBusy: !!root.wallet && !!root.wallet.backup && root.wallet.backup.busy
+    readonly property bool watchOnlyExportPending: !!root.wallet && !!root.wallet.backup && root.wallet.backup.exportingWatchOnly
 
     signal selectWalletRequested()
     signal passwordRequested()
@@ -30,66 +35,202 @@ SettingsPage {
     signal coinsRequested()
     signal descriptorsRequested()
 
-    function backupFileName() {
-        const walletName = root.wallet && root.wallet.name.length > 0
-            ? root.wallet.name.replace(/[\\/]/g, "_")
-            : "wallet"
-        return walletName + ".bak"
+    function showResult(success, text) {
+        root.resultSuccess = success
+        root.resultText = text
     }
 
-    function startBackup() {
-        if (!root.wallet) return
+    function startBackup(watchOnly) {
+        if (!root.wallet || !root.wallet.backup) return
         root.errorText = ""
+        root.resultText = ""
         root.wallet.clearSettingsError()
+        root.wallet.backup.clearError()
+        backupPopup.targetWallet = root.wallet
+        // Only a wallet with private keys can export a watch-only copy.
+        backupPopup.privateKeys = root.wallet.backup.canExportWatchOnly
+        backupPopup.canChooseType = root.wallet.backup.canExportWatchOnly
+        backupPopup.watchOnly = watchOnly === true && backupPopup.canChooseType
+        backupPopup.errorText = ""
         if (backupAutomationPath.text.length > 0) {
-            const automatedPath = backupAutomationPath.text
+            backupPopup.destinationPath = ApplicationModels.walletManager.normalizeWalletPath(backupAutomationPath.text)
             backupAutomationPath.text = ""
-            if (!root.wallet.backupWallet(automatedPath)) root.errorText = root.wallet.settingsError
-            return
+        } else {
+            backupPopup.destinationPath = root.wallet.backup.defaultFilePath(backupPopup.watchOnly)
         }
-        backupDialog.targetWallet = root.wallet
-        backupDialog.open()
+        backupPopup.open()
+    }
+
+    // A default name follows the chosen type; a name the person picked is kept.
+    function followDefaultFileName() {
+        const path = backupPopup.destinationPath
+        if (!root.wallet || !root.wallet.backup || path.length === 0) return
+        const folder = FilePaths.localFilePath(FilePaths.folderUrlFromPath(path).toString())
+        if (path === root.wallet.backup.defaultFilePath(!backupPopup.watchOnly, folder)) {
+            backupPopup.destinationPath = root.wallet.backup.defaultFilePath(backupPopup.watchOnly, folder)
+        }
+    }
+
+    function chooseBackupLocation() {
+        const path = backupPopup.destinationPath
+        backupLocationDialog.defaultSuffix = backupPopup.watchOnly ? "dat" : "bak"
+        backupLocationDialog.currentFolder = FilePaths.folderUrlFromPath(path)
+        backupLocationDialog.currentFile = FilePaths.fileUrlFromPath(path)
+        backupLocationDialog.open()
+    }
+
+    function saveBackup() {
+        const wallet = backupPopup.targetWallet
+        if (!wallet || wallet !== root.wallet || !wallet.backup) return
+        backupPopup.errorText = ""
+        if (!wallet.backup.saveWalletFile(backupPopup.destinationPath, backupPopup.watchOnly)) {
+            backupPopup.errorText = wallet.backup.error
+                || (backupPopup.watchOnly ? qsTr("The watch-only copy could not be saved.") : qsTr("Wallet backup failed."))
+            wallet.clearSettingsError()
+        }
+    }
+
+    BackupWalletPopup {
+        id: backupPopup
+        property var targetWallet: null
+        encrypted: !!root.wallet && root.wallet.isEncrypted
+        pending: root.backupBusy
+        onWatchOnlyChanged: root.followDefaultFileName()
+        onLocationChangeRequested: root.chooseBackupLocation()
+        onSaveRequested: root.saveBackup()
     }
 
     AppFileDialog {
-        id: backupDialog
+        id: backupLocationDialog
         objectName: "walletSettingsBackupDialog"
         fileMode: AppFileDialog.SaveFile
         currentFolder: FilePaths.homeFolderUrl
-        currentFile: FilePaths.fileUrlInFolder(currentFolder, root.backupFileName())
-        defaultSuffix: "bak"
-        nameFilters: [qsTr("Wallet backup files (*.bak *.dat)"), qsTr("All files (*)")]
-        property var targetWallet: null
+        currentFile: FilePaths.fileUrlInFolder(currentFolder, root.wallet && root.wallet.backup ? root.wallet.backup.defaultFileName(false) : "wallet.bak")
+        // Saving asks before replacing, with what would be lost.
+        confirmOverwrite: false
+        nameFilters: [qsTr("Wallet files (*.bak *.dat)"), qsTr("All files (*)")]
         onAccepted: {
-            const wallet = targetWallet
-            targetWallet = null
-            if (!wallet || wallet !== root.wallet || backupDialog.selectedFile.toString().length === 0) return
-            if (!wallet.backupWallet(backupDialog.selectedFile.toString())) root.errorText = wallet.settingsError
-            else root.errorText = ""
+            if (!backupPopup.visible || selectedFile.toString().length === 0) return
+            backupPopup.destinationPath = ApplicationModels.walletManager.normalizeWalletPath(selectedFile.toString())
+            backupPopup.errorText = ""
         }
-        onRejected: targetWallet = null
     }
 
     AlertPopup {
-        id: backupOverwritePopup
-        objectName: "walletBackupOverwritePopup"
-        tone: AlertPopup.Warning
-        title: qsTr("Replace existing file?")
-        message: root.wallet && root.wallet.backup
-            ? qsTr("The backup file %1 already exists. Do you want to replace it?").arg(root.wallet.backup.pendingOverwritePath)
-            : ""
-        visible: !!root.wallet && !!root.wallet.backup && root.wallet.backup.overwriteConfirmationPending
+        id: replaceAlert
+        objectName: "backupReplaceAlert"
+        parent: Overlay.overlay
+        implicitWidth: 440
+        readonly property var backupModel: root.wallet ? root.wallet.backup : null
+        readonly property bool walletFile: !!backupModel && backupModel.pendingOverwriteIsWalletFile
+        readonly property bool watchOnly: !!backupModel && backupModel.pendingOverwriteWatchOnly
+        readonly property string fileName: backupModel ? backupModel.pendingOverwriteFileName : ""
+        title: walletFile ? qsTr("Replace wallet file?") : qsTr("Replace file?")
+        messageObjectName: "backupReplaceMessage"
+        //: %1 is the name of a file that already exists.
+        message: !walletFile ? qsTr("A file named %1 already exists. Replacing deletes it permanently.").arg(fileName)
+            : watchOnly
+            //: %1 is the name of a wallet file that already exists.
+            ? qsTr("A wallet file named %1 already exists. Replacing deletes it permanently. If it holds private keys from another wallet or an older backup, funds they control could be lost. This copy has no private keys to replace them.").arg(fileName)
+            //: %1 is the name of a wallet file that already exists.
+            : qsTr("A wallet file named %1 already exists. Replacing deletes it permanently. If it holds private keys from another wallet or an older backup, funds they control could be lost.").arg(fileName)
+        onClosed: {
+            if (backupModel && backupModel.overwriteConfirmationPending) {
+                backupModel.cancelOverwrite()
+            }
+        }
+        content: Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: replaceRows.implicitHeight + 2 * Theme.space.ml
+            radius: Theme.radius.cardInset
+            color: Theme.color.surface2
+
+            GridLayout {
+                id: replaceRows
+                anchors.fill: parent
+                anchors.margins: Theme.space.ml
+                columns: 2
+                columnSpacing: Theme.space.ml
+                rowSpacing: Theme.space.s
+
+                CoreText {
+                    Layout.alignment: Qt.AlignTop
+                    text: qsTr("Folder")
+                    textStyle: Theme.text.caption
+                    color: Theme.color.neutral7
+                    horizontalAlignment: Text.AlignLeft
+                    wrap: false
+                }
+                CoreText {
+                    objectName: "backupReplaceFolder"
+                    Layout.fillWidth: true
+                    text: replaceAlert.backupModel ? replaceAlert.backupModel.pendingOverwriteFolder : ""
+                    textFormat: Text.PlainText
+                    textStyle: Theme.text.monoCaption
+                    horizontalAlignment: Text.AlignLeft
+                    wrapMode: Text.WrapAnywhere
+                }
+                CoreText {
+                    Layout.alignment: Qt.AlignTop
+                    text: qsTr("Existing")
+                    textStyle: Theme.text.caption
+                    color: Theme.color.neutral7
+                    horizontalAlignment: Text.AlignLeft
+                    wrap: false
+                }
+                CoreText {
+                    objectName: "backupReplaceExistingName"
+                    Layout.fillWidth: true
+                    text: replaceAlert.fileName
+                    textFormat: Text.PlainText
+                    textStyle: Theme.text.monoCaption
+                    horizontalAlignment: Text.AlignLeft
+                    wrapMode: Text.WrapAnywhere
+                }
+                CoreText {
+                    Layout.alignment: Qt.AlignTop
+                    text: qsTr("Keep both")
+                    textStyle: Theme.text.caption
+                    color: Theme.color.neutral7
+                    horizontalAlignment: Text.AlignLeft
+                    wrap: false
+                }
+                CoreText {
+                    objectName: "backupReplaceKeepBothName"
+                    Layout.fillWidth: true
+                    text: replaceAlert.backupModel ? replaceAlert.backupModel.pendingKeepBothFileName : ""
+                    textFormat: Text.PlainText
+                    textStyle: Theme.text.monoCaption
+                    horizontalAlignment: Text.AlignLeft
+                    wrapMode: Text.WrapAnywhere
+                }
+            }
+        }
+
         AlertAction {
-            objectName: "walletBackupOverwriteCancelButton"
             text: qsTr("Cancel")
             role: AlertAction.Cancel
-            onTriggered: if (root.wallet && root.wallet.backup) root.wallet.backup.cancelOverwrite()
+            buttonObjectName: "backupReplaceCancel"
+            onTriggered: if (replaceAlert.backupModel) replaceAlert.backupModel.cancelOverwrite()
         }
         AlertAction {
-            objectName: "walletBackupOverwriteConfirmButton"
+            //: Saves the new file under another name and keeps the existing one.
+            text: qsTr("Keep both")
+            buttonObjectName: "backupReplaceKeepBoth"
+            closesPopup: false
+            onTriggered: {
+                if (replaceAlert.backupModel) {
+                    backupPopup.destinationPath = replaceAlert.backupModel.pendingKeepBothPath
+                    replaceAlert.backupModel.confirmKeepBoth()
+                }
+            }
+        }
+        AlertAction {
             text: qsTr("Replace")
             role: AlertAction.Destructive
-            onTriggered: if (root.wallet && root.wallet.backup) root.wallet.backup.confirmOverwrite()
+            buttonObjectName: "backupReplaceConfirm"
+            closesPopup: false
+            onTriggered: if (replaceAlert.backupModel) replaceAlert.backupModel.confirmOverwrite()
         }
     }
 
@@ -103,11 +244,61 @@ SettingsPage {
         target: root.wallet
 
         function onSettingsErrorChanged() {
-            root.errorText = root.wallet ? root.wallet.settingsError : ""
+            if (!backupPopup.visible) {
+                root.errorText = root.wallet ? root.wallet.settingsError : ""
+            }
         }
     }
 
-    onWalletChanged: root.errorText = ""
+    Connections {
+        target: root.wallet ? root.wallet.backup : null
+
+        function onOverwriteConfirmationChanged() {
+            const backup = root.wallet ? root.wallet.backup : null
+            if (!backup) return
+            if (backup.overwriteConfirmationPending) {
+                backupPopup.destinationPath = backup.pendingOverwritePath
+                replaceAlert.open()
+            } else if (replaceAlert.visible) {
+                replaceAlert.close()
+            }
+        }
+
+        function onSaveFinished(success, watchOnly, path, error) {
+            if (success) {
+                backupPopup.close()
+                root.errorText = ""
+                if (root.wallet) root.wallet.clearSettingsError()
+                root.showResult(true, watchOnly
+                    //: %1 is the path of the saved watch-only wallet file.
+                    ? qsTr("Watch-only copy saved to %1").arg(path)
+                    //: %1 is the path of the saved wallet backup.
+                    : qsTr("Backup saved to %1").arg(path))
+            } else {
+                if (backupPopup.visible) {
+                    backupPopup.errorText = error
+                    if (root.wallet) root.wallet.clearSettingsError()
+                } else {
+                    root.showResult(false, error)
+                }
+            }
+        }
+    }
+
+    onWalletChanged: {
+        root.errorText = ""
+        root.resultText = ""
+        // Save would refuse a sheet opened for another wallet, so don't leave it open.
+        if (backupPopup.targetWallet !== null && backupPopup.targetWallet !== root.wallet) {
+            if (backupPopup.targetWallet.backup && backupPopup.targetWallet.backup.overwriteConfirmationPending) {
+                backupPopup.targetWallet.backup.cancelOverwrite()
+            }
+            replaceAlert.close()
+            backupLocationDialog.close()
+            backupPopup.close()
+            backupPopup.targetWallet = null
+        }
+    }
 
     PageHeading {
         objectName: "walletSettingsEmptyHeading"
@@ -184,11 +375,14 @@ SettingsPage {
         ListRow {
             objectName: "walletDescriptorsRow"
             visible: root.canShowDescriptors
+            // Reading descriptors waits for the wallet lock the export holds.
+            enabled: !root.watchOnlyExportPending
             Layout.fillWidth: true
             //: Shows the wallet's public output descriptors and extended public keys.
             title: qsTr("Descriptors")
             //: Under the Descriptors row, so people looking for their xpub find it here.
-            description: qsTr("Public descriptors and extended keys (xpub) for watch-only wallets.")
+            description: root.watchOnlyExportPending ? qsTr("Saving a watch-only copy…")
+                : qsTr("Public descriptors and extended keys (xpub) for watch-only wallets.")
             showsDisclosureIndicator: true
             onClicked: root.descriptorsRequested()
         }
@@ -213,10 +407,12 @@ SettingsPage {
 
         ListRow {
             objectName: "walletBackupRow"
+            enabled: !root.watchOnlyExportPending
             Layout.fillWidth: true
-            title: qsTr("Back up wallet")
+            title: qsTr("Back up or export wallet")
+            description: root.watchOnlyExportPending ? qsTr("Saving a watch-only copy…") : ""
             showsDisclosureIndicator: true
-            onClicked: root.startBackup()
+            onClicked: root.startBackup(false)
         }
 
         ListRow {
@@ -233,5 +429,14 @@ SettingsPage {
         visible: root.errorText.length > 0
         Layout.fillWidth: true
         errorText: root.errorText
+    }
+
+    ToastBanner {
+        objectName: "walletSettingsResultBanner"
+        shown: root.resultText.length > 0
+        Layout.fillWidth: true
+        tone: root.resultSuccess ? ToastBanner.Success : ToastBanner.Error
+        text: root.resultText
+        textObjectName: "walletSettingsResultText"
     }
 }

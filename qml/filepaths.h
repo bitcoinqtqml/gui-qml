@@ -41,6 +41,29 @@ public:
         return folder;
     }
 
+    Q_INVOKABLE QUrl fileUrlFromPath(const QString& path) const
+    {
+        const QString trimmed{path.trimmed()};
+        if (trimmed.isEmpty()) return {};
+        if (trimmed.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive)) {
+            const QUrl url{trimmed};
+            return url.isValid() && url.isLocalFile() ? url : QUrl{};
+        }
+        return QUrl::fromLocalFile(trimmed);
+    }
+
+    Q_INVOKABLE QUrl folderUrlFromPath(const QString& path) const
+    {
+        const QUrl file{fileUrlFromPath(path)};
+        const QUrl folder{folderUrlOfFile(file)};
+        return folder.isEmpty() ? m_home : folder;
+    }
+
+    Q_INVOKABLE QString localFilePath(const QString& input) const
+    {
+        return LocalFilePath(input);
+    }
+
     // Automation and command-line callers can supply native paths. Decode
     // only file URLs, once, so literal percent escapes in paths survive.
     static QString LocalFilePath(const QString& input)
