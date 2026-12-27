@@ -146,6 +146,54 @@ private Q_SLOTS:
         QVERIFY(!wallet->loadPaymentRequestDetail(id));
     }
 
+    void receivingWorksWithNoSettings()
+    {
+        QVERIFY(!gArgs.GetSettingsPath());
+        auto* wallet = qmltest::CreateWallet(m_app);
+        QVERIFY(wallet);
+
+        QVERIFY(qmltest::Click(m_app, "receiveTabButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "requestPaymentPage"));
+        QTRY_VERIFY(wallet->receivingAddress()->address().startsWith(QStringLiteral("bcrt1p")));
+
+        QVERIFY(qmltest::Click(m_app, "receiveAddressSettingsButton"));
+        auto* type_menu = qmltest::WaitForVisible(m_app, "receiveAddressTypeMenu");
+        QVERIFY(type_menu);
+        QTRY_VERIFY(type_menu->property("opened").toBool());
+        QSignalSpy address_ready{wallet, &WalletQmlModel::receivingAddressFinished};
+        QVERIFY(qmltest::Click(m_app, "receiveAddressType_bech32"));
+        QTRY_VERIFY(!type_menu->property("visible").toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(address_ready.count(), 1, 30'000);
+        QVERIFY(address_ready.at(0).at(0).toBool());
+        const auto address = wallet->receivingAddress()->address();
+        QVERIFY(address.startsWith(QStringLiteral("bcrt1q")));
+        QCOMPARE(wallet->defaultReceiveAddressType(), QStringLiteral("bech32"));
+        QVERIFY(wallet->settingsError().isEmpty());
+
+        QVERIFY(qmltest::Click(m_app, "activityTabButton"));
+        QVERIFY(qmltest::Click(m_app, "receiveTabButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "requestPaymentPage"));
+        QCOMPARE(wallet->receivingAddress()->address(), address);
+
+        QVERIFY(qmltest::Click(m_app, "requestPaymentGenerateButton"));
+        auto* modal = qmltest::WaitForVisible(m_app, "paymentRequestModal");
+        QVERIFY(modal);
+        QTRY_VERIFY(modal->property("opened").toBool());
+        QVERIFY(qmltest::Click(m_app, "paymentRequestModalClose"));
+        QTRY_VERIFY(!modal->property("visible").toBool());
+        QVERIFY(qmltest::Click(m_app, "receiveTabButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "requestPaymentPage"));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            !wallet->receivingAddress()->address().isEmpty() && wallet->receivingAddress()->address() != address,
+            30'000);
+        QVERIFY(wallet->receivingAddress()->address().startsWith(QStringLiteral("bcrt1q")));
+
+        QVERIFY(gArgs.GetPersistentSetting("qml_receive_address_types").isNull());
+        const QString settings_path = QString::fromStdString(fs::PathToString(gArgs.GetDataDirNet() / "settings.json"));
+        QVERIFY(!QFile::exists(settings_path));
+        QVERIFY(!QFile::exists(settings_path + QStringLiteral(".tmp")));
+    }
+
     void receivingAddressCanBeReusedOrReplaced()
     {
         auto* wallet = qmltest::CreateWallet(m_app);
@@ -500,7 +548,9 @@ std::unique_ptr<QObject> CreateReceiveTests(BitcoinQmlApplication& app, WalletMo
 
 QStringList ReceiveTestArguments(const QString& selector)
 {
-    return selector == "receivingUnlockCanBeCancelledRetriedAndRelocks" ? QStringList{"-keypool=1"} : QStringList{};
+    if (selector == "receivingUnlockCanBeCancelledRetriedAndRelocks") return QStringList{"-keypool=1"};
+    if (selector == "receivingWorksWithNoSettings") return QStringList{"-nosettings"};
+    return QStringList{};
 }
 
 #include <test_receive.moc>

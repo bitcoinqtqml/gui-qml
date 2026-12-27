@@ -10,6 +10,7 @@
 #include <qml/guithread.h>
 #include <qml/strand.h>
 
+#include <common/args.h>
 #include <consensus/amount.h>
 #include <outputtype.h>
 #include <policy/feerate.h>
@@ -46,7 +47,8 @@ public:
         execution::Executor& pool,
         std::unique_ptr<interfaces::Wallet> wallet,
         NodeSession* node_session = nullptr,
-        PreferencesStore* preferences = nullptr);
+        PreferencesStore* preferences = nullptr,
+        ArgsManager& args = gArgs);
 
     ~WalletSession();
 
@@ -128,6 +130,7 @@ public:
     execution::Executor& pool() noexcept { return m_pool; }
     NodeSession* nodeSession() noexcept { return m_node_session; }
     PreferencesStore* preferences() noexcept { return m_preferences; }
+    ArgsManager& args() noexcept { return m_args; }
 
     // Debug/TSan assertion helper: true iff running on this session's strand.
     bool onStrand() const noexcept { return m_strand.onCurrentThread(); }
@@ -136,11 +139,13 @@ private:
     WalletSession(execution::Executor& pool,
                   std::unique_ptr<interfaces::Wallet> wallet,
                   NodeSession* node_session,
-                  PreferencesStore* preferences);
+                  PreferencesStore* preferences,
+                  ArgsManager& args);
 
     execution::Executor& m_pool;
     NodeSession* m_node_session{nullptr};
     PreferencesStore* m_preferences{nullptr};
+    ArgsManager& m_args;
     execution::Strand m_strand;
     std::unique_ptr<interfaces::Wallet> m_wallet;
     std::vector<std::unique_ptr<interfaces::Handler>> m_handlers;
