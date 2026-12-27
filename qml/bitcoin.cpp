@@ -407,11 +407,26 @@ enum class PreInitOnboardingStatus {
     FAILED,
 };
 
-bool ErrorSettingsRead(const bilingual_str& error, const std::vector<std::string>& details)
+bool ErrorSettingsRead(
+    const bilingual_str& error,
+    const std::vector<std::string>& details,
+    std::optional<QmlOnboardingSettings::SettingsFileBackup>& settings_file_backup,
+    QString& settings_file_backup_error,
+    QmlQuitHandler& quit_handler)
 {
-    if (gArgs.GetBoolArg("-resetguisettings", false)) {
-        return false;
-    }
+    const auto capture_backup = [&] {
+        QmlOnboardingSettings::SettingsFileBackup backup;
+        if (!QmlOnboardingSettings::CaptureSettingsFileBackup(
+                gArgs,
+                backup,
+                &settings_file_backup_error)) {
+            return false;
+        }
+        settings_file_backup = std::move(backup);
+        return true;
+    };
+
+    if (gArgs.GetBoolArg("-resetguisettings", false)) return !capture_backup();
 
     QMessageBox message_box{
         QMessageBox::Critical,
@@ -419,17 +434,19 @@ bool ErrorSettingsRead(const bilingual_str& error, const std::vector<std::string
         QString::fromStdString(strprintf("%s.", error.translated)),
         QMessageBox::Reset | QMessageBox::Abort,
     };
+    /*: Explanatory text shown on startup when the settings file cannot be read.
+      Prompts user to make a choice between resetting or aborting. */
     message_box.setInformativeText(QObject::tr("Do you want to reset settings to default values, or to abort without making changes?"));
     message_box.setDetailedText(QString::fromStdString(util::MakeUnorderedList(details)));
     message_box.setTextFormat(Qt::PlainText);
     message_box.setDefaultButton(QMessageBox::Reset);
-    switch (message_box.exec()) {
+    switch (ExecStartupDialog(message_box, quit_handler)) {
     case QMessageBox::Reset:
-        return false;
+        return !capture_backup();
     case QMessageBox::Abort:
         return true;
     default:
-        assert(false);
+        return true;
     }
 }
 
@@ -456,22 +473,22 @@ struct PreInitOnboardingContext {
     }
 };
 
-bool ShouldShowPreInitOnboarding(const std::vector<std::string>& argv, bool can_listen_ipc)
-{
-    const QmlOnboardingSettings::OnboardingStartupStatus status{
-        QmlOnboardingSettings::ResolveOnboardingStartupStatus(argv, can_listen_ipc)
-    };
-    if (status.settings_file_unreadable) {
-        return false;
-    }
-    return !status.ok || status.should_show_onboarding;
-}
-
 PreInitOnboardingStatus RunPreInitOnboarding(execution::Executor& executor, PreInitOnboardingContext& context, const std::vector<std::string>& argv, bool can_listen_ipc, QmlQuitHandler& quit_handler,
     const std::function<void(QQmlApplicationEngine&)>& engine_created,
     const std::function<void(QQmlApplicationEngine&)>& window_created)
 {
-    const bool show_onboarding = ShouldShowPreInitOnboarding(argv, can_listen_ipc);
+    // Let InitConfig report invalid explicit datadirs with Core's standard
+    // error instead of entering an onboarding preview that cannot override
+    // the command line.
+    if (!QmlDataDir::ValidateExplicitDataDir(gArgs).isEmpty()) {
+        return PreInitOnboardingStatus::NOT_SHOWN;
+    }
+    const auto status = QmlOnboardingSettings::ResolveOnboardingStartupStatus(argv, can_listen_ipc);
+    if (!status.ok && !status.settings_file_unreadable) {
+        InitError(Untranslated(status.error.toStdString()));
+        return PreInitOnboardingStatus::FAILED;
+    }
+    const bool show_onboarding = status.ok && status.should_show_onboarding;
     if (quit_handler.isQuitRequested()) return PreInitOnboardingStatus::CANCELED;
     if (!show_onboarding) {
         QmlDataDir::ApplyGuiDataDirSetting(gArgs);
@@ -640,7 +657,9 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     app.setApplicationName(QAPP_APP_NAME_DEFAULT);
 
     QmlTranslations translations;
+    QString installed_language;
     const auto install_language = [&](const QString& lang) {
+        installed_language = lang;
         translations.install(lang);
         LocaleFormat::setLanguage(QmlLocaleName(QmlNamesLocale()));
         QGuiApplication::setLayoutDirection(translations.layoutDirection(gArgs.GetBoolArg("-reverselayout", false)));
@@ -665,7 +684,12 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     ApplyTestSettingsDir();
 #endif
 
-    setupChainQSettings(&app, QString::fromStdString(gArgs.GetChainTypeString()).toUpper());
+    try {
+        setupChainQSettings(&app, QString::fromStdString(gArgs.GetChainTypeString()).toUpper());
+    } catch (const std::exception& e) {
+        InitError(Untranslated(e.what()));
+        return EXIT_FAILURE;
+    }
     const QmlOnboardingSettings::GuiSettingsStore bootstrap_gui_settings{
         QmlOnboardingSettings::CurrentGuiSettingsStore()
     };
@@ -713,22 +737,49 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     }
 
     const auto prepare_node = [&](const QmlOnboardingSettings::PendingApply* pending = nullptr) {
+        QString settings_directory_error;
+        if (pending && !QmlOnboardingSettings::PrepareSettingsDirectory(*pending, &settings_directory_error)) {
+            return InitError(Untranslated(settings_directory_error.toStdString()));
+        }
+        std::optional<QmlOnboardingSettings::SettingsFileBackup> settings_file_backup;
+        QString settings_file_backup_error;
         const auto read_error = [&](const bilingual_str& message, const std::vector<std::string>& details) {
             bool abort{true};
-            const auto show_error = [&] { abort = ErrorSettingsRead(message, details); };
+            const auto show_error = [&] { abort = ErrorSettingsRead(message, details, settings_file_backup, settings_file_backup_error, quit_handler); };
             if (QThread::currentThread() == app.thread()) show_error();
             else QMetaObject::invokeMethod(&app, show_error, Qt::BlockingQueuedConnection);
             return abort;
         };
-        if (common::InitConfig(gArgs, read_error)) return false;
+        if (auto error = common::InitConfig(gArgs, read_error)) {
+            if (!settings_file_backup_error.isEmpty()) InitError(Untranslated(settings_file_backup_error.toStdString()));
+            else if (error->status != common::ConfigStatus::ABORTED) InitError(error->message, error->details);
+            return false;
+        }
         const auto setup_settings = [&] {
             setupChainQSettings(&app, QString::fromStdString(gArgs.GetChainTypeString()).toUpper());
         };
         if (QThread::currentThread() == app.thread()) setup_settings();
         else QMetaObject::invokeMethod(&app, setup_settings, Qt::BlockingQueuedConnection);
+        // Hold the locks through startup, rather than probing and leaving a
+        // race before committing wizard choices to another node's profile.
+        // Core accepts locks already held by this process in baseInitialize.
+        // GetBlocksDirPath returns an empty path for an invalid -blocksdir;
+        // locking that path would otherwise target the working directory.
+        // GetBlocksDirPath also creates <datadir>/<network>/blocks and throws
+        // if that is a regular file or a dangling symlink. Report it like
+        // bitcoind instead of aborting without a window.
+        try {
+            if (!fs::is_directory(gArgs.GetBlocksDirPath())) {
+                return InitError(strprintf(_("Specified blocks directory \"%s\" does not exist."), gArgs.GetArg("-blocksdir", "")));
+            }
+        } catch (const fs::filesystem_error& e) {
+            return InitError(Untranslated(e.what()));
+        }
+        if (!AppInitLockDirectories()) return false;
         QString finalize_settings_error;
         if (!QmlOnboardingSettings::FinalizeStartupSettings(
-                gArgs, bootstrap_gui_settings, pending, nullptr, &finalize_settings_error)) {
+                gArgs, bootstrap_gui_settings, pending, nullptr, &finalize_settings_error,
+                settings_file_backup ? &*settings_file_backup : nullptr)) {
             return InitError(Untranslated(finalize_settings_error.toStdString()));
         }
         // GUI programs should not print to the console unnecessarily.
@@ -978,15 +1029,22 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     }
 #endif
     engine->rootContext()->setContextProperty("optionsModel", &options_model);
-    // Keep the startup language until the settings snapshot is ready.
+    // Keep the startup language until the settings snapshot is ready, then
+    // re-sync in case reset or chain switching changed the persisted language.
+    const auto sync_ui_language = [&]() {
+        const QString desired_language{options_model.language()};
+        if (desired_language == installed_language) return;
+        install_language(desired_language);
+        engine->setUiLanguage(QmlLocaleName(QmlNamesLocale()));
+        engine->retranslate();
+    };
     if (options_model.settingsReady()) install_language(options_model.language());
     engine->setUiLanguage(QmlLocaleName(QmlNamesLocale()));
 
-    // Retranslate the QML UI immediately when the user picks a new language.
-    QObject::connect(&options_model, &OptionsQmlModel::languageChanged, [&]() {
-        install_language(options_model.language());
-        engine->setUiLanguage(QmlLocaleName(QmlNamesLocale()));
-        engine->retranslate();
+    // Retranslate the QML UI when settings finish loading or the user picks a new language.
+    QObject::connect(&options_model, &OptionsQmlModel::languageChanged, &options_model, sync_ui_language);
+    QObject::connect(&options_model, &OptionsQmlModel::settingsReadyChanged, &options_model, [&]() {
+        if (options_model.settingsReady()) sync_ui_language();
     });
 
     desktop_tray_icon_controller.setBasePixmap(
