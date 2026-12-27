@@ -77,7 +77,8 @@ Rules:
   on). The page or component passes the data in.
 - Put something in controls only when it is not tied to one feature. A menu
   for one feature (TransactionActionsMenu, PeerActionsMenu) is a component.
-- Register every new QML file in `qml/bitcoin_qml.qrc` and every new QML test
+- Application `.qml` and `.js` files under `qml/` are discovered automatically
+  by CMake; register icons/fonts in `qml/bitcoin_qml.qrc` and every new QML test
   in `test/qml/bitcoin_qmltests.qrc`.
 - Every new control or component gets a showcase entry, or an entry with a
   reason in the exemption list in `test/qml/tst_designsystem.qml`. The test

@@ -92,6 +92,12 @@ sudo apt install \
   libqrencode-dev
 ```
 
+On Debian/Ubuntu releases with Qt 6.2–6.4 (such as Ubuntu 22.04 and 24.04), also install the private headers required by `qmlcachegen`:
+
+```
+sudo apt install qt6-base-private-dev qt6-declarative-private-dev
+```
+
 Additionally, to support Wayland protocol for modern desktop environments:
 
 ```
@@ -159,7 +165,7 @@ To diagnose interactions between engines in a single process, run the
 combined binary directly. This bypasses CTest's output checks.
 
 ```sh
-QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1 build/bin/bitcoinqml_qmltests -platform minimal
+QT_QUICK_BACKEND=software build/bin/bitcoinqml_qmltests -platform minimal
 ```
 
 On Qt 6.3 and newer, QML component tests fail on unexpected warnings. Engine
@@ -221,9 +227,15 @@ ctest --test-dir build --output-on-failure -L '^wallet_sending$'
 build/bin/bitcoinqml_integration_tests --list-modules
 build/bin/bitcoinqml_integration_tests -functions
 build/bin/bitcoinqml_integration_tests -datatags
-cmake -E env QT_QPA_PLATFORM=minimal QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1 build/bin/bitcoinqml_integration_tests --stage=2
-cmake -E env QT_QPA_PLATFORM=minimal QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1 build/bin/bitcoinqml_integration_tests --module=node --wallet=enabled
+cmake -E env QT_QPA_PLATFORM=minimal QT_QUICK_BACKEND=software build/bin/bitcoinqml_integration_tests --stage=2
+cmake -E env QT_QPA_PLATFORM=minimal QT_QUICK_BACKEND=software build/bin/bitcoinqml_integration_tests --module=node --wallet=enabled
 ```
+
+Application and QML test executables apply the same cache policy: Qt 6.6 and
+newer use embedded AOT units and ignore host-generated disk caches; older Qt
+versions use embedded source with disk caching disabled. The policy overrides
+`QML_DISABLE_DISK_CACHE`, `QML_DISK_CACHE`, and `QML_FORCE_DISK_CACHE`, so these
+environment variables cannot select a different test execution mode.
 
 Omitting `--stage` selects all stages; omitting `--module` selects every module
 in the selected stages. Omitting `--wallet` selects each module's supported modes.

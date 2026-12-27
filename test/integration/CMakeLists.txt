@@ -32,6 +32,8 @@ add_executable(bitcoinqml_integration_tests
   payment_import/test_payment_import.cpp
 )
 target_link_libraries(bitcoinqml_integration_tests PRIVATE bitcoinqml_test_application Qt6::QuickTest)
+
+bitcoin_qml_add_application_sources(bitcoinqml_integration_tests)
 set(stage 0)
 foreach(group IN ITEMS foundation node_setup node_tools wallet_management wallet_activity wallet_sending psbt signers payment_import)
   math(EXPR stage "${stage} + 1")

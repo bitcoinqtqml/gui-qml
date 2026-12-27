@@ -118,6 +118,8 @@ jobs:
           fi
           if test "$CHECK_MODE" = tidy; then
             apt-get install -y "clang-tidy-${TIDY_LLVM_V}" qml6-module-qtquick-effects qt6-svg-plugins
+          elif test "$CHECK_MODE" = asan; then
+            apt-get install -y qt6-base-private-dev qt6-declarative-private-dev
           fi
       - name: Configure app with Core CI options
         run: python3 ci/configure.py --mode "$CHECK_MODE" --build-dir build-check
@@ -130,7 +132,6 @@ jobs:
         if: matrix.mode == 'asan'
         env:
           QT_QUICK_BACKEND: software
-          QML_DISABLE_DISK_CACHE: '1'
         run: |
           export BITCOIN_CORE_APP="$PWD/build-check/bin/bitcoin-core-app"
           export BITCOIND="$PWD/build-check/bin/bitcoind"
@@ -166,7 +167,7 @@ jobs:
             image: ubuntu-22.04
             effects_package: ''
             # Jammy's default GCC 11 is below Bitcoin Core's GCC 12.1 minimum.
-            extra_packages: 'g++-12 xvfb xauth'
+            extra_packages: 'g++-12 xvfb xauth qt6-base-private-dev qt6-declarative-private-dev'
             svg_package: 'libqt6svg6-dev'
             cmake_env: 'cmake -E env CXXFLAGS="-Werror -Wno-error=free-nonheap-object -Wno-error=redundant-move -Wno-error=restrict -Wno-error=stringop-overread -Wno-error=maybe-uninitialized"'
             # Qt 6.2's offscreen plugin cannot capture software-rendered images.
@@ -175,6 +176,7 @@ jobs:
           - job_name: 'Ubuntu 24.04, Qt 6.4'
             image: ubuntu-24.04
             effects_package: ''
+            extra_packages: 'qt6-base-private-dev qt6-declarative-private-dev'
             svg_package: 'qt6-svg-dev'
             cmake_env: 'cmake -E env CXXFLAGS="-Wno-error=stringop-overread" --'
             cmake_options: '-DCMAKE_COMPILE_WARNING_AS_ERROR=ON'
@@ -239,6 +241,12 @@ jobs:
 
       - name: Build
         run: cmake --build build --parallel
+
+      - name: Test QML host-cache isolation
+        env:
+          BITCOIN_CORE_APP: ${{ github.workspace }}/build/bin/bitcoin-core-app
+          QML_TEST_QPA_PLATFORM: minimal
+        run: python3 test/functional/qml_test_cache_policy.py
 
       - name: Check QML warnings
         if: matrix.image == 'ubuntu-26.04'

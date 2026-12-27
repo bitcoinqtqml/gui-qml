@@ -27,7 +27,8 @@ endif()
 # when compiled into the app. Core libraries without Qt keep their usual flags.
 foreach(target bitcoinqt bitcoinqml bitcoin-core-app
     bitcoinqml_bootstrap_tests bitcoinqml_unit_tests bitcoinqml_qmltests
-    bitcoinqml_test_application bitcoinqml_integration_tests bitcoinqml_sanitizer_probe)
+    bitcoinqml_startup_error_tests bitcoinqml_test_application
+    bitcoinqml_integration_tests bitcoinqml_sanitizer_probe)
   if(TARGET ${target})
     target_compile_options(${target} PRIVATE "-fsanitize-ignorelist=${qt_ubsan_ignorelist}")
   endif()
