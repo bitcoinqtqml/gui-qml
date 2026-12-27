@@ -33,12 +33,15 @@ def wallet_smoke(harness, checkpoint):
 
     directory = Path(harness.tmpdir) / "backups"
     directory.mkdir()
+    backup = directory / f"{name}.bak"
     open_wallet_settings(harness.driver)
     gui = harness.driver
-    gui.set_text("walletSettingsBackupPathField", str(directory))
+    gui.set_text("walletSettingsBackupPathField", str(backup))
     gui.click("walletBackupRow")
-    backup = directory / f"{name}.bak"
+    gui.wait_for_property("backupWalletPopup", "visible", True)
+    gui.click("backupSaveButton")
     wait_until(lambda: backup.is_file() and backup.stat().st_size > 0, "the wallet backup file to be written")
+    gui.wait_for_property("backupWalletPopup", "visible", False)
     assert gui.get_property("walletSettingsPage", "errorText") == ""
     checkpoint("wallet backup created")
 
