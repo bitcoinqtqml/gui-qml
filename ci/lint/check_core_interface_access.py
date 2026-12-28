@@ -50,6 +50,9 @@ QSETTINGS_ALLOWED = {
     "qml/models/preferencesstore.h",
     "qml/models/preferencesstore.cpp",
     "qml/models/settings_keys.h",
+    # Pre-init onboarding runs synchronously before PreferencesStore and the thread pool start.
+    "qml/onboarding_settings.h",
+    "qml/onboarding_settings.cpp",
 }
 
 # Files allowed to reference interfaces::Wallet in session callbacks or wallet-strand helpers.
@@ -62,11 +65,15 @@ WALLET_ALLOWED = {
     "qml/models/addresslistmodel.cpp",
     "qml/models/bumptransactionmodel.cpp",
     "qml/models/coinslistmodel.cpp",
+    # Static wallet-strand helper declarations invoked inside WalletSession::run callbacks.
+    "qml/models/psbtqmlmodel.h",
     "qml/models/psbtqmlmodel.cpp",
     "qml/models/signverifymessagemodel.cpp",
     "qml/models/transactionactivitymodel.h",
     "qml/models/transactionactivitymodel.cpp",
     "qml/models/walletbackupmodel.cpp",
+    # Descriptor queries run inside WalletSession callbacks on the wallet strand.
+    "qml/models/walletdescriptorsmodel.cpp",
     "qml/models/walletqmlmodel.h",
     "qml/models/walletqmlmodel.cpp",
     "qml/models/walletsecuritymodel.cpp",

@@ -98,6 +98,7 @@ def app_lint():
         status |= run([sys.executable, CORE / "test/lint/lint-shell.py"])
     else:
         print("ShellCheck: no tracked app shell scripts", flush=True)
+    status |= run([sys.executable, ROOT / "ci/lint/check_core_interface_access.py"])
     status |= run([sys.executable, ROOT / "test/functional/test_qml_test_directories.py"])
     status |= run([sys.executable, ROOT / "test/test_core_lint.py", "--runner", runner,
                    "--core", CORE, "--build-dir", BUILD / "gate-tests"])
