@@ -116,6 +116,7 @@ struct OnboardingStartupStatus {
     DataDirSource resolved_data_dir_source{DataDirSource::Default};
     bool config_redirected_data_dir{false};
     QString active_data_dir;
+    QString network_data_dir;
     DataDirSource data_dir_source{DataDirSource::Default};
     bool settings_enabled{true};
     bool qml_onboarded{false};

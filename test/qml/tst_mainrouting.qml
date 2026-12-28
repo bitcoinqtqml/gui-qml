@@ -978,6 +978,67 @@ TestCase {
         compare(paymentUriHandler.hasPendingRequest, true)
     }
 
+    function test_request_arriving_after_backing_out_of_no_wallet_notice_is_announced() {
+        paymentUris = ["bitcoin:bcrt1qfirstaddress"]
+        const window = createMain(true, false, true)
+        const popup = findChild(window, "paymentUriNoWalletPopup")
+        verify(popup !== null)
+        tryCompare(popup, "opened", true)
+
+        popup.close()
+        tryCompare(popup, "visible", false)
+        wait(50)
+        compare(popup.visible, false)
+
+        paymentUriHandler.queueForTest("bitcoin:bcrt1qsecondaddress")
+        tryCompare(popup, "opened", true)
+        compare(paymentUriHandler.pendingRequest(), "bitcoin:bcrt1qfirstaddress")
+    }
+
+    function test_discarding_no_wallet_notice_with_animations_announces_the_next_request() {
+        paymentUris = ["bitcoin:bcrt1qfirstaddress", "bitcoin:bcrt1qsecondaddress"]
+        const window = createMain(true, false, true)
+        motionMode = Theme.motion.mode
+        Theme.motion.mode = "full"
+        const popup = findChild(window, "paymentUriNoWalletPopup")
+        verify(popup !== null)
+        tryCompare(popup, "opened", true)
+
+        findChild(popup.contentItem, "paymentUriNoWalletDiscardButton").clicked()
+        tryVerify(function() { return paymentUriHandler.pendingRequest() === "bitcoin:bcrt1qsecondaddress" })
+        tryCompare(popup, "opened", true)
+
+        // A new request arriving during an animated direct close re-announces the notice.
+        popup.close()
+        paymentUriHandler.queueForTest("bitcoin:bcrt1qthirdaddress")
+        tryCompare(popup, "opened", true)
+        compare(paymentUriHandler.pendingRequest(), "bitcoin:bcrt1qsecondaddress")
+    }
+
+    function test_payment_uri_waits_for_a_dialog_on_another_page() {
+        testSendRecipient.address.setAddress("")
+        const window = createMain(true)
+        const wallets = findChild(window, "desktopWalletsPage")
+        tryVerify(function() { return wallets.activeView !== null })
+        const review = findChild(wallets.activeView.sendPage, "sendPaymentRequestReviewPopup")
+        verify(review !== null)
+        const dialog = findChild(window, "nodeInformationPopup")
+        verify(dialog !== null)
+        dialog.open()
+        tryCompare(dialog, "opened", true)
+
+        paymentUriHandler.queueForTest("bitcoin:bcrt1qlateaddress")
+        wait(100)
+        compare(paymentUriHandler.deliveryInFlight, false)
+        compare(review.opened, false)
+
+        dialog.close()
+        tryCompare(review, "opened", true)
+        compare(review.address, "bcrt1qlateaddress")
+        findChild(review, "paymentRequestReviewDiscardButton").clicked()
+        tryCompare(paymentUriHandler, "hasPendingRequest", false)
+    }
+
     function test_escape_on_wallet_disabled_notice_reports_the_next_request() {
         paymentUris = ["bitcoin:bcrt1qfirstaddress", "bitcoin:bcrt1qsecondaddress"]
         const window = createMain(false)

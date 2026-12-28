@@ -213,6 +213,34 @@ TestCase {
         compare(page.paymentRequestReady, true)
     }
 
+    function test_page_does_not_accept_a_request_during_password_entry() {
+        const page = makeVisibleSendPage()
+        const prompt = findChild(page, "reviewPassphrasePopup")
+        verify(prompt !== null)
+
+        prompt.open()
+        tryCompare(prompt, "opened", true)
+        compare(page.paymentRequestReady, false)
+
+        prompt.close()
+        tryCompare(prompt, "visible", false)
+        compare(page.paymentRequestReady, true)
+    }
+
+    function test_page_does_not_accept_a_request_during_manual_uri_entry() {
+        const page = makeVisibleSendPage()
+        const importPopup = findChild(page, "sendUriImportPopup")
+        verify(importPopup !== null)
+
+        page.openPaymentRequestImport()
+        tryCompare(importPopup, "opened", true)
+        compare(page.paymentRequestReady, false)
+
+        importPopup.close()
+        tryCompare(importPopup, "visible", false)
+        compare(page.paymentRequestReady, true)
+    }
+
     function test_review_with_a_long_message_keeps_its_actions_reachable() {
         const page = makeVisibleSendPage()
         const review = findChild(page, "sendPaymentRequestReviewPopup")

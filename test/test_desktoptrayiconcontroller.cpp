@@ -24,6 +24,7 @@ private Q_SLOTS:
     void showWithoutSystemTrayStaysHidden();
     void setToolTipIsReadable();
     void showRestoresGeometryCapturedAtHide();
+    void showMainWindowShowsHiddenAndMinimizedWindow();
 };
 
 void DesktopTrayIconControllerTests::initiallyNotVisible()
@@ -139,6 +140,25 @@ void DesktopTrayIconControllerTests::showRestoresGeometryCapturedAtHide()
 
     controller.showMainWindow();
     QTRY_COMPARE(window.geometry(), captured);
+}
+
+void DesktopTrayIconControllerTests::showMainWindowShowsHiddenAndMinimizedWindow()
+{
+    DesktopTrayIconController controller;
+    QWindow window;
+    window.show();
+    controller.setMainWindow(&window);
+
+    controller.hideMainWindow();
+    QVERIFY(!window.isVisible());
+    controller.showMainWindow();
+    QTRY_VERIFY(window.isVisible());
+
+    window.setWindowStates(Qt::WindowMinimized);
+    QVERIFY(window.windowStates() & Qt::WindowMinimized);
+    controller.showMainWindow();
+    QTRY_VERIFY(!(window.windowStates() & Qt::WindowMinimized));
+    QVERIFY(window.isVisible());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

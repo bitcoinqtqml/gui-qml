@@ -33,6 +33,7 @@ public:
     void queueRequests(const QStringList& uris);
 
     bool hasPendingRequest() const { return !m_requests.isEmpty(); }
+    qsizetype pendingCount() const { return m_requests.size(); }
     bool deliveryInFlight() const { return m_delivery_in_flight; }
     Q_INVOKABLE QString pendingRequest() const;
 
@@ -45,6 +46,8 @@ public:
 
 Q_SIGNALS:
     void pendingRequestChanged();
+    /** Emitted for every queued request, including those behind the front. */
+    void requestQueued();
     void deliveryInFlightChanged();
 
 protected:
