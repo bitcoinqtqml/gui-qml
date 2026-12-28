@@ -11,17 +11,20 @@
 #include <kernel/mempool_options.h>
 #include <node/chainstatemanager_args.h>
 #include <qml/datadir.h>
+#include <qml/guithread.h>
+#include <qml/models/preferencesstore.h>
 #include <univalue.h>
 
 #include <utility>
 
 namespace {
-RuntimeNodeSettings::Snapshot ReadSnapshot(interfaces::Node& node, ArgsManager& args)
+void ReadSettings(interfaces::Node& node, ArgsManager& args, RuntimeNodeSettings::Result& result, bool initial)
 {
-    RuntimeNodeSettings::Snapshot result;
     result.core = QmlCoreSettings::LoadDisplayValues(node, args);
-    result.effective_core = result.core;
-    result.effective_mempool = SettingTo<int64_t>(QmlCoreSettings::DisplaySettingValue(node, args, QStringLiteral("maxmempool"))).value_or(DEFAULT_MAX_MEMPOOL_SIZE_MB);
+    if (initial) {
+        result.effective_core = result.core;
+        result.effective_mempool = SettingTo<int64_t>(QmlCoreSettings::DisplaySettingValue(node, args, QStringLiteral("maxmempool"))).value_or(DEFAULT_MAX_MEMPOOL_SIZE_MB);
+    }
     result.statuses = QmlCoreSettings::BuildCoreSettingStatuses(args, QmlCoreSettings::CoreSettingNames());
     // Startup interactions remain effective until restart. Once the user saves
     // an override, show that saved request while retaining the source/status
@@ -50,10 +53,8 @@ RuntimeNodeSettings::Snapshot ReadSnapshot(interfaces::Node& node, ArgsManager& 
     if (!QmlDataDir::IsDefaultDataDir(result.data_dir)) result.custom_data_dir = result.data_dir;
     result.language = QString::fromStdString(SettingToString(QmlCoreSettings::DisplaySettingValue(node, args, QStringLiteral("lang"))).value_or(""));
     result.chain = QString::fromStdString(args.GetChainTypeString());
-    result.allow_language_fallback = !QmlCoreSettings::IsCommandLineOverridden(args, QStringLiteral("lang"));
     const QString command_line_language = QString::fromStdString(args.GetArg("-lang", ""));
     if (!command_line_language.isEmpty()) result.language = command_line_language;
-    return result;
 }
 } // namespace
 
@@ -97,16 +98,27 @@ RuntimeNodeSettings::Command RuntimeNodeSettings::SaveProxies(std::optional<Prox
     };
 }
 
-bool RuntimeNodeSettings::post(Command command, std::function<void(Result)> done)
+bool RuntimeNodeSettings::post(Command command, bool initial, std::optional<QString> language, std::function<void(Result)> done)
 {
-    return m_session.postOnPreferences(m_preferences, [args = &m_args, command = std::move(command), done = std::move(done)](interfaces::Node& node) {
+    // Keep persistence and readback in one strand turn. A failed Core save
+    // must restore the displayed value without changing the GUI language key.
+    auto work = [args = &m_args, command = std::move(command), initial, language = std::move(language),
+                 done = std::move(done)](QSettings& settings, interfaces::Node& node) mutable {
         Result result;
         try {
             if (command) result.error = command(node, *args);
-            result.snapshot = ReadSnapshot(node, *args);
+            ReadSettings(node, *args, result, initial);
+            if (initial) result.display = ApplicationPreferences::Read(settings, result.chain);
+            if (result.error.isEmpty() && language) result.error = ApplicationPreferences::SaveLanguage(settings, *language);
+            if (result.language.isEmpty() && !QmlCoreSettings::IsCommandLineOverridden(*args, QStringLiteral("lang"))) {
+                result.language = ApplicationPreferences::ReadLanguage(settings, result.chain);
+            }
         } catch (...) {
             result.failure = std::current_exception();
         }
-        done(std::move(result));
-    });
+        guithread::PostToGui([done = std::move(done), result = std::move(result)]() mutable {
+            done(std::move(result));
+        });
+    };
+    return m_session.postOnPreferences(m_preferences, m_preferences.withSettings(std::move(work)));
 }

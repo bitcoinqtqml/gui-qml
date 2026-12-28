@@ -6,6 +6,7 @@
 #define BITCOIN_QML_MODELS_RUNTIMENODESETTINGS_H
 
 #include <qml/core_settings.h>
+#include <qml/models/applicationpreferences.h>
 #include <qml/nodesession.h>
 
 #include <exception>
@@ -19,21 +20,24 @@ class PreferencesStore;
 class RuntimeNodeSettings
 {
 public:
-    struct Snapshot {
+    // A single worker reply. Only the GUI model retains the current values.
+    struct Result {
+        QString error;
+        std::exception_ptr failure;
+        std::optional<ApplicationPreferences> display;
         QmlCoreSettings::Values core;
         QmlCoreSettings::Values effective_core;
         QVariantMap statuses;
-        int dbcache;
-        int mempool;
-        int effective_mempool;
-        int threads;
+        int dbcache{0};
+        int mempool{0};
+        int effective_mempool{0};
+        int threads{0};
         QString signer;
         QString data_dir;
         QString default_data_dir;
         QString custom_data_dir;
         QString language;
         QString chain;
-        bool allow_language_fallback;
     };
 
     struct Proxy {
@@ -50,14 +54,8 @@ public:
     RuntimeNodeSettings(NodeSession& session, ArgsManager& args, PreferencesStore& preferences)
         : m_session(session), m_args(args), m_preferences(preferences) {}
 
-    // Run and read back on the same FIFO as GUI preferences. Completion
-    // runs on the worker, including after a failed write or read.
-    struct Result {
-        std::optional<Snapshot> snapshot;
-        QString error;
-        std::exception_ptr failure;
-    };
-    bool post(Command command, std::function<void(Result)> done);
+    // Every accepted write runs on the preferences FIFO, including during shutdown.
+    bool post(Command command, bool initial, std::optional<QString> language, std::function<void(Result)> done);
 
 private:
     NodeSession& m_session;

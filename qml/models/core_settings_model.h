@@ -79,7 +79,6 @@ public:
         Recommendation,
     };
 
-    using BeforeChangeHandler = std::function<void(ChangeOrigin)>;
     using AfterChangeHandler = std::function<void(const QmlCoreSettings::Change&, ChangeOrigin)>;
 
     explicit CoreSettingsModel(QObject* parent = nullptr);
@@ -142,7 +141,6 @@ public:
         return m_session.writeTouchedToNode(node, args);
     }
 
-    void setBeforeChangeHandler(BeforeChangeHandler handler) { m_before_change = std::move(handler); }
     void setAfterChangeHandler(AfterChangeHandler handler) { m_after_change = std::move(handler); }
 
 Q_SIGNALS:
@@ -158,7 +156,6 @@ private:
     template <typename Mutation>
     QmlCoreSettings::Change mutate(ChangeOrigin origin, Mutation mutation)
     {
-        if (m_before_change) m_before_change(origin);
         const QmlCoreSettings::Change change = mutation(m_session);
         notifyChange(change);
         if (change.accepted && m_after_change) m_after_change(change, origin);
@@ -167,7 +164,6 @@ private:
 
     QmlCoreSettings::Session m_session;
     QHash<QString, CoreSettingEntryModel*> m_entries;
-    BeforeChangeHandler m_before_change;
     AfterChangeHandler m_after_change;
 };
 
