@@ -23,7 +23,7 @@
 #include <qml/models/walletlistmodel.h>
 #include <qml/paymenturihandler.h>
 #include <qml/quithandler.h>
-#include <qml/walletqmlcontroller.h>
+#include <qml/walletmanager.h>
 
 #include <QObject>
 #include <QPointer>
@@ -45,7 +45,7 @@ class ApplicationModels : public QObject
     Q_PROPERTY(BanListModel* banListModel READ banListModel CONSTANT)
     Q_PROPERTY(DebugLogModel* debugLogModel READ debugLogModel CONSTANT)
     Q_PROPERTY(RpcConsoleModel* rpcConsoleModel READ rpcConsoleModel CONSTANT)
-    Q_PROPERTY(WalletQmlController* walletController READ walletController CONSTANT)
+    Q_PROPERTY(WalletManager* walletManager READ walletManager CONSTANT)
     Q_PROPERTY(WalletListModel* walletListModel READ walletListModel CONSTANT)
     Q_PROPERTY(ExternalSignerModel* externalSignerModel READ externalSignerModel CONSTANT)
     Q_PROPERTY(DesktopWindowBehaviorModel* desktopWindowBehaviorModel READ desktopWindowBehaviorModel CONSTANT)
@@ -69,7 +69,7 @@ public:
     BanListModel* banListModel() const { return m_context ? m_context->contextProperty(QStringLiteral("banListModel")).value<BanListModel*>() : nullptr; }
     DebugLogModel* debugLogModel() const { return m_context ? m_context->contextProperty(QStringLiteral("debugLogModel")).value<DebugLogModel*>() : nullptr; }
     RpcConsoleModel* rpcConsoleModel() const { return m_context ? m_context->contextProperty(QStringLiteral("rpcConsoleModel")).value<RpcConsoleModel*>() : nullptr; }
-    WalletQmlController* walletController() const { return m_context ? m_context->contextProperty(QStringLiteral("walletController")).value<WalletQmlController*>() : nullptr; }
+    WalletManager* walletManager() const { return m_context ? m_context->contextProperty(QStringLiteral("walletManager")).value<WalletManager*>() : nullptr; }
     WalletListModel* walletListModel() const { return m_context ? m_context->contextProperty(QStringLiteral("walletListModel")).value<WalletListModel*>() : nullptr; }
     ExternalSignerModel* externalSignerModel() const { return m_context ? m_context->contextProperty(QStringLiteral("externalSignerModel")).value<ExternalSignerModel*>() : nullptr; }
     DesktopWindowBehaviorModel* desktopWindowBehaviorModel() const { return m_context ? m_context->contextProperty(QStringLiteral("desktopWindowBehaviorModel")).value<DesktopWindowBehaviorModel*>() : nullptr; }

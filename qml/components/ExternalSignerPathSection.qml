@@ -87,7 +87,7 @@ FormSection {
         onAccepted: {
             if (selectedFile.toString().length === 0) return
             // A local path, not a file URL. Checking it is a separate step.
-            ApplicationModels.externalSignerModel.draftPath = ApplicationModels.walletController.normalizeWalletPath(selectedFile.toString())
+            ApplicationModels.externalSignerModel.draftPath = ApplicationModels.walletManager.normalizeWalletPath(selectedFile.toString())
         }
     }
 

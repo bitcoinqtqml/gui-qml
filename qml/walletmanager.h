@@ -2,8 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef BITCOIN_QML_WALLETQMLCONTROLLER_H
-#define BITCOIN_QML_WALLETQMLCONTROLLER_H
+#ifndef BITCOIN_QML_WALLETMANAGER_H
+#define BITCOIN_QML_WALLETMANAGER_H
 
 #include <qml/asynctask.h>
 #include <qml/models/backupio.h>
@@ -24,8 +24,8 @@
 #include <QAbstractListModel>
 #include <QHash>
 #include <QMutex>
-#include <QPointer>
 #include <QObject>
+#include <QPointer>
 #include <QSet>
 
 struct LoadedWallet;
@@ -56,7 +56,7 @@ private:
     std::vector<WalletQmlModel*> m_wallets;
 };
 
-class WalletQmlController : public QObject
+class WalletManager : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(WalletQmlModel* selectedWallet READ selectedWallet NOTIFY selectedWalletChanged)
@@ -81,8 +81,8 @@ class WalletQmlController : public QObject
     Q_PROPERTY(QString walletLocationOpenError READ walletLocationOpenError NOTIFY walletLocationOpenErrorChanged)
 
 public:
-    explicit WalletQmlController(NodeSession& session, PreferencesStore& preferences, const UrlOpener& url_opener, QObject* parent = nullptr);
-    ~WalletQmlController() override;
+    explicit WalletManager(NodeSession& session, PreferencesStore& preferences, const UrlOpener& url_opener, QObject* parent = nullptr);
+    ~WalletManager() override;
 
     Q_INVOKABLE void setSelectedWallet(QString path, QString wallet_format = QString());
     Q_INVOKABLE bool isWalletOpen(const QString& path);
@@ -222,7 +222,7 @@ private:
     bool m_initialized{false};
     bool m_initializing{false};
     bool m_shutting_down{false};
-    bool m_controller_drained{false};
+    bool m_manager_drained{false};
     bool m_notifications_drained{false};
     bool m_preferences_draining{false};
     bool m_preferences_drained{false};
@@ -234,7 +234,7 @@ private:
     NodeSession& m_session;
     PreferencesStore& m_preferences;
     execution::Strand m_lifecycle_strand;
-    std::shared_ptr<std::atomic<WalletQmlController*>> m_drain_target;
+    std::shared_ptr<std::atomic<WalletManager*>> m_drain_target;
     execution::AsyncTask m_command_task;
     execution::AsyncTask m_signer_task;
     QHash<QString, QString> m_display_names;
@@ -271,4 +271,4 @@ private:
 
 };
 
-#endif // BITCOIN_QML_WALLETQMLCONTROLLER_H
+#endif // BITCOIN_QML_WALLETMANAGER_H

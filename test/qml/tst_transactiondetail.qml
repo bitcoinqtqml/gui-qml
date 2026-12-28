@@ -49,9 +49,9 @@ TestCase {
     }
     function init() {
         Theme.paletteId = "core-dark"
-        walletController.reset()
-        walletController.initialized = true
-        walletController.setSelectedWalletObject(testWalletModel)
+        walletManager.reset()
+        walletManager.initialized = true
+        walletManager.setSelectedWalletObject(testWalletModel)
         optionsModel.thirdPartyTransactionUrls = ""
         testWalletModel.lastLoadedPaymentRequestDetailId = ""
         testBumpModel.reset()

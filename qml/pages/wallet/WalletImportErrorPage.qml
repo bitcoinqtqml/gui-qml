@@ -18,8 +18,8 @@ OnboardingView {
     signal retryRequested()
 
     title: ""
-    heading: ApplicationModels.walletController.walletImportErrorTitle
-    subheading: ApplicationModels.walletController.walletImportErrorDescription
+    heading: ApplicationModels.walletManager.walletImportErrorTitle
+    subheading: ApplicationModels.walletManager.walletImportErrorDescription
     headingObjectName: "importWalletErrorTitle"
     subheadingObjectName: "importWalletErrorDescription"
     maximumContentWidth: 800
@@ -53,7 +53,7 @@ OnboardingView {
             objectName: "importWalletErrorHelpText"
             Layout.fillWidth: true
             visible: text.length > 0
-            text: ApplicationModels.walletController.walletImportErrorHelpText
+            text: ApplicationModels.walletManager.walletImportErrorHelpText
             color: Theme.color.neutral6
             textStyle: Theme.text.caption
             wrap: true

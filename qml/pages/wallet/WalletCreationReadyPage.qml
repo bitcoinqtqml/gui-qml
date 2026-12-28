@@ -35,7 +35,7 @@ OnboardingView {
     secondaryButtonObjectName: "createWalletReadyDoneButton"
     onSecondaryClicked: root.done()
 
-    Component.onCompleted: ApplicationModels.walletController.clearWalletLocationOpenError()
+    Component.onCompleted: ApplicationModels.walletManager.clearWalletLocationOpenError()
 
     imageView: WalletSuccessBadge {
         objectName: "walletCreationSuccessBadge"
@@ -63,13 +63,13 @@ OnboardingView {
                     Layout.leftMargin: 4
                     buttonSize: NeutralButton.Large
                     text: qsTr("View file")
-                    onClicked: ApplicationModels.walletController.openWalletLocation(root.wallet)
+                    onClicked: ApplicationModels.walletManager.openWalletLocation(root.wallet)
                 }
                 CoreText {
                     objectName: "createWalletBackupErrorText"
                     visible: text.length > 0
                     Layout.fillWidth: true
-                    text: ApplicationModels.walletController.walletLocationOpenError
+                    text: ApplicationModels.walletManager.walletLocationOpenError
                     color: Theme.color.dangerText
                     textStyle: Theme.text.caption
                     wrapMode: Text.WordWrap

@@ -52,7 +52,7 @@ ApplicationWindow {
     readonly property DesktopWallets activeDesktopShell: main.depth === 1 ? main.currentItem as DesktopWallets : null
     readonly property WalletView activeWalletView: activeDesktopShell ? activeDesktopShell.activeView : null
     readonly property var menuEditTarget: appWindow.editTarget(appWindow.activeFocusItem)
-    readonly property var menuWalletController: appWindow.desktopWalletMode ? ApplicationModels.walletController : null
+    readonly property var menuWalletManager: appWindow.desktopWalletMode ? ApplicationModels.walletManager : null
     readonly property bool menuNavigationEnabled: main.depth === 1
         && (!appWindow.waitForPostOnboardingWalletRoute || appWindow.postOnboardingWalletRouteResolved)
         && !walletCreationModal.visible
@@ -127,8 +127,8 @@ ApplicationWindow {
     function requestQuit() {
         // requestShutdown() exits after a fatal error.
         if (appWindow.shutdownInProgress && !ApplicationModels.nodeModel.fatalException) return
-        if (!ApplicationModels.nodeModel.fatalException && appWindow.menuWalletController
-                && appWindow.menuWalletController.walletImportInProgress) {
+        if (!ApplicationModels.nodeModel.fatalException && appWindow.menuWalletManager
+                && appWindow.menuWalletManager.walletImportInProgress) {
             // The tray and the platform can ask to quit while the window is hidden.
             if (!appWindow.visible) ApplicationModels.desktopTrayIconController.showMainWindow()
             if (appWindow.visibility === Window.Minimized) appWindow.showNormal()
@@ -142,7 +142,7 @@ ApplicationWindow {
 
     function openWalletCreation() {
         if (!appWindow.menuNavigationEnabled
-                || (appWindow.menuWalletController && appWindow.menuWalletController.walletImportInProgress)) {
+                || (appWindow.menuWalletManager && appWindow.menuWalletManager.walletImportInProgress)) {
             return
         }
         walletCreationModal.open()
@@ -155,10 +155,10 @@ ApplicationWindow {
         if (!appWindow.waitForPostOnboardingWalletRoute) {
             return
         }
-        if (!ApplicationModels.walletController.initialized || !ApplicationModels.walletListModel.walletDirLoaded) {
+        if (!ApplicationModels.walletManager.initialized || !ApplicationModels.walletListModel.walletDirLoaded) {
             return
         }
-        if (ApplicationModels.walletController.noWalletsFound) {
+        if (ApplicationModels.walletManager.noWalletsFound) {
             (main.currentItem as DesktopWallets).openNode()
             Qt.callLater(walletCreationModal.openForOnboarding)
         }
@@ -202,23 +202,23 @@ ApplicationWindow {
         id: desktopMenuActions
         objectName: "desktopMenuActions"
         walletMode: appWindow.desktopWalletMode
-        walletInitialized: appWindow.menuWalletController
-            ? appWindow.menuWalletController.initialized
+        walletInitialized: appWindow.menuWalletManager
+            ? appWindow.menuWalletManager.initialized
             : false
-        walletLoaded: appWindow.menuWalletController
-            ? appWindow.menuWalletController.isWalletLoaded
-                && appWindow.menuWalletController.selectedWallet !== null
+        walletLoaded: appWindow.menuWalletManager
+            ? appWindow.menuWalletManager.isWalletLoaded
+                && appWindow.menuWalletManager.selectedWallet !== null
             : false
-        walletBusy: appWindow.menuWalletController
-            ? appWindow.menuWalletController.walletLoadInProgress
+        walletBusy: appWindow.menuWalletManager
+            ? appWindow.menuWalletManager.walletLoadInProgress
             : false
-        walletImportBusy: appWindow.menuWalletController
-            ? appWindow.menuWalletController.walletImportInProgress
+        walletImportBusy: appWindow.menuWalletManager
+            ? appWindow.menuWalletManager.walletImportInProgress
             : false
-        selectedWalletImporting: !!appWindow.menuWalletController
-            && appWindow.menuWalletController.walletImportInProgress
-            && appWindow.menuWalletController.selectedWallet !== null
-            && appWindow.menuWalletController.selectedWallet.name === appWindow.menuWalletController.importingWalletName
+        selectedWalletImporting: !!appWindow.menuWalletManager
+            && appWindow.menuWalletManager.walletImportInProgress
+            && appWindow.menuWalletManager.selectedWallet !== null
+            && appWindow.menuWalletManager.selectedWallet.name === appWindow.menuWalletManager.importingWalletName
         canUndo: appWindow.menuEditTarget
             && typeof appWindow.menuEditTarget.undo === "function"
             && appWindow.menuEditTarget.canUndo === true
@@ -481,7 +481,7 @@ ApplicationWindow {
     }
 
     Connections {
-        target: appWindow.desktopWalletMode ? ApplicationModels.walletController : null
+        target: appWindow.desktopWalletMode ? ApplicationModels.walletManager : null
         function onInitializedChanged() {
             appWindow.resolvePostOnboardingWalletRoute()
         }
@@ -493,17 +493,17 @@ ApplicationWindow {
     PaymentUriController {
         id: paymentRoute
         readonly property bool shellReady: appWindow.desktopWalletMode && appWindow.activeDesktopShell !== null
-            && ApplicationModels.walletController.initialized
-        readonly property SendCreate page: shellReady && ApplicationModels.walletController.isWalletLoaded
+            && ApplicationModels.walletManager.initialized
+        readonly property SendCreate page: shellReady && ApplicationModels.walletManager.isWalletLoaded
             && appWindow.activeWalletView ? appWindow.activeWalletView.sendPage : null
 
         handler: ApplicationModels.paymentUriHandler
         enabled: appWindow.menuNavigationEnabled && !appWindow.shutdownInProgress
         walletAvailable: appWindow.walletAvailableForUi
-        noWallet: shellReady && !ApplicationModels.walletController.isWalletLoaded
-            && !ApplicationModels.walletController.walletLoadInProgress
+        noWallet: shellReady && !ApplicationModels.walletManager.isWalletLoaded
+            && !ApplicationModels.walletManager.walletLoadInProgress
             && !appWindow.activeDesktopShell.walletSelectionOpen
-        openWallets: appWindow.desktopWalletMode ? ApplicationModels.walletController.openWallets : []
+        openWallets: appWindow.desktopWalletMode ? ApplicationModels.walletManager.openWallets : []
         sendVisible: page !== null && page.visible
         sendReady: page !== null && page.paymentRequestReady
 
@@ -546,12 +546,12 @@ ApplicationWindow {
     }
 
     Connections {
-        target: appWindow.menuWalletController
-        // The controller clears the name before it reports the result.
+        target: appWindow.menuWalletManager
+        // The wallet manager clears the name before it reports the result.
         function onWalletImportInProgressChanged() {
-            const name = appWindow.menuWalletController.importingWalletName
+            const name = appWindow.menuWalletManager.importingWalletName
             if (name.length > 0) appWindow.lastImportingWalletName = name
-            if (!appWindow.menuWalletController.walletImportInProgress) quitDuringImportPopup.close()
+            if (!appWindow.menuWalletManager.walletImportInProgress) quitDuringImportPopup.close()
         }
         function onWalletImportFailed() {
             walletImportToast.clear()
@@ -567,11 +567,11 @@ ApplicationWindow {
         function onWalletImportSucceeded(wallet) {
             if (walletCreationModal.opened) return
             walletImportToast.wallet = wallet
-            walletImportToast.walletName = appWindow.menuWalletController.lastImportedWalletName
+            walletImportToast.walletName = appWindow.menuWalletManager.lastImportedWalletName
         }
         function onOpenWalletsChanged() {
             if (walletImportToast.wallet
-                    && appWindow.menuWalletController.openWallets.indexOf(walletImportToast.wallet) < 0) {
+                    && appWindow.menuWalletManager.openWallets.indexOf(walletImportToast.wallet) < 0) {
                 walletImportToast.clear()
             }
         }
@@ -583,12 +583,12 @@ ApplicationWindow {
         parent: Overlay.overlay
         //: Title of the confirmation shown when quitting while a wallet file is being imported.
         title: qsTr("Quit while importing?")
-        message: appWindow.menuWalletController
+        message: appWindow.menuWalletManager
             //: Message of the confirmation shown when quitting while a wallet file is being imported.
             //: %1 is the name of the wallet being imported.
             //: Quitting cancels the import, so the wallet file has to be imported again later.
             ? qsTr("\"%1\" is still being imported. Quitting stops the import, and the wallet will not be available until it is imported again.")
-                .arg(appWindow.menuWalletController.importingWalletName)
+                .arg(appWindow.menuWalletManager.importingWalletName)
             : ""
         messageObjectName: "quitDuringImportMessage"
         AlertAction {
@@ -649,7 +649,7 @@ ApplicationWindow {
         textObjectName: "walletImportSucceededToastText"
         //: Action in the finished import banner. It switches to the imported wallet.
         actionText: qsTr("Open")
-        actionEnabled: !!appWindow.menuWalletController && !appWindow.menuWalletController.walletLoadInProgress
+        actionEnabled: !!appWindow.menuWalletManager && !appWindow.menuWalletManager.walletLoadInProgress
         showsCloseButton: true
         function clear() {
             wallet = null
@@ -747,8 +747,8 @@ ApplicationWindow {
             Component {
                 id: settingsPage
                 SettingsView {
-                    wallet: typeof walletController !== "undefined" && ApplicationModels.walletController.isWalletLoaded
-                        ? ApplicationModels.walletController.selectedWallet : null
+                    wallet: typeof walletManager !== "undefined" && ApplicationModels.walletManager.isWalletLoaded
+                        ? ApplicationModels.walletManager.selectedWallet : null
                     activeWalletName: wallet ? wallet.name : ""
                     onDoneClicked: nodeStack.pop()
                 }

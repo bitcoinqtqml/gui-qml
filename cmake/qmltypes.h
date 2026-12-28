@@ -56,7 +56,7 @@
 #include <qml/qmlfiledialog.h>
 #include <qml/quithandler.h>
 #include <qml/urlopener.h>
-#include <qml/walletqmlcontroller.h>
+#include <qml/walletmanager.h>
 
 #include <QtQml/qqml.h>
 
@@ -334,9 +334,9 @@ struct OptionsQmlModelForeign {
     QML_ANONYMOUS
 };
 
-struct WalletQmlControllerForeign {
+struct WalletManagerForeign {
     Q_GADGET
-    QML_FOREIGN(WalletQmlController)
+    QML_FOREIGN(WalletManager)
     QML_ANONYMOUS
 };
 

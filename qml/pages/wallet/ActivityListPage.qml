@@ -496,7 +496,7 @@ Page {
                 anchors.top: parent.top
                 anchors.topMargin: 64
                 width: Math.min(root.activityContentWidth, 440)
-                visible: ApplicationModels.walletController.initialized && activityFilterProxy.count === 0
+                visible: ApplicationModels.walletManager.initialized && activityFilterProxy.count === 0
                 spacing: 10
                 CoreText {
                     objectName: "activityEmptyStateTitle"
@@ -522,7 +522,7 @@ Page {
             }
 
             Column {
-                visible: !ApplicationModels.walletController.initialized
+                visible: !ApplicationModels.walletManager.initialized
                 anchors.top: parent.top
                 anchors.topMargin: 28
                 x: root.activitySideInset

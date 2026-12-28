@@ -19,12 +19,12 @@ OnboardingView {
     property string nameError: ""
     readonly property bool validXpub: root.fieldsView
         && root.fieldsView.xpubText.trim().length >= 100
-        && ApplicationModels.walletController.validateXpub(root.fieldsView.xpubText.trim())
+        && ApplicationModels.walletManager.validateXpub(root.fieldsView.xpubText.trim())
     readonly property bool passwordsMatch: root.fieldsView
         && root.fieldsView.passwordText.length > 0
         && root.fieldsView.passwordText === root.fieldsView.confirmText
-    readonly property bool canCreate: root.fieldsView && ApplicationModels.walletController.initialized && !creating
-        && !ApplicationModels.walletController.walletLoadInProgress && root.fieldsView.walletName.trim().length > 0
+    readonly property bool canCreate: root.fieldsView && ApplicationModels.walletManager.initialized && !creating
+        && !ApplicationModels.walletManager.walletLoadInProgress && root.fieldsView.walletName.trim().length > 0
         && (watchOnly ? validXpub : root.fieldsView.encryptWallet
             ? passwordsMatch && root.fieldsView.passwordLossAcknowledged
             : root.fieldsView.unencryptedWalletAcknowledged)
@@ -34,7 +34,7 @@ OnboardingView {
 
     function submit() {
         if (!canCreate) return
-        const availabilityError = ApplicationModels.walletController.walletNameAvailabilityError(root.fieldsView.walletName)
+        const availabilityError = ApplicationModels.walletManager.walletNameAvailabilityError(root.fieldsView.walletName)
         if (availabilityError.length > 0) {
             nameError = availabilityError
             return
@@ -69,8 +69,8 @@ OnboardingView {
     }
 
     Component.onCompleted: {
-        ApplicationModels.walletController.clearWalletCreateStatus()
-        ApplicationModels.walletController.clearWalletLoadStatus()
+        ApplicationModels.walletManager.clearWalletCreateStatus()
+        ApplicationModels.walletManager.clearWalletLoadStatus()
     }
     Component.onDestruction: clearSecrets()
 

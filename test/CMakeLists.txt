@@ -76,7 +76,7 @@ add_executable(bitcoinqml_unit_tests
   test_banlistmodel.cpp
   test_walletlistmodel.cpp
   test_bumptransactionmodel.cpp
-  test_walletqmlcontroller.cpp
+  test_walletmanager.cpp
   test_walletbackupmodel.cpp
   test_walletsecuritymodel.cpp
   test_walletsession.cpp

@@ -49,7 +49,7 @@ TestCase {
     function init() {
         motionMode = Theme.motion.mode
         paymentUriHandler.clearForTest()
-        walletController.setSelectedWallet("send-create-test-wallet")
+        walletManager.setSelectedWallet("send-create-test-wallet")
         testWalletModel.sendDraftSweepsWallet = false
         testWalletModel.currentTransactionSweepsWallet = false
         testWalletModel.useMaximumCalls = 0

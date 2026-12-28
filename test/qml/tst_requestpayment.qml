@@ -98,7 +98,7 @@ TestCase {
         testWalletModel.updatePaymentRequestResult = true
         testWalletModel.ensureReceivingAddressResult = true
         testWalletModel.receiveRequestReconciliationPending = false
-        walletController.closePaymentRequestDetailRequests = 0
+        walletManager.closePaymentRequestDetailRequests = 0
     }
 
     function test_formatRelativeTime_empty() {
@@ -797,12 +797,12 @@ TestCase {
         const card = createRequest(page)
         const id = card.request.id
         card.request.paymentReceived = data.paid
-        const opened = walletController.openReceiveRequests
+        const opened = walletManager.openReceiveRequests
         findChild(card, "paymentRequestMoreButton").clicked()
         tryCompare(findChild(card, "paymentRequestMoreMenu"), "opened", true)
         findChild(card, "requestPaymentAgainMenuButton").clicked()
         tryCompare(page.requestModal, "visible", false)
-        tryCompare(walletController, "openReceiveRequests", opened + 1)
+        tryCompare(walletManager, "openReceiveRequests", opened + 1)
         compare(testWalletModel.lastTemplateRequestId, id)
         compare(testPaymentRequest.id, "")
         compare(testPaymentRequest.noteSelf, "Lunch with Hal")

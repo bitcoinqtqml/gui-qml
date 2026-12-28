@@ -27,18 +27,18 @@ TestCase {
     }
 
     function init() {
-        walletController.reset()
-        walletController.initialized = true
-        walletController.isWalletLoaded = true
-        walletController.noWalletsFound = false
-        walletController.setOpenWallets([testWalletModel, testSecondWalletModel])
-        walletController.setSelectedWalletObject(testWalletModel)
+        walletManager.reset()
+        walletManager.initialized = true
+        walletManager.isWalletLoaded = true
+        walletManager.noWalletsFound = false
+        walletManager.setOpenWallets([testWalletModel, testSecondWalletModel])
+        walletManager.setSelectedWalletObject(testWalletModel)
         walletListModel.reset()
     }
 
     function cleanup() {
-        walletController.setOpenWallets([testWalletModel])
-        walletController.setSelectedWalletObject(testWalletModel)
+        walletManager.setOpenWallets([testWalletModel])
+        walletManager.setSelectedWalletObject(testWalletModel)
         testWalletModel.currentPaymentRequest.label = ""
         testSecondWalletModel.currentPaymentRequest.label = ""
     }
@@ -128,13 +128,13 @@ TestCase {
 
         // Selecting another wallet without touching the window, as an RPC
         // loadwallet does, must not leave typing going to the hidden view.
-        walletController.setSelectedWalletObject(testSecondWalletModel)
+        walletManager.setSelectedWalletObject(testSecondWalletModel)
         verify(!note.activeFocus)
         keyClick(Qt.Key_X)
         compare(note.text, "")
 
         // Leaving the wallet pages for the node page drops it too.
-        walletController.setSelectedWalletObject(testWalletModel)
+        walletManager.setSelectedWalletObject(testWalletModel)
         note.forceActiveFocus()
         verify(note.activeFocus)
         page.openNode()
@@ -158,7 +158,7 @@ TestCase {
 
         // The popup closes with the view and would hand focus back to the
         // button it was opened from, which is now hidden.
-        walletController.setSelectedWalletObject(testSecondWalletModel)
+        walletManager.setSelectedWalletObject(testSecondWalletModel)
         tryCompare(reviewPopup, "visible", false)
         wait(50)
         verify(!reviewButton.activeFocus)
@@ -173,7 +173,7 @@ TestCase {
         const second = page.viewForWallet(testSecondWalletModel)
         const opened = openFirstWalletPopups(page, first)
 
-        walletController.setSelectedWalletObject(testSecondWalletModel)
+        walletManager.setSelectedWalletObject(testSecondWalletModel)
         compare(page.activeView, second)
         compare(first.active, false)
         compare(first.visible, false)
@@ -196,7 +196,7 @@ TestCase {
         backup.open()
         compare(backup.visible, true)
 
-        walletController.setSelectedWalletObject(testSecondWalletModel)
+        walletManager.setSelectedWalletObject(testSecondWalletModel)
         compare(backup.visible, false)
     }
 
@@ -211,12 +211,12 @@ TestCase {
         compare(first.settingsStack.depth, 2)
         compare(first.settingsStack.currentItem.objectName, "addressListPage")
 
-        walletController.setSelectedWalletObject(testSecondWalletModel)
+        walletManager.setSelectedWalletObject(testSecondWalletModel)
         tryCompare(second.settingsStack, "parent", page.walletSettingsHost)
         verify(first.settingsStack.parent !== page.walletSettingsHost)
         compare(second.settingsStack.depth, 1)
 
-        walletController.setSelectedWalletObject(testWalletModel)
+        walletManager.setSelectedWalletObject(testWalletModel)
         tryCompare(first.settingsStack, "parent", page.walletSettingsHost)
         compare(first.settingsStack.depth, 2)
     }
@@ -228,25 +228,25 @@ TestCase {
         const backup = findChild(first.settingsStack, "walletSettingsBackupDialog")
 
         first.openPsbtImporter()
-        walletController.setSelectedWalletObject(testSecondWalletModel)
+        walletManager.setSelectedWalletObject(testSecondWalletModel)
         wait(50)
         compare(psbtOpen.visible, false)
 
         // Showing the first wallet again before the deferred open runs
         // does not revive it.
-        walletController.setSelectedWalletObject(testWalletModel)
+        walletManager.setSelectedWalletObject(testWalletModel)
         first.openPsbtImporter()
-        walletController.setSelectedWalletObject(testSecondWalletModel)
-        walletController.setSelectedWalletObject(testWalletModel)
+        walletManager.setSelectedWalletObject(testSecondWalletModel)
+        walletManager.setSelectedWalletObject(testWalletModel)
         wait(50)
         compare(psbtOpen.visible, false)
 
         page.openSettingsRoute("backup")
-        walletController.setSelectedWalletObject(testSecondWalletModel)
+        walletManager.setSelectedWalletObject(testSecondWalletModel)
         wait(50)
         compare(backup.visible, false)
 
-        walletController.setSelectedWalletObject(testWalletModel)
+        walletManager.setSelectedWalletObject(testWalletModel)
         page.openSettingsRoute("backup")
         tryCompare(backup, "visible", true)
     }
@@ -313,7 +313,7 @@ TestCase {
         verify(firstName !== null)
         compare(firstName.text, "Alice")
 
-        walletController.setSelectedWalletObject(testSecondWalletModel)
+        walletManager.setSelectedWalletObject(testSecondWalletModel)
         // The second wallet opens on its own last tab.
         compare(second.currentTab, WalletView.Activity)
         compare(findChild(page, "activityTabButton").checked, true)
@@ -321,7 +321,7 @@ TestCase {
         compare(second.currentTab, WalletView.Receive)
         compare(first.currentTab, WalletView.Send)
 
-        walletController.setSelectedWalletObject(testWalletModel)
+        walletManager.setSelectedWalletObject(testWalletModel)
         compare(page.viewForWallet(testWalletModel), first)
         compare(findChild(page, "sendTabButton").checked, true)
         compare(note.text, "rent")
@@ -331,7 +331,7 @@ TestCase {
         compare(findChild(second.receivePage, "requestPaymentYourNameInput").text, "")
 
         // Picking the wallet that is already shown changes nothing.
-        walletController.setSelectedWallet("reselect-same-wallet")
+        walletManager.setSelectedWallet("reselect-same-wallet")
         compare(page.viewForWallet(testWalletModel), first)
         compare(testWalletModel.currentPaymentRequest.label, "Alice")
         compare(firstName.text, "Alice")
@@ -344,16 +344,16 @@ TestCase {
         const second = page.viewForWallet(testSecondWalletModel)
         findChild(page, "activityTabButton").checked = true
 
-        walletController.requestOpenReceive(testSecondWalletModel)
+        walletManager.requestOpenReceive(testSecondWalletModel)
         compare(second.currentTab, WalletView.Receive)
         compare(first.currentTab, WalletView.Activity)
         // The shown wallet keeps its tab.
         compare(findChild(page, "activityTabButton").checked, true)
 
-        walletController.requestOpenWalletSettings(testSecondWalletModel)
+        walletManager.requestOpenWalletSettings(testSecondWalletModel)
         compare(findChild(page, "desktopWalletSettingsTabButton").checked, false)
 
-        walletController.requestOpenReceive(testWalletModel)
+        walletManager.requestOpenReceive(testWalletModel)
         compare(first.currentTab, WalletView.Receive)
         compare(findChild(page, "receiveTabButton").checked, true)
 
@@ -363,10 +363,10 @@ TestCase {
         verify(secondModal !== null)
         firstModal.open()
         tryCompare(firstModal, "opened", true)
-        walletController.requestClosePaymentRequestDetail(testSecondWalletModel)
+        walletManager.requestClosePaymentRequestDetail(testSecondWalletModel)
         wait(50)
         compare(firstModal.visible, true)
-        walletController.requestClosePaymentRequestDetail(testWalletModel)
+        walletManager.requestClosePaymentRequestDetail(testWalletModel)
         tryCompare(firstModal, "visible", false)
     }
 
@@ -383,14 +383,14 @@ TestCase {
         psbtOpen.open()
         compare(psbtOpen.visible, true)
 
-        walletController.setOpenWallets([testWalletModel])
+        walletManager.setOpenWallets([testWalletModel])
         tryCompare(page.walletViews, "count", 1)
         verify(destroyed)
         verify(reviewDestroyed)
         compare(page.viewForWallet(testSecondWalletModel), null)
         compare(page.activeView.wallet, testWalletModel)
 
-        walletController.setOpenWallets([testWalletModel, testSecondWalletModel])
+        walletManager.setOpenWallets([testWalletModel, testSecondWalletModel])
         tryCompare(page.walletViews, "count", 2)
         verify(page.viewForWallet(testSecondWalletModel) !== null)
     }
@@ -400,18 +400,18 @@ TestCase {
         findChild(page, "peersTabButton").checked = true
 
         page.openWallet(testSecondWalletModel)
-        compare(walletController.lastSelectedWalletName, "second")
+        compare(walletManager.lastSelectedWalletName, "second")
 
-        walletController.setSelectedWalletObject(testSecondWalletModel)
+        walletManager.setSelectedWalletObject(testSecondWalletModel)
         page.openWallet(testSecondWalletModel)
         compare(findChild(page, "activityTabButton").checked, true)
         compare(page.activeView.wallet, testSecondWalletModel)
 
-        walletController.setSelectedWalletObject(testWalletModel)
-        walletController.setOpenWallets([testWalletModel])
-        walletController.reset()
+        walletManager.setSelectedWalletObject(testWalletModel)
+        walletManager.setOpenWallets([testWalletModel])
+        walletManager.reset()
         page.openWallet(testSecondWalletModel)
-        compare(walletController.lastSelectedWalletName, "")
+        compare(walletManager.lastSelectedWalletName, "")
     }
 
     function test_unloading_wallet_loses_its_view_before_it_leaves_the_list() {
@@ -420,13 +420,13 @@ TestCase {
             testSecondWalletModel.available = false
             tryCompare(page.walletViews, "count", 1)
             compare(page.viewForWallet(testSecondWalletModel), null)
-            compare(walletController.openWallets.length, 2)
+            compare(walletManager.openWallets.length, 2)
         } finally {
             testSecondWalletModel.available = true
         }
     }
 
-    // The real controller order: the unloading wallet turns unavailable,
+    // The real wallet manager order: the unloading wallet turns unavailable,
     // and on a later event loop pass the next wallet is selected and the
     // unloaded one leaves the open wallet list.
     function test_unloading_the_selected_wallet_shows_the_next_wallet() {
@@ -437,8 +437,8 @@ TestCase {
             testWalletModel.available = false
             wait(0)
             compare(page.walletTabSelected, true)
-            walletController.setSelectedWalletObject(testSecondWalletModel)
-            walletController.setOpenWallets([testSecondWalletModel])
+            walletManager.setSelectedWalletObject(testSecondWalletModel)
+            walletManager.setOpenWallets([testSecondWalletModel])
             wait(50)
             compare(page.activeView, second)
             compare(page.walletTabSelected, true)
@@ -453,11 +453,11 @@ TestCase {
     function test_closing_the_last_wallet_leaves_the_wallet_tabs() {
         const page = createShell()
         findChild(page, "sendTabButton").checked = true
-        walletController.setWalletLoaded(false)
-        walletController.setOpenWallets([])
+        walletManager.setWalletLoaded(false)
+        walletManager.setOpenWallets([])
         tryCompare(page.walletViews, "count", 0)
         tryCompare(findChild(page, "blockClockTabButton"), "checked", true)
-        walletController.setWalletLoaded(true)
+        walletManager.setWalletLoaded(true)
     }
 
     Component {

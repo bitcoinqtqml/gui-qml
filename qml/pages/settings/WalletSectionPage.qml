@@ -19,7 +19,7 @@ SettingsPage {
     property var wallet: null
     property string errorText: ""
     readonly property bool walletLoaded: root.wallet !== null
-    readonly property bool noWalletsAvailable: ApplicationModels.walletController.noWalletsFound
+    readonly property bool noWalletsAvailable: ApplicationModels.walletManager.noWalletsFound
     readonly property bool canManagePassphrase: root.wallet !== null && root.wallet.canManagePassphrase
 
     signal selectWalletRequested()

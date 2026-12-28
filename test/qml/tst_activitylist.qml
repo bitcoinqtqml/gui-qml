@@ -111,9 +111,9 @@ TestCase {
     function init() {
         motionMode = Theme.motion.mode
         Theme.paletteId = "core-dark"
-        walletController.reset()
-        walletController.initialized = true
-        walletController.setSelectedWalletObject(testWalletModel)
+        walletManager.reset()
+        walletManager.initialized = true
+        walletManager.setSelectedWalletObject(testWalletModel)
         nodeModel.setBlockSyncActiveForTest(false)
         testTransactionActivityModel.loading = false
         testTransactionActivityModel.loadError = ""

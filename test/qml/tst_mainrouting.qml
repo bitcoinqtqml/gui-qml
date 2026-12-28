@@ -66,13 +66,13 @@ TestCase {
         for (const uri of uris) paymentUriHandler.queueForTest(uri)
         walletAvailable = wallet_enabled
         preInitOnboardingRan = preinit_onboarding_ran || false
-        walletController.reset()
+        walletManager.reset()
         walletListModel.reset()
-        walletController.setInitialized(initialized === undefined ? true : initialized)
-        walletController.setWalletLoaded(!no_wallets_found)
-        walletController.setNoWalletsFound(no_wallets_found || false)
-        walletController.setOpenWallets(no_wallets_found ? [] : [testWalletModel])
-        walletController.setSelectedWalletObject(testWalletModel)
+        walletManager.setInitialized(initialized === undefined ? true : initialized)
+        walletManager.setWalletLoaded(!no_wallets_found)
+        walletManager.setNoWalletsFound(no_wallets_found || false)
+        walletManager.setOpenWallets(no_wallets_found ? [] : [testWalletModel])
+        walletManager.setSelectedWalletObject(testWalletModel)
         walletListModel.setWalletDirLoaded(wallet_dir_loaded === undefined ? true : wallet_dir_loaded)
         windowUnderTest = mainWindowComponent.createObject(null)
         verify(windowUnderTest !== null)
@@ -213,8 +213,8 @@ TestCase {
             "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8"
         findChild(form, "createWalletFormCreateButton").clicked()
         tryVerify(function() { return findChild(wizard, "walletCreationReadyPage") !== null })
-        walletController.setOpenWallets([testWalletModel])
-        walletController.setWalletLoaded(true)
+        walletManager.setOpenWallets([testWalletModel])
+        walletManager.setWalletLoaded(true)
         findChild(wizard, "createWalletReadyDoneButton").clicked()
 
         tryCompare(findChild(window, "walletCreationModal"), "visible", false)
@@ -334,7 +334,7 @@ TestCase {
         const window = createMain(true, true, true, false, false)
         verify(findChild(window, "desktopWalletsPage") !== null)
         verify(findChild(window, "createWalletWizard") === null)
-        walletController.setInitialized(true)
+        walletManager.setInitialized(true)
         walletListModel.setWalletDirLoaded(true)
         tryCompare(findChild(window, "walletCreationModal"), "visible", true)
         verify(findChild(window, "desktopWalletsPage") !== null)
@@ -349,7 +349,7 @@ TestCase {
         const window = createMain(true, true, false, false, false)
         verify(findChild(window, "desktopWalletsPage") !== null)
         verify(findChild(window, "createWalletWizard") === null)
-        walletController.setInitialized(true)
+        walletManager.setInitialized(true)
         walletListModel.setWalletDirLoaded(true)
         tryVerify(function() {
             return findChild(window, "desktopWalletsPage") !== null
@@ -369,57 +369,57 @@ TestCase {
     function test_background_import_success_offers_to_open_wallet() {
         const window = createMain(true)
         compare(findChild(window, "walletCreationModal").opened, false)
-        walletController.setOpenWallets([testWalletModel, testSecondWalletModel])
-        walletController.lastImportedWalletName = "imported"
-        walletController.walletImportSucceeded(testSecondWalletModel)
+        walletManager.setOpenWallets([testWalletModel, testSecondWalletModel])
+        walletManager.lastImportedWalletName = "imported"
+        walletManager.walletImportSucceeded(testSecondWalletModel)
         const toast = findChild(window, "walletImportSucceededToast")
         tryCompare(toast, "visible", true)
         compare(findChild(toast, "walletImportSucceededToastText").text, "Wallet \"imported\" was imported.")
         compare(toast.dismissAfter, 0)
-        verify(walletController.lastSelectedWalletName !== testSecondWalletModel.name)
+        verify(walletManager.lastSelectedWalletName !== testSecondWalletModel.name)
         toast.actionTriggered()
-        compare(walletController.lastSelectedWalletName, testSecondWalletModel.name)
+        compare(walletManager.lastSelectedWalletName, testSecondWalletModel.name)
         tryCompare(toast, "visible", false)
     }
 
     function test_import_success_toast_hides_when_the_wallet_closes() {
         const window = createMain(true)
-        walletController.setOpenWallets([testWalletModel, testSecondWalletModel])
-        walletController.lastImportedWalletName = "imported"
-        walletController.walletImportSucceeded(testSecondWalletModel)
+        walletManager.setOpenWallets([testWalletModel, testSecondWalletModel])
+        walletManager.lastImportedWalletName = "imported"
+        walletManager.walletImportSucceeded(testSecondWalletModel)
         const toast = findChild(window, "walletImportSucceededToast")
         tryCompare(toast, "visible", true)
 
-        walletController.setOpenWallets([testSecondWalletModel])
+        walletManager.setOpenWallets([testSecondWalletModel])
         compare(toast.visible, true)
-        walletController.setOpenWallets([testWalletModel])
+        walletManager.setOpenWallets([testWalletModel])
         tryCompare(toast, "visible", false)
     }
 
     function test_import_success_toast_waits_for_another_wallet_load() {
         const window = createMain(true)
-        walletController.setOpenWallets([testWalletModel, testSecondWalletModel])
-        walletController.lastImportedWalletName = "imported"
-        walletController.walletImportSucceeded(testSecondWalletModel)
+        walletManager.setOpenWallets([testWalletModel, testSecondWalletModel])
+        walletManager.lastImportedWalletName = "imported"
+        walletManager.walletImportSucceeded(testSecondWalletModel)
         const toast = findChild(window, "walletImportSucceededToast")
         tryCompare(toast, "visible", true)
 
-        walletController.walletLoadInProgress = true
+        walletManager.walletLoadInProgress = true
         compare(toast.actionEnabled, false)
-        walletController.walletLoadInProgress = false
+        walletManager.walletLoadInProgress = false
         compare(toast.actionEnabled, true)
     }
 
     function test_import_failure_replaces_earlier_success_toast() {
         const window = createMain(true)
-        walletController.setOpenWallets([testWalletModel, testSecondWalletModel])
-        walletController.lastImportedWalletName = "imported"
-        walletController.walletImportSucceeded(testSecondWalletModel)
+        walletManager.setOpenWallets([testWalletModel, testSecondWalletModel])
+        walletManager.lastImportedWalletName = "imported"
+        walletManager.walletImportSucceeded(testSecondWalletModel)
         const successToast = findChild(window, "walletImportSucceededToast")
         tryCompare(successToast, "visible", true)
 
-        walletController.walletImportError = "Import failed"
-        walletController.walletImportFailed()
+        walletManager.walletImportError = "Import failed"
+        walletManager.walletImportFailed()
         tryCompare(findChild(window, "walletImportFailedToast"), "visible", true)
         tryCompare(successToast, "visible", false)
     }
@@ -428,14 +428,14 @@ TestCase {
         const window = createMain(true)
         findChild(window, "desktopMenuActions").createWallet.trigger()
         tryCompare(findChild(window, "walletCreationModal"), "opened", true)
-        walletController.lastImportedWalletName = "imported"
-        walletController.walletImportSucceeded(testSecondWalletModel)
+        walletManager.lastImportedWalletName = "imported"
+        walletManager.walletImportSucceeded(testSecondWalletModel)
         compare(findChild(window, "walletImportSucceededToast").visible, false)
     }
 
     function startBackgroundImport(window, name) {
-        walletController.importingWalletName = name
-        walletController.walletImportInProgress = true
+        walletManager.importingWalletName = name
+        walletManager.walletImportInProgress = true
         compare(findChild(window, "walletCreationModal").opened, false)
     }
 
@@ -486,9 +486,9 @@ TestCase {
         quitDuringImportButton(popup, "quitDuringImportCancelButton").clicked()
         tryCompare(popup, "opened", false)
         compare(shutdownSpy.count, 0)
-        compare(walletController.walletImportInProgress, true)
+        compare(walletManager.walletImportInProgress, true)
 
-        walletController.walletImportInProgress = false
+        walletManager.walletImportInProgress = false
         quitHandler.requestQuitForTest()
         compare(shutdownSpy.count, 1)
     }
@@ -522,7 +522,7 @@ TestCase {
 
         findChild(window, "desktopMenuActions").exit.trigger()
         tryCompare(popup, "opened", true)
-        walletController.walletImportInProgress = false
+        walletManager.walletImportInProgress = false
         tryCompare(popup, "opened", false)
         compare(shutdownSpy.count, 0)
     }
@@ -559,10 +559,10 @@ TestCase {
         const window = createMain(true)
         const modal = findChild(window, "walletCreationModal")
         startBackgroundImport(window, "bigwallet")
-        walletController.walletImportInProgress = false
-        walletController.importingWalletName = ""
-        walletController.walletImportError = "Failed to rescan the wallet during initialization"
-        walletController.walletImportFailed()
+        walletManager.walletImportInProgress = false
+        walletManager.importingWalletName = ""
+        walletManager.walletImportError = "Failed to rescan the wallet during initialization"
+        walletManager.walletImportFailed()
 
         const toast = findChild(window, "walletImportFailedToast")
         tryCompare(toast, "visible", true)
@@ -578,33 +578,33 @@ TestCase {
 
     function test_newer_import_error_hides_import_failure_toast() {
         const window = createMain(true)
-        walletController.walletImportError = "Import failed"
-        walletController.walletImportFailed()
+        walletManager.walletImportError = "Import failed"
+        walletManager.walletImportFailed()
         const toast = findChild(window, "walletImportFailedToast")
         tryCompare(toast, "visible", true)
-        walletController.walletImportError = ""
+        walletManager.walletImportError = ""
         tryCompare(toast, "visible", false)
     }
 
     function test_wallet_switch_keeps_import_failure_details() {
         const window = createMain(true)
-        walletController.walletImportError = "Import failed"
-        walletController.walletImportFailed()
+        walletManager.walletImportError = "Import failed"
+        walletManager.walletImportFailed()
         const toast = findChild(window, "walletImportFailedToast")
         tryCompare(toast, "visible", true)
 
         // Selecting another wallet clears the shared load error.
-        walletController.walletLoadError = ""
+        walletManager.walletLoadError = ""
         compare(toast.visible, true)
-        compare(walletController.walletImportErrorDescription, "Import failed")
+        compare(walletManager.walletImportErrorDescription, "Import failed")
     }
 
     function test_import_failure_with_modal_open_shows_no_toast() {
         const window = createMain(true)
         findChild(window, "desktopMenuActions").createWallet.trigger()
         tryCompare(findChild(window, "walletCreationModal"), "opened", true)
-        walletController.walletLoadError = "Import failed"
-        walletController.walletImportFailed()
+        walletManager.walletLoadError = "Import failed"
+        walletManager.walletImportFailed()
         compare(findChild(window, "walletImportFailedToast").visible, false)
     }
 
@@ -634,7 +634,7 @@ TestCase {
         wait(50)
         compare(paymentUriHandler.deliveryInFlight, true)
 
-        walletController.setOpenWallets([])
+        walletManager.setOpenWallets([])
         tryCompare(paymentUriHandler, "deliveryInFlight", false)
         compare(paymentUriHandler.hasPendingRequest, true)
         compare(paymentUriHandler.pendingRequest(), "bitcoin:bcrt1qroutingaddress")
@@ -672,14 +672,14 @@ TestCase {
         const window = createMain(true)
         motionMode = Theme.motion.mode
         Theme.motion.mode = "full"
-        walletController.setOpenWallets([testWalletModel, testSecondWalletModel])
+        walletManager.setOpenWallets([testWalletModel, testSecondWalletModel])
         const wallets = findChild(window, "desktopWalletsPage")
         tryVerify(function() { return wallets.activeView !== null })
         const first = wallets.activeView
         const firstReview = findChild(first.sendPage, "sendPaymentRequestReviewPopup")
         tryCompare(firstReview, "opened", true)
 
-        walletController.setSelectedWalletObject(testSecondWalletModel)
+        walletManager.setSelectedWalletObject(testSecondWalletModel)
         tryVerify(function() { return wallets.activeView !== null && wallets.activeView !== first })
         const second = wallets.activeView
         const secondReview = findChild(second.sendPage, "sendPaymentRequestReviewPopup")
@@ -709,8 +709,8 @@ TestCase {
         wallets.openReceive()
         tryCompare(firstReview, "visible", false)
 
-        walletController.setOpenWallets([testWalletModel, testSecondWalletModel])
-        walletController.setSelectedWalletObject(testSecondWalletModel)
+        walletManager.setOpenWallets([testWalletModel, testSecondWalletModel])
+        walletManager.setSelectedWalletObject(testSecondWalletModel)
         tryVerify(function() { return wallets.activeView !== null && wallets.activeView !== first })
         const second = wallets.activeView
         const secondReview = findChild(second.sendPage, "sendPaymentRequestReviewPopup")
@@ -881,12 +881,12 @@ TestCase {
     function test_payment_uri_waits_for_wallet_loading_before_no_wallet_notice() {
         const window = createMain(true, false, true)
         const notice = findChild(window, "paymentUriNoWalletPopup")
-        walletController.walletLoadInProgress = true
+        walletManager.walletLoadInProgress = true
         paymentUriHandler.queueForTest("bitcoin:bcrt1qwaiting")
         wait(0)
         compare(notice.visible, false)
         verify(paymentUriHandler.hasPendingRequest)
-        walletController.walletLoadInProgress = false
+        walletManager.walletLoadInProgress = false
         tryCompare(notice, "opened", true)
         notice.cancel()
         tryCompare(paymentUriHandler, "hasPendingRequest", false)
@@ -914,7 +914,7 @@ TestCase {
         const window = createMain(true, true, true, false, false)
         const notice = findChild(window, "paymentUriNoWalletPopup")
         const creation = findChild(window, "walletCreationModal")
-        walletController.setInitialized(true)
+        walletManager.setInitialized(true)
         walletListModel.setWalletDirLoaded(true)
         tryCompare(creation, "opened", true)
         wait(50)
@@ -935,17 +935,17 @@ TestCase {
         verify(notice !== null)
         tryCompare(notice, "opened", true)
 
-        walletController.setNoWalletsFound(false)
-        walletController.setOpenWallets([testWalletModel])
-        walletController.setWalletLoaded(true)
+        walletManager.setNoWalletsFound(false)
+        walletManager.setOpenWallets([testWalletModel])
+        walletManager.setWalletLoaded(true)
         tryCompare(notice, "visible", false)
         const wallets = findChild(window, "desktopWalletsPage")
         tryVerify(function() { return wallets.activeView !== null })
         const review = findChild(wallets.activeView.sendPage, "sendPaymentRequestReviewPopup")
         tryCompare(review, "opened", true)
 
-        walletController.setOpenWallets([])
-        walletController.setWalletLoaded(false)
+        walletManager.setOpenWallets([])
+        walletManager.setWalletLoaded(false)
         tryCompare(notice, "opened", true)
         compare(paymentUriHandler.hasPendingRequest, true)
     }
@@ -953,7 +953,7 @@ TestCase {
     function test_no_wallet_notice_waits_for_a_legacy_wallet_migration() {
         paymentUris = ["bitcoin:bcrt1qroutingaddress"]
         const window = createMain(true, false, true)
-        walletController.setNoWalletsFound(false)
+        walletManager.setNoWalletsFound(false)
         const notice = findChild(window, "paymentUriNoWalletPopup")
         const walletSelect = findChild(window, "walletSelectPopup")
         const migration = findChild(window, "walletMigrationPopup")

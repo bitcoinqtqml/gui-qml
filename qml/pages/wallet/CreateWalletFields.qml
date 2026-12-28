@@ -47,8 +47,8 @@ ColumnLayout {
         fieldBackgroundColor: Theme.color.surface2
         onTextEdited: {
             fields.nameEdited()
-            ApplicationModels.walletController.clearWalletCreateStatus()
-            ApplicationModels.walletController.clearWalletLoadStatus()
+            ApplicationModels.walletManager.clearWalletCreateStatus()
+            ApplicationModels.walletManager.clearWalletLoadStatus()
         }
     }
 
@@ -88,7 +88,7 @@ ColumnLayout {
             labelSpacing: 6
             messageSpacing: 8
             fieldBackgroundColor: Theme.color.surface2
-            onTextEdited: ApplicationModels.walletController.clearWalletCreateStatus()
+            onTextEdited: ApplicationModels.walletManager.clearWalletCreateStatus()
         }
         PasswordTextField {
             id: confirmEntry
@@ -105,7 +105,7 @@ ColumnLayout {
             fieldBackgroundColor: Theme.color.surface2
             errorText: text.length > 0 && passwordEntry.text !== text
                 ? qsTr("Passwords don't match") : ""
-            onTextEdited: ApplicationModels.walletController.clearWalletCreateStatus()
+            onTextEdited: ApplicationModels.walletManager.clearWalletCreateStatus()
         }
 
         CheckBox {
@@ -140,7 +140,7 @@ ColumnLayout {
         fieldBackgroundColor: Theme.color.surface2
         errorText: text.trim().length > 0 && !fields.validXpub
             ? qsTr("Enter a valid extended public key (xpub)") : ""
-        onTextEdited: ApplicationModels.walletController.clearWalletLoadStatus()
+        onTextEdited: ApplicationModels.walletManager.clearWalletLoadStatus()
     }
 
     CoreText {
@@ -148,7 +148,7 @@ ColumnLayout {
         visible: text.length > 0
         Layout.fillWidth: true
         text: fields.nameError.length > 0 ? fields.nameError
-            : fields.watchOnly ? ApplicationModels.walletController.walletLoadError : ApplicationModels.walletController.walletCreateError
+            : fields.watchOnly ? ApplicationModels.walletManager.walletLoadError : ApplicationModels.walletManager.walletCreateError
         color: Theme.color.dangerText
         textStyle: Theme.text.caption
         wrapMode: Text.WordWrap

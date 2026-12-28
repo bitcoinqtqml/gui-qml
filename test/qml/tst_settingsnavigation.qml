@@ -161,10 +161,10 @@ TestCase {
         optionsModel.mempoolSettingsDirty = false
         nodeModel.resetMempoolInfoPollingTestState()
         optionsModel.clearCoreSettingStatusesForTest()
-        walletController.reset()
+        walletManager.reset()
         externalSignerModel.reset()
-        walletController.setWalletLoaded(true)
-        walletController.selectedWallet.isEncrypted = false
+        walletManager.setWalletLoaded(true)
+        walletManager.selectedWallet.isEncrypted = false
         const proxySetting = optionsModel.coreSettings.entry("proxy")
         const onionSetting = optionsModel.coreSettings.entry("onion")
         proxySetting.enabled = false
@@ -841,7 +841,7 @@ TestCase {
         const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
         verify(view !== null)
         view.selectSection("wallet")
-        walletController.setWalletLoaded(false)
+        walletManager.setWalletLoaded(false)
 
         const heading = findChild(view, "walletSettingsEmptyHeading")
         const title = findChild(view, "walletSettingsEmptyHeadingTitle")
@@ -851,13 +851,13 @@ TestCase {
         verify(action !== null)
         compare(title.horizontalAlignment, Text.AlignHCenter)
 
-        walletController.noWalletsFound = true
+        walletManager.noWalletsFound = true
         compare(heading.title, "")
         compare(title.visible, false)
         compare(heading.description, "Add a wallet to manage its settings.")
         compare(action.text, "Add wallet…")
 
-        walletController.noWalletsFound = false
+        walletManager.noWalletsFound = false
         compare(heading.title, "No wallet selected")
         compare(title.visible, true)
         compare(heading.description, "Select a wallet to manage wallet-specific settings.")

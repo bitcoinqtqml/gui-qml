@@ -37,7 +37,7 @@ NODE_ALLOWED = {
     "qml/models/walletqmlmodel.cpp",
     "qml/nodesession.h",
     "qml/nodesession.cpp",
-    "qml/walletqmlcontroller.cpp",
+    "qml/walletmanager.cpp",
 }
 
 # Files allowed to include <QSettings> or construct QSettings directly (startup / migration / PreferencesStore).
@@ -54,10 +54,10 @@ QSETTINGS_ALLOWED = {
 
 # Files allowed to reference interfaces::Wallet in session callbacks or wallet-strand helpers.
 WALLET_ALLOWED = {
+    "qml/walletmanager.h",
+    "qml/walletmanager.cpp",
     "qml/walletsession.h",
     "qml/walletsession.cpp",
-    "qml/walletqmlcontroller.h",
-    "qml/walletqmlcontroller.cpp",
     "qml/models/addresslistmodel.h",
     "qml/models/addresslistmodel.cpp",
     "qml/models/bumptransactionmodel.cpp",

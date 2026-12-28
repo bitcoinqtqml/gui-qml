@@ -19,7 +19,7 @@ TestCase {
     }
 
     function init() {
-        walletController.reset()
+        walletManager.reset()
         walletListModel.reset()
     }
 
@@ -147,7 +147,7 @@ TestCase {
         keyClick(Qt.Key_Down)
         tryCompare(second, "activeFocus", true)
         keyClick(Qt.Key_Return)
-        compare(walletController.lastSelectedWalletName, "secondarywallet")
+        compare(walletManager.lastSelectedWalletName, "secondarywallet")
     }
 
     function test_closed_wallet_menu_opens_wallet() {
@@ -161,7 +161,7 @@ TestCase {
         compare(findChild(row, "walletSelectSettings_secondarywallet").visible, false)
         compare(findChild(row, "walletSelectClose_secondarywallet").visible, false)
         open.clicked()
-        compare(walletController.lastSelectedWalletName, "secondarywallet")
+        compare(walletManager.lastSelectedWalletName, "secondarywallet")
     }
 
     function test_ellipsis_toggles_context_menu_data() {
@@ -242,8 +242,8 @@ TestCase {
         compare(spy.signalArguments[0][0], "testwallet")
         // The selector closes itself before the confirmation popup appears.
         tryCompare(popup, "opened", false)
-        // No direct controller call — that happens after the confirmation popup.
-        compare(walletController.closeWalletCalls, 0)
+        // No direct walletManager call — that happens after the confirmation popup.
+        compare(walletManager.closeWalletCalls, 0)
     }
 
     function test_loading_and_error_do_not_show_loaded_actions() {
@@ -269,7 +269,7 @@ TestCase {
         const list = findChild(popup, "walletSelectList")
         const openRow = list.itemAtIndex(0)
         const importingRow = list.itemAtIndex(1)
-        walletController.walletImportInProgress = true
+        walletManager.walletImportInProgress = true
         walletListModel.setImportingWallet("secondarywallet")
 
         compare(importingRow.statusText, "Importing…")
@@ -279,9 +279,9 @@ TestCase {
         compare(findChild(popup, "walletSelectAddWalletButton").enabled, false)
 
         importingRow.clicked()
-        compare(walletController.lastSelectedWalletName, "")
+        compare(walletManager.lastSelectedWalletName, "")
         openRow.clicked()
-        compare(walletController.lastSelectedWalletName, "testwallet")
+        compare(walletManager.lastSelectedWalletName, "testwallet")
     }
 
     function test_settings_action_targets_its_wallet() {

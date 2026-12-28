@@ -34,12 +34,12 @@ TestCase {
     }
 
     function init() {
-        walletController.reset()
-        walletController.initialized = true
-        walletController.isWalletLoaded = true
-        walletController.noWalletsFound = false
-        walletController.setOpenWallets([testWalletModel])
-        walletController.setSelectedWalletObject(testWalletModel)
+        walletManager.reset()
+        walletManager.initialized = true
+        walletManager.isWalletLoaded = true
+        walletManager.noWalletsFound = false
+        walletManager.setOpenWallets([testWalletModel])
+        walletManager.setSelectedWalletObject(testWalletModel)
         walletListModel.reset()
         nodeModel.numPeers = 0
         nodeModel.initialSyncComplete = false
@@ -332,7 +332,7 @@ TestCase {
         verify(badge !== null)
         verify(typeIcon !== null)
         try {
-            walletController.isWalletLoaded = true
+            walletManager.isWalletLoaded = true
             testWalletModel.available = false
             compare(badge.noWalletLoaded, true)
             compare(typeIcon.visible, false)

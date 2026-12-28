@@ -73,7 +73,7 @@ Rules:
 
 - Controls never import `components`. If a control needs something from
   components, it is either not a control or that piece belongs in controls.
-- A control does not read app models (`walletController`, `nodeModel` and so
+- A control does not read app models (`walletManager`, `nodeModel` and so
   on). The page or component passes the data in.
 - Put something in controls only when it is not tied to one feature. A menu
   for one feature (TransactionActionsMenu, PeerActionsMenu) is a component.

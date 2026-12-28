@@ -89,7 +89,7 @@ def boot_mode(extra_args, config_disabled=False, settings_disabled=False, wallet
                     "desktopWalletSettingsTabButton",
                 } & objects
                 assert not unexpected, f"Wallet UI should not be instantiated in -disablewallet mode: {sorted(unexpected)}"
-            for context_property in ("walletController", "walletListModel"):
+            for context_property in ("walletManager", "walletListModel"):
                 assert gui.get_context_property(context_property)["exists"] == wallet_enabled, context_property
 
 

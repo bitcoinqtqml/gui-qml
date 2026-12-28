@@ -20,7 +20,7 @@ Page {
     property string pendingMigrationPath: ""
     // The wallet shown in the window. Wallet pages never look this up
     // themselves; each WalletView gets its wallet when it is created.
-    readonly property var activeWallet: ApplicationModels.walletController.isWalletLoaded ? ApplicationModels.walletController.selectedWallet : null
+    readonly property var activeWallet: ApplicationModels.walletManager.isWalletLoaded ? ApplicationModels.walletManager.selectedWallet : null
     readonly property WalletView activeView: {
         walletViews.count
         return root.viewForWallet(root.activeWallet)
@@ -124,8 +124,8 @@ Page {
 
     // Show a wallet's Activity, as long as that wallet is still open.
     function openWallet(wallet) {
-        if (!wallet || wallet.available === false || ApplicationModels.walletController.openWallets.indexOf(wallet) < 0) return
-        if (ApplicationModels.walletController.selectedWallet !== wallet) ApplicationModels.walletController.setSelectedWallet(wallet.name)
+        if (!wallet || wallet.available === false || ApplicationModels.walletManager.openWallets.indexOf(wallet) < 0) return
+        if (ApplicationModels.walletManager.selectedWallet !== wallet) ApplicationModels.walletManager.setSelectedWallet(wallet.name)
         if (root.activeWallet === wallet) root.showWalletTab(WalletView.Activity)
     }
 
@@ -136,7 +136,7 @@ Page {
     readonly property bool walletSelectionOpen: walletSelect.visible
         || migrationRequiredPopup.visible
         || migrationPassphrasePopup.visible
-        || ApplicationModels.walletController.walletMigrationInProgress
+        || ApplicationModels.walletManager.walletMigrationInProgress
 
     function openSend() {
         if (root.activeView) root.showWalletTab(WalletView.Send)
@@ -147,7 +147,7 @@ Page {
     }
 
     function toggleWalletSelection() {
-        if (!ApplicationModels.walletController.initialized) {
+        if (!ApplicationModels.walletManager.initialized) {
             return
         }
         if (walletSelect.visible) {
@@ -155,7 +155,7 @@ Page {
             return
         }
         ApplicationModels.walletListModel.listWalletDir()
-        if (ApplicationModels.walletController.noWalletsFound) {
+        if (ApplicationModels.walletManager.noWalletsFound) {
             root.addWallet()
         } else {
             walletSelect.open()
@@ -163,11 +163,11 @@ Page {
     }
 
     function openWalletSelection() {
-        if (!ApplicationModels.walletController.initialized) {
+        if (!ApplicationModels.walletManager.initialized) {
             return
         }
         ApplicationModels.walletListModel.listWalletDir()
-        if (ApplicationModels.walletController.noWalletsFound) {
+        if (ApplicationModels.walletManager.noWalletsFound) {
             root.addWallet()
         } else {
             walletSelect.open()
@@ -192,7 +192,7 @@ Page {
     }
 
     Connections {
-        target: ApplicationModels.walletController
+        target: ApplicationModels.walletManager
         function onWalletLoadStateChanged(name, state, error) {
             if (state === WalletListModel.LoadError) {
                 loadErrorPopup.message = error
@@ -220,17 +220,17 @@ Page {
             if (root.pendingMigrationPath.length === 0) {
                 return
             }
-            if (ApplicationModels.walletController.walletMigrationError.toLowerCase().indexOf("passphrase") !== -1) {
+            if (ApplicationModels.walletManager.walletMigrationError.toLowerCase().indexOf("passphrase") !== -1) {
                 const showPassphraseError = migrationPassphrasePopup.opened
                 migrationRequiredPopup.close()
                 migrationPassphrasePopup.busy = false
-                migrationPassphrasePopup.errorText = showPassphraseError ? ApplicationModels.walletController.walletMigrationError : ""
+                migrationPassphrasePopup.errorText = showPassphraseError ? ApplicationModels.walletManager.walletMigrationError : ""
                 migrationPassphrasePopup.open()
             } else {
                 migrationPassphrasePopup.busy = false
                 migrationPassphrasePopup.close()
                 migrationRequiredPopup.busy = false
-                migrationRequiredPopup.errorText = ApplicationModels.walletController.walletMigrationError
+                migrationRequiredPopup.errorText = ApplicationModels.walletManager.walletMigrationError
                 migrationRequiredPopup.open()
             }
         }
@@ -241,16 +241,16 @@ Page {
         leftItem: WalletBadge {
             objectName: "walletBadge"
             checked: walletSelect.visible
-            walletType: ApplicationModels.walletController.selectedWallet.keyScheme
-            text: ApplicationModels.walletController.selectedWallet.displayName
-            balance: ApplicationModels.walletController.selectedWallet.balance
-            balanceSatoshi: ApplicationModels.walletController.selectedWallet.balanceSatoshi
-            loading: !ApplicationModels.walletController.initialized
-            noWalletLoaded: !ApplicationModels.walletController.isWalletLoaded
-                || !ApplicationModels.walletController.selectedWallet
-                || !ApplicationModels.walletController.selectedWallet.available
-            noWalletsFound: ApplicationModels.walletController.noWalletsFound
-            keySchemeKind: ApplicationModels.walletController.selectedWallet.keySchemeKind
+            walletType: ApplicationModels.walletManager.selectedWallet.keyScheme
+            text: ApplicationModels.walletManager.selectedWallet.displayName
+            balance: ApplicationModels.walletManager.selectedWallet.balance
+            balanceSatoshi: ApplicationModels.walletManager.selectedWallet.balanceSatoshi
+            loading: !ApplicationModels.walletManager.initialized
+            noWalletLoaded: !ApplicationModels.walletManager.isWalletLoaded
+                || !ApplicationModels.walletManager.selectedWallet
+                || !ApplicationModels.walletManager.selectedWallet.available
+            noWalletsFound: ApplicationModels.walletManager.noWalletsFound
+            keySchemeKind: ApplicationModels.walletManager.selectedWallet.keySchemeKind
 
             onClicked: {
                 root.toggleWalletSelection()
@@ -268,7 +268,7 @@ Page {
                     root.addWallet()
                 }
                 onWalletSettingsRequested: (name, format) => {
-                    ApplicationModels.walletController.setSelectedWallet(name, format)
+                    ApplicationModels.walletManager.setSelectedWallet(name, format)
                     root.openSettingsRoute("wallet")
                 }
                 onCloseWalletRequested: (name) => {
@@ -278,7 +278,7 @@ Page {
             }
         }
         centerItem: RowLayout {
-            visible: ApplicationModels.walletController.isWalletLoaded
+            visible: ApplicationModels.walletManager.isWalletLoaded
             WalletNavigationTab {
                 id: activityTabButton
                 objectName: "activityTabButton"
@@ -423,7 +423,7 @@ Page {
 
             Repeater {
                 id: walletViews
-                model: ApplicationModels.walletController.openWalletsModel
+                model: ApplicationModels.walletManager.openWalletsModel
                 onCountChanged: root.showActiveViewTab()
 
                 WalletView {
@@ -514,11 +514,11 @@ Page {
         cancelButtonObjectName: "walletMigrationCancelButton"
         confirmButtonObjectName: "walletMigrationConfirmButton"
         descriptionText: qsTr("This wallet uses a legacy format and needs to be updated before it can be opened.")
-        busy: ApplicationModels.walletController.walletMigrationInProgress
+        busy: ApplicationModels.walletManager.walletMigrationInProgress
         onConfirmed: {
             migrationRequiredPopup.errorText = ""
             migrationRequiredPopup.close()
-            ApplicationModels.walletController.migrateWallet(root.pendingMigrationPath, "")
+            ApplicationModels.walletManager.migrateWallet(root.pendingMigrationPath, "")
         }
     }
 
@@ -536,7 +536,7 @@ Page {
         busyConfirmText: qsTr("Updating…")
         onSubmitted: (passphrase) => {
             migrationPassphrasePopup.busy = true
-            ApplicationModels.walletController.migrateWallet(root.pendingMigrationPath, passphrase)
+            ApplicationModels.walletManager.migrateWallet(root.pendingMigrationPath, passphrase)
         }
     }
 
@@ -573,7 +573,7 @@ Page {
         AlertAction {
             text: qsTr("Close wallet")
             buttonObjectName: "walletCloseConfirmationConfirmButton"
-            onTriggered: ApplicationModels.walletController.closeWallet(closeConfirmationPopup.walletName)
+            onTriggered: ApplicationModels.walletManager.closeWallet(closeConfirmationPopup.walletName)
         }
     }
 
