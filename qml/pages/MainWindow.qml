@@ -165,11 +165,14 @@ ApplicationWindow {
         if (!appWindow.waitForPostOnboardingWalletRoute) {
             return
         }
+        if (appWindow.shutdownInProgress || !appWindow.activeDesktopShell) {
+            return
+        }
         if (!ApplicationModels.walletManager.initialized || !ApplicationModels.walletListModel.walletDirLoaded) {
             return
         }
         if (ApplicationModels.walletManager.noWalletsFound) {
-            (main.currentItem as DesktopWallets).openNode()
+            appWindow.activeDesktopShell.openNode()
             Qt.callLater(walletCreationModal.openForOnboarding)
         }
         appWindow.postOnboardingWalletRouteResolved = true

@@ -5,6 +5,7 @@
 #include <qml/models/walletdescriptorsmodel.h>
 
 #include <qml/guithread.h>
+#include <qml/util.h>
 
 #include <base58.h>
 #include <interfaces/handler.h>
@@ -42,23 +43,6 @@ constexpr std::array DESCRIPTOR_EXPORT_TYPES{
 QString OutputTypeId(OutputType type)
 {
     return QString::fromStdString(FormatOutputType(type));
-}
-
-QString OutputTypeLabel(OutputType type)
-{
-    switch (type) {
-    case OutputType::BECH32M:
-        return QObject::tr("Bech32m (Taproot)");
-    case OutputType::BECH32:
-        return QObject::tr("Bech32 (SegWit)");
-    case OutputType::P2SH_SEGWIT:
-        return QObject::tr("Base58 (P2SH-SegWit)");
-    case OutputType::LEGACY:
-        return QObject::tr("Base58 (Legacy)");
-    case OutputType::UNKNOWN:
-        return {};
-    }
-    return {};
 }
 
 QString OutputTypeDescription(OutputType type)
@@ -244,7 +228,7 @@ QVariantList BuildActiveExports(const wallet::CWallet& raw_wallet)
         const bool change_unreadable{change_man && !change};
         QVariantMap item;
         item.insert(QStringLiteral("id"), OutputTypeId(type));
-        item.insert(QStringLiteral("label"), OutputTypeLabel(type));
+        item.insert(QStringLiteral("label"), QmlUtil::OutputTypeLabel(type));
         item.insert(QStringLiteral("description"), OutputTypeDescription(type));
         WatchOnlyDescriptor descriptor{MakeWatchOnlyDescriptor(*receive, change)};
         if (change_unreadable) {
@@ -305,7 +289,7 @@ QVariantList BuildInactiveExports(const wallet::CWallet& raw_wallet)
     const auto append = [&](const Inactive& receive, const std::optional<SingleKeyDescriptor>& change) {
         QVariantMap item;
         item.insert(QStringLiteral("id"), OutputTypeId(receive.type));
-        item.insert(QStringLiteral("label"), OutputTypeLabel(receive.type));
+        item.insert(QStringLiteral("label"), QmlUtil::OutputTypeLabel(receive.type));
         item.insert(QStringLiteral("scriptName"), DescriptorScriptName(receive.type));
         item.insert(QStringLiteral("descriptor"), MakeWatchOnlyDescriptor(receive.descriptor, change).text);
         item.insert(QStringLiteral("coversChange"), change.has_value());

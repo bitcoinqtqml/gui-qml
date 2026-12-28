@@ -1449,6 +1449,9 @@ void WalletQmlModel::setHistoryRecovery(const QString& state, int progress)
     if (m_history_recovery == state && m_history_recovery_progress == progress) return;
     m_history_recovery = state;
     m_history_recovery_progress = progress;
+    if (m_backup_model) {
+        m_backup_model->setHistoryRecoveryRunning(m_history_recovery == QStringLiteral("running"));
+    }
     Q_EMIT historyRecoveryChanged();
 }
 

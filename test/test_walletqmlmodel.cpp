@@ -1127,6 +1127,7 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void encryptWalletUpdatesSecurityState();
     void changeWalletPassphraseForwardsPasswords();
     void backupWalletForwardsPath();
+    void backupModelRejectsSavesDuringHistoryRecovery();
     void newAddressesPausedWhileImportRecovers();
     void signVerifyMessageRejectsNonP2PKHAddress();
     void signVerifyMessageSignsWithLegacyP2PKHAddress();
@@ -1252,6 +1253,86 @@ void WalletQmlModelTests::backupWalletForwardsPath()
         ++expected_calls;
         QCOMPARE(wallet->backup_calls, expected_calls);
     }
+}
+
+void WalletQmlModelTests::backupModelRejectsSavesDuringHistoryRecovery()
+{
+    auto [wallet, model] = MakePasswordWalletModel();
+    QVERIFY(model);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString existing = dir.filePath("existing.bak");
+    {
+        QFile file{existing};
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write("original"), 8);
+    }
+
+    // Direct WalletBackupModel saves reject while history recovery is running.
+    model->setHistoryRecovery(QStringLiteral("running"));
+    {
+        QSignalSpy save_spy(model->backup(), &WalletBackupModel::saveFinished);
+        QSignalSpy backup_spy(model->backup(), &WalletBackupModel::backupFinished);
+        QVERIFY(!model->backup()->saveWalletFile(dir.filePath("blocked.bak"), /*watch_only=*/false));
+        QCOMPARE(save_spy.count(), 1);
+        QCOMPARE(save_spy.at(0).at(0).toBool(), false);
+        QCOMPARE(save_spy.at(0).at(1).toBool(), false);
+        QVERIFY(save_spy.at(0).at(3).toString().contains("hasn't finished"));
+        QCOMPARE(backup_spy.count(), 1);
+        QCOMPARE(backup_spy.at(0).at(0).toBool(), false);
+        QVERIFY(model->backup()->error().contains("hasn't finished"));
+        QCOMPARE(wallet->backup_calls, 0);
+    }
+    {
+        QSignalSpy save_spy(model->backup(), &WalletBackupModel::saveFinished);
+        QVERIFY(!model->backup()->saveWalletFile(dir.filePath("blocked.dat"), /*watch_only=*/true));
+        QCOMPARE(save_spy.count(), 1);
+        QCOMPARE(save_spy.at(0).at(0).toBool(), false);
+        QCOMPARE(save_spy.at(0).at(1).toBool(), true);
+        QVERIFY(model->backup()->error().contains("hasn't finished"));
+    }
+
+    // Pending overwrite confirmation started before recovery must reject confirmOverwrite.
+    model->setHistoryRecovery(QString{});
+    QVERIFY(model->backup()->saveWalletFile(existing, /*watch_only=*/false));
+    QTRY_VERIFY(model->backup()->overwriteConfirmationPending());
+    model->setHistoryRecovery(QStringLiteral("running"));
+    {
+        QSignalSpy save_spy(model->backup(), &WalletBackupModel::saveFinished);
+        QSignalSpy backup_spy(model->backup(), &WalletBackupModel::backupFinished);
+        QVERIFY(!model->backup()->confirmOverwrite());
+        QVERIFY(!model->backup()->overwriteConfirmationPending());
+        QCOMPARE(save_spy.count(), 1);
+        QCOMPARE(save_spy.at(0).at(0).toBool(), false);
+        QVERIFY(save_spy.at(0).at(3).toString().contains("hasn't finished"));
+        QCOMPARE(backup_spy.count(), 1);
+        QCOMPARE(wallet->backup_calls, 0);
+    }
+
+    // Pending overwrite confirmation started before recovery must also reject confirmKeepBoth.
+    model->setHistoryRecovery(QString{});
+    QVERIFY(model->backup()->saveWalletFile(existing, /*watch_only=*/false));
+    QTRY_VERIFY(model->backup()->overwriteConfirmationPending());
+    model->setHistoryRecovery(QStringLiteral("running"));
+    {
+        QSignalSpy save_spy(model->backup(), &WalletBackupModel::saveFinished);
+        QSignalSpy backup_spy(model->backup(), &WalletBackupModel::backupFinished);
+        QVERIFY(!model->backup()->confirmKeepBoth());
+        QVERIFY(!model->backup()->overwriteConfirmationPending());
+        QCOMPARE(save_spy.count(), 1);
+        QCOMPARE(save_spy.at(0).at(0).toBool(), false);
+        QVERIFY(save_spy.at(0).at(3).toString().contains("hasn't finished"));
+        QCOMPARE(backup_spy.count(), 1);
+        QCOMPARE(wallet->backup_calls, 0);
+    }
+
+    // Once recovery finishes, saves succeed again.
+    model->setHistoryRecovery(QString{});
+    QSignalSpy ok_spy(model->backup(), &WalletBackupModel::saveFinished);
+    QVERIFY(model->backup()->saveWalletFile(dir.filePath("allowed.bak"), /*watch_only=*/false));
+    QTRY_COMPARE(ok_spy.count(), 1);
+    QCOMPARE(ok_spy.at(0).at(0).toBool(), true);
+    QCOMPARE(wallet->backup_calls, 1);
 }
 
 void WalletQmlModelTests::newAddressesPausedWhileImportRecovers()
