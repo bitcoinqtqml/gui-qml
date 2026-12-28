@@ -59,7 +59,7 @@ not expand legacy patterns.
 | Layer | Directory | Responsibility |
 | --- | --- | --- |
 | **Models** | [qml/models](qml/models) | Application data, domain and business operations, `QAbstractListModel`s and off-GUI async work through sole-owner gateways. Strictly independent of view and presentation state. |
-| **Controllers** | `qml/controllers/` *(planned directory convention)* | Qt-only (Bitcoin Core–free) presentation state, navigation policy, interaction sequencing, interruption and retry rules, and cross-page workflow coordination. |
+| **Controllers** | [qml/controllers](qml/controllers) | Qt-only (Bitcoin Core–free) presentation state, navigation policy, interaction sequencing, interruption and retry rules, and cross-page workflow coordination (for example, [PaymentUriController](qml/controllers/paymenturicontroller.h)). |
 | **Views and controls** | [qml/pages](qml/pages), [qml/components](qml/components), [qml/controls](qml/controls) | Declarative property bindings, layout, focus, design-system tokens, visual transitions and forwarding user intent. |
 
 Boundary rules:
@@ -67,8 +67,8 @@ Boundary rules:
 - **Models never depend on view state.** A model in `qml/models/` does not know
   about item visibility, active tabs or pages, popups, animations or window
   chrome, and does not depend on `QtQuick` visual items.
-- **UI controllers are Qt-only and view-agnostic.** A controller under the
-  `qml/controllers/` convention never includes Bitcoin Core headers
+- **UI controllers are Qt-only and view-agnostic.** A controller under
+  [qml/controllers](qml/controllers) never includes Bitcoin Core headers
   (`<interfaces/node.h>`, `<interfaces/wallet.h>`, and so on) and never holds
   pointers to QML views. It accepts typed inputs through `Q_PROPERTY` bindings,
   evaluates presentation policy and state transitions in C++, and emits intent
@@ -83,28 +83,35 @@ Boundary rules:
 
 When a feature has both domain ownership and cross-page presentation rules,
 keep domain state in a model/handler and place presentation coordination in a
-dedicated Core-free controller under `qml/controllers/`.
+dedicated Core-free controller under [qml/controllers](qml/controllers).
 
-For example, [PaymentUriHandler](qml/paymenturihandler.h) currently combines
-payment-URI queueing with delivery evaluation in one class. The target
-architectural split keeps queue ownership in the handler and moves navigation
-and readiness coordination into a presentation controller wired declaratively
-in QML:
+For example, [PaymentUriHandler](qml/paymenturihandler.h) owns the payment-URI
+queue and delivery-in-flight state, while
+[PaymentUriController](qml/controllers/paymenturicontroller.h) coordinates
+window-scoped presentation policy and navigation declaratively in
+[MainWindow.qml](qml/pages/MainWindow.qml):
 
 ```qml
 PaymentUriController {
-    id: paymentController
+    id: paymentRoute
 
     handler: ApplicationModels.paymentUriHandler
-    walletManager: ApplicationModels.walletManager
+    enabled: appWindow.menuNavigationEnabled && !appWindow.shutdownInProgress
+    walletAvailable: appWindow.walletAvailableForUi
+    noWallet: shellReady && !ApplicationModels.walletManager.isWalletLoaded
+        && !ApplicationModels.walletManager.walletLoadInProgress
+        && !appWindow.activeDesktopShell.walletSelectionOpen
+    modalOverlayActive: appWindow.modalOverlayActive
+        || (appWindow.activeDesktopShell !== null && appWindow.activeDesktopShell.walletSelectionOpen)
+    openWallets: appWindow.desktopWalletMode ? ApplicationModels.walletManager.openWallets : []
+    sendVisible: page !== null && page.visible
+    sendReady: page !== null && page.paymentRequestReady
 
-    enabled: appWindow.menuNavigationEnabled
-        && !appWindow.shutdownInProgress
-    sendVisible: sendPage.visible
-    sendReady: sendPage.paymentRequestReady
-
-    onNavigateToSend: desktopShell.openSend()
-    onDeliveryRequested: uri => sendPage.applyPaymentRequest(uri)
+    onShowWalletDisabled: paymentUriWalletDisabledPopup.open()
+    onShowNoWallet: paymentUriNoWalletPopup.open()
+    onHideNoWallet: paymentUriNoWalletPopup.close()
+    onNavigateToSend: appWindow.activeDesktopShell.openSend()
+    onDeliver: (uri) => paymentRoute.page.applyPaymentRequest(uri, qsTr("command line"))
 }
 ```
 
@@ -185,7 +192,14 @@ handles:
 - **`PreferencesStore`** ([qml/models/preferencesstore.h](qml/models/preferencesstore.h),
   [qml/models/preferencesstore.cpp](qml/models/preferencesstore.cpp)):
   dedicated FIFO `Strand` serializing all `QSettings` reads and writes off the
-  GUI thread.
+  GUI thread. Focused settings and preference collaborators build on these
+  gateways rather than mixing persistence into top-level QML models:
+  [RuntimeNodeSettings](qml/models/runtimenodesettings.h) owns node-side
+  runtime setting snapshots and commands,
+  [ApplicationPreferences](qml/models/applicationpreferences.h) owns
+  display-preference persistence, and
+  [WalletPreferences](qml/models/walletpreferences.h) owns per-wallet UI
+  preferences.
 
 Static ownership rules — prohibiting raw Core interface member fields outside
 gateways, direct `QSettings` outside `PreferencesStore` and startup helpers,
@@ -218,12 +232,13 @@ and transitional or unsafe raw accessors — are enforced by
 - **Write QML ready for ahead-of-time (AOT) compilation.** Qt's QML compiler
   (`qmlcachegen` via `qt6_add_qml_module()`) compiles bindings and functions to
   native C++ only when every involved type is statically known; otherwise it
-  falls back to bytecode interpretation or runtime JIT compilation. The build
-  currently packages QML with `qt6_add_resources()` and enforces static type
-  checks via `qmllint` on Qt 6.10, with a planned build-system migration to
-  `qt6_add_qml_module()` AOT compilation. Preserve strict type discipline so
-  `qmllint` stays clean across Qt 6.2, 6.4 and 6.10+ and bindings remain
-  AOT-compilable.
+  falls back to bytecode interpretation or runtime JIT compilation. Application
+  QML is compiled ahead-of-time via `qt6_add_qml_module()` in
+  [cmake/BitcoinQml.cmake](cmake/BitcoinQml.cmake) with runtime cache policy
+  configured by `ConfigureQmlCachePolicy()`
+  ([qml/qmlcachepolicy.h](qml/qmlcachepolicy.h)), while `qmllint` enforces
+  static type checks on Qt 6.10. Preserve strict type discipline so `qmllint`
+  stays clean across Qt 6.2, 6.4 and 6.10+ and bindings remain AOT-compilable.
 
 ## Testing strategy by layer
 
@@ -239,11 +254,13 @@ Match the test target to the layer under change:
     coverage — every transition, sequencing rule, interruption and retry — runs
     deterministically and window-free in `bitcoinqml_unit_tests`.
   - Compile and register the real C++ controller directly into
-    `bitcoinqml_qmltests` (as [qml/paymenturihandler.cpp](qml/paymenturihandler.cpp)
-    already does in [test/CMakeLists.txt](test/CMakeLists.txt)) rather than
-    maintaining duplicate mock controllers. Keep controller QML tests thin
-    (typed wiring and smoke coverage only) and keep page-level QML tests
-    decoupled from controllers.
+    `bitcoinqml_qmltests` (as
+    [qml/controllers/paymenturicontroller.cpp](qml/controllers/paymenturicontroller.cpp)
+    and [qml/paymenturihandler.cpp](qml/paymenturihandler.cpp) already do in
+    [test/CMakeLists.txt](test/CMakeLists.txt)) rather than maintaining
+    duplicate mock controllers. Keep controller QML tests thin (typed wiring
+    and smoke coverage only) and keep page-level QML tests decoupled from
+    controllers.
 - **Views and controls (`qml/pages/`, `qml/components/`, `qml/controls/`)**:
   focused `tst_*.qml` suites in `bitcoinqml_qmltests` covering visual bindings,
   keyboard and focus behavior, responsive layout and design-system checks.
@@ -261,10 +278,12 @@ Match the test target to the layer under change:
 
 [WalletManager](qml/walletmanager.h) (formerly `WalletQmlController`, named
 after Bitcoin Core Qt Widgets' `WalletController`) owns the open-wallet
-registry and serialized multi-wallet lifecycle: `openWallets`,
-`selectedWallet`, load, create, import, migrate, close, unload,
-`beginShutdown()`/`walletsDrained()`, display names and `WalletListModel`
-status publishing — all serialized on one `m_lifecycle_strand`.
+registry and serialized multi-wallet lifecycle: `openWallets` (backed by the
+incremental `QAbstractListModel` `OpenWalletsModel` in
+[qml/walletmanager.h](qml/walletmanager.h)), `selectedWallet`, load, create,
+import, migrate, close, unload, `beginShutdown()`/`walletsDrained()`, display
+names and `WalletListModel` status publishing — all serialized on one
+`m_lifecycle_strand`.
 
 Naming and boundary conventions:
 
