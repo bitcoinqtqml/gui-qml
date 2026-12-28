@@ -11,6 +11,7 @@
 #include <qml/guiargs.h>
 #include <qml/models/onboardingoptionsmodel.h>
 #include <qml/onboarding_settings.h>
+#include <test/mocks/manualexecutor.h>
 
 #include <QDir>
 #include <QFile>
@@ -127,13 +128,9 @@ void OnboardingAsyncTests::shutdownDuringPreparationPreservesCompletion()
     for (const auto& arg : argv) raw.push_back(arg.c_str());
     std::string error;
     QVERIFY2(args.ParseParameters(static_cast<int>(raw.size()), raw.data(), error), error.c_str());
-    QSemaphore entered, release;
-    std::atomic_int calls{0};
-    execution::ThreadPool test_pool;
-    OnboardingOptionsModel model(test_pool, argv, false);
-    const auto drain = qScopeGuard([&] {
-        release.release();
-    });
+    int calls{0};
+    ManualExecutor executor;
+    OnboardingOptionsModel model(executor, argv, false);
     QSignalSpy prepared(&model, &OnboardingOptionsModel::nodePrepared);
     QSignalSpy shutdown(&model, &OnboardingOptionsModel::shutdownFinished);
     QStringList signals;
@@ -141,26 +138,22 @@ void OnboardingAsyncTests::shutdownDuringPreparationPreservesCompletion()
     connect(&model, &OnboardingOptionsModel::shutdownFinished, this, [&] { signals.append(QStringLiteral("shutdown")); });
     model.prepareNode(args, [&](const QmlOnboardingSettings::PendingApply&) {
         ++calls;
-        entered.release();
-        release.acquire();
         if (outcome == QStringLiteral("exception")) throw std::runtime_error{"preparation failed"};
         if (outcome == QStringLiteral("unknown")) throw 42;
         return outcome == QStringLiteral("success");
     });
-    QTRY_VERIFY(entered.available() > 0);
-    entered.acquire();
+    QVERIFY(executor.pending() > 0);
     model.beginShutdown();
     model.beginShutdown();
     model.prepareNode(args, [&](const QmlOnboardingSettings::PendingApply&) { ++calls; return true; });
-    bool heartbeat{false};
-    QTimer::singleShot(0, &model, [&] { heartbeat = true; });
-    QTRY_VERIFY(heartbeat);
+    QCoreApplication::sendPostedEvents();
+    QCOMPARE(calls, 0);
     QVERIFY(prepared.empty());
     QVERIFY(shutdown.empty());
-    release.release();
+    executor.drainWithGui();
     QTRY_COMPARE_WITH_TIMEOUT(prepared.size(), 1, 5000);
     QTRY_COMPARE_WITH_TIMEOUT(shutdown.size(), 1, 5000);
-    QCOMPARE(calls.load(), 1);
+    QCOMPARE(calls, 1);
     QCOMPARE(prepared.first().at(0).toBool(), outcome == QStringLiteral("success"));
     const QString failure = prepared.first().at(1).toString();
     if (outcome == QStringLiteral("exception")) QCOMPARE(failure, QStringLiteral("preparation failed"));
@@ -182,14 +175,9 @@ void OnboardingAsyncTests::shutdownObserverCanDestroyPreparedModel()
     SetupQmlGuiArgs(args);
     args.ForceSetArg("-regtest", "1");
     args.ForceSetArg("-datadir", directory.path().toStdString());
-    QSemaphore entered, release;
-    execution::ThreadPool test_pool;
-    QPointer<OnboardingOptionsModel> model = new OnboardingOptionsModel(test_pool, Arguments(directory.path()), false);
-    const auto cleanup = qScopeGuard([&] {
-        release.release();
-        delete model.data();
-        test_pool.stopAndJoin();
-    });
+    ManualExecutor executor;
+    QPointer<OnboardingOptionsModel> model = new OnboardingOptionsModel(executor, Arguments(directory.path()), false);
+    const auto cleanup = qScopeGuard([&] { delete model.data(); });
     int prepared{0};
     int shutdown{0};
     int prepared_at_shutdown{-1};
@@ -199,11 +187,10 @@ void OnboardingAsyncTests::shutdownObserverCanDestroyPreparedModel()
         prepared_at_shutdown = prepared;
         delete model.data();
     });
-    model->prepareNode(args, [&](const QmlOnboardingSettings::PendingApply&) { entered.release(); release.acquire(); return true; });
-    QTRY_VERIFY(entered.available() > 0);
-    entered.acquire();
+    model->prepareNode(args, [](const QmlOnboardingSettings::PendingApply&) { return true; });
+    QVERIFY(executor.pending() > 0);
     model->beginShutdown();
-    release.release();
+    executor.drainWithGui();
     QTRY_VERIFY(model.isNull());
     QCOMPARE(prepared, 1);
     QCOMPARE(shutdown, 1);

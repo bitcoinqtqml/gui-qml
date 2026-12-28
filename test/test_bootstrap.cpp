@@ -7,13 +7,13 @@
 #include <qml/startupdialog.h>
 #include <qml/strand.h>
 #include <qml/threadpool.h>
+#include <test/mocks/manualexecutor.h>
 
 #include <QApplication>
 #include <QEventLoop>
 #include <QMessageBox>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
-#include <QSemaphore>
 #include <QSignalSpy>
 #include <QStyleFactory>
 #include <QTimer>
@@ -99,14 +99,13 @@ void BootstrapBeforeExecTests::repeatedNativeQuitAllowsOnboardingExitAndFinalDra
     QTimer::singleShot(0, this, SendApplicationQuitEvent);
     onboarding.exec();
 
-    QSemaphore release;
-    std::atomic_bool work_finished{false};
-    execution::ThreadPool pool;
-    execution::Strand strand{pool};
-    strand.post([&] { release.acquire(); work_finished = true; });
+    bool work_finished{false};
+    ManualExecutor executor;
+    execution::Strand strand{executor};
+    QVERIFY(strand.post([&] { work_finished = true; }));
     QTimer::singleShot(0, this, [&] {
         SendApplicationQuitEvent();
-        QTimer::singleShot(0, this, [&] { release.release(); });
+        QTimer::singleShot(0, this, [&] { executor.drain(); });
     });
     strand.close();
     QEventLoop drain;
@@ -115,7 +114,7 @@ void BootstrapBeforeExecTests::repeatedNativeQuitAllowsOnboardingExitAndFinalDra
         guithread::PostToGui([&] { drained = true; drain.quit(); });
     });
     while (!drained) drain.exec();
-    QVERIFY(work_finished.load());
+    QVERIFY(work_finished);
     QCOMPARE(requested.size(), 2);
 }
 

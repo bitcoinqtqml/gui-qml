@@ -5,6 +5,7 @@
 #include <qml/models/options_model.h>
 #include <test/mocks/testsession.h>
 #include <qml/models/settings_keys.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/mocknode.h>
 #include <chainparams.h>
 #include <init.h>
@@ -269,23 +270,25 @@ private Q_SLOTS:
     void queuedTogglesKeepLastRequestedValue()
     {
         Fixture fixture;
-        QSemaphore gate;
-        std::atomic<int> calls{0};
-        fixture.node.map_port_fn = [&](bool) {
-            if (++calls == 1) gate.acquire();
-        };
-        TestNodeSession ts_model{fixture.node};
-        OptionsQmlModel model(ts_model.session, ts_model.preferences, fixture.args);
-        ReleaseSemaphore release{gate};
-        QTRY_VERIFY(model.settingsReady());
+        int calls{0};
+        fixture.node.map_port_fn = [&](bool) { ++calls; };
+        ManualExecutor executor;
+        NodeSession session{executor, fixture.node};
+        PreferencesStore preferences{executor};
+        OptionsQmlModel model(session, preferences, fixture.args);
+        executor.drainWithGui();
+        QVERIFY(model.settingsReady());
         const bool initial = model.natpmp();
         model.setNatpmp(!initial);
-        QTRY_COMPARE(calls.load(), 1);
+        // Hold the first reply while the user reverses the toggle.
+        executor.drain();
+        QCOMPARE(calls, 1);
+        QVERIFY(model.settingsPending());
         model.setNatpmp(initial);
         QCOMPARE(model.natpmp(), initial);
-        gate.release();
-        QTRY_VERIFY(!model.settingsPending());
-        QCOMPARE(calls.load(), 2);
+        executor.drainWithGui();
+        QVERIFY(!model.settingsPending());
+        QCOMPARE(calls, 2);
         QCOMPARE(model.natpmp(), initial);
         QVERIFY(model.settingsError().isEmpty());
         QVERIFY(!model.restartRequired());

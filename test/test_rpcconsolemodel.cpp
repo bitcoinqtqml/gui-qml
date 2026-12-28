@@ -376,11 +376,12 @@ void RpcConsoleModelTests::resetHistoryNavigationClearsState()
 
 void RpcConsoleModelTests::submitRefusedWhileExecuting()
 {
-    BlockingNode mock;
-    TestNodeSession ts{mock};
-    RpcConsoleModel model{ts.session};
+    StructuredReplyNode mock{UniValue{}};
+    ManualExecutor executor;
+    NodeSession session{executor, mock};
+    RpcConsoleModel model{session};
+    executor.drainWithGui();
 
-    // First command occupies the worker thread and blocks there.
     QVERIFY(model.submitCommand("waitfornewblock"));
     QVERIFY(model.executing());
 
@@ -388,9 +389,8 @@ void RpcConsoleModelTests::submitRefusedWhileExecuting()
     // keyboard Enter cannot queue commands behind the disabled Run button.
     QVERIFY(!model.submitCommand("getblockcount"));
 
-    // Let the worker finish and the model settle.
-    mock.release();
-    QTRY_VERIFY(!model.executing());
+    executor.drainWithGui();
+    QVERIFY(!model.executing());
 
     // The refused command never entered history — only the first remains.
     QCOMPARE(model.browseHistory(1, ""), QString("waitfornewblock"));

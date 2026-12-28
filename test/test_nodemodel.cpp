@@ -137,10 +137,10 @@ private Q_SLOTS:
     void latestNotificationsSurviveStaleInitializationAndReorg();
     void caughtUpInitializationClearsEarlierInitialDownloadNotification();
     void networkCommandsCoalesceDesiredStateWithoutBlockingGui();
-    void newerNetworkNotificationSupersedesBlockedCommandResult();
+    void newerNetworkNotificationSupersedesPendingCommandResult();
     void statusNotificationBurstUsesOneFollowupSnapshot();
     void overlappingStatusNotificationsPublishEachCompletedSnapshot();
-    void networkNotificationSupersedesBlockedStatusSnapshot();
+    void networkNotificationSupersedesPendingStatusSnapshot();
     void refreshMempoolInfoUpdatesProperties();
     void activatingMempoolPollingEmitsSignalsAndRefreshesImmediately();
     void peerCountsInitializeAndRefreshFromDirectionalNodeCounts();
@@ -187,7 +187,7 @@ private Q_SLOTS:
     void shutdownWaitsForInFlightShutdownPoll();
     void nodeInformationRowsAvoidChainmanBeforeInitialization();
     void nodeInformationRowsExposeDiagnostics();
-    void nodeInformationRowsReadCachedStateWhileStatusRefreshIsBlocked();
+    void nodeInformationRowsReadCachedStateWhileNetworkCommandIsPending();
     void nodeInformationRowsSurviveInvalidDataDir();
     void initEmitsRequestedInitialize();
     void initGuardBlocksSecondEmission();
@@ -2284,7 +2284,7 @@ void NodeModelTests::networkCommandsCoalesceDesiredStateWithoutBlockingGui()
 }
 
 
-void NodeModelTests::newerNetworkNotificationSupersedesBlockedCommandResult()
+void NodeModelTests::newerNetworkNotificationSupersedesPendingCommandResult()
 {
     struct NetworkNode final : MockNode {
         std::function<void(bool)> set_active;
@@ -2293,56 +2293,41 @@ void NodeModelTests::newerNetworkNotificationSupersedesBlockedCommandResult()
     MempoolState mempool;
     ConfigureNodeModelDefaults(node);
     ConfigureMempoolGetters(node, mempool);
-    QSemaphore entered;
-    QSemaphore release;
-    std::atomic_bool active{true};
-    std::atomic_bool gate_next_read{false};
-    std::mutex cb_mutex;
+    bool active{true};
     interfaces::Node::NotifyNetworkActiveChangedFn network_changed;
     node.handle_notify_network_active_changed_fn = [&](interfaces::Node::NotifyNetworkActiveChangedFn callback) {
-        std::lock_guard lock(cb_mutex);
         network_changed = std::move(callback);
         return MakeNoopHandler();
     };
-    node.set_active = [&](bool requested) {
-        active = requested;
-        gate_next_read = true;
-    };
-    node.get_network_active_fn = [&] {
-        const bool captured = active.load();
-        if (gate_next_read.exchange(false)) {
-            entered.release();
-            release.acquire();
-        }
-        return captured;
-    };
-    TestNodeSession ts{node};
-    NodeModel model{ts.session, false};
-    const auto drain = qScopeGuard([&] { DrainNodeModel(model); });
-    const auto unblock = qScopeGuard([&] { release.release(); });
+    node.set_active = [&](bool requested) { active = requested; };
+    node.get_network_active_fn = [&] { return active; };
+    ManualExecutor executor;
+    NodeSession session{executor, node};
+    NodeModel model{session, false};
+    const auto drain = qScopeGuard([&] {
+        model.beginShutdown();
+        executor.drainWithGui();
+    });
     QSignalSpy status_ready{&model, &NodeModel::nodeInformationChanged};
     model.initializeResult(true, {}, false, false);
-    QTRY_VERIFY_WITH_TIMEOUT(!status_ready.isEmpty(), ASYNC_TIMEOUT_MS);
-    QTRY_COMPARE_WITH_TIMEOUT(InformationValue(model, QStringLiteral("Local addresses")), QStringLiteral("None"), ASYNC_TIMEOUT_MS);
+    executor.drainWithGui();
+    QVERIFY(!status_ready.isEmpty());
+    QCOMPARE(InformationValue(model, QStringLiteral("Local addresses")), QStringLiteral("None"));
     QCOMPARE(InformationValue(model, QStringLiteral("Network active")), QStringLiteral("Yes"));
-    interfaces::Node::NotifyNetworkActiveChangedFn network_changed_cb;
-    QTRY_VERIFY_WITH_TIMEOUT([&] {
-        std::lock_guard lock(cb_mutex);
-        if (!network_changed) return false;
-        network_changed_cb = network_changed;
-        return true;
-    }(), ASYNC_TIMEOUT_MS);
+    QVERIFY(network_changed);
     model.setPause(true);
-    QTRY_VERIFY_WITH_TIMEOUT(entered.available() > 0, ASYNC_TIMEOUT_MS);
+    executor.drain();
+    QVERIFY(!active);
     QVERIFY(model.networkActionPending());
-    // An RPC command resumes networking after this command captured inactive.
+    // Deliver the newer notification before the captured command reply.
     QSignalSpy information{&model, &NodeModel::nodeInformationChanged};
     active = true;
-    network_changed_cb(true);
-    QTRY_VERIFY_WITH_TIMEOUT(!information.isEmpty(), ASYNC_TIMEOUT_MS);
+    network_changed(true);
+    QCoreApplication::sendPostedEvents(&session, QEvent::MetaCall);
+    QVERIFY(!information.isEmpty());
     QVERIFY(!model.pause());
-    release.release();
-    QTRY_VERIFY_WITH_TIMEOUT(!model.networkActionPending(), ASYNC_TIMEOUT_MS);
+    executor.drainWithGui();
+    QVERIFY(!model.networkActionPending());
     QVERIFY(!model.pause());
     QCOMPARE(InformationValue(model, QStringLiteral("Network active")), QStringLiteral("Yes"));
     QVERIFY(model.networkActionError().isEmpty());
@@ -2429,156 +2414,131 @@ void NodeModelTests::overlappingStatusNotificationsPublishEachCompletedSnapshot(
     MempoolState mempool;
     ConfigureNodeModelDefaults(node);
     ConfigureMempoolGetters(node, mempool);
-    QSemaphore entered;
-    QSemaphore release;
-    std::atomic_int snapshots{0};
-    std::mutex cb_mutex;
+    int snapshots{0};
     interfaces::Node::NotifyNumConnectionsChangedFn connections_changed;
     interfaces::Node::NotifyAlertChangedFn warnings_changed;
     node.handle_notify_num_connections_changed_fn = [&](interfaces::Node::NotifyNumConnectionsChangedFn callback) {
-        std::lock_guard lock(cb_mutex);
         connections_changed = std::move(callback);
         return MakeNoopHandler();
     };
     node.handle_notify_alert_changed_fn = [&](interfaces::Node::NotifyAlertChangedFn callback) {
-        std::lock_guard lock(cb_mutex);
         warnings_changed = std::move(callback);
         return MakeNoopHandler();
     };
     node.get_node_count_fn = [&](ConnectionDirection direction) {
         if (direction == ConnectionDirection::In) {
             ++snapshots;
-            entered.release();
-            release.acquire();
-            return static_cast<size_t>(snapshots.load());
+            return static_cast<size_t>(snapshots);
         }
-        return static_cast<size_t>(2 * snapshots.load());
+        return static_cast<size_t>(2 * snapshots);
     };
     node.get_warnings_fn = [&] {
-        return Untranslated(QStringLiteral("Status %1").arg(snapshots.load()).toStdString());
+        return Untranslated(QStringLiteral("Status %1").arg(snapshots).toStdString());
     };
-    TestNodeSession ts{node};
-    NodeModel model{ts.session};
-    const auto drain = qScopeGuard([&] { DrainNodeModel(model); });
-    const auto unblock = qScopeGuard([&] { release.release(5); });
-    QTRY_VERIFY_WITH_TIMEOUT(entered.available() > 0, ASYNC_TIMEOUT_MS);
-    entered.acquire();
-    interfaces::Node::NotifyNumConnectionsChangedFn connections_changed_cb;
-    interfaces::Node::NotifyAlertChangedFn warnings_changed_cb;
-    QTRY_VERIFY_WITH_TIMEOUT([&] {
-        std::lock_guard lock(cb_mutex);
-        if (!connections_changed || !warnings_changed) return false;
-        connections_changed_cb = connections_changed;
-        warnings_changed_cb = warnings_changed;
-        return true;
-    }(), ASYNC_TIMEOUT_MS);
+    ManualExecutor executor;
+    NodeSession session{executor, node};
+    NodeModel model{session};
+    const auto drain = qScopeGuard([&] {
+        model.beginShutdown();
+        executor.drainWithGui();
+    });
+    // Keep the first snapshot's GUI reply queued.
+    executor.drain();
+    QCOMPARE(snapshots, 1);
+    QVERIFY(connections_changed);
+    QVERIFY(warnings_changed);
     for (int completed = 1; completed <= 3; ++completed) {
-        // Every query overlaps newer notifications; there is never a quiet
-        // interval in which the old implementation would publish a result.
-        connections_changed_cb(100 + completed);
-        warnings_changed_cb();
-        QCoreApplication::sendPostedEvents(&model, QEvent::MetaCall);
-        release.release();
-        QTRY_VERIFY_WITH_TIMEOUT(entered.available() > 0, ASYNC_TIMEOUT_MS);
-        entered.acquire();
+        connections_changed(100 + completed);
+        warnings_changed();
+        QCoreApplication::sendPostedEvents(&session, QEvent::MetaCall);
+        QCoreApplication::sendPostedEvents(qApp, QEvent::MetaCall);
         QCOMPARE(model.numInboundPeers(), completed);
         QCOMPARE(model.numOutboundPeers(), 2 * completed);
         QCOMPARE(model.numPeers(), 100 + completed);
         QCOMPARE(model.warnings(), QStringLiteral("Status %1").arg(completed));
-        QCOMPARE(snapshots.load(), completed + 1);
+        executor.drain();
+        QCOMPARE(snapshots, completed + 1);
     }
-    release.release();
-    QTRY_COMPARE_WITH_TIMEOUT(model.numInboundPeers(), 4, ASYNC_TIMEOUT_MS);
+    executor.drainWithGui();
+    QCOMPARE(snapshots, 4);
+    QCOMPARE(model.numInboundPeers(), 4);
     QCOMPARE(model.numOutboundPeers(), 8);
     QCOMPARE(model.numPeers(), 103);
     QCOMPARE(model.warnings(), QStringLiteral("Status 4"));
 }
 
-void NodeModelTests::networkNotificationSupersedesBlockedStatusSnapshot()
+void NodeModelTests::networkNotificationSupersedesPendingStatusSnapshot()
 {
     MockNode node;
     MempoolState mempool;
     ConfigureNodeModelDefaults(node);
     ConfigureMempoolGetters(node, mempool);
-    QSemaphore entered;
-    QSemaphore release;
-    std::atomic_bool active{true};
-    std::atomic_int queries{0};
-    std::mutex cb_mutex;
+    bool active{true};
+    int queries{0};
     interfaces::Node::NotifyNetworkActiveChangedFn network_changed;
     node.handle_notify_network_active_changed_fn = [&](interfaces::Node::NotifyNetworkActiveChangedFn callback) {
-        std::lock_guard lock(cb_mutex);
         network_changed = std::move(callback);
         return MakeNoopHandler();
     };
     node.get_network_active_fn = [&] {
-        const bool result = active.load();
-        if (++queries == 1) {
-            entered.release();
-            release.acquire();
-        }
-        return result;
+        ++queries;
+        return active;
     };
-    TestNodeSession ts{node};
-    NodeModel model{ts.session, false};
-    const auto drain = qScopeGuard([&] { DrainNodeModel(model); });
-    const auto unblock = qScopeGuard([&] { release.release(); });
+    ManualExecutor executor;
+    NodeSession session{executor, node};
+    NodeModel model{session, false};
+    const auto drain = qScopeGuard([&] {
+        model.beginShutdown();
+        executor.drainWithGui();
+    });
     model.initializeResult(true, {}, false, false);
-    QTRY_VERIFY_WITH_TIMEOUT(entered.available() > 0, ASYNC_TIMEOUT_MS);
-    interfaces::Node::NotifyNetworkActiveChangedFn network_changed_cb;
-    QTRY_VERIFY_WITH_TIMEOUT([&] {
-        std::lock_guard lock(cb_mutex);
-        if (!network_changed) return false;
-        network_changed_cb = network_changed;
-        return true;
-    }(), ASYNC_TIMEOUT_MS);
+    executor.drain();
+    QCOMPARE(queries, 1);
+    QVERIFY(network_changed);
     active = false;
-    network_changed_cb(false);
-    QTRY_VERIFY_WITH_TIMEOUT(model.pause(), ASYNC_TIMEOUT_MS);
+    network_changed(false);
+    QCoreApplication::sendPostedEvents(&session, QEvent::MetaCall);
+    QVERIFY(model.pause());
     QSignalSpy pause_changes{&model, &NodeModel::pauseChanged};
-    release.release();
-    QTRY_VERIFY_WITH_TIMEOUT(queries.load() >= 2, ASYNC_TIMEOUT_MS);
-    QCoreApplication::processEvents();
+    executor.drainWithGui();
+    QVERIFY(queries >= 2);
     QVERIFY(model.pause());
     QCOMPARE(pause_changes.count(), 0);
 }
 
-void NodeModelTests::nodeInformationRowsReadCachedStateWhileStatusRefreshIsBlocked()
+void NodeModelTests::nodeInformationRowsReadCachedStateWhileNetworkCommandIsPending()
 {
     MockNode node;
     MempoolState mempool;
     ConfigureNodeModelDefaults(node);
     ConfigureMempoolGetters(node, mempool);
 
-    QSemaphore entered;
-    QSemaphore release;
-    std::atomic_int queries{0};
+    int queries{0};
     node.get_network_active_fn = [&] {
-        if (++queries == 2) {
-            entered.release();
-            release.acquire();
-        }
+        ++queries;
         return true;
     };
 
-    TestNodeSession ts{node};
-    NodeModel model{ts.session, false};
-    const auto drain = qScopeGuard([&] { DrainNodeModel(model); });
-    const auto unblock = qScopeGuard([&] { release.release(); });
+    ManualExecutor executor;
+    NodeSession session{executor, node};
+    NodeModel model{session, false};
+    const auto drain = qScopeGuard([&] {
+        model.beginShutdown();
+        executor.drainWithGui();
+    });
 
     model.initializeResult(true, {}, false, false);
-    QTRY_COMPARE_WITH_TIMEOUT(queries.load(), 1, ASYNC_TIMEOUT_MS);
+    executor.drainWithGui();
+    QCOMPARE(queries, 1);
 
-    // Trigger a second status refresh that blocks on the worker thread.
     model.setPause(true);
-    QTRY_VERIFY_WITH_TIMEOUT(entered.available() > 0, ASYNC_TIMEOUT_MS);
-
-    // nodeInformationRows() must return immediately from cached GUI state without waiting on Core.
+    QVERIFY(model.networkActionPending());
+    QVERIFY(executor.pending() > 0);
     const QVariantList rows = model.nodeInformationRows();
     QVERIFY(!rows.isEmpty());
-    QCOMPARE(queries.load(), 2);
-
-    release.release();
+    QCOMPARE(queries, 1);
+    executor.drainWithGui();
+    QVERIFY(queries >= 2);
 }
 
 void NodeModelTests::nodeInformationRowsSurviveInvalidDataDir()

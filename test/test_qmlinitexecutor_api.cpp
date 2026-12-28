@@ -160,31 +160,29 @@ void QmlInitExecutorApiTests::fatalInitializationRejectsPendingAndLaterShutdown(
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
-    QSemaphore release_init, release_interrupt;
-    std::atomic_bool interrupted{false};
-    node.app_init_main_fn = [&](interfaces::BlockAndHeaderTipInfo*) -> bool {
-        release_init.acquire();
+    node.app_init_main_fn = [] [[noreturn]] (interfaces::BlockAndHeaderTipInfo*) -> bool {
         throw std::runtime_error{"init failed during shutdown"};
     };
-    node.start_shutdown_fn = [&] { release_interrupt.acquire(); interrupted = true; };
+    node.start_shutdown_fn = [] {};
     node.ExpectNoCalls(node.calls.appShutdown);
-    const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
-    TestNodeSession ts{node};
-    QmlInitExecutor executor{ts.session, node};
-    const auto release_workers = qScopeGuard([&] { release_init.release(); release_interrupt.release(); });
+    ManualExecutor pool;
+    NodeSession session{pool, node};
+    QmlInitExecutor executor{session, node};
     QmlShutdownCoordinator coordinator{executor};
     QSignalSpy runaway_spy(&executor, &QmlInitExecutor::runawayException);
     QSignalSpy interrupt_spy(&executor, &QmlInitExecutor::interruptResult);
     QSignalSpy shutdown_spy(&executor, &QmlInitExecutor::shutdownResult);
     executor.initialize();
     coordinator.requestShutdown();
-    release_init.release();
-    QVERIFY(!runaway_spy.isEmpty() || runaway_spy.wait(SIGNAL_TIMEOUT));
-    release_interrupt.release();
-    QTRY_VERIFY_WITH_TIMEOUT(interrupted.load(), SIGNAL_TIMEOUT);
-    QTest::qWait(100);
+    // Publish the initialization failure before the queued interrupt runs.
+    QVERIFY(pool.step());
+    QCoreApplication::sendPostedEvents();
+    QCOMPARE(runaway_spy.count(), 1);
+    QCOMPARE(node.calls.startShutdown.load(), 0);
+    pool.drainWithGui();
+    QCOMPARE(node.calls.startShutdown.load(), 1);
     executor.shutdown();
-    DrainRetiredExecutors();
+    pool.drainWithGui();
     QCOMPARE(interrupt_spy.count(), 0);
     QCOMPARE(shutdown_spy.count(), 0);
     QCOMPARE(node.calls.appShutdown.load(), 0);
