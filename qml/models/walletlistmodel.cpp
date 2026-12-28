@@ -41,8 +41,25 @@ WalletListModel::WalletListModel(NodeSession& session, PreferencesStore& prefere
 WalletListModel::~WalletListModel()
 {
     m_alive->store(nullptr, std::memory_order_release);
+    beginShutdown();
+}
+
+void WalletListModel::beginShutdown()
+{
+    if (m_stopping) return;
+    m_stopping = true;
     m_list_task.stop();
     m_strand.close();
+    m_strand.whenDrained([alive = m_alive] {
+        guithread::PostToGui([alive] {
+            if (auto* self = alive->load(std::memory_order_acquire)) {
+                if (!self->m_drained) {
+                    self->m_drained = true;
+                    Q_EMIT self->drained();
+                }
+            }
+        });
+    });
 }
 
 namespace {
@@ -65,11 +82,12 @@ QString WalletListModel::displayNameFor(const QString& path) const
 
 void WalletListModel::refreshDisplayNames()
 {
+    if (m_stopping) return;
     m_preferences.post([alive = m_alive](QSettings& settings) {
         auto aliases = ReadWalletDisplayNames(settings);
         guithread::PostToGui([alive, aliases = std::move(aliases)]() mutable {
             auto* self = alive->load(std::memory_order_acquire);
-            if (!self) return;
+            if (!self || self->m_stopping) return;
             if (self->m_display_names == aliases) return;
             self->m_display_names = std::move(aliases);
             if (!self->m_items.empty()) {
@@ -82,6 +100,7 @@ void WalletListModel::refreshDisplayNames()
 
 void WalletListModel::listWalletDir()
 {
+    if (m_stopping) return;
     m_session.run(m_list_task,
         [](interfaces::Node& node) {
             std::vector<std::pair<QString, QString>> entries;
@@ -91,6 +110,7 @@ void WalletListModel::listWalletDir()
             return entries;
         },
         [this](std::vector<std::pair<QString, QString>> entries) {
+            if (m_stopping) return;
             QHash<QString, Item> previous_items;
             previous_items.reserve(static_cast<qsizetype>(m_items.size()));
             for (const auto& item : m_items) {

@@ -153,6 +153,7 @@ struct NodeModel::StatusSnapshot {
 NodeModel::NodeModel(NodeSession& session, bool backend_ready)
     : m_session{session},
       m_strand{session.pool()},
+      m_shutdown_poll_strand{session.pool()},
       m_drain_target{std::make_shared<std::atomic<NodeModel*>>(this)},
       m_notifications{std::make_shared<Notifications>()},
       m_handlers{std::make_shared<std::vector<std::unique_ptr<interfaces::Handler>>>()},
@@ -160,7 +161,7 @@ NodeModel::NodeModel(NodeSession& session, bool backend_ready)
       m_mempool_task{m_strand, execution::SingleFlightPolicy::Coalesce},
       m_network_action_task{m_strand, execution::SingleFlightPolicy::Coalesce},
       m_peer_action_task{m_strand, execution::SingleFlightPolicy::RejectIfBusy},
-      m_shutdown_poll_task{session.pool(), execution::SingleFlightPolicy::Coalesce},
+      m_shutdown_poll_task{m_shutdown_poll_strand, execution::SingleFlightPolicy::Coalesce},
       m_backend_queries_ready{backend_ready}
 {
     m_notifications->receiver = this;
@@ -192,6 +193,7 @@ NodeModel::~NodeModel()
         handlers->clear();
     });
     m_strand.close();
+    m_shutdown_poll_strand.close();
 }
 
 void NodeModel::beginShutdown()
@@ -216,7 +218,10 @@ void NodeModel::beginShutdown()
         handlers->clear();
     });
     m_strand.close();
-    m_strand.whenDrained([target = m_drain_target] {
+    m_shutdown_poll_strand.close();
+    auto remaining = std::make_shared<std::atomic<int>>(2);
+    auto on_strand_drained = [remaining, target = m_drain_target] {
+        if (remaining->fetch_sub(1, std::memory_order_acq_rel) != 1) return;
         guithread::PostToGui([target] {
             if (auto* self = target->load(std::memory_order_acquire)) {
                 if (!self->m_drained) {
@@ -225,7 +230,9 @@ void NodeModel::beginShutdown()
                 }
             }
         });
-    });
+    };
+    m_strand.whenDrained(on_strand_drained);
+    m_shutdown_poll_strand.whenDrained(std::move(on_strand_drained));
 }
 
 void NodeModel::detachNotifications()

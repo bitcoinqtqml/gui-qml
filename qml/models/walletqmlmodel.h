@@ -249,7 +249,7 @@ public:
     NodeSession* nodeSession() const { return m_node_session; }
     // False once the wallet is unloading or closing. Set from the unload
     // notification's own thread, before the GUI hears about it.
-    bool available() const { return m_session && !m_unload_requested->load(); }
+    bool available() const { return m_session && !m_session->isUnloaded() && !m_unload_requested->load(); }
     void beginShutdown(bool remove_wallet = false);
 
     bool setAddressLabel(const QString& address, const QString& label);

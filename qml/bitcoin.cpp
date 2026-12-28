@@ -1066,6 +1066,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     std::unique_ptr<WalletListModel> wallet_list_model;
     if (wallet_enabled) {
         wallet_list_model = std::make_unique<WalletListModel>(node_session, preferences_store, nullptr);
+        shutdown_coordinator.addParticipant(wallet_list_model.get(), &WalletListModel::drained,
+                                            [&] { wallet_list_model->beginShutdown(); });
         QObject::connect(wallet_manager.get(), &WalletManager::walletLoadStateChanged,
                          wallet_list_model.get(), &WalletListModel::setWalletLoadState);
         QObject::connect(wallet_manager.get(), &WalletManager::walletImportInProgressChanged,

@@ -22,6 +22,7 @@
 #include <concepts>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -42,6 +43,14 @@ class WalletSession final : public std::enable_shared_from_this<WalletSession>
 {
 public:
     static std::shared_ptr<WalletSession> Create(
+        execution::Executor& pool,
+        std::unique_ptr<interfaces::Wallet> wallet,
+        NodeSession* node_session = nullptr);
+
+    // Construct a session holding the wallet handle and a lock-safe unload
+    // listener only. Safe to call while Core holds context.wallets_mutex.
+    // Call prepareAsync() to read metadata on m_strand.
+    static std::shared_ptr<WalletSession> CreatePending(
         execution::Executor& pool,
         std::unique_ptr<interfaces::Wallet> wallet,
         NodeSession* node_session = nullptr);
@@ -99,12 +108,22 @@ public:
     // Automatically disconnected on the wallet strand before wallet teardown.
     void registerHandler(std::function<std::unique_ptr<interfaces::Handler>(interfaces::Wallet&)> factory);
 
+    // Read wallet metadata on m_strand and invoke on_prepared on m_strand.
+    // If closed or unloaded before completion, releases m_wallet on m_strand
+    // and passes ready = false (after any queued release drains if already closed).
+    void prepareAsync(std::function<void(std::shared_ptr<WalletSession>, bool ready)> on_prepared);
+
+    // Adopt the single wallet handleUnload registration owned by this session.
+    // If unload already fired, invokes on_unload immediately outside the lock.
+    void adoptUnloadHandler(std::function<void()> on_unload);
+
     // Begin async close: disconnect all handlers on the wallet strand, optionally call
     // wallet->remove() if remove_wallet is true, destroy interfaces::Wallet on
     // the wallet strand, close the strand, and invoke on_closed on the GUI thread.
     void close(bool remove_wallet = false, std::function<void()> on_closed = {});
 
     bool isClosing() const noexcept { return m_closing.load(std::memory_order_acquire); }
+    bool isUnloaded() const noexcept { return m_unload_state->unloaded_flag.load(std::memory_order_acquire); }
     const QString& walletName() const noexcept { return m_wallet_name; }
     bool hasExternalSigner() const noexcept { return m_has_external_signer; }
     bool privateKeysDisabled() const noexcept { return m_private_keys_disabled; }
@@ -129,14 +148,28 @@ public:
     bool onStrand() const noexcept { return m_strand.onCurrentThread(); }
 
 private:
+    struct UnloadState {
+        std::mutex mutex;
+        std::atomic_bool unloaded_flag{false};
+        bool adopted{false};
+        bool unloaded{false};
+        std::function<void()> adopted_callback;
+        std::weak_ptr<WalletSession> session;
+    };
+
     WalletSession(execution::Executor& pool,
                   std::unique_ptr<interfaces::Wallet> wallet,
                   NodeSession* node_session);
+    void attachUnloadHandler();
+    void populateMetadataOnStrand();
+    void releaseWalletOnStrand(bool remove_wallet);
 
     execution::Executor& m_pool;
     NodeSession* m_node_session{nullptr};
     execution::Strand m_strand;
     std::unique_ptr<interfaces::Wallet> m_wallet;
+    std::shared_ptr<UnloadState> m_unload_state{std::make_shared<UnloadState>()};
+    std::unique_ptr<interfaces::Handler> m_unload_handler;
     std::vector<std::unique_ptr<interfaces::Handler>> m_handlers;
     QString m_wallet_name;
     bool m_has_external_signer{false};

@@ -196,6 +196,7 @@ private:
     struct StatusSnapshot;
     NodeSession& m_session;
     execution::Strand m_strand;
+    execution::Strand m_shutdown_poll_strand;
     std::shared_ptr<std::atomic<NodeModel*>> m_drain_target;
     std::shared_ptr<Notifications> m_notifications;
     std::shared_ptr<std::vector<std::unique_ptr<interfaces::Handler>>> m_handlers;

@@ -4286,17 +4286,15 @@ void WalletQmlModel::subscribeToWalletSignals()
             });
         });
     });
-    m_session->registerHandler([guard, unload_requested = m_unload_requested](interfaces::Wallet& wallet) {
-        return wallet.handleUnload([guard, unload_requested] {
-            unload_requested->store(true);
-            guithread::PostToGui([guard] {
-                if (guard && !guard->m_stopping) {
-                    guard->clearPendingRebroadcasts();
-                    guard->clearRebroadcastFeedback();
-                    Q_EMIT guard->availableChanged();
-                    Q_EMIT guard->walletUnloaded();
-                }
-            });
+    m_session->adoptUnloadHandler([guard, unload_requested = m_unload_requested] {
+        unload_requested->store(true);
+        guithread::PostToGui([guard] {
+            if (guard && !guard->m_stopping) {
+                guard->clearPendingRebroadcasts();
+                guard->clearRebroadcastFeedback();
+                Q_EMIT guard->availableChanged();
+                Q_EMIT guard->walletUnloaded();
+            }
         });
     });
 }

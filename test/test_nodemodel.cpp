@@ -188,6 +188,7 @@ private Q_SLOTS:
     void fatalExceptionExitsWithoutDraining();
     void fatalExceptionIgnoresStaleShutdownPollReply_data();
     void fatalExceptionIgnoresStaleShutdownPollReply();
+    void shutdownWaitsForInFlightShutdownPoll();
     void nodeInformationRowsAvoidChainmanBeforeInitialization();
     void nodeInformationRowsExposeDiagnostics();
     void nodeInformationRowsReadCachedStateWhileStatusRefreshIsBlocked();
@@ -1957,6 +1958,39 @@ void NodeModelTests::fatalExceptionIgnoresStaleShutdownPollReply()
     QCOMPARE(fatal_exit_spy.count(), 1);
     QCOMPARE(fatal_exit_spy.first().at(0).toInt(), EXIT_FAILURE);
     QCOMPARE(finished_spy.count(), 0);
+}
+
+void NodeModelTests::shutdownWaitsForInFlightShutdownPoll()
+{
+    MockNode node;
+    ConfigureNodeModelDefaults(node);
+    QSemaphore entered, release;
+    const auto unblock = qScopeGuard([&] { release.release(); });
+    node.shutdown_requested_fn = [&] {
+        entered.release();
+        release.acquire();
+        return true;
+    };
+
+    TestNodeSession ts{node};
+    NodeModel model{ts.session, /*backend_ready=*/false};
+    QSignalSpy drained{&model, &NodeModel::workDrained};
+    QSignalSpy requested_shutdown{&model, &NodeModel::requestedShutdown};
+
+    model.startShutdownPolling();
+    QTRY_VERIFY_WITH_TIMEOUT(entered.available() > 0, ASYNC_TIMEOUT_MS);
+
+    model.beginShutdown();
+    bool heartbeat{false};
+    QTimer::singleShot(0, &model, [&] { heartbeat = true; });
+    QTRY_VERIFY(heartbeat);
+    QCOMPARE(drained.count(), 0);
+    QVERIFY(!model.isDrained());
+
+    release.release();
+    QTRY_COMPARE_WITH_TIMEOUT(drained.count(), 1, ASYNC_TIMEOUT_MS);
+    QVERIFY(model.isDrained());
+    QCOMPARE(requested_shutdown.count(), 0);
 }
 
 void NodeModelTests::nodeInformationRowsAvoidChainmanBeforeInitialization()

@@ -13,14 +13,21 @@
 #include <util/translation.h>
 #include <wallet/types.h>
 
+#include <QScopeGuard>
+#include <QSemaphore>
 #include <QSettings>
 #include <QLocale>
+#include <QTimer>
+
+#include <atomic>
+#include <functional>
 
 namespace {
 class FakeWalletLoader : public interfaces::WalletLoader
 {
 public:
     std::vector<std::pair<std::string, std::string>> wallet_dir_entries;
+    std::function<std::vector<std::pair<std::string, std::string>>()> list_wallet_dir_fn;
 
     void registerRpcs() override {}
     bool verify() override { return true; }
@@ -49,7 +56,7 @@ public:
     bool isEncrypted(const std::string&) override { return false; }
     std::vector<std::pair<std::string, std::string>> listWalletDir() override
     {
-        return wallet_dir_entries;
+        return list_wallet_dir_fn ? list_wallet_dir_fn() : wallet_dir_entries;
     }
     std::vector<std::unique_ptr<interfaces::Wallet>> getWallets() override { return {}; }
     std::unique_ptr<interfaces::Handler> handleLoadWallet(LoadWalletFn) override
@@ -117,6 +124,7 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void balancesUseGermanLocale();
     void unnamedDefaultWalletSupportsOpenAndClose();
     void trailingSeparatorCanonicalizesToSingleRow();
+    void shutdownWaitsForBlockedDirectoryScan();
 };
 
 void WalletListModelTests::init()
@@ -725,6 +733,47 @@ void WalletListModelTests::trailingSeparatorCanonicalizesToSingleRow()
     model.setWalletLoadState(QStringLiteral("alpha/"), WalletListModel::LoadState::Open);
     QCOMPARE(model.rowCount(), 1);
     QCOMPARE(model.data(model.index(0, 0), WalletListModel::LoadStateRole).toInt(), static_cast<int>(WalletListModel::LoadState::Open));
+}
+
+void WalletListModelTests::shutdownWaitsForBlockedDirectoryScan()
+{
+    MockNode node;
+    FakeWalletLoader loader;
+    QSemaphore entered, release;
+    const auto unblock = qScopeGuard([&] { release.release(); });
+    std::atomic<int> scan_calls{0};
+    loader.list_wallet_dir_fn = [&] {
+        ++scan_calls;
+        entered.release();
+        release.acquire();
+        return std::vector<std::pair<std::string, std::string>>{{"alpha_wallet", "sqlite"}};
+    };
+    node.wallet_loader_fn = [&loader]() -> interfaces::WalletLoader& { return loader; };
+
+    TestNodeSession ts{node};
+    WalletListModel model{ts.session, ts.preferences};
+    QSignalSpy drained{&model, &WalletListModel::drained};
+    QSignalSpy list_changed{&model, &WalletListModel::walletListChanged};
+
+    model.listWalletDir();
+    QTRY_VERIFY_WITH_TIMEOUT(entered.available() > 0, 5000);
+
+    model.beginShutdown();
+    bool heartbeat{false};
+    QTimer::singleShot(0, &model, [&] { heartbeat = true; });
+    QTRY_VERIFY(heartbeat);
+    QCOMPARE(drained.count(), 0);
+    QVERIFY(!model.isDrained());
+
+    model.listWalletDir();
+    QCOMPARE(scan_calls.load(), 1);
+
+    release.release();
+    QTRY_COMPARE_WITH_TIMEOUT(drained.count(), 1, 5000);
+    QVERIFY(model.isDrained());
+    QCOMPARE(list_changed.count(), 0);
+    QCOMPARE(model.rowCount(), 0);
+    QVERIFY(!model.walletDirLoaded());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

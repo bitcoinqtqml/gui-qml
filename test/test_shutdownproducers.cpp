@@ -7,7 +7,10 @@
 #include <test/mocks/testsession.h>
 
 #include <chainparams.h>
+#include <interfaces/handler.h>
+#include <interfaces/wallet.h>
 #include <node/interface_ui.h>
+#include <qml/initexecutor.h>
 #include <qml/models/banlistmodel.h>
 #include <qml/models/blockclockmodel.h>
 #include <qml/models/blockclockhistory.h>
@@ -16,6 +19,9 @@
 #include <qml/models/nodemodel.h>
 #include <qml/models/peerlistmodel.h>
 #include <qml/models/rpcconsolemodel.h>
+#include <qml/models/walletlistmodel.h>
+#include <qml/shutdowncoordinator.h>
+#include <scheduler.h>
 #include <test/mocks/fakeurlopener.h>
 #include <test/mocks/mocknode.h>
 #include <util/translation.h>
@@ -40,7 +46,7 @@ private Q_SLOTS:
     {
         QTest::addColumn<int>("producer");
         QTest::addColumn<bool>("destroy_owner_before_join_completion");
-        for (int producer = 0; producer < 4; ++producer) {
+        for (int producer = 0; producer < 5; ++producer) {
             for (bool destroy_owner_before_join_completion : {false, true}) {
                 const QByteArray name = QByteArray::number(producer) + (destroy_owner_before_join_completion ? "-deleted" : "-drained");
                 QTest::newRow(name.constData()) << producer << destroy_owner_before_join_completion;
@@ -83,6 +89,12 @@ private Q_SLOTS:
             auto* instance = new DebugLogModel(ts.pool, fs::PathFromString(directory.filePath("debug.log").toStdString()), url_opener);
             model.reset(instance);
             stop = [instance] { instance->stop(); };
+            break;
+        }
+        case 4: {
+            auto* instance = new WalletListModel(ts.session, ts.preferences);
+            model.reset(instance);
+            stop = [instance] { instance->beginShutdown(); };
             break;
         }
         }
@@ -254,6 +266,78 @@ private Q_SLOTS:
         QVERIFY(!model.runtimeDialogVisible());
         model.beginShutdown();
         QTRY_VERIFY(model.isDrained());
+    }
+
+    void walletListScanDelaysCoreShutdown()
+    {
+        struct BlockingWalletLoader final : interfaces::WalletLoader {
+            QSemaphore entered;
+            QSemaphore release;
+            void registerRpcs() override {}
+            bool verify() override { return true; }
+            bool load() override { return true; }
+            void start(CScheduler&) override {}
+            void stop() override {}
+            void setMockTime(int64_t) override {}
+            void schedulerMockForward(std::chrono::seconds) override {}
+            util::Result<std::unique_ptr<interfaces::Wallet>> createWallet(const std::string&, const SecureString&, uint64_t, std::vector<bilingual_str>&) override
+            {
+                return util::Error{Untranslated("Unexpected createWallet call")};
+            }
+            util::Result<std::unique_ptr<interfaces::Wallet>> loadWallet(const std::string&, std::vector<bilingual_str>&) override
+            {
+                return util::Error{Untranslated("Unexpected loadWallet call")};
+            }
+            std::string getWalletDir() override { return {}; }
+            util::Result<std::unique_ptr<interfaces::Wallet>> restoreWallet(const fs::path&, const std::string&, std::vector<bilingual_str>&, bool) override
+            {
+                return util::Error{Untranslated("Unexpected restoreWallet call")};
+            }
+            util::Result<interfaces::WalletMigrationResult> migrateWallet(const std::string&, const SecureString&, bool) override
+            {
+                return util::Error{Untranslated("Unexpected migrateWallet call")};
+            }
+            bool isEncrypted(const std::string&) override { return false; }
+            std::vector<std::pair<std::string, std::string>> listWalletDir() override
+            {
+                entered.release();
+                release.acquire();
+                return {{"alpha", "sqlite"}};
+            }
+            std::vector<std::unique_ptr<interfaces::Wallet>> getWallets() override { return {}; }
+            std::unique_ptr<interfaces::Handler> handleLoadWallet(LoadWalletFn) override
+            {
+                return interfaces::MakeCleanupHandler([] {});
+            }
+        };
+
+        SelectParams(ChainType::REGTEST);
+        BlockingWalletLoader loader;
+        const auto unblock = qScopeGuard([&] { loader.release.release(); });
+        MockNode node;
+        node.wallet_loader_fn = [&loader]() -> interfaces::WalletLoader& { return loader; };
+        TestNodeSession ts{node};
+        QmlInitExecutor init_executor{ts.session};
+        QmlShutdownCoordinator coordinator{init_executor};
+        WalletListModel wallet_list{ts.session, ts.preferences};
+        coordinator.addParticipant(&wallet_list, &WalletListModel::drained,
+                                   [&] { wallet_list.beginShutdown(); });
+        QSignalSpy finished{&coordinator, &QmlShutdownCoordinator::finished};
+
+        wallet_list.listWalletDir();
+        QTRY_VERIFY_WITH_TIMEOUT(loader.entered.available() > 0, 5000);
+
+        coordinator.requestShutdown();
+        bool heartbeat{false};
+        QTimer::singleShot(0, &wallet_list, [&] { heartbeat = true; });
+        QTRY_VERIFY(heartbeat);
+        QCOMPARE(finished.count(), 0);
+        QCOMPARE(node.calls.appShutdown.load(), 0);
+
+        loader.release.release();
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(node.calls.appShutdown.load(), 1);
+        QVERIFY(wallet_list.isDrained());
     }
 };
 
