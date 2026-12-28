@@ -1,3 +1,9 @@
+## Architecture
+
+Before adding or refactoring models, controllers, concurrency or QML wiring,
+read [architecture.md](architecture.md). It defines the layer boundaries,
+off-GUI execution model, static typing rules and testing strategy.
+
 ## User interface
 
 Before designing, building or reviewing user-facing QML:
