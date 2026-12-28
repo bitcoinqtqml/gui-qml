@@ -6,6 +6,8 @@
 
 #include <chainparams.h>
 #include <qml/models/bitcoinuri.h>
+#include <qml/models/bitcoinurimodel.h>
+#include <test/mocks/manualexecutor.h>
 #include <util/chaintype.h>
 
 // A known valid mainnet P2WPKH bech32 address used across most tests.
@@ -19,6 +21,10 @@ class BitcoinUriTests : public QObject
 
 private Q_SLOTS:
     void initTestCase();
+
+    void file_import_only_delivers_latest_request();
+    void file_import_cancel_before_delivery();
+    void file_import_reports_errors();
 
     void parse_valid_uri_with_amount_label_and_message();
     void parse_valid_uri_address_only();
@@ -254,6 +260,88 @@ void BitcoinUriTests::parse_decodes_percent_encoded_label()
     QVERIFY(result.success);
     QCOMPARE(result.label,   QStringLiteral("?&test"));
     QCOMPARE(result.message, QStringLiteral("hello world"));
+}
+
+void BitcoinUriTests::file_import_only_delivers_latest_request()
+{
+    ManualExecutor executor;
+    BitcoinUriModel parser{executor};
+    QObject owner;
+    auto* importer = parser.createFileImport(&owner);
+    QVERIFY(importer);
+    QSignalSpy finished(importer, &BitcoinUriFileImport::finished);
+    QSignalSpy pending(importer, &BitcoinUriFileImport::pendingChanged);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QFile file{dir.filePath(QStringLiteral("payment request.txt"))};
+    importer->load(file.fileName());
+    QVERIFY(importer->pending());
+    QVERIFY(executor.step()); // Missing file, error has not reached the GUI yet.
+    importer->load(dir.filePath(QStringLiteral("superseded")));
+    importer->load(QUrl::fromLocalFile(file.fileName()).toString());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QVERIFY(finished.isEmpty());
+    QVERIFY(importer->pending());
+
+    // Create the file after submission to prove the read is deferred.
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    const QByteArray uri = ("bitcoin:" + TEST_ADDRESS + "?label=latest\n").toUtf8();
+    QCOMPARE(file.write(uri), uri.size());
+    file.close();
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QVERIFY(!importer->pending());
+    QCOMPARE(pending.size(), 2);
+    QCOMPARE(finished.size(), 1);
+    const auto result = finished.first().first().toMap();
+    QVERIFY(result.value("success").toBool());
+    QCOMPARE(result.value("label").toString(), QStringLiteral("latest"));
+}
+
+void BitcoinUriTests::file_import_cancel_before_delivery()
+{
+    ManualExecutor executor;
+    BitcoinUriFileImport importer{executor};
+    QSignalSpy finished(&importer, &BitcoinUriFileImport::finished);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    importer.load(dir.filePath(QStringLiteral("missing")));
+    QVERIFY(executor.step());
+    importer.cancel();
+    QVERIFY(!importer.pending());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QVERIFY(finished.isEmpty());
+}
+
+void BitcoinUriTests::file_import_reports_errors()
+{
+    ManualExecutor executor;
+    BitcoinUriFileImport importer{executor};
+    QSignalSpy finished(&importer, &BitcoinUriFileImport::finished);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QFile file{dir.filePath(QStringLiteral("request"))};
+    importer.load(file.fileName());
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(finished.size(), 1);
+    QVERIFY(!finished.takeFirst().first().toMap().value("success").toBool());
+
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.resize(1024 * 1024 + 1));
+    file.close();
+    importer.load(file.fileName());
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(finished.size(), 1);
+    QCOMPARE(finished.takeFirst().first().toMap().value("error").toString(),
+             BitcoinUriModel::tr("File is too large to be a payment URI."));
+
+    executor.close();
+    importer.load(file.fileName());
+    QVERIFY(!importer.pending());
+    QCOMPARE(finished.size(), 1);
+    QVERIFY(!finished.first().first().toMap().value("error").toString().isEmpty());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

@@ -114,6 +114,13 @@ struct UrlOpenerForeign {
     QML_SINGLETON
 };
 
+struct BitcoinUriFileImportForeign {
+    Q_GADGET
+    QML_FOREIGN(BitcoinUriFileImport)
+    QML_NAMED_ELEMENT(BitcoinUriFileImport)
+    QML_UNCREATABLE("Created by BitcoinUri")
+};
+
 struct BitcoinUriModelForeign {
     Q_GADGET
     QML_FOREIGN(BitcoinUriModel)

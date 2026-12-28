@@ -59,7 +59,8 @@ QtObject {
         return result
     }
 
-    function parseBitcoinUriFromFile(_sourcePath) {
-        return { success: false, error: "File parsing is unavailable in QML unit tests." }
+    readonly property Component importer: Component { BitcoinUriFileImport {} }
+    function createFileImport(owner) {
+        return importer.createObject(owner)
     }
 }
