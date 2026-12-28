@@ -14,6 +14,7 @@
 #include <qml/walletqmlcontroller.h>
 #include <scheduler.h>
 #include <test/mocks/fakeurlopener.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/mocknode.h>
 #include <test/mocks/testsession.h>
 #include <util/translation.h>
@@ -316,6 +317,7 @@ class WalletQmlControllerTests : public QObject
 private Q_SLOTS:
     void initTestCase();
     void shutdownDrainsWalletQueueAndPlaceholder();
+    void shutdownDrainsPendingWalletPreferences();
     void shutdownRetiresQueuedLoadNotificationOffGui();
     void shutdownReleasesNotificationsBeforeMigrationRollback();
     void shutdownWaitsForNotificationRetirement();
@@ -413,6 +415,52 @@ void WalletQmlControllerTests::shutdownDrainsWalletQueueAndPlaceholder()
     release.release();
     QTRY_COMPARE(drained.size(), 1);
     QVERIFY(session->isClosing());
+}
+
+void WalletQmlControllerTests::shutdownDrainsPendingWalletPreferences()
+{
+    FakeWallet::State state;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    loader.get_wallets_fn = [&] {
+        std::vector<std::unique_ptr<interfaces::Wallet>> wallets;
+        wallets.push_back(std::make_unique<FakeWallet>("alpha_wallet", &state));
+        return wallets;
+    };
+    ConfigureExpectedControllerInitialization(node, loader);
+    ManualExecutor controller_executor;
+    ManualExecutor preferences_executor;
+    NodeSession node_session{controller_executor, node};
+    PreferencesStore preferences{preferences_executor};
+    FakeUrlOpener url_opener;
+    WalletQmlController controller{node_session, preferences, url_opener};
+    controller.initialize();
+    controller_executor.drain();
+    QCoreApplication::processEvents();
+    QVERIFY(controller.initialized());
+
+    bool preference_work_ran{false};
+    QVERIFY(preferences.strand().post([&preference_work_ran] { preference_work_ran = true; }));
+
+    const auto session = controller.selectedWallet()->walletSession();
+    QVERIFY(session != nullptr);
+    QSignalSpy drained{&controller, &WalletQmlController::walletsDrained};
+    controller.beginShutdown();
+    controller_executor.drain();
+    QCoreApplication::processEvents();
+    QVERIFY(session->isClosing());
+    QVERIFY(!preference_work_ran);
+    QVERIFY(drained.empty());
+    QVERIFY(!controller.setWalletDisplayName(QStringLiteral("alpha_wallet"), QStringLiteral("Renamed")));
+
+    preferences_executor.drain();
+    QCoreApplication::processEvents();
+    preferences_executor.drain();
+    QCoreApplication::processEvents();
+    QVERIFY(preference_work_ran);
+    QCOMPARE(drained.size(), 1);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
 void WalletQmlControllerTests::shutdownRetiresQueuedLoadNotificationOffGui()

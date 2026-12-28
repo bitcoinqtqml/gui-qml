@@ -27,6 +27,7 @@
 #include <QObject>
 #include <QSet>
 
+struct LoadedWallet;
 struct WalletLoadNotifications;
 
 class ExternalSignerModel;
@@ -155,9 +156,9 @@ private:
         Create,
     };
 
-    void handleLoadWallet(std::shared_ptr<WalletSession> session);
+    void handleLoadWallet(LoadedWallet loaded);
     void consumeWalletNotifications();
-    WalletQmlModel* addOrSelectWalletModel(std::shared_ptr<WalletSession> session, bool select = true);
+    WalletQmlModel* addOrSelectWalletModel(LoadedWallet loaded, bool select = true);
     void registerWalletModel(WalletQmlModel* wallet_model);
     void removeWalletModel(WalletQmlModel* wallet_model, bool remove = false);
     void retireWallet(WalletQmlModel* wallet_model, bool remove);
@@ -198,6 +199,8 @@ private:
     bool m_shutting_down{false};
     bool m_controller_drained{false};
     bool m_notifications_drained{false};
+    bool m_preferences_draining{false};
+    bool m_preferences_drained{false};
     bool m_shutdown_complete{false};
     QString m_wallet_dir;
     QStringList m_known_wallet_names;
