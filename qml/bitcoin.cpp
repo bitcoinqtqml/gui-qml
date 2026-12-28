@@ -37,7 +37,7 @@
 #include <qml/datadir.h>
 #include <qml/descriptorhighlighter.h>
 #include <qml/filepaths.h>
-#include <qml/globalsettings.h>
+#include <qml/models/globalpreferences.h>
 #include <qml/motionpreference.h>
 #include <qml/fonts.h>
 #include <qml/guiargs.h>
@@ -203,7 +203,7 @@ AppMode SetupAppMode()
     return AppMode(mode, WalletEnabledFromArgs());
 }
 
-void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipboard, UrlOpener& url_opener, BitcoinUriModel& bitcoin_uri_model);
+void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipboard, UrlOpener& url_opener, BitcoinUriModel& bitcoin_uri_model, GlobalPreferences& global_preferences);
 
 bool InitErrorMessageBox(
     const bilingual_str& message,
@@ -216,7 +216,8 @@ bool InitErrorMessageBox(
     static Clipboard error_clipboard;
     static UrlOpener error_url_opener;
     static BitcoinUriModel error_bitcoin_uri_model;
-    RegisterQmlTypes(error_app_mode, error_build_info, error_clipboard, error_url_opener, error_bitcoin_uri_model);
+    static GlobalPreferences error_preferences;
+    RegisterQmlTypes(error_app_mode, error_build_info, error_clipboard, error_url_opener, error_bitcoin_uri_model, error_preferences);
 
     const auto engine = CreateInitErrorEngine();
     engine_created(*engine);
@@ -327,7 +328,7 @@ QString StartupMotionMode()
     return SystemPrefersReducedMotion() ? QStringLiteral("reduced") : QStringLiteral("full");
 }
 
-void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipboard, UrlOpener& url_opener, BitcoinUriModel& bitcoin_uri_model)
+void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipboard, UrlOpener& url_opener, BitcoinUriModel& bitcoin_uri_model, GlobalPreferences& global_preferences)
 {
     static bool registered{false};
     static AppMode* app_mode_instance{nullptr};
@@ -335,12 +336,14 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     static Clipboard* clipboard_instance{nullptr};
     static UrlOpener* url_opener_instance{nullptr};
     static BitcoinUriModel* bitcoin_uri_model_instance{nullptr};
+    static GlobalPreferences* global_preferences_instance{nullptr};
     if (registered) return;
     app_mode_instance = &app_mode;
     build_info_instance = &build_info;
     clipboard_instance = &clipboard;
     url_opener_instance = &url_opener;
     bitcoin_uri_model_instance = &bitcoin_uri_model;
+    global_preferences_instance = &global_preferences;
 
     qmlRegisterSingletonType<ApplicationModels>("org.bitcoincore.qt", 1, 0, "ApplicationModels",
         [](QQmlEngine* qml_engine, QJSEngine*) -> QObject* { return new ApplicationModels(qml_engine); });
@@ -370,8 +373,9 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     qmlRegisterSingletonType<FilePaths>("org.bitcoincore.qt", 1, 0, "FilePaths", [](QQmlEngine*, QJSEngine*) -> QObject* {
         return new FilePaths{};
     });
-    qmlRegisterSingletonType<GlobalSettings>("org.bitcoincore.qt", 1, 0, "GlobalSettings", [](QQmlEngine*, QJSEngine*) -> QObject* {
-        return new GlobalSettings(QStringLiteral(QAPP_APP_NAME_DEFAULT));
+    qmlRegisterSingletonType<GlobalPreferences>("org.bitcoincore.qt", 1, 0, "GlobalPreferences", [](QQmlEngine*, QJSEngine*) -> QObject* {
+        QQmlEngine::setObjectOwnership(global_preferences_instance, QQmlEngine::CppOwnership);
+        return global_preferences_instance;
     });
     qmlRegisterSingletonType<MotionPreference>("org.bitcoincore.qt", 1, 0, "MotionPreference", [](QQmlEngine*, QJSEngine*) -> QObject* {
         return new MotionPreference(StartupMotionMode());
@@ -746,7 +750,10 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     Clipboard clipboard;
     UrlOpener url_opener;
     BitcoinUriModel bitcoin_uri_model;
-    RegisterQmlTypes(app_mode, build_info, clipboard, url_opener, bitcoin_uri_model);
+    PreferencesStore global_store{thread_pool, QStringLiteral(QAPP_APP_NAME_DEFAULT "-global"),
+                                  bootstrap_gui_settings.organization_name, bootstrap_gui_settings.format, bootstrap_gui_settings.scope};
+    GlobalPreferences global_preferences;
+    RegisterQmlTypes(app_mode, build_info, clipboard, url_opener, bitcoin_uri_model, global_preferences);
 
     PaymentUriHandler payment_uri_handler;
     payment_uri_handler.queueRequests(payment_uri_args);
@@ -776,6 +783,12 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             }
         }
     }
+
+    // Read saved appearance synchronously before creating either QML engine so
+    // the first frame uses it without spinning a nested event loop; any legacy
+    // key migration and later edits run asynchronously on global_store's strand.
+    if (quit_handler.isQuitRequested()) return EXIT_SUCCESS;
+    global_preferences.initialize(global_store, QStringLiteral(QAPP_APP_NAME_DEFAULT));
 
     PreInitOnboardingContext pre_init_onboarding_context;
     const PreInitOnboardingStatus pre_init_onboarding_status{
@@ -923,7 +936,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     setupChainQSettings(&app, chain_model.networkName());
 
     NodeSession node_session{thread_pool, *node};
-    PreferencesStore preferences_store{thread_pool};
+    PreferencesStore network_store{thread_pool};
 
     constexpr bool backend_ready{false};
     NodeModel node_model{node_session, backend_ready};
@@ -945,7 +958,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 #ifdef ENABLE_WALLET
     std::unique_ptr<WalletManager> wallet_manager;
     if (wallet_enabled) {
-        wallet_manager = std::make_unique<WalletManager>(node_session, preferences_store, url_opener);
+        wallet_manager = std::make_unique<WalletManager>(node_session, network_store, url_opener);
         QObject::connect(
             &init_executor, &QmlInitExecutor::initializeResult, wallet_manager.get(),
             [wallet_manager = wallet_manager.get(), &shutdown_requested](bool success, interfaces::BlockAndHeaderTipInfo, bool, bool backend_shutdown_requested) {
@@ -1014,7 +1027,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 
     BlockClockModel block_clock_model{block_clock_history};
 
-    DesktopWindowBehaviorModel desktop_window_behavior_model{preferences_store};
+    DesktopWindowBehaviorModel desktop_window_behavior_model{network_store};
     DesktopTrayIconController desktop_tray_icon_controller;
     QObject::connect(&payment_uri_server, &PaymentUriServer::requestsReceived,
                      &desktop_tray_icon_controller, &DesktopTrayIconController::showMainWindow);
@@ -1074,7 +1087,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 #ifdef ENABLE_WALLET
     std::unique_ptr<WalletListModel> wallet_list_model;
     if (wallet_enabled) {
-        wallet_list_model = std::make_unique<WalletListModel>(node_session, preferences_store, nullptr);
+        wallet_list_model = std::make_unique<WalletListModel>(node_session, network_store, nullptr);
         QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted,
                          wallet_list_model.get(), &WalletListModel::beginShutdown);
         QObject::connect(wallet_manager.get(), &WalletManager::walletLoadStateChanged,
@@ -1106,7 +1119,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     }
 #endif
 
-    OptionsQmlModel options_model(node_session, preferences_store);
+    OptionsQmlModel options_model(node_session, network_store);
     options_model_ptr = &options_model;
     shutdown_coordinator.addBeforeInterruptParticipant(&options_model, &OptionsQmlModel::shutdownFinished,
                                         [&] { options_model.beginShutdown(); });

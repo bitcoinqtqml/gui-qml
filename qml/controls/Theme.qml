@@ -77,11 +77,11 @@ Control {
     onPaletteIdChanged: {
         if (!settingsLoaded) return
         activePalette = paletteFor(paletteId, activePalette.isDark)
-        GlobalSettings.setValue("palette", paletteId)
+        GlobalPreferences.paletteId = paletteId
     }
 
-    onReduceMotionChanged: if (settingsLoaded) GlobalSettings.setValue("reduceMotion", reduceMotion)
-    onTextScaleChanged: if (settingsLoaded) GlobalSettings.setValue("textScale", textScale)
+    onReduceMotionChanged: if (settingsLoaded) GlobalPreferences.reduceMotion = reduceMotion
+    onTextScaleChanged: if (settingsLoaded) GlobalPreferences.textScale = textScale
 
     // The closest of textScales, so a stored value from another build still lands on a step.
     function nearestTextScale(value) {
@@ -94,12 +94,12 @@ Control {
 
     // The palette is shared by every chain; `dark` stays per chain, where older builds read it.
     Component.onCompleted: {
-        paletteId = migratedPaletteId(String(GlobalSettings.value("palette", "")), settings.dark)
+        paletteId = migratedPaletteId(GlobalPreferences.paletteId, settings.dark)
         activePalette = paletteFor(paletteId, settings.dark)
-        reduceMotion = String(GlobalSettings.value("reduceMotion", false)) === "true"
-        textScale = nearestTextScale(Number(GlobalSettings.value("textScale", 1)) || 1)
+        reduceMotion = GlobalPreferences.reduceMotion
+        textScale = nearestTextScale(GlobalPreferences.textScale || 1)
         settingsLoaded = true
-        GlobalSettings.setValue("palette", paletteId)
+        GlobalPreferences.paletteId = paletteId
         settings.dark = Qt.binding(function() { return root.dark })
     }
 

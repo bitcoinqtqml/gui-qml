@@ -4,6 +4,7 @@
 
 import QtQuick 2.15
 import QtTest 1.2
+import org.bitcoincore.qt 1.0
 import "../../qml/controls"
 
 TestCase {
@@ -69,6 +70,22 @@ TestCase {
         Theme.paletteId = "core-dark"
         compare(Theme.color.paletteId, "core-dark")
         compare(Theme.dark, true)
+    }
+
+    function test_themeUpdatesGlobalPreferences() {
+        const scale = Theme.textScale
+        const motion = Theme.reduceMotion
+        try {
+            Theme.paletteId = Theme.dark ? "core-light" : "core-dark"
+            Theme.textScale = scale === 1 ? 1.2 : 1
+            Theme.reduceMotion = !motion
+            compare(GlobalPreferences.paletteId, Theme.paletteId)
+            compare(GlobalPreferences.textScale, Theme.textScale)
+            compare(GlobalPreferences.reduceMotion, Theme.reduceMotion)
+        } finally {
+            Theme.textScale = scale
+            Theme.reduceMotion = motion
+        }
     }
 
     function test_unknownPaletteIdKeepsBrightness() {

@@ -7,7 +7,9 @@
 #include <QFileInfo>
 #include <QScopeGuard>
 #include <QTemporaryDir>
-#include <qml/globalsettings.h>
+#include <qml/models/globalpreferences.h>
+#include <qml/models/preferencesstore.h>
+#include <test/mocks/manualexecutor.h>
 
 #include <qml/bitcoinunits.h>
 #include <qml/models/settings_keys.h>
@@ -23,7 +25,9 @@ private Q_SLOTS:
     void init();
     void cleanup();
 
-    void globalSettingsMigrateOutsidePerChainSettings();
+    void globalPreferencesMigrateOutsidePerChainSettings();
+    void globalPreferencesPreserveOverridesAndDrainWrites();
+    void globalPreferencesRejectClosedStore();
     void displayUnit_defaultIsBtc();
     void displayUnit_persistsToQSettings();
     void language_persistsToQSettings();
@@ -53,7 +57,7 @@ void DisplaySettingsTests::cleanup()
     settings.endGroup();
 }
 
-void DisplaySettingsTests::globalSettingsMigrateOutsidePerChainSettings()
+void DisplaySettingsTests::globalPreferencesMigrateOutsidePerChainSettings()
 {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
@@ -66,17 +70,107 @@ void DisplaySettingsTests::globalSettingsMigrateOutsidePerChainSettings()
     legacy.setValue("textScale", 1.2);
     legacy.setValue("reduceMotion", true);
     legacy.setValue("strDataDir", "mainnet-data");
-    GlobalSettings settings{application};
-    QCOMPARE(settings.value("palette").toString(), QStringLiteral("core-light"));
-    QCOMPARE(settings.value("textScale").toDouble(), 1.2);
-    QCOMPARE(settings.value("reduceMotion").toBool(), true);
-    QVERIFY(!settings.value("strDataDir").isValid());
-    settings.setValue("strDataDir", "separate-data");
+    ManualExecutor executor;
+    PreferencesStore store{executor, shared.applicationName(), defaults.organizationName(), defaults.format(), defaults.scope()};
+    GlobalPreferences preferences;
+    QVERIFY(preferences.initialize(store, application));
+    // Saved appearance is available immediately before stepping ManualExecutor.
+    QCOMPARE(preferences.paletteId(), QStringLiteral("core-light"));
+    QCOMPARE(preferences.textScale(), 1.2);
+    QVERIFY(preferences.reduceMotion());
+    // Migration write is queued on the global store strand, not written inline.
+    QCOMPARE(executor.pending(), 1U);
+    QVERIFY(!shared.contains("palette"));
+
+    executor.drain();
+    shared.sync();
+    QCOMPARE(shared.value("palette").toString(), QStringLiteral("core-light"));
+    QCOMPARE(shared.value("textScale").toDouble(), 1.2);
+    QVERIFY(shared.value("reduceMotion").toBool());
+    QVERIFY(!shared.contains("strDataDir"));
     QCOMPARE(legacy.value("strDataDir").toString(), QStringLiteral("mainnet-data"));
+
     legacy.clear();
-    QCOMPARE(settings.value("palette").toString(), QStringLiteral("core-light"));
-    QCOMPARE(settings.value("textScale").toDouble(), 1.2);
-    QCOMPARE(settings.value("reduceMotion").toBool(), true);
+    GlobalPreferences reloaded;
+    QVERIFY(reloaded.initialize(store, application));
+    QCOMPARE(reloaded.paletteId(), QStringLiteral("core-light"));
+    QCOMPARE(reloaded.textScale(), 1.2);
+    QVERIFY(reloaded.reduceMotion());
+    QCOMPARE(executor.pending(), 0U);
+}
+
+void DisplaySettingsTests::globalPreferencesPreserveOverridesAndDrainWrites()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QSettings defaults;
+    const QString application = QFileInfo(dir.path()).fileName();
+    QSettings legacy{defaults.format(), defaults.scope(), defaults.organizationName(), application};
+    QSettings shared{defaults.format(), defaults.scope(), defaults.organizationName(), application + QStringLiteral("-global")};
+    const auto cleanup = qScopeGuard([&] { legacy.clear(); shared.clear(); });
+    legacy.setValue("palette", "core-light");
+    legacy.setValue("reduceMotion", true);
+    legacy.setValue("textScale", 1.3);
+    shared.setValue("reduceMotion", false);
+    shared.setValue("textScale", 1.0);
+
+    ManualExecutor executor;
+    {
+        PreferencesStore store{executor, shared.applicationName()};
+        GlobalPreferences preferences;
+        QVERIFY(preferences.initialize(store, application));
+        // Before stepping ManualExecutor: explicit global overrides (false, 1.0)
+        // win over legacy values, while missing palette falls back to legacy.
+        QCOMPARE(preferences.paletteId(), QStringLiteral("core-light"));
+        QVERIFY(!preferences.reduceMotion());
+        QCOMPARE(preferences.textScale(), 1.0);
+        QCOMPARE(executor.pending(), 1U);
+        QVERIFY(!shared.contains("palette"));
+
+        QSignalSpy changed{&preferences, &GlobalPreferences::textScaleChanged};
+        preferences.setTextScale(1.0);
+        QCOMPARE(executor.pending(), 1U);
+        // Queue user edits before migration drains; migration runs first on the
+        // strand so existing global overrides (reduceMotion=false) stay intact
+        // while later user edits win for palette and textScale.
+        preferences.setTextScale(1.1);
+        preferences.setTextScale(1.2);
+        preferences.setPaletteId(QStringLiteral("core-dark"));
+        QCOMPARE(changed.size(), 2);
+        QCOMPARE(preferences.textScale(), 1.2);
+        QCOMPARE(shared.value("textScale").toDouble(), 1.0);
+    }
+    // Accepted migration and edits own their arguments and survive teardown.
+    executor.drain();
+    shared.sync();
+    QCOMPARE(shared.value("textScale").toDouble(), 1.2);
+    QCOMPARE(shared.value("palette").toString(), QStringLiteral("core-dark"));
+    QVERIFY(!shared.value("reduceMotion").toBool());
+    QCOMPARE(legacy.value("textScale").toDouble(), 1.3);
+    QCOMPARE(legacy.value("palette").toString(), QStringLiteral("core-light"));
+    QVERIFY(legacy.value("reduceMotion").toBool());
+}
+
+void DisplaySettingsTests::globalPreferencesRejectClosedStore()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QSettings defaults;
+    const QString application = QFileInfo(dir.path()).fileName();
+    QSettings legacy{defaults.format(), defaults.scope(), defaults.organizationName(), application};
+    QSettings shared{defaults.format(), defaults.scope(), defaults.organizationName(), application + QStringLiteral("-global")};
+    const auto cleanup = qScopeGuard([&] { legacy.clear(); shared.clear(); });
+    legacy.setValue("palette", "core-light");
+
+    ManualExecutor executor;
+    PreferencesStore store{executor, shared.applicationName()};
+    store.close();
+    GlobalPreferences preferences;
+    QVERIFY(!preferences.initialize(store, application));
+    QCOMPARE(preferences.paletteId(), QStringLiteral("core-light"));
+    QCOMPARE(executor.pending(), 0U);
+    preferences.setPaletteId(QStringLiteral("core-dark"));
+    QCOMPARE(executor.pending(), 0U);
 }
 
 void DisplaySettingsTests::displayUnit_defaultIsBtc()

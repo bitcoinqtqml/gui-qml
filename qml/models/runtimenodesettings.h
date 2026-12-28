@@ -6,7 +6,7 @@
 #define BITCOIN_QML_MODELS_RUNTIMENODESETTINGS_H
 
 #include <qml/core_settings.h>
-#include <qml/models/applicationpreferences.h>
+#include <qml/models/networkpreferences.h>
 #include <qml/nodesession.h>
 
 #include <exception>
@@ -24,7 +24,7 @@ public:
     struct Result {
         QString error;
         std::exception_ptr failure;
-        std::optional<ApplicationPreferences> display;
+        std::optional<NetworkPreferences> display;
         QmlCoreSettings::Values core;
         QmlCoreSettings::Values effective_core;
         QVariantMap statuses;

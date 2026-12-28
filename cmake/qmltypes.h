@@ -6,7 +6,7 @@
 #define BITCOIN_CMAKE_QMLTYPES_H
 
 #include <qml/filepaths.h>
-#include <qml/globalsettings.h>
+#include <qml/models/globalpreferences.h>
 #include <qml/motionpreference.h>
 #include <qml/applocale.h>
 #include <qml/appmode.h>
@@ -374,10 +374,10 @@ struct WalletDescriptorsModelForeign {
     QML_ANONYMOUS
 };
 
-struct GlobalSettingsForeign {
+struct GlobalPreferencesForeign {
     Q_GADGET
-    QML_FOREIGN(GlobalSettings)
-    QML_NAMED_ELEMENT(GlobalSettings)
+    QML_FOREIGN(GlobalPreferences)
+    QML_NAMED_ELEMENT(GlobalPreferences)
     QML_SINGLETON
 };
 

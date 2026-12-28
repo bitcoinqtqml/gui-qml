@@ -108,10 +108,10 @@ bool RuntimeNodeSettings::post(Command command, bool initial, std::optional<QStr
         try {
             if (command) result.error = command(node, *args);
             ReadSettings(node, *args, result, initial);
-            if (initial) result.display = ApplicationPreferences::Read(settings, result.chain);
-            if (result.error.isEmpty() && language) result.error = ApplicationPreferences::SaveLanguage(settings, *language);
+            if (initial) result.display = NetworkPreferences::Read(settings, result.chain);
+            if (result.error.isEmpty() && language) result.error = NetworkPreferences::SaveLanguage(settings, *language);
             if (result.language.isEmpty() && !QmlCoreSettings::IsCommandLineOverridden(*args, QStringLiteral("lang"))) {
-                result.language = ApplicationPreferences::ReadLanguage(settings, result.chain);
+                result.language = NetworkPreferences::ReadLanguage(settings, result.chain);
             }
         } catch (...) {
             result.failure = std::current_exception();
