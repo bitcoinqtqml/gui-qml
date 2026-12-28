@@ -61,6 +61,7 @@
 #include <qml/motionpreference.h>
 #include <qml/controllers/paymenturicontroller.h>
 #include <qml/paymenturihandler.h>
+#include <qml/qmlcachepolicy.h>
 #include <qml/qrimageprovider.h>
 #include <qml/urlopener.h>
 
@@ -6013,6 +6014,7 @@ class QmlTestsSetup : public QObject
     Q_PROPERTY(bool supportsApplicationFonts READ supportsApplicationFonts CONSTANT)
 
 public:
+    QmlTestsSetup() { ConfigureQmlCachePolicy(); }
     bool hadWarnings() const { return m_had_warnings; }
     // The minimal platform cannot register application fonts. FontLoader
     // fixtures use the platform's fallback fonts there.

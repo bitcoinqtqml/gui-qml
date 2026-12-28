@@ -48,7 +48,7 @@ def run_case(binary, case):
             expected = "Cannot obtain a lock"
         env = dict(
             os.environ, QT_QPA_PLATFORM="minimal", QT_QUICK_BACKEND="software",
-            QML_DISABLE_DISK_CACHE="1", HOME=str(root), XDG_CONFIG_HOME=str(root / "config"),
+            HOME=str(root), XDG_CONFIG_HOME=str(root / "config"),
         )
         with (network / ".lock").open("w") as lock:
             if case == "held-directory":

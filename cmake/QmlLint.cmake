@@ -39,13 +39,15 @@ add_custom_target(qml_lint
     --imports ${PROJECT_BINARY_DIR}/qml-imports
     --build-dir ${PROJECT_BINARY_DIR}/qml-lint/qt65
     --resource ${PROJECT_SOURCE_DIR}/qml/bitcoin_qml.qrc
-    --resource ${PROJECT_SOURCE_DIR}/qml/compat/qt65/bitcoin_compat.qrc
+    --qml-dir ${PROJECT_SOURCE_DIR}/qml
+    --compat-dir ${PROJECT_SOURCE_DIR}/qml/compat/qt65
   COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/test/lint_qml.py
     --qmllint $<TARGET_FILE:Qt6::qmllint>
     --imports ${PROJECT_BINARY_DIR}/qml-imports
     --build-dir ${PROJECT_BINARY_DIR}/qml-lint/qt62
     --resource ${PROJECT_SOURCE_DIR}/qml/bitcoin_qml.qrc
-    --resource ${PROJECT_SOURCE_DIR}/qml/compat/qt62/bitcoin_compat.qrc
+    --qml-dir ${PROJECT_SOURCE_DIR}/qml
+    --compat-dir ${PROJECT_SOURCE_DIR}/qml/compat/qt62
   DEPENDS bitcoinqml_tooling_qmltyperegistration
   COMMENT "Checking both QML compatibility variants with zero warnings allowed"
   VERBATIM

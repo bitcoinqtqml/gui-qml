@@ -31,26 +31,48 @@ def main():
     parser.add_argument("--qmllint", type=Path, required=True)
     parser.add_argument("--imports", type=Path, required=True)
     parser.add_argument("--build-dir", type=Path, required=True)
-    parser.add_argument("--resource", type=Path, action="append", required=True)
+    parser.add_argument("--resource", type=Path, action="append", default=[])
+    parser.add_argument("--qml-dir", type=Path)
+    parser.add_argument("--compat-dir", type=Path)
     args = parser.parse_args()
 
     args.build_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="qmllint-", dir=args.build_dir) as temporary:
         tree = Path(temporary)
         originals = {}
+
+        def stage(original, relative):
+            target = tree / relative
+            if target in originals:
+                raise ValueError(f"Duplicate resource path: {relative}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(original, target)
+            originals[target] = original
+
         for resource_file in args.resource:
             for resource in ET.parse(resource_file).getroot().findall("qresource"):
                 for entry in resource.findall("file"):
                     relative = Path(resource.get("prefix", "").lstrip("/")) / entry.get("alias", entry.text)
                     if relative.suffix not in {".qml", ".js"} and relative.name != "qmldir":
                         continue
-                    original = (resource_file.parent / entry.text).resolve()
-                    target = tree / relative
-                    if target in originals:
-                        raise ValueError(f"Duplicate resource path: {relative}")
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(original, target)
-                    originals[target] = original
+                    stage((resource_file.parent / entry.text).resolve(), relative)
+
+        if args.qml_dir is not None:
+            qml_root = args.qml_dir.resolve()
+            for original in sorted(qml_root.rglob("*")):
+                if not original.is_file() or original.suffix not in {".qml", ".js"}:
+                    continue
+                relative = original.relative_to(qml_root)
+                if relative.parts and relative.parts[0] == "compat":
+                    continue
+                stage(original, Path("qml") / relative)
+
+        if args.compat_dir is not None:
+            compat_root = args.compat_dir.resolve()
+            for original in sorted(compat_root.rglob("*")):
+                if not original.is_file() or original.suffix not in {".qml", ".js"}:
+                    continue
+                stage(original, Path("qml/controls") / original.relative_to(compat_root))
 
         files = sorted(str(path) for path in originals if path.suffix in {".qml", ".js"})
         if not files:

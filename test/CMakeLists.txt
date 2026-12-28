@@ -17,6 +17,10 @@ add_test(NAME bitcoinqml_process_checks
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/test_qml_process_checks.py
 )
 
+add_test(NAME bitcoinqml_cache_policy_checks
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/test_qml_cache_policy.py
+)
+
 add_test(NAME bitcoinqml_test_directory_checks
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/test_qml_test_directories.py
 )
@@ -28,7 +32,7 @@ add_executable(bitcoinqml_bootstrap_tests
   ../qml/quithandler.h
 )
 target_include_directories(bitcoinqml_bootstrap_tests PRIVATE ..)
-target_link_libraries(bitcoinqml_bootstrap_tests PRIVATE Qt6::Widgets Qt6::Quick Qt6::Test)
+target_link_libraries(bitcoinqml_bootstrap_tests PRIVATE sanitize_interface Qt6::Widgets Qt6::Quick Qt6::Test)
 add_test(NAME bitcoinqml_bootstrap_tests COMMAND bitcoinqml_bootstrap_tests -platform minimal)
 set_tests_properties(bitcoinqml_bootstrap_tests PROPERTIES TIMEOUT 30)
 
@@ -92,6 +96,7 @@ add_executable(bitcoinqml_unit_tests
   test_transactionactivitymodel.cpp
   test_activityfilterproxymodel.cpp
   test_applocale.cpp
+  test_qmlcachepolicy.cpp
   test_qtinfolog.cpp
   test_qtmessagefilter.cpp
   test_rpccommandexecutor.cpp
@@ -168,10 +173,14 @@ add_executable(bitcoinqml_qmltests
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/motionpreference.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/controllers/paymenturicontroller.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/paymenturihandler.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/qmlcachepolicy.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/qrimageprovider.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/urlopener.h
   ${QMLTESTS_QRC_CPP}
 )
+
+# Also scan test resources so static builds retain their QtTest QML plugin.
+bitcoin_qml_add_application_sources(bitcoinqml_qmltests SCAN_IMPORTS)
 
 target_compile_definitions(bitcoinqml_qmltests
   PRIVATE
@@ -182,6 +191,7 @@ target_compile_definitions(bitcoinqml_qmltests
 
 target_link_libraries(bitcoinqml_qmltests
   PRIVATE
+    sanitize_interface
     Qt6::Core
     Qt6::Qml
     Qt6::Quick
@@ -234,11 +244,11 @@ add_test(NAME bitcoinqml_qmlwarning_tests
     $<TARGET_FILE:bitcoinqml_qmltests> ${Qt6_VERSION} ${qml_test_platform} ${PROJECT_BINARY_DIR} ${CMAKE_CTEST_COMMAND}
 )
 set_tests_properties(bitcoinqml_qmlwarning_tests PROPERTIES TIMEOUT 120 LABELS qml
-  ENVIRONMENT "QT_QUICK_BACKEND=software;QML_DISABLE_DISK_CACHE=1")
+  ENVIRONMENT "QT_QUICK_BACKEND=software")
 
-set(gui_test_environment "QT_QPA_PLATFORM=minimal;QT_QUICK_BACKEND=software;QML_DISABLE_DISK_CACHE=1")
+set(gui_test_environment "QT_QPA_PLATFORM=minimal;QT_QUICK_BACKEND=software")
 set_tests_properties(bitcoinqml_unit_tests bitcoinqml_bootstrap_tests bitcoinqml_test_directory_checks
-  bitcoinqml_process_checks qml_scenario_runner PROPERTIES LABELS unit)
+  bitcoinqml_process_checks bitcoinqml_cache_policy_checks qml_scenario_runner PROPERTIES LABELS unit)
 set_tests_properties(bitcoinqml_unit_tests bitcoinqml_bootstrap_tests ${qml_tests} PROPERTIES
   ENVIRONMENT "${gui_test_environment}")
 # Include severity and category so CTest's warning check distinguishes
@@ -278,6 +288,7 @@ if(ENABLE_TEST_AUTOMATION AND UNIX)
   add_executable(bitcoinqml_startup_error_tests test_startup_errors.cpp)
   target_link_libraries(bitcoinqml_startup_error_tests PRIVATE bitcoinqml bitcoinqt Qt6::Test)
   target_include_directories(bitcoinqml_startup_error_tests PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/bitcoin/src ${PROJECT_BINARY_DIR}/bitcoin/src)
+  bitcoin_qml_add_application_sources(bitcoinqml_startup_error_tests)
   add_test(NAME bitcoinqml_startup_error_tests
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/functional/qml_test_startup_errors.py $<TARGET_FILE:bitcoinqml_startup_error_tests>)
   set_tests_properties(bitcoinqml_startup_error_tests PROPERTIES TIMEOUT 150)

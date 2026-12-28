@@ -66,6 +66,27 @@ def main():
                       f"{result.stdout}{result.stderr}")
                 return 1
             print(f"QML lint gate: {name} passed")
+
+        qml_dir = tree / "qml"
+        compat_dir = qml_dir / "compat" / "variant"
+        (qml_dir / "controls").mkdir(parents=True)
+        (qml_dir / "pages").mkdir(parents=True)
+        compat_dir.mkdir(parents=True)
+        (compat_dir / "CompatBase.qml").write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+        (qml_dir / "pages" / "UseCompat.qml").write_text(
+            'import "../controls"\nCompatBase { width: 12 }\n', encoding="utf-8"
+        )
+        command = [
+            sys.executable, str(Path(__file__).with_name("lint_qml.py")),
+            "--qmllint", args.qmllint, "--imports", args.imports,
+            "--build-dir", str(tree / "qml-dir-compat"),
+            "--qml-dir", str(qml_dir), "--compat-dir", str(compat_dir),
+        ]
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        if result.returncode != 0:
+            print(f"qml-dir-compat: expected 0, got {result.returncode}\n{result.stdout}{result.stderr}")
+            return 1
+        print("QML lint gate: qml-dir-compat passed")
     return 0
 
 
