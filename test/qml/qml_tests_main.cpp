@@ -57,6 +57,7 @@
 #include <qml/globalsettings.h>
 #include <qml/localeformat.h>
 #include <qml/motionpreference.h>
+#include <qml/controllers/paymenturicontroller.h>
 #include <qml/paymenturihandler.h>
 #include <qml/qrimageprovider.h>
 #include <qml/urlopener.h>
@@ -5413,6 +5414,7 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
             "PeerDetailsModel",
             "Test stub type"
         );
+        qmlRegisterType<PaymentUriController>("org.bitcoincore.qt", 1, 0, "PaymentUriController");
         qmlRegisterType<BitcoinAmount>("org.bitcoincore.qt", 1, 0, "BitcoinAmount");
         qmlRegisterType<MockBitcoinAddress>("org.bitcoincore.qt", 1, 0, "BitcoinAddress");
         qmlRegisterType<MockActivityFilterProxyModel>("org.bitcoincore.qt", 1, 0, "ActivityFilterProxyModel");

@@ -36,8 +36,6 @@ public:
     bool deliveryInFlight() const { return m_delivery_in_flight; }
     Q_INVOKABLE QString pendingRequest() const;
 
-    /** Coalesce receiver changes and offer the front request outside the caller's stack. */
-    Q_INVOKABLE void requestDispatch();
     /** Claim the front request, or return an empty string if none is available. */
     Q_INVOKABLE QString beginDelivery();
     /** Discard a pending request from a notice, or consume a reviewed request. */
@@ -48,7 +46,6 @@ public:
 Q_SIGNALS:
     void pendingRequestChanged();
     void deliveryInFlightChanged();
-    void dispatchRequested();
 
 protected:
     void resetState();
@@ -58,7 +55,6 @@ private:
 
     QQueue<QString> m_requests;
     bool m_delivery_in_flight{false};
-    bool m_dispatch_scheduled{false};
 };
 
 #endif // BITCOIN_QML_PAYMENTURIHANDLER_H

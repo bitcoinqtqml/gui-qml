@@ -122,13 +122,13 @@ PageStack {
         // The request under review owns the form until it is applied or discarded.
         if (paymentRequestReviewPopup.visible) return
         root.returnToSendForm()
-        root.openWhileShown(sendPage.openPaymentRequestImport)
+        root.openWhileShown(SendCreate.UriImport)
     }
 
     function openPsbtFileImport() {
         if (paymentRequestReviewPopup.visible || root.pendingPsbtImport) return
         root.returnToSendForm()
-        root.openWhileShown(sendPage.openPsbtFileImport)
+        root.openWhileShown(SendCreate.PsbtImport)
     }
 
     // Counts edits to the payment draft. A confirmation applies only to the
@@ -143,17 +143,20 @@ PageStack {
 
     // Reserve the form immediately. Hiding Send cancels the deferred dialog
     // even if the page becomes visible again in the same event loop turn.
-    property var pendingImporter: null
+    enum Importer { NoImport, UriImport, PsbtImport }
+    property int pendingImporter: SendCreate.NoImport
 
-    function openWhileShown(open) {
-        root.pendingImporter = open
+    function openWhileShown(importer: int) {
+        root.pendingImporter = importer
         Qt.callLater(root.openPendingImporter)
     }
 
     function openPendingImporter() {
-        const open = root.pendingImporter
-        if (root.visible && open) open()
-        root.pendingImporter = null
+        if (root.visible) {
+            if (root.pendingImporter === SendCreate.UriImport) sendPage.openPaymentRequestImport()
+            if (root.pendingImporter === SendCreate.PsbtImport) sendPage.openPsbtFileImport()
+        }
+        root.pendingImporter = SendCreate.NoImport
     }
 
     // A delivered request reports its outcome once. A clipboard paste reports
@@ -195,7 +198,7 @@ PageStack {
         && !root.pendingPsbtImport
         && !paymentRequestReviewPopup.visible
         && !paymentUriOverwritePopup.visible
-        && root.pendingImporter === null
+        && root.pendingImporter === SendCreate.NoImport
         && !sendUriImportPopup.visible
         && !psbtOpenDialog.visible
         && !unsupportedPsbtPopup.visible
@@ -253,7 +256,7 @@ PageStack {
         if (visible) {
             sendPage.checkClipboard()
         } else {
-            root.pendingImporter = null
+            root.pendingImporter = SendCreate.NoImport
             reviewSweepAlert.close()
             const stayedOnWallet = root.wallet !== null
                 && ApplicationModels.walletController !== null

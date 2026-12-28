@@ -490,62 +490,35 @@ ApplicationWindow {
         }
     }
 
-    // Only the window knows which wallet and form can present a request.
-    // Navigation and delivery are separate: selecting Send can change readiness.
-    QtObject {
+    PaymentUriController {
         id: paymentRoute
-        readonly property bool enabled: appWindow.menuNavigationEnabled && !appWindow.shutdownInProgress
-        readonly property bool shellReady: enabled && appWindow.desktopWalletMode && appWindow.activeDesktopShell !== null
+        readonly property bool shellReady: appWindow.desktopWalletMode && appWindow.activeDesktopShell !== null
             && ApplicationModels.walletController.initialized
-        readonly property bool noWallet: shellReady && !ApplicationModels.walletController.isWalletLoaded
+        readonly property SendCreate page: shellReady && ApplicationModels.walletController.isWalletLoaded
+            && appWindow.activeWalletView ? appWindow.activeWalletView.sendPage : null
+
+        handler: ApplicationModels.paymentUriHandler
+        enabled: appWindow.menuNavigationEnabled && !appWindow.shutdownInProgress
+        walletAvailable: appWindow.walletAvailableForUi
+        noWallet: shellReady && !ApplicationModels.walletController.isWalletLoaded
             && !ApplicationModels.walletController.walletLoadInProgress
             && !appWindow.activeDesktopShell.walletSelectionOpen
-        readonly property SendCreate page: shellReady && ApplicationModels.walletController.isWalletLoaded
-            && appWindow.activeWalletView
-            ? appWindow.activeWalletView.sendPage : null
-        // Leaving Send deliberately pauses automatic navigation while that wallet is open.
-        property WalletQmlModel pausedWallet: null
-        readonly property bool paused: appWindow.desktopWalletMode && pausedWallet !== null
-            && ApplicationModels.walletController.openWallets.indexOf(pausedWallet) >= 0
-        readonly property bool canNavigate: page !== null && page.paymentRequestReady && !page.visible && !paused
-        readonly property bool canDeliver: page !== null && page.paymentRequestReady && page.visible
+        openWallets: appWindow.desktopWalletMode ? ApplicationModels.walletController.openWallets : []
+        sendVisible: page !== null && page.visible
+        sendReady: page !== null && page.paymentRequestReady
 
-        onEnabledChanged: ApplicationModels.paymentUriHandler.requestDispatch()
-        onNoWalletChanged: {
-            if (noWallet) ApplicationModels.paymentUriHandler.requestDispatch()
-            else paymentUriNoWalletPopup.close()
-        }
-        onCanNavigateChanged: if (canNavigate) ApplicationModels.paymentUriHandler.requestDispatch()
-        onCanDeliverChanged: if (canDeliver) ApplicationModels.paymentUriHandler.requestDispatch()
-        Component.onCompleted: ApplicationModels.paymentUriHandler.requestDispatch()
+        onShowWalletDisabled: paymentUriWalletDisabledPopup.open()
+        onShowNoWallet: paymentUriNoWalletPopup.open()
+        onHideNoWallet: paymentUriNoWalletPopup.close()
+        onNavigateToSend: appWindow.activeDesktopShell.openSend()
+        //: Source of a payment request passed on the command line, inserted as %1 in messages such as "Payment request imported from %1".
+        onDeliver: (uri) => paymentRoute.page.applyPaymentRequest(uri, qsTr("command line"))
     }
 
     Connections {
         target: paymentRoute.page
         function onPaymentRequestPaused() {
-            paymentRoute.pausedWallet = paymentRoute.page.wallet
-        }
-    }
-
-    Connections {
-        target: ApplicationModels.paymentUriHandler
-        function onPendingRequestChanged() {
-            paymentRoute.pausedWallet = null
-        }
-        function onDispatchRequested() {
-            if (!paymentRoute.enabled) return
-            if (!appWindow.walletAvailableForUi) {
-                paymentUriWalletDisabledPopup.open()
-            } else if (paymentRoute.noWallet) {
-                paymentUriNoWalletPopup.open()
-            } else if (paymentRoute.canNavigate) {
-                appWindow.activeDesktopShell.openSend()
-            } else if (paymentRoute.canDeliver) {
-                paymentRoute.pausedWallet = null
-                const uri = ApplicationModels.paymentUriHandler.beginDelivery()
-                //: Source of a payment request passed on the command line, inserted as %1 in messages such as "Payment request imported from %1".
-                if (uri) paymentRoute.page.applyPaymentRequest(uri, qsTr("command line"))
-            }
+            paymentRoute.pauseNavigation(paymentRoute.page.wallet)
         }
     }
 

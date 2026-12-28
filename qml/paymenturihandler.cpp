@@ -4,8 +4,6 @@
 
 #include <qml/paymenturihandler.h>
 
-#include <QMetaObject>
-
 PaymentUriHandler::PaymentUriHandler(QObject* parent)
     : QObject(parent)
 {
@@ -20,7 +18,6 @@ void PaymentUriHandler::queueRequest(const QString& uri)
     m_requests.enqueue(uri);
     if (was_empty) {
         Q_EMIT pendingRequestChanged();
-        requestDispatch();
     }
 }
 
@@ -34,16 +31,6 @@ void PaymentUriHandler::queueRequests(const QStringList& uris)
 QString PaymentUriHandler::pendingRequest() const
 {
     return m_requests.isEmpty() ? QString() : m_requests.head();
-}
-
-void PaymentUriHandler::requestDispatch()
-{
-    if (m_dispatch_scheduled || m_delivery_in_flight || m_requests.isEmpty()) return;
-    m_dispatch_scheduled = true;
-    QMetaObject::invokeMethod(this, [this] {
-        m_dispatch_scheduled = false;
-        if (!m_delivery_in_flight && !m_requests.isEmpty()) Q_EMIT dispatchRequested();
-    }, Qt::QueuedConnection);
 }
 
 QString PaymentUriHandler::beginDelivery()
@@ -60,7 +47,6 @@ void PaymentUriHandler::completePendingRequest()
     m_requests.dequeue();
     setDeliveryInFlight(false);
     Q_EMIT pendingRequestChanged();
-    requestDispatch();
 }
 
 void PaymentUriHandler::reportDeliveryResolved()
@@ -72,7 +58,6 @@ void PaymentUriHandler::reportDeliveryInterrupted()
 {
     if (!m_delivery_in_flight) return;
     setDeliveryInFlight(false);
-    requestDispatch();
 }
 
 void PaymentUriHandler::resetState()

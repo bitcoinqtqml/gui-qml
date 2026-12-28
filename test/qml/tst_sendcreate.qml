@@ -230,8 +230,11 @@ TestCase {
         verify(review.height <= page.height)
         const applyButton = findChild(review, "paymentRequestReviewApplyButton")
         verify(applyButton !== null)
-        const bottom = applyButton.mapToItem(review.contentItem, 0, applyButton.height).y
-        verify(bottom <= review.contentItem.height)
+        // A synchronous open can precede the first layout pass.
+        tryVerify(function() {
+            const bottom = applyButton.mapToItem(review.contentItem, 0, applyButton.height).y
+            return applyButton.height > 0 && bottom > 0 && bottom <= review.contentItem.height
+        })
 
         applyButton.clicked()
         tryCompare(review, "opened", false)
@@ -252,6 +255,7 @@ TestCase {
             "command line")
         tryCompare(review, "opened", true)
         const scroller = findChild(review, "paymentRequestReviewScroll").contentItem
+        tryVerify(function() { return scroller.height > 0 && scroller.contentHeight > scroller.height })
         scroller.contentY = scroller.contentHeight - scroller.height
         verify(scroller.contentY > 0)
         findChild(review, "paymentRequestReviewDiscardButton").clicked()
@@ -279,7 +283,8 @@ TestCase {
             page.applyPaymentRequest("bitcoin:bcrt1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "command line")
             tryCompare(review, "opened", true)
             verify(review.compact)
-            compare(findChild(review, "paymentRequestReviewAddressRowTitle").truncated, false)
+            const title = findChild(review, "paymentRequestReviewAddressRowTitle")
+            tryVerify(function() { return title.width > 0 && !title.truncated })
             findChild(review, "paymentRequestReviewDiscardButton").clicked()
             tryCompare(review, "opened", false)
         } finally {

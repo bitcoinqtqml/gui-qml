@@ -16,7 +16,6 @@ private Q_SLOTS:
     void notifiesOnlyWhenTheFrontChanges();
     void deliveryClaimsOnlyTheFrontRequest();
     void interruptedDeliveryKeepsTheRequest();
-    void dispatchRechecksTheQueue();
 };
 
 void PaymentUriHandlerTests::requestsAreHandedOutInArrivalOrder()
@@ -74,32 +73,22 @@ void PaymentUriHandlerTests::notifiesOnlyWhenTheFrontChanges()
 void PaymentUriHandlerTests::deliveryClaimsOnlyTheFrontRequest()
 {
     PaymentUriHandler handler;
-    QSignalSpy offered(&handler, &PaymentUriHandler::dispatchRequested);
     QSignalSpy changed(&handler, &PaymentUriHandler::deliveryInFlightChanged);
     QVERIFY(handler.beginDelivery().isEmpty());
 
     handler.queueRequests({QStringLiteral("bitcoin:first"), QStringLiteral("bitcoin:second")});
-    handler.requestDispatch();
-    QCOMPARE(offered.count(), 0);
-    QCoreApplication::sendPostedEvents(&handler, QEvent::MetaCall);
-    QCOMPARE(offered.count(), 1);
 
     QCOMPARE(handler.beginDelivery(), QStringLiteral("bitcoin:first"));
     QVERIFY(handler.deliveryInFlight());
     QVERIFY(handler.beginDelivery().isEmpty());
     QCOMPARE(changed.count(), 1);
     QCOMPARE(handler.pendingRequest(), QStringLiteral("bitcoin:first"));
-    handler.requestDispatch();
-    QCoreApplication::sendPostedEvents(&handler, QEvent::MetaCall);
-    QCOMPARE(offered.count(), 1);
 
     handler.reportDeliveryResolved();
     handler.reportDeliveryResolved();
     QVERIFY(!handler.deliveryInFlight());
     QCOMPARE(changed.count(), 2);
     QCOMPARE(handler.pendingRequest(), QStringLiteral("bitcoin:second"));
-    QCoreApplication::sendPostedEvents(&handler, QEvent::MetaCall);
-    QCOMPARE(offered.count(), 2);
     QCOMPARE(handler.beginDelivery(), QStringLiteral("bitcoin:second"));
     handler.reportDeliveryResolved();
     QVERIFY(!handler.hasPendingRequest());
@@ -108,32 +97,13 @@ void PaymentUriHandlerTests::deliveryClaimsOnlyTheFrontRequest()
 void PaymentUriHandlerTests::interruptedDeliveryKeepsTheRequest()
 {
     PaymentUriHandler handler;
-    QSignalSpy offered(&handler, &PaymentUriHandler::dispatchRequested);
     handler.queueRequest(QStringLiteral("bitcoin:first"));
-    QCoreApplication::sendPostedEvents(&handler, QEvent::MetaCall);
     QCOMPARE(handler.beginDelivery(), QStringLiteral("bitcoin:first"));
     handler.reportDeliveryInterrupted();
     handler.reportDeliveryResolved();
     QVERIFY(!handler.deliveryInFlight());
     QCOMPARE(handler.pendingRequest(), QStringLiteral("bitcoin:first"));
-    QCoreApplication::sendPostedEvents(&handler, QEvent::MetaCall);
-    QCOMPARE(offered.count(), 2);
     QCOMPARE(handler.beginDelivery(), QStringLiteral("bitcoin:first"));
-}
-
-void PaymentUriHandlerTests::dispatchRechecksTheQueue()
-{
-    PaymentUriHandler handler;
-    QSignalSpy offered(&handler, &PaymentUriHandler::dispatchRequested);
-    handler.queueRequest(QStringLiteral("bitcoin:discarded"));
-    handler.completePendingRequest();
-    QCoreApplication::sendPostedEvents(&handler, QEvent::MetaCall);
-    QCOMPARE(offered.count(), 0);
-
-    handler.queueRequest(QStringLiteral("bitcoin:claimed"));
-    QCOMPARE(handler.beginDelivery(), QStringLiteral("bitcoin:claimed"));
-    QCoreApplication::sendPostedEvents(&handler, QEvent::MetaCall);
-    QCOMPARE(offered.count(), 0);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN
