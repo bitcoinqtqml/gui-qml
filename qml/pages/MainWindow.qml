@@ -412,7 +412,6 @@ ApplicationWindow {
             text: qsTr("Open wallet")
             buttonObjectName: "paymentUriNoWalletOpenButton"
             onTriggered: {
-                ApplicationModels.paymentUriHandler.dismissNotice()
                 appWindow.routeToShell("toggleWalletSelection")
             }
         }
@@ -422,7 +421,6 @@ ApplicationWindow {
             text: qsTr("Create wallet")
             buttonObjectName: "paymentUriNoWalletCreateButton"
             onTriggered: {
-                ApplicationModels.paymentUriHandler.dismissNotice()
                 appWindow.openWalletCreation()
             }
         }
@@ -492,87 +490,61 @@ ApplicationWindow {
         }
     }
 
-    Binding {
-        target: ApplicationModels.paymentUriHandler
-        property: "uiReady"
-        value: true
-    }
-    Binding {
-        target: ApplicationModels.paymentUriHandler
-        property: "walletAvailable"
-        value: appWindow.walletAvailableForUi
-    }
-    Binding {
-        target: ApplicationModels.paymentUriHandler
-        property: "blockedByModal"
-        value: walletCreationModal.visible
-            || (appWindow.waitForPostOnboardingWalletRoute && !appWindow.postOnboardingWalletRouteResolved)
-    }
-    Binding {
-        target: ApplicationModels.paymentUriHandler
-        property: "shellReady"
-        value: appWindow.desktopWalletMode
+    // Only the window knows which wallet and form can present a request.
+    // Navigation and delivery are separate: selecting Send can change readiness.
+    QtObject {
+        id: paymentRoute
+        readonly property bool enabled: appWindow.menuNavigationEnabled && !appWindow.shutdownInProgress
+        readonly property bool shellReady: enabled && appWindow.desktopWalletMode && appWindow.activeDesktopShell !== null
             && ApplicationModels.walletController.initialized
-            && appWindow.activeDesktopShell !== null
+        readonly property bool noWallet: shellReady && !ApplicationModels.walletController.isWalletLoaded
+            && !ApplicationModels.walletController.walletLoadInProgress
+            && !appWindow.activeDesktopShell.walletSelectionOpen
+        readonly property SendCreate page: shellReady && ApplicationModels.walletController.isWalletLoaded
+            && appWindow.activeWalletView
+            ? appWindow.activeWalletView.sendPage : null
+        // Leaving Send deliberately pauses automatic navigation while that wallet is open.
+        property WalletQmlModel pausedWallet: null
+        readonly property bool paused: appWindow.desktopWalletMode && pausedWallet !== null
+            && ApplicationModels.walletController.openWallets.indexOf(pausedWallet) >= 0
+        readonly property bool canNavigate: page !== null && page.paymentRequestReady && !page.visible && !paused
+        readonly property bool canDeliver: page !== null && page.paymentRequestReady && page.visible
+
+        onEnabledChanged: ApplicationModels.paymentUriHandler.requestDispatch()
+        onNoWalletChanged: {
+            if (noWallet) ApplicationModels.paymentUriHandler.requestDispatch()
+            else paymentUriNoWalletPopup.close()
+        }
+        onCanNavigateChanged: if (canNavigate) ApplicationModels.paymentUriHandler.requestDispatch()
+        onCanDeliverChanged: if (canDeliver) ApplicationModels.paymentUriHandler.requestDispatch()
+        Component.onCompleted: ApplicationModels.paymentUriHandler.requestDispatch()
     }
-    Binding {
-        target: ApplicationModels.paymentUriHandler
-        property: "walletLoaded"
-        value: appWindow.desktopWalletMode
-            && ApplicationModels.walletController.isWalletLoaded
-    }
-    Binding {
-        target: ApplicationModels.paymentUriHandler
-        property: "walletBusy"
-        value: appWindow.desktopWalletMode
-            && (ApplicationModels.walletController.walletLoadInProgress
-                || (appWindow.activeDesktopShell !== null && appWindow.activeDesktopShell.walletSelectionOpen))
-    }
-    Binding {
-        target: ApplicationModels.paymentUriHandler
-        property: "activeWallet"
-        value: appWindow.desktopWalletMode && ApplicationModels.walletController.isWalletLoaded
-            ? ApplicationModels.walletController.selectedWallet : null
-    }
-    Binding {
-        target: ApplicationModels.paymentUriHandler
-        property: "deliveredWalletOpen"
-        value: appWindow.desktopWalletMode
-            && ApplicationModels.paymentUriHandler.deliveredWallet !== null
-            && ApplicationModels.walletController.openWallets.indexOf(ApplicationModels.paymentUriHandler.deliveredWallet) >= 0
-    }
-    Binding {
-        target: ApplicationModels.paymentUriHandler
-        property: "sendPageVisible"
-        value: appWindow.activeWalletView !== null && appWindow.activeWalletView.sendPage.visible
-    }
-    Binding {
-        target: ApplicationModels.paymentUriHandler
-        property: "sendPageReady"
-        value: appWindow.activeWalletView !== null && appWindow.activeWalletView.sendPage.paymentRequestReady
+
+    Connections {
+        target: paymentRoute.page
+        function onPaymentRequestPaused() {
+            paymentRoute.pausedWallet = paymentRoute.page.wallet
+        }
     }
 
     Connections {
         target: ApplicationModels.paymentUriHandler
-        function onShowNoWalletNoticeChanged() {
-            if (ApplicationModels.paymentUriHandler.showNoWalletNotice) {
-                paymentUriNoWalletPopup.open()
-            } else {
-                paymentUriNoWalletPopup.close()
-            }
+        function onPendingRequestChanged() {
+            paymentRoute.pausedWallet = null
         }
-        function onShowWalletDisabledNoticeChanged() {
-            if (ApplicationModels.paymentUriHandler.showWalletDisabledNotice) {
+        function onDispatchRequested() {
+            if (!paymentRoute.enabled) return
+            if (!appWindow.walletAvailableForUi) {
                 paymentUriWalletDisabledPopup.open()
-            } else {
-                paymentUriWalletDisabledPopup.close()
-            }
-        }
-        function onDeliveryRequested(uri) {
-            const shell = appWindow.activeDesktopShell
-            //: Source of a payment request passed on the command line, inserted as %1 in messages such as "Payment request imported from %1".
-            if (!shell || !shell.applyIncomingPaymentUri(uri, qsTr("command line"))) {
-                ApplicationModels.paymentUriHandler.reportDeliveryInterrupted()
+            } else if (paymentRoute.noWallet) {
+                paymentUriNoWalletPopup.open()
+            } else if (paymentRoute.canNavigate) {
+                appWindow.activeDesktopShell.openSend()
+            } else if (paymentRoute.canDeliver) {
+                paymentRoute.pausedWallet = null
+                const uri = ApplicationModels.paymentUriHandler.beginDelivery()
+                //: Source of a payment request passed on the command line, inserted as %1 in messages such as "Payment request imported from %1".
+                if (uri) paymentRoute.page.applyPaymentRequest(uri, qsTr("command line"))
             }
         }
     }

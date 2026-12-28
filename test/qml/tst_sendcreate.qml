@@ -35,19 +35,14 @@ TestCase {
         paymentUriHandler.clearForTest()
     }
 
-    function beginTrackedDelivery(page, uri) {
-        paymentUriHandler.clearForTest()
-        paymentUriHandler.uiReady = true
-        paymentUriHandler.walletAvailable = true
-        paymentUriHandler.shellReady = true
-        paymentUriHandler.walletLoaded = true
-        paymentUriHandler.activeWallet = page.wallet
-        paymentUriHandler.deliveredWalletOpen = page.wallet !== null
-        paymentUriHandler.sendPageVisible = page.visible
-        paymentUriHandler.sendPageReady = page.paymentRequestReady
+    function claimRequest(uri) {
         paymentUriHandler.queueForTest(uri)
-        tryCompare(paymentUriHandler, "deliveryInFlight", true)
-        paymentUriHandler.uiReady = false
+        compare(paymentUriHandler.beginDelivery(), uri)
+        verify(paymentUriHandler.deliveryInFlight)
+    }
+
+    function beginTrackedDelivery(page, uri) {
+        claimRequest(uri)
         page.applyPaymentRequest(uri, "command line")
     }
 
@@ -1736,8 +1731,11 @@ TestCase {
             {width: testCase.width, height: testCase.height, visible: true})
         verify(page !== null)
 
-        beginTrackedDelivery(page, "bitcoin:bcrt1qdeferredaddress")
+        const uri = "bitcoin:bcrt1qdeferredaddress"
+        claimRequest(uri)
         page.wallet = null
+        page.applyPaymentRequest(uri, "command line")
+        compare(findChild(page, "sendPaymentRequestReviewPopup").visible, false)
 
         compare(paymentUriHandler.deliveryInFlight, false)
         compare(paymentUriHandler.hasPendingRequest, true)
@@ -1917,10 +1915,12 @@ TestCase {
         const transactionReview = findChild(page, "transactionReviewPopup")
         verify(transactionReview !== null)
 
-        // Delivered, then the form is taken before the review would open.
-        beginTrackedDelivery(page, "bitcoin:bcrt1qreviewaddress")
+        // The form is taken between the claim and presentation.
+        const uri = "bitcoin:bcrt1qreviewaddress"
+        claimRequest(uri)
         page.openTransactionReview()
         tryCompare(transactionReview, "opened", true)
+        page.applyPaymentRequest(uri, "command line")
         tryCompare(paymentUriHandler, "deliveryInFlight", false)
         compare(paymentUriHandler.hasPendingRequest, true)
         compare(review.opened, false)

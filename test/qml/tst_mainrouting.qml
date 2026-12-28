@@ -840,6 +840,58 @@ TestCase {
         tryCompare(paymentUriHandler, "hasPendingRequest", false)
     }
 
+    function test_payment_uri_waits_when_navigation_takes_the_form() {
+        const window = createMain(true)
+        const wallets = findChild(window, "desktopWalletsPage")
+        tryVerify(function() { return wallets.activeView !== null })
+        const page = wallets.activeView.sendPage
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        const transaction = findChild(page, "transactionReviewPopup")
+        wallets.openReceive()
+        tryCompare(page, "visible", false)
+
+        // The tab change must precede the claim. Take the form during navigation.
+        let claimedDuringNavigation = false
+        function takeForm() {
+            if (page.visible) {
+                claimedDuringNavigation = paymentUriHandler.deliveryInFlight
+                page.openTransactionReview()
+            }
+        }
+        page.visibleChanged.connect(takeForm)
+        try {
+            paymentUriHandler.queueForTest("bitcoin:bcrt1qwaiting")
+            tryCompare(transaction, "opened", true)
+            verify(!claimedDuringNavigation)
+            compare(review.visible, false)
+            compare(paymentUriHandler.deliveryInFlight, false)
+            compare(paymentUriHandler.pendingRequest(), "bitcoin:bcrt1qwaiting")
+        } finally {
+            page.visibleChanged.disconnect(takeForm)
+        }
+
+        transaction.close()
+        tryCompare(review, "opened", true)
+        compare(review.address, "bcrt1qwaiting")
+        verify(paymentUriHandler.deliveryInFlight)
+        findChild(review, "paymentRequestReviewDiscardButton").clicked()
+        tryCompare(paymentUriHandler, "hasPendingRequest", false)
+    }
+
+    function test_payment_uri_waits_for_wallet_loading_before_no_wallet_notice() {
+        const window = createMain(true, false, true)
+        const notice = findChild(window, "paymentUriNoWalletPopup")
+        walletController.walletLoadInProgress = true
+        paymentUriHandler.queueForTest("bitcoin:bcrt1qwaiting")
+        wait(0)
+        compare(notice.visible, false)
+        verify(paymentUriHandler.hasPendingRequest)
+        walletController.walletLoadInProgress = false
+        tryCompare(notice, "opened", true)
+        notice.cancel()
+        tryCompare(paymentUriHandler, "hasPendingRequest", false)
+    }
+
     function test_payment_uri_queued_after_startup_is_delivered() {
         testSendRecipient.address.setAddress("")
         const window = createMain(true)

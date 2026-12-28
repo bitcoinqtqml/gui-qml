@@ -40,6 +40,7 @@ PageStack {
         ? recipientValidationError
         : (feeBalanceErrorText.length > 0 ? feeBalanceErrorText : prepareTransactionErrorText)
 
+    signal paymentRequestPaused()
     signal viewTransactionInActivity(string txid)
 
     function confirmTransactionReview() {
@@ -140,24 +141,32 @@ PageStack {
         reviewSweepAlert.close()
     }
 
-    // Counts how often this page was hidden. A deferred open is dropped if
-    // the page was hidden in between, even if it is shown again by then.
-    property int hiddenCount: 0
+    // Reserve the form immediately. Hiding Send cancels the deferred dialog
+    // even if the page becomes visible again in the same event loop turn.
+    property var pendingImporter: null
 
     function openWhileShown(open) {
-        const hiddenCount = root.hiddenCount
-        Qt.callLater(function() {
-            if (root && root.visible && hiddenCount === root.hiddenCount) open()
-        })
+        root.pendingImporter = open
+        Qt.callLater(root.openPendingImporter)
+    }
+
+    function openPendingImporter() {
+        const open = root.pendingImporter
+        if (root.visible && open) open()
+        root.pendingImporter = null
     }
 
     // A delivered request reports its outcome once. A clipboard paste reports
     // none, so it cannot complete a queued request.
     function finishIncomingPaymentRequest(interrupted, waitForSend) {
-        if (!sendPage.m_incomingPaymentRequest) return
+        if (!sendPage || !sendPage.m_incomingPaymentRequest) return
         sendPage.m_incomingPaymentRequest = false
-        if (interrupted) ApplicationModels.paymentUriHandler.reportDeliveryInterrupted(waitForSend === true)
-        else ApplicationModels.paymentUriHandler.reportDeliveryResolved()
+        if (interrupted) {
+            if (waitForSend) root.paymentRequestPaused()
+            ApplicationModels.paymentUriHandler.reportDeliveryInterrupted()
+        } else {
+            ApplicationModels.paymentUriHandler.reportDeliveryResolved()
+        }
     }
 
     // A delivered request whose Send page is no longer shown, before or during
@@ -171,18 +180,11 @@ PageStack {
 
     function applyPaymentRequest(uri, source) {
         sendPage.m_incomingPaymentRequest = true
-        // Held in a local: the page may be destroyed, and already reported
-        // interrupted, before this runs.
-        const page = sendPage
-        Qt.callLater(function() {
-            if (!page || !page.m_incomingPaymentRequest) return
-            // The wallet can be unloaded, or the form taken, before this runs.
-            if (!root.paymentRequestReady) {
-                root.interruptPaymentRequest()
-                return
-            }
-            page.handleIncomingPaymentUri(uri, source)
-        })
+        if (!root.visible || !root.paymentRequestReady) {
+            root.interruptPaymentRequest()
+            return
+        }
+        sendPage.handleIncomingPaymentUri(uri, source)
     }
 
     // Coin selection, async imports/prepares and open reviews own the form; a request waits.
@@ -193,6 +195,7 @@ PageStack {
         && !root.pendingPsbtImport
         && !paymentRequestReviewPopup.visible
         && !paymentUriOverwritePopup.visible
+        && root.pendingImporter === null
         && !sendUriImportPopup.visible
         && !psbtOpenDialog.visible
         && !unsupportedPsbtPopup.visible
@@ -250,7 +253,7 @@ PageStack {
         if (visible) {
             sendPage.checkClipboard()
         } else {
-            root.hiddenCount++
+            root.pendingImporter = null
             reviewSweepAlert.close()
             const stayedOnWallet = root.wallet !== null
                 && ApplicationModels.walletController !== null

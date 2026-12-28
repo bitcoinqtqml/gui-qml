@@ -14,9 +14,9 @@ private Q_SLOTS:
     void requestsAreHandedOutInArrivalOrder();
     void emptyRequestsAreIgnored();
     void notifiesOnlyWhenTheFrontChanges();
-    void deliversWhenEnvironmentReadyAndCompletesOnResolve();
-    void interruptedSameWalletWaitsForSendWhileWalletSwitchDeliversImmediately();
-    void noticesRespectModalBusyAndWalletDisabledStates();
+    void deliveryClaimsOnlyTheFrontRequest();
+    void interruptedDeliveryKeepsTheRequest();
+    void dispatchRechecksTheQueue();
 };
 
 void PaymentUriHandlerTests::requestsAreHandedOutInArrivalOrder()
@@ -71,122 +71,69 @@ void PaymentUriHandlerTests::notifiesOnlyWhenTheFrontChanges()
     QCOMPARE(spy.count(), 3);
 }
 
-void PaymentUriHandlerTests::deliversWhenEnvironmentReadyAndCompletesOnResolve()
+void PaymentUriHandlerTests::deliveryClaimsOnlyTheFrontRequest()
 {
     PaymentUriHandler handler;
-    QObject wallet;
-    QSignalSpy delivered(&handler, &PaymentUriHandler::deliveryRequested);
+    QSignalSpy offered(&handler, &PaymentUriHandler::dispatchRequested);
+    QSignalSpy changed(&handler, &PaymentUriHandler::deliveryInFlightChanged);
+    QVERIFY(handler.beginDelivery().isEmpty());
 
     handler.queueRequests({QStringLiteral("bitcoin:first"), QStringLiteral("bitcoin:second")});
-    QCoreApplication::processEvents();
-    QCOMPARE(delivered.count(), 0);
+    handler.requestDispatch();
+    QCOMPARE(offered.count(), 0);
+    QCoreApplication::sendPostedEvents(&handler, QEvent::MetaCall);
+    QCOMPARE(offered.count(), 1);
 
-    handler.setUiReady(true);
-    handler.setWalletAvailable(true);
-    handler.setShellReady(true);
-    handler.setWalletLoaded(true);
-    handler.setActiveWallet(&wallet);
-    handler.setDeliveredWalletOpen(true);
-    handler.setSendPageReady(true);
-
-    QTRY_COMPARE(delivered.count(), 1);
-    QCOMPARE(delivered.at(0).at(0).toString(), QStringLiteral("bitcoin:first"));
+    QCOMPARE(handler.beginDelivery(), QStringLiteral("bitcoin:first"));
     QVERIFY(handler.deliveryInFlight());
-    QVERIFY(handler.hasPendingRequest());
+    QVERIFY(handler.beginDelivery().isEmpty());
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(handler.pendingRequest(), QStringLiteral("bitcoin:first"));
+    handler.requestDispatch();
+    QCoreApplication::sendPostedEvents(&handler, QEvent::MetaCall);
+    QCOMPARE(offered.count(), 1);
 
     handler.reportDeliveryResolved();
+    handler.reportDeliveryResolved();
     QVERIFY(!handler.deliveryInFlight());
+    QCOMPARE(changed.count(), 2);
     QCOMPARE(handler.pendingRequest(), QStringLiteral("bitcoin:second"));
-
-    QTRY_COMPARE(delivered.count(), 2);
-    QCOMPARE(delivered.at(1).at(0).toString(), QStringLiteral("bitcoin:second"));
+    QCoreApplication::sendPostedEvents(&handler, QEvent::MetaCall);
+    QCOMPARE(offered.count(), 2);
+    QCOMPARE(handler.beginDelivery(), QStringLiteral("bitcoin:second"));
     handler.reportDeliveryResolved();
     QVERIFY(!handler.hasPendingRequest());
 }
 
-void PaymentUriHandlerTests::interruptedSameWalletWaitsForSendWhileWalletSwitchDeliversImmediately()
+void PaymentUriHandlerTests::interruptedDeliveryKeepsTheRequest()
 {
     PaymentUriHandler handler;
-    QObject wallet_a;
-    QObject wallet_b;
-    QSignalSpy delivered(&handler, &PaymentUriHandler::deliveryRequested);
-
+    QSignalSpy offered(&handler, &PaymentUriHandler::dispatchRequested);
     handler.queueRequest(QStringLiteral("bitcoin:first"));
-    handler.setUiReady(true);
-    handler.setShellReady(true);
-    handler.setWalletLoaded(true);
-    handler.setActiveWallet(&wallet_a);
-    handler.setDeliveredWalletOpen(true);
-    handler.setSendPageVisible(true);
-    handler.setSendPageReady(true);
-
-    QTRY_COMPARE(delivered.count(), 1);
-    QVERIFY(handler.deliveryInFlight());
-
-    // Leaving Send while staying on wallet A waits for Send to become visible again.
-    handler.setSendPageVisible(false);
-    handler.reportDeliveryInterrupted(/*wait_for_send=*/true);
-    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(&handler, QEvent::MetaCall);
+    QCOMPARE(handler.beginDelivery(), QStringLiteral("bitcoin:first"));
+    handler.reportDeliveryInterrupted();
+    handler.reportDeliveryResolved();
     QVERIFY(!handler.deliveryInFlight());
-    QCOMPARE(delivered.count(), 1);
-
-    // Switching to wallet B while wallet A is still open continues waiting for Send.
-    handler.setActiveWallet(&wallet_b);
-    QCoreApplication::processEvents();
-    QCOMPARE(delivered.count(), 1);
-
-    // Opening Send on wallet B delivers immediately.
-    handler.setSendPageVisible(true);
-    QTRY_COMPARE(delivered.count(), 2);
-    QVERIFY(handler.deliveryInFlight());
-
-    // Switching wallets during an active delivery does NOT wait for Send on the new wallet.
-    handler.reportDeliveryInterrupted(/*wait_for_send=*/false);
-    handler.setSendPageVisible(false);
-    handler.setActiveWallet(&wallet_a);
-    QTRY_COMPARE(delivered.count(), 3);
+    QCOMPARE(handler.pendingRequest(), QStringLiteral("bitcoin:first"));
+    QCoreApplication::sendPostedEvents(&handler, QEvent::MetaCall);
+    QCOMPARE(offered.count(), 2);
+    QCOMPARE(handler.beginDelivery(), QStringLiteral("bitcoin:first"));
 }
 
-void PaymentUriHandlerTests::noticesRespectModalBusyAndWalletDisabledStates()
+void PaymentUriHandlerTests::dispatchRechecksTheQueue()
 {
     PaymentUriHandler handler;
-    handler.queueRequests({QStringLiteral("bitcoin:first"), QStringLiteral("bitcoin:second")});
-
-    // Wallet-disabled mode announces one request at a time.
-    handler.setWalletAvailable(false);
-    handler.setUiReady(true);
-    QTRY_VERIFY(handler.showWalletDisabledNotice());
-    QVERIFY(!handler.showNoWalletNotice());
-
+    QSignalSpy offered(&handler, &PaymentUriHandler::dispatchRequested);
+    handler.queueRequest(QStringLiteral("bitcoin:discarded"));
     handler.completePendingRequest();
-    QVERIFY(!handler.showWalletDisabledNotice());
-    QCOMPARE(handler.pendingRequest(), QStringLiteral("bitcoin:second"));
-    QTRY_VERIFY(handler.showWalletDisabledNotice());
+    QCoreApplication::sendPostedEvents(&handler, QEvent::MetaCall);
+    QCOMPARE(offered.count(), 0);
 
-    handler.completePendingRequest();
-    QCoreApplication::processEvents();
-    QVERIFY(!handler.showWalletDisabledNotice());
-    QVERIFY(!handler.hasPendingRequest());
-
-    // No-wallet mode respects modal blocking and walletBusy.
-    handler.setWalletAvailable(true);
-    handler.setShellReady(true);
-    handler.setWalletLoaded(false);
-    handler.setBlockedByModal(true);
-    handler.queueRequest(QStringLiteral("bitcoin:third"));
-    QCoreApplication::processEvents();
-    QVERIFY(!handler.showNoWalletNotice());
-
-    handler.setBlockedByModal(false);
-    QTRY_VERIFY(handler.showNoWalletNotice());
-
-    handler.dismissNotice();
-    handler.setWalletBusy(true);
-    QCoreApplication::processEvents();
-    QVERIFY(!handler.showNoWalletNotice());
-
-    handler.setWalletBusy(false);
-    QTRY_VERIFY(handler.showNoWalletNotice());
+    handler.queueRequest(QStringLiteral("bitcoin:claimed"));
+    QCOMPARE(handler.beginDelivery(), QStringLiteral("bitcoin:claimed"));
+    QCoreApplication::sendPostedEvents(&handler, QEvent::MetaCall);
+    QCOMPARE(offered.count(), 0);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN
