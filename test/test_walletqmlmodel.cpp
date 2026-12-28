@@ -1336,82 +1336,81 @@ void WalletQmlModelTests::receiveWaitsForSavedReservationBeforeGeneratingAddress
         settings.sync();
     }
 
-    // 1) First-open Receive waits for the blocked preferences strand and reuses
+    // 1) First-open Receive waits for the preferences executor and reuses
     // the saved reservation without generating a fresh destination.
     {
+        ManualExecutor wallet_executor;
+        ManualExecutor preferences_executor;
+        NodeSession node_session{wallet_executor, fixture.node};
+        PreferencesStore store{preferences_executor};
         auto wallet = std::make_unique<FakePasswordWallet>();
         wallet->get_address_result = true;
         FakePasswordWallet* const wallet_view{wallet.get()};
-        auto test_session = std::make_unique<TestWalletSession>(std::move(wallet), &fixture.node);
+        auto session = WalletSession::Create(wallet_executor, std::move(wallet), &node_session);
+        WalletPreferences wallet_prefs{session->walletName(), store, &fixture.args};
+        WalletQmlModel model{session, std::move(wallet_prefs)};
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+        QVERIFY(preferences_executor.pending() > 0);
 
-        struct Gate {
-            QSemaphore entered;
-            QSemaphore release;
-        };
-        auto gate = std::make_shared<Gate>();
-        QVERIFY(test_session->preferences.strand().post([gate] {
-            gate->entered.release();
-            gate->release.acquire();
-        }));
-        const auto release_on_exit = qScopeGuard([gate] { gate->release.release(); });
-        QTRY_VERIFY(gate->entered.available() > 0);
-
-        WalletPreferences wallet_prefs{test_session->session->walletName(), test_session->preferences, &fixture.args};
-        std::unique_ptr<WalletQmlModel, DrainWalletModel> model{new WalletQmlModel(test_session->session, std::move(wallet_prefs))};
-        QVERIFY(WaitForWalletModelReady(*model));
-
-        QSignalSpy finished{model.get(), &WalletQmlModel::receivingAddressFinished};
-        QVERIFY(model->ensureReceivingAddress());
-        QVERIFY(DrainWalletStrand(*model));
+        QSignalSpy finished{&model, &WalletQmlModel::receivingAddressFinished};
+        QVERIFY(model.ensureReceivingAddress());
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
         QVERIFY(finished.isEmpty());
         QCOMPARE(wallet_view->get_new_destination_calls.load(), 0);
-        QVERIFY(model->receivingAddress()->address().isEmpty());
+        QVERIFY(model.receivingAddress()->address().isEmpty());
 
-        gate->release.release();
-        QTRY_COMPARE(finished.size(), 1);
+        preferences_executor.drain();
+        QCoreApplication::processEvents();
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(finished.size(), 1);
         QVERIFY(finished.first().at(0).toBool());
         QCOMPARE(wallet_view->get_new_destination_calls.load(), 0);
-        QCOMPARE(model->receivingAddress()->address(), saved_address);
-        QCOMPARE(model->defaultReceiveAddressType(), QStringLiteral("bech32"));
+        QCOMPARE(model.receivingAddress()->address(), saved_address);
+        QCOMPARE(model.defaultReceiveAddressType(), QStringLiteral("bech32"));
+
+        QSignalSpy shutdown_spy{&model, &WalletQmlModel::shutdownFinished};
+        model.beginShutdown();
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+        preferences_executor.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(shutdown_spy.size(), 1);
     }
 
     // 2) Shutting down while a deferred receive request is waiting cancels it
     // cleanly without generating an address or leaving shutdown blocked.
     {
+        ManualExecutor wallet_executor;
+        ManualExecutor preferences_executor;
+        NodeSession node_session{wallet_executor, fixture.node};
+        PreferencesStore store{preferences_executor};
         auto wallet = std::make_unique<FakePasswordWallet>();
         wallet->get_address_result = true;
         FakePasswordWallet* const wallet_view{wallet.get()};
-        auto test_session = std::make_unique<TestWalletSession>(std::move(wallet), &fixture.node);
+        auto session = WalletSession::Create(wallet_executor, std::move(wallet), &node_session);
+        WalletPreferences wallet_prefs{session->walletName(), store, &fixture.args};
+        WalletQmlModel model{session, std::move(wallet_prefs)};
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+        QVERIFY(preferences_executor.pending() > 0);
 
-        struct Gate {
-            QSemaphore entered;
-            QSemaphore release;
-        };
-        auto gate = std::make_shared<Gate>();
-        QVERIFY(test_session->preferences.strand().post([gate] {
-            gate->entered.release();
-            gate->release.acquire();
-        }));
-        const auto release_on_exit = qScopeGuard([gate] { gate->release.release(); });
-        QTRY_VERIFY(gate->entered.available() > 0);
-
-        WalletPreferences wallet_prefs{test_session->session->walletName(), test_session->preferences, &fixture.args};
-        std::unique_ptr<WalletQmlModel> model{new WalletQmlModel(test_session->session, std::move(wallet_prefs))};
-        QVERIFY(WaitForWalletModelReady(*model));
-
-        QSignalSpy finished{model.get(), &WalletQmlModel::receivingAddressFinished};
-        QSignalSpy shutdown_spy{model.get(), &WalletQmlModel::shutdownFinished};
-        QVERIFY(model->ensureReceivingAddress());
-        model->beginShutdown();
-        QTRY_VERIFY(test_session->session->isClosing());
-        bool heartbeat{false};
-        QTimer::singleShot(0, model.get(), [&] { heartbeat = true; });
-        QTRY_VERIFY(heartbeat);
+        QSignalSpy finished{&model, &WalletQmlModel::receivingAddressFinished};
+        QSignalSpy shutdown_spy{&model, &WalletQmlModel::shutdownFinished};
+        QVERIFY(model.ensureReceivingAddress());
+        model.beginShutdown();
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+        QVERIFY(session->isClosing());
         QVERIFY(shutdown_spy.isEmpty());
 
-        gate->release.release();
-        QTRY_COMPARE(shutdown_spy.size(), 1);
+        preferences_executor.drain();
         QCoreApplication::processEvents();
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(shutdown_spy.size(), 1);
         QVERIFY(finished.isEmpty());
         QCOMPARE(wallet_view->get_new_destination_calls.load(), 0);
     }
@@ -1420,49 +1419,36 @@ void WalletQmlModelTests::receiveWaitsForSavedReservationBeforeGeneratingAddress
 void WalletQmlModelTests::walletShutdownDrainsAndSuppressesPreferenceWrites()
 {
     ReceiveAddressSettings fixture;
+    ManualExecutor wallet_executor;
+    ManualExecutor preferences_executor;
+    NodeSession node_session{wallet_executor, fixture.node};
+    PreferencesStore store{preferences_executor};
     auto wallet = std::make_unique<FakePasswordWallet>();
-    auto test_session = std::make_unique<TestWalletSession>(std::move(wallet), &fixture.node);
-    WalletPreferences wallet_prefs{test_session->session->walletName(), test_session->preferences, &fixture.args};
-    std::unique_ptr<WalletQmlModel> model{new WalletQmlModel(test_session->session, std::move(wallet_prefs))};
-    QVERIFY(WaitForWalletModelReady(*model));
-    {
-        auto done = std::make_shared<std::atomic_bool>(false);
-        QVERIFY(test_session->preferences.post([done](QSettings&) {
-            guithread::PostToGui([done] { done->store(true, std::memory_order_release); });
-        }));
-        QVERIFY(QTest::qWaitFor([done] { return done->load(std::memory_order_acquire); }, 5'000));
-        QCoreApplication::processEvents();
-    }
+    auto session = WalletSession::Create(wallet_executor, std::move(wallet), &node_session);
+    WalletPreferences wallet_prefs{session->walletName(), store, &fixture.args};
+    WalletQmlModel model{session, std::move(wallet_prefs)};
+    wallet_executor.drain();
+    preferences_executor.drain();
+    QCoreApplication::processEvents();
 
-    struct Gate {
-        QSemaphore entered;
-        QSemaphore release;
-    };
-    auto gate = std::make_shared<Gate>();
-    QVERIFY(test_session->preferences.strand().post([gate] {
-        gate->entered.release();
-        gate->release.acquire();
-    }));
-    const auto release_on_exit = qScopeGuard([gate] { gate->release.release(); });
-    QTRY_VERIFY(gate->entered.available() > 0);
-
-    model->setDefaultReceiveAddressType(QStringLiteral("bech32"));
+    model.setDefaultReceiveAddressType(QStringLiteral("bech32"));
+    QVERIFY(preferences_executor.pending() > 0);
     QVERIFY(fixture.preferences().isNull());
 
-    QSignalSpy shutdown_spy{model.get(), &WalletQmlModel::shutdownFinished};
-    model->beginShutdown();
+    QSignalSpy shutdown_spy{&model, &WalletQmlModel::shutdownFinished};
+    model.beginShutdown();
     // Writes submitted after shutdown starts must be suppressed.
-    model->setDefaultReceiveAddressType(QStringLiteral("legacy"));
-    QCOMPARE(model->defaultReceiveAddressType(), QStringLiteral("bech32"));
+    model.setDefaultReceiveAddressType(QStringLiteral("legacy"));
+    QCOMPARE(model.defaultReceiveAddressType(), QStringLiteral("bech32"));
 
-    QTRY_VERIFY(model->walletSession()->isClosing());
-    bool heartbeat{false};
-    QTimer::singleShot(0, model.get(), [&] { heartbeat = true; });
-    QTRY_VERIFY(heartbeat);
+    wallet_executor.drain();
+    QCoreApplication::processEvents();
+    QVERIFY(session->isClosing());
     QVERIFY(shutdown_spy.isEmpty());
 
-    gate->release.release();
-    QTRY_COMPARE(shutdown_spy.size(), 1);
+    preferences_executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(shutdown_spy.size(), 1);
 
     // By the time shutdownFinished fires, the queued settings write has already landed on disk.
     common::SettingsValue saved;
