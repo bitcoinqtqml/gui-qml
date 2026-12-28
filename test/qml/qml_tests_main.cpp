@@ -2219,6 +2219,121 @@ private:
     int m_revert_calls{0};
 };
 
+class MockOpenWalletsModel : public QAbstractListModel
+{
+    Q_OBJECT
+
+public:
+    enum Roles {
+        WalletRole = Qt::UserRole + 1,
+    };
+
+    explicit MockOpenWalletsModel(QObject* parent = nullptr)
+        : QAbstractListModel(parent)
+    {
+        QQmlEngine::setObjectOwnership(this, QQmlEngine::CppOwnership);
+    }
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override
+    {
+        return parent.isValid() ? 0 : static_cast<int>(m_visible_wallets.size());
+    }
+
+    QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override
+    {
+        if (!index.isValid() || index.parent().isValid() || index.column() != 0
+            || index.row() < 0 || index.row() >= static_cast<int>(m_visible_wallets.size())) {
+            return {};
+        }
+        if (role == WalletRole) {
+            return QVariant::fromValue(m_visible_wallets.at(index.row()));
+        }
+        return {};
+    }
+
+    QHash<int, QByteArray> roleNames() const override
+    {
+        return {
+            {WalletRole, QByteArrayLiteral("wallet")},
+        };
+    }
+
+    void setOpenWallets(const QList<QObject*>& wallets)
+    {
+        for (QObject* tracked : m_tracked_wallets) {
+            if (!wallets.contains(tracked)) {
+                disconnect(tracked, nullptr, this, nullptr);
+            }
+        }
+        QList<QObject*> next_tracked;
+        next_tracked.reserve(wallets.size());
+        for (QObject* wallet : wallets) {
+            if (!wallet || next_tracked.contains(wallet)) continue;
+            next_tracked.append(wallet);
+            if (!m_tracked_wallets.contains(wallet)) {
+                QQmlEngine::setObjectOwnership(wallet, QQmlEngine::CppOwnership);
+                if (auto* mock_wallet = qobject_cast<MockWalletQmlModel*>(wallet)) {
+                    connect(mock_wallet, &MockWalletQmlModel::availableChanged, this, [this]() {
+                        syncVisibleWallets();
+                    });
+                }
+                connect(wallet, &QObject::destroyed, this, [this, wallet]() {
+                    m_tracked_wallets.removeAll(wallet);
+                    removeVisibleWallet(wallet);
+                });
+            }
+        }
+        m_tracked_wallets = std::move(next_tracked);
+        syncVisibleWallets();
+    }
+
+private:
+    static bool isWalletAvailable(const QObject* wallet)
+    {
+        if (!wallet) return false;
+        const QVariant avail = wallet->property("available");
+        return !avail.isValid() || avail.toBool();
+    }
+
+    void removeVisibleWallet(QObject* wallet)
+    {
+        const int row = static_cast<int>(m_visible_wallets.indexOf(wallet));
+        if (row < 0) return;
+        beginRemoveRows(QModelIndex{}, row, row);
+        m_visible_wallets.removeAt(row);
+        endRemoveRows();
+    }
+
+    void syncVisibleWallets()
+    {
+        QList<QObject*> desired;
+        desired.reserve(m_tracked_wallets.size());
+        for (QObject* wallet : m_tracked_wallets) {
+            if (isWalletAvailable(wallet)) {
+                desired.append(wallet);
+            }
+        }
+        for (QObject* wallet : desired) {
+            if (!m_visible_wallets.contains(wallet)) {
+                const int row = static_cast<int>(m_visible_wallets.size());
+                beginInsertRows(QModelIndex{}, row, row);
+                m_visible_wallets.append(wallet);
+                endInsertRows();
+            }
+        }
+        for (int row = static_cast<int>(m_visible_wallets.size()) - 1; row >= 0; --row) {
+            if (!desired.contains(m_visible_wallets.at(row))) {
+                beginRemoveRows(QModelIndex{}, row, row);
+                m_visible_wallets.removeAt(row);
+                endRemoveRows();
+            }
+        }
+    }
+
+    QList<QObject*> m_tracked_wallets;
+    QList<QObject*> m_visible_wallets;
+};
+
 class MockWalletController : public QObject
 {
     Q_OBJECT
@@ -2246,6 +2361,7 @@ class MockWalletController : public QObject
     Q_PROPERTY(int closeWalletCalls READ closeWalletCalls NOTIFY closeWalletCallsChanged)
     Q_PROPERTY(QObject* selectedWallet READ selectedWallet NOTIFY selectedWalletChanged)
     Q_PROPERTY(QList<QObject*> openWallets READ openWallets NOTIFY openWalletsChanged)
+    Q_PROPERTY(QAbstractItemModel* openWalletsModel READ openWalletsModel CONSTANT)
     Q_PROPERTY(QObject* openedWallet MEMBER m_opened_wallet NOTIFY openWalletsChanged)
     Q_PROPERTY(QObject* lastLocationWallet MEMBER m_last_location_wallet NOTIFY openWalletLocationCallsChanged)
     Q_PROPERTY(int closePaymentRequestDetailRequests MEMBER m_close_payment_request_detail_requests NOTIFY closePaymentRequestDetailRequestsChanged)
@@ -2254,6 +2370,12 @@ class MockWalletController : public QObject
     Q_PROPERTY(int openWalletLocationCalls READ openWalletLocationCalls NOTIFY openWalletLocationCallsChanged)
 
 public:
+    explicit MockWalletController(QObject* parent = nullptr)
+        : QObject(parent)
+        , m_open_wallets_model(new MockOpenWalletsModel(this))
+    {
+    }
+
     bool m_initialized{true};
     bool m_is_wallet_loaded{true};
     bool m_no_wallets_found{false};
@@ -2272,6 +2394,7 @@ public:
     QString m_last_imported_wallet_key_scheme;
     QObject* m_selected_wallet{nullptr};
     QList<QObject*> m_open_wallets;
+    MockOpenWalletsModel* m_open_wallets_model{nullptr};
     // The wallet reported by create, import and load success; the selected
     // wallet unless a test sets another.
     QObject* m_opened_wallet{nullptr};
@@ -2289,6 +2412,7 @@ public:
 
     QObject* selectedWallet() const { return m_selected_wallet; }
     QList<QObject*> openWallets() const { return m_open_wallets; }
+    QAbstractItemModel* openWalletsModel() const { return m_open_wallets_model; }
     QString lastSelectedWalletName() const { return m_last_selected_wallet_name; }
     QString lastClosedWalletName() const { return m_last_closed_wallet_name; }
     int closeWalletCalls() const { return m_close_wallet_calls; }
@@ -2362,6 +2486,7 @@ public:
     {
         if (m_open_wallets == wallets) return;
         m_open_wallets = wallets;
+        m_open_wallets_model->setOpenWallets(wallets);
         Q_EMIT openWalletsChanged();
     }
     Q_INVOKABLE bool isWalletOpen(const QString& name) const

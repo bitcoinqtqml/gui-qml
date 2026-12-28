@@ -21,6 +21,7 @@
 #include <functional>
 #include <memory>
 
+#include <QAbstractListModel>
 #include <QHash>
 #include <QMutex>
 #include <QPointer>
@@ -33,11 +34,34 @@ struct WalletLoadNotifications;
 class ExternalSignerModel;
 class UrlOpener;
 
+class OpenWalletsModel : public QAbstractListModel
+{
+    Q_OBJECT
+
+public:
+    enum Roles {
+        WalletRole = Qt::UserRole + 1,
+    };
+
+    explicit OpenWalletsModel(QObject* parent = nullptr);
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
+    QHash<int, QByteArray> roleNames() const override;
+
+    void appendWallet(WalletQmlModel* wallet);
+    void removeWallet(WalletQmlModel* wallet);
+
+private:
+    std::vector<WalletQmlModel*> m_wallets;
+};
+
 class WalletQmlController : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(WalletQmlModel* selectedWallet READ selectedWallet NOTIFY selectedWalletChanged)
     Q_PROPERTY(QList<QObject*> openWallets READ openWallets NOTIFY openWalletsChanged)
+    Q_PROPERTY(OpenWalletsModel* openWalletsModel READ openWalletsModel CONSTANT)
     Q_PROPERTY(bool initialized READ initialized NOTIFY initializedChanged)
     Q_PROPERTY(bool isWalletLoaded READ isWalletLoaded NOTIFY isWalletLoadedChanged)
     Q_PROPERTY(bool noWalletsFound READ noWalletsFound NOTIFY noWalletsFoundChanged)
@@ -85,6 +109,7 @@ public:
 
     WalletQmlModel* selectedWallet() const;
     QList<QObject*> openWallets() const;
+    OpenWalletsModel* openWalletsModel() { return &m_open_wallets_model; }
     void unloadWallets();
     void beginShutdown();
     bool initialized() const { return m_initialized; }
@@ -217,6 +242,7 @@ private:
     WalletQmlModel* m_selected_wallet;
     mutable QMutex m_wallets_mutex;
     std::vector<WalletQmlModel*> m_wallets;
+    OpenWalletsModel m_open_wallets_model;
     std::unique_ptr<interfaces::Handler> m_handler_load_wallet;
     std::shared_ptr<WalletLoadNotifications> m_load_notifications;
     std::shared_ptr<backup::FileGuard> m_backup_file_guard{std::make_shared<backup::FileGuard>()};
