@@ -37,6 +37,7 @@ Pull requests must be focused on developing the GUI itself, adding build support
 This repo is synced with the [Bitcoin Core repo](https://github.com/bitcoin/bitcoin) on a regular basis.
 
 Contributions are welcome from all, developers and designers. If you are a new contributor, please read [CONTRIBUTING.md](https://github.com/bitcoin/bitcoin/blob/master/CONTRIBUTING.md).
+For contributor architecture and UI design guidelines, see [architecture.md](architecture.md) and [design.md](design.md).
 
 ### Minimum Required Qt Version
 
