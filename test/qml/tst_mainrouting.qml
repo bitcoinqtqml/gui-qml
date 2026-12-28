@@ -305,7 +305,7 @@ TestCase {
         const menuActions = findChild(window, "desktopMenuActions")
         verify(menuActions !== null)
         window.show()
-        const output = createTemporaryObject(outputViewComponent, window.contentItem)
+        const output = outputViewComponent.createObject(window.contentItem)
         verify(output !== null)
         tryCompare(output, "count", 2)
         output.forceActiveFocus()

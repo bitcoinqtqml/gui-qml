@@ -237,6 +237,14 @@ set_tests_properties(bitcoinqml_unit_tests bitcoinqml_bootstrap_tests ${qml_test
 # console.warn()/qWarning() from console.log()/qDebug() outside QTest.
 set_property(TEST ${qml_tests} APPEND PROPERTY ENVIRONMENT
   "QT_MESSAGE_PATTERN=[%{type}] %{category}: %{message}")
+if(Qt6_VERSION VERSION_GREATER_EQUAL 6.8)
+  # Work around an intermittent QV4 incremental-GC crash observed during
+  # multi-window QML test churn on Qt 6.8-6.10 (e.g. Ubuntu 26.04 Qt 6.10.2).
+  # QV4_GC_TIMELIMIT=0 restores non-incremental GC without disabling garbage
+  # collection.
+  set_property(TEST ${qml_tests} bitcoinqml_qmlwarning_tests APPEND PROPERTY ENVIRONMENT
+    "QV4_GC_TIMELIMIT=0")
+endif()
 
 get_target_property(qt_lib_type Qt6::Core TYPE)
 if(qt_lib_type STREQUAL "STATIC_LIBRARY")
