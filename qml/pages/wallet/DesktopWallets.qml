@@ -138,13 +138,6 @@ Page {
         || migrationPassphrasePopup.visible
         || ApplicationModels.walletController.walletMigrationInProgress
 
-    function applyIncomingPaymentUri(uri, source) {
-        if (!root.activeView) return false
-        root.showWalletTab(WalletView.Send)
-        root.activeView.sendPage.applyPaymentRequest(uri, source)
-        return true
-    }
-
     function openSend() {
         if (root.activeView) root.showWalletTab(WalletView.Send)
     }

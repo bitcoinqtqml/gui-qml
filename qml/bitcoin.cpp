@@ -42,6 +42,7 @@
 #include <qml/legacy_settings_migration.h>
 #include <qml/localeformat.h>
 #include <qml/onboarding_settings.h>
+#include <qml/controllers/paymenturicontroller.h>
 #include <qml/paymenturihandler.h>
 #include <qml/urlopener.h>
 #ifdef __ANDROID__
@@ -375,6 +376,7 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     qmlRegisterUncreatableType<PeerDetailsModel>("org.bitcoincore.qt", 1, 0, "PeerDetailsModel", "");
     qmlRegisterUncreatableType<DebugLogModel>("org.bitcoincore.qt", 1, 0, "DebugLogModel", "");
     qmlRegisterUncreatableType<RpcConsoleModel>("org.bitcoincore.qt", 1, 0, "RpcConsoleModel", "");
+    qmlRegisterType<PaymentUriController>("org.bitcoincore.qt", 1, 0, "PaymentUriController");
     qmlRegisterType<BitcoinAmount>("org.bitcoincore.qt", 1, 0, "BitcoinAmount");
     qmlRegisterType<BitcoinAddress>("org.bitcoincore.qt", 1, 0, "BitcoinAddress");
     qmlRegisterType<ActivityFilterProxyModel>("org.bitcoincore.qt", 1, 0, "ActivityFilterProxyModel");

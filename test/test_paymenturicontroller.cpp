@@ -1,0 +1,137 @@
+// Copyright (c) 2026 The Bitcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <qml/controllers/paymenturicontroller.h>
+
+#include <QtTest/QtTest>
+
+class PaymentUriControllerTests : public QObject
+{
+    Q_OBJECT
+
+private Q_SLOTS:
+    void navigationPrecedesClaim();
+    void leavingSendPausesNavigation();
+    void noticesFollowTheQueue();
+    void staleEvaluationDoesNotClaim();
+};
+
+void PaymentUriControllerTests::navigationPrecedesClaim()
+{
+    PaymentUriHandler queue;
+    PaymentUriController controller;
+    QSignalSpy navigate(&controller, &PaymentUriController::navigateToSend);
+    QSignalSpy delivered(&controller, &PaymentUriController::deliver);
+    queue.queueRequest(QStringLiteral("bitcoin:first"));
+    controller.setHandler(&queue);
+    QVERIFY(controller.setProperty("sendReady", true));
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(navigate.count(), 0);
+
+    QVERIFY(controller.setProperty("enabled", true));
+    QCOMPARE(navigate.count(), 0);
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(navigate.count(), 1);
+    QVERIFY(!queue.deliveryInFlight());
+
+    // A manual importer takes the form during navigation.
+    QVERIFY(controller.setProperty("sendVisible", true));
+    QVERIFY(controller.setProperty("sendReady", false));
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(delivered.count(), 0);
+    QVERIFY(!queue.deliveryInFlight());
+
+    QVERIFY(controller.setProperty("sendReady", true));
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(delivered.count(), 1);
+    QCOMPARE(delivered.first().first().toString(), QStringLiteral("bitcoin:first"));
+    QVERIFY(queue.deliveryInFlight());
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(delivered.count(), 1);
+}
+
+void PaymentUriControllerTests::leavingSendPausesNavigation()
+{
+    QObject first;
+    QObject second;
+    PaymentUriHandler queue;
+    PaymentUriController controller;
+    QSignalSpy navigate(&controller, &PaymentUriController::navigateToSend);
+    QSignalSpy delivered(&controller, &PaymentUriController::deliver);
+    controller.setHandler(&queue);
+    QVERIFY(controller.setProperty("enabled", true));
+    QVERIFY(controller.setProperty("sendReady", true));
+    QVERIFY(controller.setProperty("sendVisible", true));
+    QVERIFY(controller.setProperty("openWallets", QVariant::fromValue(QList<QObject*>{&first, &second})));
+    queue.queueRequest(QStringLiteral("bitcoin:first"));
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(delivered.count(), 1);
+
+    QVERIFY(controller.setProperty("sendVisible", false));
+    controller.pauseNavigation(&first);
+    queue.reportDeliveryInterrupted();
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(navigate.count(), 0);
+    QVERIFY(queue.hasPendingRequest());
+
+    QVERIFY(controller.setProperty("openWallets", QVariant::fromValue(QList<QObject*>{&second})));
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(navigate.count(), 1);
+    QVERIFY(controller.setProperty("sendVisible", true));
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(delivered.count(), 2);
+}
+
+void PaymentUriControllerTests::noticesFollowTheQueue()
+{
+    PaymentUriHandler queue;
+    PaymentUriController controller;
+    QSignalSpy disabled(&controller, &PaymentUriController::showWalletDisabled);
+    QSignalSpy show(&controller, &PaymentUriController::showNoWallet);
+    QSignalSpy hide(&controller, &PaymentUriController::hideNoWallet);
+    controller.setHandler(&queue);
+    QVERIFY(controller.setProperty("walletAvailable", false));
+    QVERIFY(controller.setProperty("enabled", true));
+    queue.queueRequests({QStringLiteral("bitcoin:first"), QStringLiteral("bitcoin:second")});
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(disabled.count(), 1);
+    queue.completePendingRequest();
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(disabled.count(), 2);
+
+    QVERIFY(controller.setProperty("walletAvailable", true));
+    QVERIFY(controller.setProperty("noWallet", true));
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(show.count(), 1);
+    QVERIFY(controller.setProperty("enabled", false));
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(hide.count(), 1);
+    QVERIFY(queue.hasPendingRequest());
+    QVERIFY(controller.setProperty("enabled", true));
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(show.count(), 2);
+}
+
+void PaymentUriControllerTests::staleEvaluationDoesNotClaim()
+{
+    PaymentUriHandler queue;
+    PaymentUriController controller;
+    QSignalSpy delivered(&controller, &PaymentUriController::deliver);
+    controller.setHandler(&queue);
+    QVERIFY(controller.setProperty("enabled", true));
+    QVERIFY(controller.setProperty("sendReady", true));
+    QVERIFY(controller.setProperty("sendVisible", true));
+    queue.queueRequest(QStringLiteral("bitcoin:first"));
+    queue.completePendingRequest();
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(delivered.count(), 0);
+}
+
+#ifdef BITCOINQML_NO_TEST_MAIN
+#include <test/qt_test_registry.h>
+BITCOINQML_REGISTER_QT_TEST(PaymentUriControllerTests)
+#else
+QTEST_MAIN(PaymentUriControllerTests)
+#endif
+#include "test_paymenturicontroller.moc"

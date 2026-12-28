@@ -35,19 +35,14 @@ TestCase {
         paymentUriHandler.clearForTest()
     }
 
-    function beginTrackedDelivery(page, uri) {
-        paymentUriHandler.clearForTest()
-        paymentUriHandler.uiReady = true
-        paymentUriHandler.walletAvailable = true
-        paymentUriHandler.shellReady = true
-        paymentUriHandler.walletLoaded = true
-        paymentUriHandler.activeWallet = page.wallet
-        paymentUriHandler.deliveredWalletOpen = page.wallet !== null
-        paymentUriHandler.sendPageVisible = page.visible
-        paymentUriHandler.sendPageReady = page.paymentRequestReady
+    function claimRequest(uri) {
         paymentUriHandler.queueForTest(uri)
-        tryCompare(paymentUriHandler, "deliveryInFlight", true)
-        paymentUriHandler.uiReady = false
+        compare(paymentUriHandler.beginDelivery(), uri)
+        verify(paymentUriHandler.deliveryInFlight)
+    }
+
+    function beginTrackedDelivery(page, uri) {
+        claimRequest(uri)
         page.applyPaymentRequest(uri, "command line")
     }
 
@@ -235,8 +230,11 @@ TestCase {
         verify(review.height <= page.height)
         const applyButton = findChild(review, "paymentRequestReviewApplyButton")
         verify(applyButton !== null)
-        const bottom = applyButton.mapToItem(review.contentItem, 0, applyButton.height).y
-        verify(bottom <= review.contentItem.height)
+        // A synchronous open can precede the first layout pass.
+        tryVerify(function() {
+            const bottom = applyButton.mapToItem(review.contentItem, 0, applyButton.height).y
+            return applyButton.height > 0 && bottom > 0 && bottom <= review.contentItem.height
+        })
 
         applyButton.clicked()
         tryCompare(review, "opened", false)
@@ -257,6 +255,7 @@ TestCase {
             "command line")
         tryCompare(review, "opened", true)
         const scroller = findChild(review, "paymentRequestReviewScroll").contentItem
+        tryVerify(function() { return scroller.height > 0 && scroller.contentHeight > scroller.height })
         scroller.contentY = scroller.contentHeight - scroller.height
         verify(scroller.contentY > 0)
         findChild(review, "paymentRequestReviewDiscardButton").clicked()
@@ -284,7 +283,8 @@ TestCase {
             page.applyPaymentRequest("bitcoin:bcrt1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "command line")
             tryCompare(review, "opened", true)
             verify(review.compact)
-            compare(findChild(review, "paymentRequestReviewAddressRowTitle").truncated, false)
+            const title = findChild(review, "paymentRequestReviewAddressRowTitle")
+            tryVerify(function() { return title.width > 0 && !title.truncated })
             findChild(review, "paymentRequestReviewDiscardButton").clicked()
             tryCompare(review, "opened", false)
         } finally {
@@ -1736,8 +1736,11 @@ TestCase {
             {width: testCase.width, height: testCase.height, visible: true})
         verify(page !== null)
 
-        beginTrackedDelivery(page, "bitcoin:bcrt1qdeferredaddress")
+        const uri = "bitcoin:bcrt1qdeferredaddress"
+        claimRequest(uri)
         page.wallet = null
+        page.applyPaymentRequest(uri, "command line")
+        compare(findChild(page, "sendPaymentRequestReviewPopup").visible, false)
 
         compare(paymentUriHandler.deliveryInFlight, false)
         compare(paymentUriHandler.hasPendingRequest, true)
@@ -1917,10 +1920,12 @@ TestCase {
         const transactionReview = findChild(page, "transactionReviewPopup")
         verify(transactionReview !== null)
 
-        // Delivered, then the form is taken before the review would open.
-        beginTrackedDelivery(page, "bitcoin:bcrt1qreviewaddress")
+        // The form is taken between the claim and presentation.
+        const uri = "bitcoin:bcrt1qreviewaddress"
+        claimRequest(uri)
         page.openTransactionReview()
         tryCompare(transactionReview, "opened", true)
+        page.applyPaymentRequest(uri, "command line")
         tryCompare(paymentUriHandler, "deliveryInFlight", false)
         compare(paymentUriHandler.hasPendingRequest, true)
         compare(review.opened, false)
