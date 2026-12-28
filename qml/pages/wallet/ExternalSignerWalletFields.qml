@@ -55,7 +55,7 @@ ColumnLayout {
         enabled: !fields.creatingWallet
         onTextEdited: {
             fields.nameEdited()
-            ApplicationModels.walletController.clearWalletLoadStatus()
+            ApplicationModels.walletManager.clearWalletLoadStatus()
         }
     }
 
@@ -63,7 +63,7 @@ ColumnLayout {
         objectName: "externalWalletNameError"
         Layout.fillWidth: true
         visible: text.length > 0
-        text: fields.nameError.length > 0 ? fields.nameError : ApplicationModels.walletController.walletLoadError
+        text: fields.nameError.length > 0 ? fields.nameError : ApplicationModels.walletManager.walletLoadError
         color: Theme.color.dangerText
         textStyle: Theme.text.caption
         wrap: true

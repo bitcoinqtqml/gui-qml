@@ -31,7 +31,7 @@ Item {
     readonly property alias busy: pages.busy
     readonly property alias pageStack: pages
     readonly property alias navigationBar: navigationBar
-    readonly property bool walletDiscoveryReady: ApplicationModels.walletController.initialized
+    readonly property bool walletDiscoveryReady: ApplicationModels.walletManager.initialized
         && (!waitForWalletDiscovery || ApplicationModels.walletListModel.walletDirLoaded)
     signal finished(bool openActivity, var wallet)
 
@@ -43,7 +43,7 @@ Item {
 
     function completedWalletIsOpen() {
         return root.completedWallet !== null && root.completedWallet.available !== false
-            && ApplicationModels.walletController.openWallets.indexOf(root.completedWallet) >= 0
+            && ApplicationModels.walletManager.openWallets.indexOf(root.completedWallet) >= 0
     }
 
     // A completion page for a wallet that has since closed has nothing
@@ -83,14 +83,14 @@ Item {
         importFileDialog.open()
     }
 
-    // The controller drops an import while busy, without reporting a result.
-    readonly property bool walletWorkerBusy: ApplicationModels.walletController.walletLoadInProgress
-        || ApplicationModels.walletController.walletImportInProgress
+    // The wallet manager drops an import while busy, without reporting a result.
+    readonly property bool walletWorkerBusy: ApplicationModels.walletManager.walletLoadInProgress
+        || ApplicationModels.walletManager.walletImportInProgress
 
     function importFile(path) {
         if (!path || root.importingWallet || root.walletWorkerBusy) return
         root.importingWallet = true
-        ApplicationModels.walletController.importWallet(ApplicationModels.walletController.normalizeWalletPath(path))
+        ApplicationModels.walletManager.importWallet(ApplicationModels.walletManager.normalizeWalletPath(path))
         if (root.importingWallet && root.currentItem
                 && root.currentItem.objectName === "walletImportErrorPage") {
             pages.pop(StackView.Immediate)
@@ -100,7 +100,7 @@ Item {
     // setupSkipped: the form opens straight from the wallet types, so it is
     // the only way back to setup. After setup, Back already goes there.
     function showExternalSignerForm(setupSkipped) {
-        ApplicationModels.walletController.clearWalletLoadStatus()
+        ApplicationModels.walletManager.clearWalletLoadStatus()
         root.push(externalWallet, {
             "defaultWalletName": ApplicationModels.externalSignerModel.suggestedWalletName,
             "canChangeSigner": setupSkipped,
@@ -130,7 +130,7 @@ Item {
     }
 
     Component.onCompleted: {
-        if (!ApplicationModels.walletController.initialized) ApplicationModels.nodeModel.startNodeInitializionThread()
+        if (!ApplicationModels.walletManager.initialized) ApplicationModels.nodeModel.startNodeInitializionThread()
         if (root.importErrorEntry) root.push(importError, { "modalView": root.modalView }, StackView.Immediate)
     }
 
@@ -159,7 +159,7 @@ Item {
     }
 
     Connections {
-        target: ApplicationModels.walletController
+        target: ApplicationModels.walletManager
         function onWalletCreateSucceeded(wallet) {
             if (!root.creatingWallet) return
             root.creatingWallet = false
@@ -169,14 +169,14 @@ Item {
             root.showReady()
         }
         function onWalletCreateErrorChanged() {
-            if (root.creatingWallet && ApplicationModels.walletController.walletCreateError.length > 0)
+            if (root.creatingWallet && ApplicationModels.walletManager.walletCreateError.length > 0)
                 root.creatingWallet = false
         }
         function onOpenWalletsChanged() {
             root.closeIfCompletedWalletClosed()
         }
         function onWalletLoadErrorChanged() {
-            if (root.creatingWallet && ApplicationModels.walletController.walletLoadError.length > 0)
+            if (root.creatingWallet && ApplicationModels.walletManager.walletLoadError.length > 0)
                 root.creatingWallet = false
         }
         function onWalletImportFailed() {
@@ -286,8 +286,8 @@ Item {
                 root.completedWatchOnly = watchOnly
                 root.completedEncrypted = !watchOnly && passphrase.length > 0
                 root.creatingWallet = true
-                if (watchOnly) ApplicationModels.walletController.createWatchOnlyWallet(name, xpub)
-                else ApplicationModels.walletController.createSingleSigWallet(name, passphrase)
+                if (watchOnly) ApplicationModels.walletManager.createWatchOnlyWallet(name, xpub)
+                else ApplicationModels.walletManager.createSingleSigWallet(name, passphrase)
             }
         }
     }

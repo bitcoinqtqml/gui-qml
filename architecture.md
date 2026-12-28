@@ -96,7 +96,7 @@ PaymentUriController {
     id: paymentController
 
     handler: ApplicationModels.paymentUriHandler
-    walletController: ApplicationModels.walletController
+    walletManager: ApplicationModels.walletManager
 
     enabled: appWindow.menuNavigationEnabled
         && !appWindow.shutdownInProgress
@@ -257,19 +257,19 @@ Match the test target to the layer under change:
   arguments and shutdown). See
   [doc/integration-testing.md](doc/integration-testing.md).
 
-## Naming and lifecycle boundaries (`WalletQmlController` -> `WalletManager`)
+## Naming and lifecycle boundaries (`WalletManager`)
 
-[WalletQmlController](qml/walletqmlcontroller.h) (named after Bitcoin Core Qt
-Widgets' `WalletController`) owns the open-wallet registry and serialized
-multi-wallet lifecycle: `openWallets`, `selectedWallet`, load, create, import,
-migrate, close, unload, `beginShutdown()`/`walletsDrained()`, display names and
-`WalletListModel` status publishing — all serialized on one
-`m_lifecycle_strand`.
+[WalletManager](qml/walletmanager.h) (formerly `WalletQmlController`, named
+after Bitcoin Core Qt Widgets' `WalletController`) owns the open-wallet
+registry and serialized multi-wallet lifecycle: `openWallets`,
+`selectedWallet`, load, create, import, migrate, close, unload,
+`beginShutdown()`/`walletsDrained()`, display names and `WalletListModel`
+status publishing — all serialized on one `m_lifecycle_strand`.
 
-Target naming and boundary conventions once in-flight wallet work settles:
+Naming and boundary conventions:
 
-- **Planned rename to `WalletManager`:** reflects its multi-wallet lifecycle
-  and registry domain role, separates it cleanly from single-wallet
+- **`WalletManager` naming:** reflects its multi-wallet lifecycle and registry
+  domain role, separates it cleanly from single-wallet
   [WalletQmlModel](qml/models/walletqmlmodel.h), and reserves the `Controller`
   suffix and `qml/controllers/` exclusively for Qt-only (Bitcoin Core–free) UI
   controllers.
@@ -279,7 +279,7 @@ Target naming and boundary conventions once in-flight wallet work settles:
   parsers and I/O helpers (such as [backupio.h](qml/models/backupio.h)) outside
   it.
 - **Move UI navigation relays into UI controllers:** the three UI navigation
-  relay methods and signals currently on `WalletQmlController`
+  relay methods and signals currently on `WalletManager`
   (`requestOpenWalletSettings`, `requestOpenReceive`,
   `requestClosePaymentRequestDetail`) belong in Core-free UI controllers under
   `qml/controllers/` so the wallet manager stays completely independent of view

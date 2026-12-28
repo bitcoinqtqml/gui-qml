@@ -49,14 +49,14 @@ public:
 private Q_SLOTS:
     void namesRejectLoadedClosedAndAliasedWallets()
     {
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController");
-        QVERIFY(controller);
+        auto* manager = qmltest::Model<WalletManager>(m_app, "walletManager");
+        QVERIFY(manager);
         QVERIFY(qmltest::CreateWallet(m_app, "closed"));
-        controller->closeWallet("closed");
-        QTRY_VERIFY(!controller->isWalletOpen("closed"));
+        manager->closeWallet("closed");
+        QTRY_VERIFY(!manager->isWalletOpen("closed"));
         QVERIFY(qmltest::CreateWallet(m_app, "loaded"));
         QVERIFY(qmltest::CreateWallet(m_app, "alias_target"));
-        QVERIFY(controller->setWalletDisplayName("alias_target", "Savings"));
+        QVERIFY(manager->setWalletDisplayName("alias_target", "Savings"));
         QVERIFY(qmltest::Click(m_app, "walletBadge"));
         QVERIFY(qmltest::Click(m_app, "walletSelectAddWalletButton"));
         QVERIFY(qmltest::Click(m_app, "walletTypeRegular"));
@@ -66,14 +66,14 @@ private Q_SLOTS:
         auto* error = qmltest::Find(m_app, "createWalletFormErrorText");
         QVERIFY(error);
         for (const auto* name : {"closed", "loaded", "Savings", "savings"}) {
-            QVERIFY2(controller->walletNameAvailabilityError(name).contains("already exists"), name);
+            QVERIFY2(manager->walletNameAvailabilityError(name).contains("already exists"), name);
             QVERIFY(qmltest::SetText(m_app, "createWalletNameInput", name));
             QTRY_COMPARE(error->property("text").toString(), QString{});
             QVERIFY(qmltest::Click(m_app, "createWalletFormCreateButton"));
             QTRY_VERIFY(error->property("text").toString().contains("already exists"));
         }
-        QCOMPARE(controller->walletNameAvailabilityError("My new wallet"), QString{});
-        QSignalSpy created{controller, &WalletQmlController::walletCreateSucceeded};
+        QCOMPARE(manager->walletNameAvailabilityError("My new wallet"), QString{});
+        QSignalSpy created{manager, &WalletManager::walletCreateSucceeded};
         QVERIFY(qmltest::SetText(m_app, "createWalletNameInput", "My new wallet"));
         QVERIFY(qmltest::Click(m_app, "createWalletFormCreateButton"));
         QTRY_COMPARE_WITH_TIMEOUT(created.count(), 1, 30'000);
@@ -90,17 +90,17 @@ private Q_SLOTS:
 
     void closingAndReloadingReplacesTheModel()
     {
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController");
-        QVERIFY(controller);
+        auto* manager = qmltest::Model<WalletManager>(m_app, "walletManager");
+        QVERIFY(manager);
         QPointer<WalletQmlModel> original{qmltest::CreateWallet(m_app, "reload")};
         QVERIFY(original);
-        QSignalSpy selected{controller, &WalletQmlController::selectedWalletChanged};
-        controller->closeWallet("reload");
-        QTRY_VERIFY(!controller->isWalletLoaded());
+        QSignalSpy selected{manager, &WalletManager::selectedWalletChanged};
+        manager->closeWallet("reload");
+        QTRY_VERIFY(!manager->isWalletLoaded());
         QTRY_VERIFY(original.isNull());
         QVERIFY(!selected.isEmpty());
         QCOMPARE(qmltest::Rpc(m_app, "listwallets").size(), 0U);
-        controller->setSelectedWallet("reload");
+        manager->setSelectedWallet("reload");
         QVERIFY(qmltest::WaitForWallet(m_app, "reload"));
         QCOMPARE(qmltest::Rpc(m_app, "listwallets").size(), 1U);
         auto* list = qmltest::Model<WalletListModel>(m_app, "walletListModel");
@@ -221,9 +221,9 @@ private Q_SLOTS:
         QVERIFY(qmltest::CreateWallet(m_app, "alpha"));
         qmltest::Rpc(m_app, "createwallet", qmltest::Json("{\"wallet_name\":\"beta\",\"disable_private_keys\":true}"));
         QVERIFY(qmltest::WaitForWallet(m_app, "beta"));
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController");
-        QVERIFY(controller);
-        QSignalSpy loading{controller, &WalletQmlController::walletLoadInProgressChanged};
+        auto* manager = qmltest::Model<WalletManager>(m_app, "walletManager");
+        QVERIFY(manager);
+        QSignalSpy loading{manager, &WalletManager::walletLoadInProgressChanged};
         QVERIFY(selectWallet("alpha"));
         QVERIFY(loading.isEmpty());
         QCOMPARE(qmltest::Rpc(m_app, "listwallets").size(), 2U);
@@ -268,13 +268,13 @@ private Q_SLOTS:
         QVERIFY(database.open(QIODevice::ReadOnly));
         const auto header = database.read(32);
         database.close();
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController");
-        QVERIFY(controller);
+        auto* manager = qmltest::Model<WalletManager>(m_app, "walletManager");
+        QVERIFY(manager);
         auto* wallets = qmltest::Model<WalletListModel>(m_app, "walletListModel");
         QVERIFY(wallets);
         wallets->listWalletDir();
         QTRY_VERIFY(wallets->walletDirLoaded());
-        controller->closeWallet("broken");
+        manager->closeWallet("broken");
         QTRY_VERIFY(wallet.isNull());
         QTRY_COMPARE(qmltest::Rpc(m_app, "listwallets").size(), 0U);
         QVERIFY(openSelector());
@@ -307,8 +307,8 @@ private Q_SLOTS:
         QVERIFY(qmltest::WaitForVisible(m_app, "walletCreationTypePage"));
         QVERIFY(!qmltest::Find(m_app, "walletTypeMultiKey"));
         QVERIFY(!qmltest::Find(m_app, "walletTypeCustom"));
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController");
-        QVERIFY(controller);
+        auto* manager = qmltest::Model<WalletManager>(m_app, "walletManager");
+        QVERIFY(manager);
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         QFile invalid{directory.filePath("invalid.bak")};
@@ -319,8 +319,8 @@ private Q_SLOTS:
         QVERIFY(wizard);
         QVERIFY(QMetaObject::invokeMethod(wizard, "importFile", Q_ARG(QVariant, invalid.fileName())));
         QVERIFY(qmltest::WaitForVisible(m_app, "walletImportErrorPage"));
-        QVERIFY(!controller->walletImportErrorHelpText().isEmpty());
-        QVERIFY(controller->walletLoadError().isEmpty());
+        QVERIFY(!manager->walletImportErrorHelpText().isEmpty());
+        QVERIFY(manager->walletLoadError().isEmpty());
         auto* error_title = qmltest::FindVisible(m_app, "importWalletErrorTitle");
         QVERIFY(error_title);
         QCOMPARE(error_title->property("text").toString(), QStringLiteral("This wallet type is not supported"));
@@ -340,22 +340,22 @@ private Q_SLOTS:
         QVERIFY(directory.isValid());
         const auto backup = directory.filePath(QString::fromUtf8("wallet backup ü.dat"));
         QVERIFY(qmltest::BackupWallet(*wallet, backup));
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController");
-        QVERIFY(controller);
-        controller->closeWallet("original");
-        QTRY_VERIFY(!controller->isWalletLoaded());
-        QSignalSpy imported{controller, &WalletQmlController::walletImportSucceeded};
-        controller->importWallet(backup);
+        auto* manager = qmltest::Model<WalletManager>(m_app, "walletManager");
+        QVERIFY(manager);
+        manager->closeWallet("original");
+        QTRY_VERIFY(!manager->isWalletLoaded());
+        QSignalSpy imported{manager, &WalletManager::walletImportSucceeded};
+        manager->importWallet(backup);
         QTRY_COMPARE_WITH_TIMEOUT(imported.count(), 1, 30'000);
-        QVERIFY(controller->isWalletLoaded());
+        QVERIFY(manager->isWalletLoaded());
         UniValue params{UniValue::VARR};
         params.push_back(address.toStdString());
-        QVERIFY(qmltest::Rpc(m_app, "getaddressinfo", params, controller->selectedWallet()->name()).find_value("ismine").get_bool());
-        controller->importWallet(directory.filePath("missing.dat"));
-        QTRY_VERIFY(!controller->walletImportErrorHelpText().isEmpty());
-        QVERIFY(controller->walletLoadError().isEmpty());
+        QVERIFY(qmltest::Rpc(m_app, "getaddressinfo", params, manager->selectedWallet()->name()).find_value("ismine").get_bool());
+        manager->importWallet(directory.filePath("missing.dat"));
+        QTRY_VERIFY(!manager->walletImportErrorHelpText().isEmpty());
+        QVERIFY(manager->walletLoadError().isEmpty());
         QCOMPARE(imported.count(), 1);
-        QVERIFY(controller->isWalletLoaded());
+        QVERIFY(manager->isWalletLoaded());
     }
 
     void encryptedBackupRestoresLockedAndRetainsItsSigningKeys()
@@ -368,12 +368,12 @@ private Q_SLOTS:
         QVERIFY(directory.isValid());
         const auto backup = directory.filePath("encrypted_restore.bak");
         QVERIFY(qmltest::BackupWallet(*wallet, backup));
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController");
-        QVERIFY(controller);
-        controller->closeWallet(wallet->name());
-        QTRY_VERIFY(!controller->isWalletLoaded());
+        auto* manager = qmltest::Model<WalletManager>(m_app, "walletManager");
+        QVERIFY(manager);
+        manager->closeWallet(wallet->name());
+        QTRY_VERIFY(!manager->isWalletLoaded());
         QTRY_COMPARE(qmltest::Rpc(m_app, "listwallets").size(), 0U);
-        controller->importWallet(backup);
+        manager->importWallet(backup);
         auto* restored = qmltest::WaitForWallet(m_app, "encrypted_restore");
         QVERIFY(restored);
         QVERIFY(restored->isEncrypted());

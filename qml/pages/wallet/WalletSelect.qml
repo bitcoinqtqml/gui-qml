@@ -97,7 +97,7 @@ Popup {
     }
 
     Connections {
-        target: ApplicationModels.walletController
+        target: ApplicationModels.walletManager
         function onWalletLoadSucceeded() {
             root.close()
         }
@@ -163,8 +163,8 @@ Popup {
                 required property var balanceSatoshi;
                 required property int keySchemeKind;
                 required property bool importing;
-                readonly property bool selectable: !ApplicationModels.walletController.walletLoadInProgress && !importing
-                    && (!ApplicationModels.walletController.walletImportInProgress || loadState === WalletListModel.Open)
+                readonly property bool selectable: !ApplicationModels.walletManager.walletLoadInProgress && !importing
+                    && (!ApplicationModels.walletManager.walletImportInProgress || loadState === WalletListModel.Open)
 
                 readonly property string iconSource: {
                     if (loadState !== WalletListModel.Open) return "image://images/wallet"
@@ -204,7 +204,7 @@ Popup {
                 objectName: "walletSelectItem_" + name.replace(/[^A-Za-z0-9_]/g, "_")
                 width: listView.width
                 height: loadState === WalletListModel.Open ? 64 : 48
-                checked: loadState === WalletListModel.Open && ApplicationModels.walletController.selectedWallet.name === name
+                checked: loadState === WalletListModel.Open && ApplicationModels.walletManager.selectedWallet.name === name
                 enabled: selectable
                 ButtonGroup.group: buttonGroup
                 focusPolicy: Qt.StrongFocus
@@ -323,7 +323,7 @@ Popup {
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
                             visible: delegate.loadState !== WalletListModel.Loading
-                            enabled: visible && !ApplicationModels.walletController.walletLoadInProgress
+                            enabled: visible && !ApplicationModels.walletManager.walletLoadInProgress
                             size: Theme.size.controlSmall
                             iconColor: delegate.nameColor
                             activeIconColor: Theme.color.neutral9
@@ -411,8 +411,8 @@ Popup {
                     if (!selectable) {
                         return
                     }
-                    ApplicationModels.walletController.setSelectedWallet(name, format)
-                    if (ApplicationModels.walletController.isWalletOpen(name)) {
+                    ApplicationModels.walletManager.setSelectedWallet(name, format)
+                    if (ApplicationModels.walletManager.isWalletOpen(name)) {
                         root.close()
                     }
                     // Otherwise: stay open until walletLoadSucceeded or
@@ -431,7 +431,7 @@ Popup {
             textColor: Theme.color.accentText
             hoverTextColor: Theme.color.accentText
             iconSource: "image://images/plus-filled"
-            enabled: !ApplicationModels.walletController.walletLoadInProgress && !ApplicationModels.walletController.walletImportInProgress
+            enabled: !ApplicationModels.walletManager.walletLoadInProgress && !ApplicationModels.walletManager.walletImportInProgress
             onTriggered: {
                 root.addWallet()
                 root.close()

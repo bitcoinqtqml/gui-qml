@@ -36,8 +36,8 @@ TestCase {
         motionMode = Theme.motion.mode
         BuildInfo.externalSignerSupported = true
         externalSignerModel.reset()
-        walletController.reset()
-        walletController.initialized = true
+        walletManager.reset()
+        walletManager.initialized = true
     }
 
     function cleanup() {
@@ -732,23 +732,23 @@ TestCase {
         const flow = createFlow()
         flow.importingWallet = true
         // An unrelated wallet load error must not be treated as an import failure.
-        walletController.walletLoadError = "Unrelated load error"
+        walletManager.walletLoadError = "Unrelated load error"
         compare(flow.importingWallet, true)
         compare(findChild(flow, "walletImportErrorPage"), null)
-        walletController.walletLoadError = ""
+        walletManager.walletLoadError = ""
 
-        walletController.walletImportError = "Data is not in recognized format."
-        walletController.walletImportFailed()
+        walletManager.walletImportError = "Data is not in recognized format."
+        walletManager.walletImportFailed()
         tryVerify(function() { return findChild(flow, "walletImportErrorPage") !== null })
         const errorPage = findChild(flow, "walletImportErrorPage")
         compare(findChild(errorPage, "importWalletErrorView").visible, true)
         compare(findChild(errorPage, "importWalletErrorTitle").text,
-            walletController.walletImportErrorTitle)
+            walletManager.walletImportErrorTitle)
         compare(findChild(errorPage, "importWalletErrorDescription").text,
-            walletController.walletImportErrorDescription)
+            walletManager.walletImportErrorDescription)
 
-        walletController.lastImportedWalletName = "Imported wallet"
-        walletController.lastImportedWalletKeyScheme = "Single-key"
+        walletManager.lastImportedWalletName = "Imported wallet"
+        walletManager.lastImportedWalletKeyScheme = "Single-key"
         findChild(flow, "importWalletPathField").text = "/tmp/test-wallet.bak"
         findChild(errorPage, "importWalletChooseAnotherFileButton").clicked()
         tryVerify(function() { return findChild(flow, "importWalletSuccessPage") !== null })
@@ -784,7 +784,7 @@ TestCase {
     }
 
     function test_import_error_entry_opens_error_page() {
-        walletController.walletImportError = "Data is not in recognized format."
+        walletManager.walletImportError = "Data is not in recognized format."
         const modal = createTemporaryObject(modalComponent, this)
         modal.openForImportError()
         tryVerify(function() { return modal.flow !== null && findChild(modal.flow, "walletImportErrorPage") !== null })
@@ -796,16 +796,16 @@ TestCase {
     }
 
     function test_import_retry_shows_progress_instead_of_the_error() {
-        walletController.walletImportError = "Data is not in recognized format."
+        walletManager.walletImportError = "Data is not in recognized format."
         const modal = createTemporaryObject(modalComponent, this)
         modal.openForImportError()
         tryVerify(function() { return modal.flow !== null && findChild(modal.flow, "walletImportErrorPage") !== null })
         const flow = modal.flow
 
-        walletController.holdImport = true
+        walletManager.holdImport = true
         findChild(flow, "importWalletPathField").text = "/tmp/slow-wallet.bak"
         findChild(flow, "importWalletChooseAnotherFileButton").clicked()
-        compare(walletController.importWalletCalls, 1)
+        compare(walletManager.importWalletCalls, 1)
         tryCompare(flow, "busy", false)
         compare(flow.currentItem.objectName, "walletCreationTypePage")
         compare(flow.currentItem.importingWallet, true)
@@ -813,27 +813,27 @@ TestCase {
     }
 
     function test_import_retry_waits_while_a_wallet_loads() {
-        walletController.walletImportError = "Data is not in recognized format."
+        walletManager.walletImportError = "Data is not in recognized format."
         const modal = createTemporaryObject(modalComponent, this)
         modal.openForImportError()
         tryVerify(function() { return modal.flow !== null && findChild(modal.flow, "walletImportErrorPage") !== null })
         const flow = modal.flow
         const errorPage = findChild(flow, "walletImportErrorPage")
 
-        walletController.walletLoadInProgress = true
+        walletManager.walletLoadInProgress = true
         compare(errorPage.secondaryButtonEnabled, false)
         flow.importFile("/tmp/test-wallet.bak")
         compare(flow.importingWallet, false)
-        compare(walletController.importWalletCalls, 0)
+        compare(walletManager.importWalletCalls, 0)
 
-        walletController.walletLoadInProgress = false
+        walletManager.walletLoadInProgress = false
         compare(errorPage.secondaryButtonEnabled, true)
     }
 
     function test_import_error_during_close_reopens_after_close() {
         // The error must arrive while the exit transition still runs.
         Theme.motion.mode = "full"
-        walletController.walletImportError = "Data is not in recognized format."
+        walletManager.walletImportError = "Data is not in recognized format."
         const modal = createTemporaryObject(modalComponent, this)
         modal.open()
         tryCompare(modal, "opened", true)
@@ -867,9 +867,9 @@ TestCase {
     // The completion page acts on the wallet it announces, not on whichever
     // wallet another action selected meanwhile.
     function test_completion_acts_on_the_created_wallet() {
-        walletController.setOpenWallets([testWalletModel, testSecondWalletModel])
-        walletController.setSelectedWalletObject(testWalletModel)
-        walletController.openedWallet = testSecondWalletModel
+        walletManager.setOpenWallets([testWalletModel, testSecondWalletModel])
+        walletManager.setSelectedWalletObject(testWalletModel)
+        walletManager.openedWallet = testSecondWalletModel
         try {
             const flow = createFlow()
             const ready = createEncryptedWallet(flow)
@@ -877,32 +877,32 @@ TestCase {
             compare(ready.wallet, testSecondWalletModel)
 
             findChild(ready, "createWalletBackupViewFileButton").clicked()
-            compare(walletController.lastLocationWallet, testSecondWalletModel)
+            compare(walletManager.lastLocationWallet, testSecondWalletModel)
 
             let finishedWallet = null
             flow.finished.connect(function(openActivity, wallet) { if (openActivity) finishedWallet = wallet })
             findChild(ready, "createWalletReadyDoneButton").clicked()
             compare(finishedWallet, testSecondWalletModel)
         } finally {
-            walletController.setOpenWallets([testWalletModel])
+            walletManager.setOpenWallets([testWalletModel])
         }
     }
 
     function test_completion_closes_when_its_wallet_closes() {
-        walletController.setOpenWallets([testWalletModel, testSecondWalletModel])
-        walletController.openedWallet = testSecondWalletModel
+        walletManager.setOpenWallets([testWalletModel, testSecondWalletModel])
+        walletManager.openedWallet = testSecondWalletModel
         try {
             let flow = createFlow()
             createEncryptedWallet(flow)
             let closed = false
             flow.finished.connect(function(openActivity, wallet) { closed = !openActivity && wallet === null })
-            walletController.setOpenWallets([testWalletModel])
+            walletManager.setOpenWallets([testWalletModel])
             verify(closed)
 
-            walletController.setOpenWallets([testWalletModel, testSecondWalletModel])
+            walletManager.setOpenWallets([testWalletModel, testSecondWalletModel])
             flow = createFlow()
             flow.importingWallet = true
-            walletController.importWallet("/tmp/imported.bak")
+            walletManager.importWallet("/tmp/imported.bak")
             tryVerify(function() { return findChild(flow, "importWalletSuccessPage") !== null })
             closed = false
             flow.finished.connect(function(openActivity, wallet) { closed = !openActivity && wallet === null })
@@ -910,7 +910,7 @@ TestCase {
             verify(closed)
         } finally {
             testSecondWalletModel.available = true
-            walletController.setOpenWallets([testWalletModel])
+            walletManager.setOpenWallets([testWalletModel])
         }
     }
 

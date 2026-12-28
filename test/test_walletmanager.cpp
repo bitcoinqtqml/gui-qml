@@ -11,7 +11,7 @@
 #include <interfaces/handler.h>
 #include <interfaces/wallet.h>
 #include <outputtype.h>
-#include <qml/walletqmlcontroller.h>
+#include <qml/walletmanager.h>
 #include <scheduler.h>
 #include <test/mocks/fakeurlopener.h>
 #include <test/mocks/manualexecutor.h>
@@ -40,25 +40,25 @@ const TranslateFn G_TRANSLATION_FUN{nullptr};
 
 namespace {
 
-struct ControllerSessionBase {
+struct ManagerSessionBase {
     TestNodeSession test_session;
     FakeUrlOpener url_opener;
-    explicit ControllerSessionBase(interfaces::Node& node) : test_session(node) {}
+    explicit ManagerSessionBase(interfaces::Node& node) : test_session(node) {}
 };
 
-class DrainingWalletController : private ControllerSessionBase, public WalletQmlController
+class DrainingWalletManager : private ManagerSessionBase, public WalletManager
 {
 public:
-    explicit DrainingWalletController(interfaces::Node& node)
-        : ControllerSessionBase(node)
-        , WalletQmlController(test_session.session, test_session.preferences, url_opener)
+    explicit DrainingWalletManager(interfaces::Node& node)
+        : ManagerSessionBase(node)
+        , WalletManager(test_session.session, test_session.preferences, url_opener)
     {
-        connect(this, &WalletQmlController::walletsDrained, this, [this] { m_drained = true; });
+        connect(this, &WalletManager::walletsDrained, this, [this] { m_drained = true; });
     }
-    ~DrainingWalletController()
+    ~DrainingWalletManager()
     {
         disconnect(this, nullptr, nullptr, nullptr);
-        QSignalSpy drained{this, &WalletQmlController::walletsDrained};
+        QSignalSpy drained{this, &WalletManager::walletsDrained};
         beginShutdown();
         if (!m_drained && drained.empty()) QVERIFY(drained.wait(10000));
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -67,7 +67,7 @@ public:
     FakeUrlOpener& urlOpener() { return url_opener; }
     void initialize()
     {
-        WalletQmlController::initialize();
+        WalletManager::initialize();
         QTRY_VERIFY_WITH_TIMEOUT(initialized(), 5000);
     }
 private:
@@ -297,7 +297,7 @@ private:
     State* m_state;
 };
 
-void ConfigureExpectedControllerInitialization(MockNode& node, FakeWalletLoader& loader)
+void ConfigureExpectedManagerInitialization(MockNode& node, FakeWalletLoader& loader)
 {
     node.wallet_loader_fn = [&loader]() -> interfaces::WalletLoader& { return loader; };
     node.get_persistent_setting_fn = [](const std::string&) { return common::SettingsValue{}; };
@@ -312,7 +312,7 @@ const QString VALID_XPUB{
     "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8"};
 } // namespace
 
-class WalletQmlControllerTests : public QObject
+class WalletManagerTests : public QObject
 {
     Q_OBJECT
 
@@ -333,7 +333,7 @@ private Q_SLOTS:
     void createWatchOnlyCleansUpWhenDescriptorImportFails();
     void externalSignerCreationNeedsBuildSupport();
     void externalSignerCreationNeedsACheckedDevice();
-    void initializedControllerSignalsMigrationForLegacyWallet();
+    void initializedManagerSignalsMigrationForLegacyWallet();
     void createWalletBeforeInitializationReturnsFalseAndSetsError();
     void importWalletBeforeInitializationSetsLoadError();
     void importWalletLeavesLoadedWalletsSelectable();
@@ -346,26 +346,26 @@ private Q_SLOTS:
     void unrelatedLoadErrorDuringImportKeepsImportRunning();
     void migrateWalletBeforeInitializationSetsMigrationError();
     void selectWalletBeforeInitializationSetsLoadError();
-    void initializedControllerPropagatesCreateErrors();
-    void initializedControllerForwardsMigrationPassphrase();
-    void initializedControllerForwardsUtf8CreatePassphrase();
-    void initializedControllerEmitsWalletCreateSucceeded();
-    void initializedControllerDoesNotCompleteCreateForUnrelatedLoadNotification();
-    void initializedControllerDoesNotCompleteLoadForUnrelatedLoadNotification();
-    void initializedControllerReportsCreateWarnings();
-    void initializedControllerIgnoresDuplicateCreateWhileInProgress();
+    void initializedManagerPropagatesCreateErrors();
+    void initializedManagerForwardsMigrationPassphrase();
+    void initializedManagerForwardsUtf8CreatePassphrase();
+    void initializedManagerEmitsWalletCreateSucceeded();
+    void initializedManagerDoesNotCompleteCreateForUnrelatedLoadNotification();
+    void initializedManagerDoesNotCompleteLoadForUnrelatedLoadNotification();
+    void initializedManagerReportsCreateWarnings();
+    void initializedManagerIgnoresDuplicateCreateWhileInProgress();
     void watchOnlyCreateBeforeInitializationSetsLoadError();
     void watchOnlyCreateWhileWalletLoadInProgressIsIgnored();
     void watchOnlyCreateFailureAfterCreateDoesNotPublishWallet();
-    void initializedControllerRequestsPassphraseBeforeEncryptedMigration();
-    void initializedControllerMigratesUnencryptedWalletWithoutPassphrase();
-    void initializedControllerClosesSelectedWalletAndSelectsRemainingLoadedWallet();
-    void initializedControllerClosesNonSelectedWalletWithoutChangingSelection();
+    void initializedManagerRequestsPassphraseBeforeEncryptedMigration();
+    void initializedManagerMigratesUnencryptedWalletWithoutPassphrase();
+    void initializedManagerClosesSelectedWalletAndSelectsRemainingLoadedWallet();
+    void initializedManagerClosesNonSelectedWalletWithoutChangingSelection();
     void reopeningRetiringWalletReportsLoadErrorAndSucceedsAfterDrain();
-    void initializedControllerEmitsWalletLoadStateChanged();
-    void initializedControllerHandlesExternalWalletUnload();
-    void initializedControllerUnloadWalletsClearsSelectionAndOpenWallets();
-    void initializedControllerEmitsLoadingThenLoadErrorOnFailedLoad();
+    void initializedManagerEmitsWalletLoadStateChanged();
+    void initializedManagerHandlesExternalWalletUnload();
+    void initializedManagerUnloadWalletsClearsSelectionAndOpenWallets();
+    void initializedManagerEmitsLoadingThenLoadErrorOnFailedLoad();
     void publishOpenWalletsInfoEmitsWalletInfoChangedForEachOpenWallet();
     void walletNameAvailabilityErrorRejectsEmptyAndWhitespace();
     void walletNameAvailabilityErrorRejectsExistingNameWithSurroundingWhitespace();
@@ -377,12 +377,12 @@ private Q_SLOTS:
     void openWalletsModelTracksOpenUnloadAndCloseIncrementally();
 };
 
-void WalletQmlControllerTests::initTestCase()
+void WalletManagerTests::initTestCase()
 {
     SelectParams(ChainType::MAIN);
 }
 
-void WalletQmlControllerTests::shutdownDrainsWalletQueueAndPlaceholder()
+void WalletManagerTests::shutdownDrainsWalletQueueAndPlaceholder()
 {
     FakeWallet::State state;
     StrictMockNode node;
@@ -393,11 +393,11 @@ void WalletQmlControllerTests::shutdownDrainsWalletQueueAndPlaceholder()
         wallets.push_back(std::make_unique<FakeWallet>("alpha_wallet", &state));
         return wallets;
     };
-    ConfigureExpectedControllerInitialization(node, loader);
-    DrainingWalletController controller(node);
-    controller.initialize();
+    ConfigureExpectedManagerInitialization(node, loader);
+    DrainingWalletManager manager(node);
+    manager.initialize();
     QSemaphore entered, release;
-    const auto session = controller.selectedWallet()->walletSession();
+    const auto session = manager.selectedWallet()->walletSession();
     QVERIFY(session != nullptr);
     const auto gui_thread = QThread::currentThread();
     std::atomic_bool off_gui{false};
@@ -408,10 +408,10 @@ void WalletQmlControllerTests::shutdownDrainsWalletQueueAndPlaceholder()
     }));
     struct Release { QSemaphore& semaphore; ~Release() { semaphore.release(); } } release_on_exit{release};
     QTRY_VERIFY(entered.available() > 0);
-    QSignalSpy drained{&controller, &WalletQmlController::walletsDrained};
-    controller.beginShutdown();
+    QSignalSpy drained{&manager, &WalletManager::walletsDrained};
+    manager.beginShutdown();
     bool heartbeat{false};
-    QTimer::singleShot(0, &controller, [&] { heartbeat = true; });
+    QTimer::singleShot(0, &manager, [&] { heartbeat = true; });
     QTRY_VERIFY(heartbeat);
     QVERIFY(off_gui.load());
     QVERIFY(drained.empty());
@@ -420,7 +420,7 @@ void WalletQmlControllerTests::shutdownDrainsWalletQueueAndPlaceholder()
     QVERIFY(session->isClosing());
 }
 
-void WalletQmlControllerTests::shutdownDrainsPendingWalletPreferences()
+void WalletManagerTests::shutdownDrainsPendingWalletPreferences()
 {
     FakeWallet::State state;
     StrictMockNode node;
@@ -431,31 +431,31 @@ void WalletQmlControllerTests::shutdownDrainsPendingWalletPreferences()
         wallets.push_back(std::make_unique<FakeWallet>("alpha_wallet", &state));
         return wallets;
     };
-    ConfigureExpectedControllerInitialization(node, loader);
-    ManualExecutor controller_executor;
+    ConfigureExpectedManagerInitialization(node, loader);
+    ManualExecutor manager_executor;
     ManualExecutor preferences_executor;
-    NodeSession node_session{controller_executor, node};
+    NodeSession node_session{manager_executor, node};
     PreferencesStore preferences{preferences_executor};
     FakeUrlOpener url_opener;
-    WalletQmlController controller{node_session, preferences, url_opener};
-    controller.initialize();
-    controller_executor.drain();
+    WalletManager manager{node_session, preferences, url_opener};
+    manager.initialize();
+    manager_executor.drain();
     QCoreApplication::processEvents();
-    QVERIFY(controller.initialized());
+    QVERIFY(manager.initialized());
 
     bool preference_work_ran{false};
     QVERIFY(preferences.strand().post([&preference_work_ran] { preference_work_ran = true; }));
 
-    const auto session = controller.selectedWallet()->walletSession();
+    const auto session = manager.selectedWallet()->walletSession();
     QVERIFY(session != nullptr);
-    QSignalSpy drained{&controller, &WalletQmlController::walletsDrained};
-    controller.beginShutdown();
-    controller_executor.drain();
+    QSignalSpy drained{&manager, &WalletManager::walletsDrained};
+    manager.beginShutdown();
+    manager_executor.drain();
     QCoreApplication::processEvents();
     QVERIFY(session->isClosing());
     QVERIFY(!preference_work_ran);
     QVERIFY(drained.empty());
-    QVERIFY(!controller.setWalletDisplayName(QStringLiteral("alpha_wallet"), QStringLiteral("Renamed")));
+    QVERIFY(!manager.setWalletDisplayName(QStringLiteral("alpha_wallet"), QStringLiteral("Renamed")));
 
     preferences_executor.drain();
     QCoreApplication::processEvents();
@@ -466,15 +466,15 @@ void WalletQmlControllerTests::shutdownDrainsPendingWalletPreferences()
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
-void WalletQmlControllerTests::shutdownRetiresQueuedLoadNotificationOffGui()
+void WalletManagerTests::shutdownRetiresQueuedLoadNotificationOffGui()
 {
     FakeWallet::State state;
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
-    ConfigureExpectedControllerInitialization(node, loader);
-    DrainingWalletController controller(node);
-    controller.initialize();
+    ConfigureExpectedManagerInitialization(node, loader);
+    DrainingWalletManager manager(node);
+    manager.initialize();
     struct Probe { std::atomic_bool destroyed{false}, off_gui{false}; };
     const auto probe = std::make_shared<Probe>();
     struct RetiringWallet : FakeWallet {
@@ -486,24 +486,24 @@ void WalletQmlControllerTests::shutdownRetiresQueuedLoadNotificationOffGui()
     };
     QVERIFY(loader.captured_load_wallet_fn);
     loader.captured_load_wallet_fn(std::make_unique<RetiringWallet>(&state, probe));
-    QSignalSpy drained{&controller, &WalletQmlController::walletsDrained};
-    controller.beginShutdown();
+    QSignalSpy drained{&manager, &WalletManager::walletsDrained};
+    manager.beginShutdown();
     QTRY_COMPARE(drained.size(), 1);
     QVERIFY(probe->destroyed.load());
     QVERIFY(probe->off_gui.load());
-    QVERIFY(!controller.isWalletOpen("late-wallet"));
+    QVERIFY(!manager.isWalletOpen("late-wallet"));
 }
 
-void WalletQmlControllerTests::shutdownReleasesNotificationsBeforeMigrationRollback()
+void WalletManagerTests::shutdownReleasesNotificationsBeforeMigrationRollback()
 {
     FakeWallet::State state;
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
     loader.wallet_dir_entries = {{"legacy_wallet", "bdb"}};
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
     struct MigrationRollbackProbe {
         QSemaphore notification_queued, rollback_can_finish;
         std::atomic_bool destroyed{false}, off_gui{false}, rollback_finished{false};
@@ -529,27 +529,27 @@ void WalletQmlControllerTests::shutdownReleasesNotificationsBeforeMigrationRollb
         return util::Error{Untranslated("Later migrated wallet failed to load")};
     };
     const auto release_on_failure = qScopeGuard([probe] { probe->rollback_can_finish.release(); });
-    controller.migrateWallet("legacy_wallet", "");
+    manager.migrateWallet("legacy_wallet", "");
     const bool notification_queued_without_gui_dispatch{probe->notification_queued.tryAcquire(1, 5000)};
     QVERIFY(notification_queued_without_gui_dispatch);
-    QSignalSpy drained{&controller, &WalletQmlController::walletsDrained};
-    controller.beginShutdown();
+    QSignalSpy drained{&manager, &WalletManager::walletsDrained};
+    manager.beginShutdown();
     QTRY_COMPARE_WITH_TIMEOUT(drained.size(), 1, 5000);
     QVERIFY(probe->destroyed.load());
     QVERIFY(probe->off_gui.load());
     QVERIFY(probe->rollback_finished.load());
-    QVERIFY(!controller.isWalletOpen("legacy_wallet_watchonly"));
+    QVERIFY(!manager.isWalletOpen("legacy_wallet_watchonly"));
 }
 
-void WalletQmlControllerTests::shutdownWaitsForNotificationRetirement()
+void WalletManagerTests::shutdownWaitsForNotificationRetirement()
 {
     FakeWallet::State state;
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
-    ConfigureExpectedControllerInitialization(node, loader);
-    DrainingWalletController controller(node);
-    controller.initialize();
+    ConfigureExpectedManagerInitialization(node, loader);
+    DrainingWalletManager manager(node);
+    manager.initialize();
     struct Probe { QSemaphore entered, release; std::atomic_bool destroyed{false}; };
     const auto probe = std::make_shared<Probe>();
     struct NotificationWallet : FakeWallet {
@@ -564,11 +564,11 @@ void WalletQmlControllerTests::shutdownWaitsForNotificationRetirement()
     };
     const auto release_on_failure = qScopeGuard([probe] { probe->release.release(); });
     loader.captured_load_wallet_fn(std::make_unique<NotificationWallet>(&state, probe));
-    QSignalSpy drained{&controller, &WalletQmlController::walletsDrained};
-    controller.beginShutdown();
+    QSignalSpy drained{&manager, &WalletManager::walletsDrained};
+    manager.beginShutdown();
     QTRY_VERIFY(probe->entered.available() > 0);
     bool heartbeat{false};
-    QTimer::singleShot(50, &controller, [&] { heartbeat = true; });
+    QTimer::singleShot(50, &manager, [&] { heartbeat = true; });
     QTRY_VERIFY(heartbeat);
     QVERIFY(drained.empty());
     QVERIFY(!probe->destroyed.load());
@@ -577,7 +577,7 @@ void WalletQmlControllerTests::shutdownWaitsForNotificationRetirement()
     QVERIFY(probe->destroyed.load());
 }
 
-void WalletQmlControllerTests::walletCommandCompletionDuringShutdown_data()
+void WalletManagerTests::walletCommandCompletionDuringShutdown_data()
 {
     QTest::addColumn<QString>("operation");
     QTest::addColumn<bool>("throws");
@@ -589,7 +589,7 @@ void WalletQmlControllerTests::walletCommandCompletionDuringShutdown_data()
     }
 }
 
-void WalletQmlControllerTests::walletCommandCompletionDuringShutdown()
+void WalletManagerTests::walletCommandCompletionDuringShutdown()
 {
     QFETCH(QString, operation);
     QFETCH(bool, throws);
@@ -597,7 +597,7 @@ void WalletQmlControllerTests::walletCommandCompletionDuringShutdown()
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
     if (operation == "migrate") loader.wallet_dir_entries = {{"late-wallet", "bdb"}};
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
@@ -634,97 +634,97 @@ void WalletQmlControllerTests::walletCommandCompletionDuringShutdown()
         result.wallet = complete();
         return result;
     };
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
     const auto release_on_failure = qScopeGuard([probe] { probe->release.release(); });
-    QSignalSpy created{&controller, &WalletQmlController::walletCreateSucceeded};
-    QSignalSpy loaded{&controller, &WalletQmlController::walletLoadSucceeded};
-    QSignalSpy imported{&controller, &WalletQmlController::walletImportSucceeded};
-    QSignalSpy migrated{&controller, &WalletQmlController::walletMigrationSucceeded};
-    QSignalSpy migration_failed{&controller, &WalletQmlController::walletMigrationFailed};
-    if (operation == "create") controller.createSingleSigWallet("late-wallet", "");
-    else if (operation == "load") controller.setSelectedWallet("late-wallet", "sqlite");
-    else if (operation == "import") controller.importWallet(backup.fileName());
-    else controller.migrateWallet("late-wallet", "");
+    QSignalSpy created{&manager, &WalletManager::walletCreateSucceeded};
+    QSignalSpy loaded{&manager, &WalletManager::walletLoadSucceeded};
+    QSignalSpy imported{&manager, &WalletManager::walletImportSucceeded};
+    QSignalSpy migrated{&manager, &WalletManager::walletMigrationSucceeded};
+    QSignalSpy migration_failed{&manager, &WalletManager::walletMigrationFailed};
+    if (operation == "create") manager.createSingleSigWallet("late-wallet", "");
+    else if (operation == "load") manager.setSelectedWallet("late-wallet", "sqlite");
+    else if (operation == "import") manager.importWallet(backup.fileName());
+    else manager.migrateWallet("late-wallet", "");
     QTRY_VERIFY_WITH_TIMEOUT(probe->entered.available() > 0, 5000);
-    QSignalSpy drained{&controller, &WalletQmlController::walletsDrained};
-    controller.beginShutdown();
-    controller.beginShutdown();
+    QSignalSpy drained{&manager, &WalletManager::walletsDrained};
+    manager.beginShutdown();
+    manager.beginShutdown();
     bool heartbeat{false};
-    QTimer::singleShot(0, &controller, [&] { heartbeat = true; });
+    QTimer::singleShot(0, &manager, [&] { heartbeat = true; });
     QTRY_VERIFY(heartbeat);
     QVERIFY(drained.empty());
     probe->release.release();
     QTRY_COMPARE_WITH_TIMEOUT(drained.size(), 1, 5000);
     QCOMPARE(probe->destroyed.load(), !throws);
     QCOMPARE(probe->off_gui.load(), !throws);
-    QVERIFY(!controller.isWalletOpen("late-wallet"));
+    QVERIFY(!manager.isWalletOpen("late-wallet"));
     QCOMPARE(created.size() + loaded.size() + imported.size() + migrated.size() + migration_failed.size(), 0);
-    QVERIFY(controller.walletCreateError().isEmpty());
-    QVERIFY(controller.walletLoadError().isEmpty());
-    QVERIFY(controller.walletMigrationError().isEmpty());
+    QVERIFY(manager.walletCreateError().isEmpty());
+    QVERIFY(manager.walletLoadError().isEmpty());
+    QVERIFY(manager.walletMigrationError().isEmpty());
 }
 
-void WalletQmlControllerTests::validateXpubAcceptsValidKey()
+void WalletManagerTests::validateXpubAcceptsValidKey()
 {
     MockNode node;
-    DrainingWalletController controller(node);
+    DrainingWalletManager manager(node);
 
-    QVERIFY(controller.validateXpub(VALID_XPUB));
+    QVERIFY(manager.validateXpub(VALID_XPUB));
 }
 
-void WalletQmlControllerTests::validateXpubRejectsGarbage()
+void WalletManagerTests::validateXpubRejectsGarbage()
 {
     MockNode node;
-    DrainingWalletController controller(node);
+    DrainingWalletManager manager(node);
 
-    QVERIFY(!controller.validateXpub("not-an-xpub"));
+    QVERIFY(!manager.validateXpub("not-an-xpub"));
 }
 
-void WalletQmlControllerTests::validateXpubRejectsEmpty()
+void WalletManagerTests::validateXpubRejectsEmpty()
 {
     MockNode node;
-    DrainingWalletController controller(node);
+    DrainingWalletManager manager(node);
 
-    QVERIFY(!controller.validateXpub(""));
+    QVERIFY(!manager.validateXpub(""));
 }
 
-void WalletQmlControllerTests::validateXpubTrimsWhitespace()
+void WalletManagerTests::validateXpubTrimsWhitespace()
 {
     MockNode node;
-    DrainingWalletController controller(node);
+    DrainingWalletManager manager(node);
 
-    QVERIFY(controller.validateXpub("  " + VALID_XPUB + "  "));
+    QVERIFY(manager.validateXpub("  " + VALID_XPUB + "  "));
 }
 
-void WalletQmlControllerTests::createWatchOnlyInvalidXpubSetsError()
+void WalletManagerTests::createWatchOnlyInvalidXpubSetsError()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
-    QSignalSpy error_spy(&controller, &WalletQmlController::walletLoadErrorChanged);
-    controller.createWatchOnlyWallet("test_wallet", "garbage");
+    QSignalSpy error_spy(&manager, &WalletManager::walletLoadErrorChanged);
+    manager.createWatchOnlyWallet("test_wallet", "garbage");
 
-    QCOMPARE(controller.walletLoadError(), QString{"Invalid extended public key."});
-    QVERIFY(!controller.isWalletLoaded());
+    QCOMPARE(manager.walletLoadError(), QString{"Invalid extended public key."});
+    QVERIFY(!manager.isWalletLoaded());
     QCOMPARE(error_spy.count(), 1);
 }
 
-void WalletQmlControllerTests::createWatchOnlyCleansUpWhenDescriptorImportFails()
+void WalletManagerTests::createWatchOnlyCleansUpWhenDescriptorImportFails()
 {
     FakeWallet::State wallet_state;
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
     QVERIFY(loader.captured_load_wallet_fn);
 
     loader.create_wallet_fn = [&](const std::string& name,
@@ -732,7 +732,7 @@ void WalletQmlControllerTests::createWatchOnlyCleansUpWhenDescriptorImportFails(
                                   uint64_t,
                                   std::vector<bilingual_str>&) {
         // Mimic the real WalletLoader: NotifyWalletLoaded fires synchronously
-        // with the new wallet before createWallet returns. The controller's
+        // with the new wallet before createWallet returns. The manager's
         // defer-adoption intercept should stash this wallet instead of
         // publishing a model for it.
         loader.captured_load_wallet_fn(std::make_unique<FakeWallet>(name, &wallet_state));
@@ -740,106 +740,106 @@ void WalletQmlControllerTests::createWatchOnlyCleansUpWhenDescriptorImportFails(
             std::make_unique<FakeWallet>(name, &wallet_state)};
     };
 
-    QSignalSpy create_spy(&controller, &WalletQmlController::walletCreateSucceeded);
-    QSignalSpy error_spy(&controller, &WalletQmlController::walletLoadErrorChanged);
+    QSignalSpy create_spy(&manager, &WalletManager::walletCreateSucceeded);
+    QSignalSpy error_spy(&manager, &WalletManager::walletLoadErrorChanged);
 
     // FakeWallet::wallet() returns nullptr, so descriptor import adds zero
-    // ScriptPubKeyMans and the controller must reject the half-created wallet,
+    // ScriptPubKeyMans and the manager must reject the half-created wallet,
     // call remove() on it, and surface a load error without registering a model.
-    controller.createWatchOnlyWallet("watch_wallet", VALID_XPUB);
+    manager.createWatchOnlyWallet("watch_wallet", VALID_XPUB);
 
     QTRY_COMPARE_WITH_TIMEOUT(error_spy.count(), 1, 5000);
-    QVERIFY(!controller.walletLoadError().isEmpty());
+    QVERIFY(!manager.walletLoadError().isEmpty());
     QCOMPARE(wallet_state.remove_calls.load(), 1);
     QCOMPARE(create_spy.count(), 0);
-    QVERIFY(!controller.isWalletLoaded());
-    QVERIFY(!controller.walletLoadInProgress());
+    QVERIFY(!manager.isWalletLoaded());
+    QVERIFY(!manager.walletLoadInProgress());
 }
 
-void WalletQmlControllerTests::externalSignerCreationNeedsBuildSupport()
+void WalletManagerTests::externalSignerCreationNeedsBuildSupport()
 {
     MockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
 
-    DrainingWalletController controller(node);
-    QVERIFY(!controller.createExternalSignerWallet("Coldcard Mk4"));
+    DrainingWalletManager manager(node);
+    QVERIFY(!manager.createExternalSignerWallet("Coldcard Mk4"));
 #ifdef ENABLE_EXTERNAL_SIGNER
     // Supported builds go on to the usual checks.
-    QCOMPARE(controller.walletLoadError(), QString("Wallets are still loading. Try again in a moment."));
+    QCOMPARE(manager.walletLoadError(), QString("Wallets are still loading. Try again in a moment."));
 #else
-    QCOMPARE(controller.walletLoadError(), QString("This build does not support external signers."));
+    QCOMPARE(manager.walletLoadError(), QString("This build does not support external signers."));
 #endif
-    QVERIFY(!controller.walletLoadInProgress());
+    QVERIFY(!manager.walletLoadInProgress());
 }
 
 // Creation relies on the device found by the signer page's check, not on
 // running the signer command again on the GUI thread.
-void WalletQmlControllerTests::externalSignerCreationNeedsACheckedDevice()
+void WalletManagerTests::externalSignerCreationNeedsACheckedDevice()
 {
 #ifdef ENABLE_EXTERNAL_SIGNER
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
-    ConfigureExpectedControllerInitialization(node, loader);
-    DrainingWalletController controller(node);
-    controller.initialize();
+    ConfigureExpectedManagerInitialization(node, loader);
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
-    QVERIFY(!controller.createExternalSignerWallet("Coldcard Mk4"));
-    QCOMPARE(controller.walletLoadError(), QString("Set an external signer path in Wallet settings first."));
-    QVERIFY(!controller.walletLoadInProgress());
+    QVERIFY(!manager.createExternalSignerWallet("Coldcard Mk4"));
+    QCOMPARE(manager.walletLoadError(), QString("Set an external signer path in Wallet settings first."));
+    QVERIFY(!manager.walletLoadInProgress());
     QCOMPARE(loader.create_wallet_calls, 0);
 #else
     QSKIP("External signer support is compiled out.");
 #endif
 }
 
-void WalletQmlControllerTests::initializedControllerSignalsMigrationForLegacyWallet()
+void WalletManagerTests::initializedManagerSignalsMigrationForLegacyWallet()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
     loader.wallet_dir_entries = {{"legacy_wallet", "bdb"}};
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
-    QSignalSpy migration_spy(&controller, &WalletQmlController::walletMigrationRequired);
+    QSignalSpy migration_spy(&manager, &WalletManager::walletMigrationRequired);
 
-    controller.setSelectedWallet("legacy_wallet", "bdb");
+    manager.setSelectedWallet("legacy_wallet", "bdb");
     QCOMPARE(migration_spy.count(), 1);
     QCOMPARE(migration_spy.takeFirst().at(0).toString(), QString{"legacy_wallet"});
     QCOMPARE(loader.load_wallet_calls, 0);
-    QVERIFY(!controller.walletLoadInProgress());
-    QVERIFY(controller.walletLoadError().isEmpty());
+    QVERIFY(!manager.walletLoadInProgress());
+    QVERIFY(manager.walletLoadError().isEmpty());
 }
 
-void WalletQmlControllerTests::createWalletBeforeInitializationReturnsFalseAndSetsError()
+void WalletManagerTests::createWalletBeforeInitializationReturnsFalseAndSetsError()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
-    DrainingWalletController controller(node);
+    DrainingWalletManager manager(node);
 
-    controller.createSingleSigWallet("test_wallet", "secret");
-    QCOMPARE(controller.walletCreateError(), QString{NOT_INITIALIZED_ERROR});
-    QVERIFY(!controller.isWalletLoaded());
-    QVERIFY(!controller.walletLoadInProgress());
+    manager.createSingleSigWallet("test_wallet", "secret");
+    QCOMPARE(manager.walletCreateError(), QString{NOT_INITIALIZED_ERROR});
+    QVERIFY(!manager.isWalletLoaded());
+    QVERIFY(!manager.walletLoadInProgress());
 }
 
-void WalletQmlControllerTests::importWalletBeforeInitializationSetsLoadError()
+void WalletManagerTests::importWalletBeforeInitializationSetsLoadError()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
-    DrainingWalletController controller(node);
-    QSignalSpy failed_spy(&controller, &WalletQmlController::walletImportFailed);
+    DrainingWalletManager manager(node);
+    QSignalSpy failed_spy(&manager, &WalletManager::walletImportFailed);
 
-    controller.importWallet("/tmp/test_wallet.dat");
+    manager.importWallet("/tmp/test_wallet.dat");
     QCOMPARE(failed_spy.count(), 1);
-    QVERIFY(controller.walletLoadError().isEmpty());
-    QCOMPARE(controller.walletImportErrorHelpText(), QString{NOT_INITIALIZED_ERROR});
+    QVERIFY(manager.walletLoadError().isEmpty());
+    QCOMPARE(manager.walletImportErrorHelpText(), QString{NOT_INITIALIZED_ERROR});
 }
 
-void WalletQmlControllerTests::importWalletLeavesLoadedWalletsSelectable()
+void WalletManagerTests::importWalletLeavesLoadedWalletsSelectable()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
@@ -853,7 +853,7 @@ void WalletQmlControllerTests::importWalletLeavesLoadedWalletsSelectable()
         wallets.push_back(std::make_unique<FakeWallet>("open_wallet", &open_state));
         return wallets;
     };
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
     QTemporaryDir backup_dir;
     QVERIFY(backup_dir.isValid());
@@ -862,13 +862,13 @@ void WalletQmlControllerTests::importWalletLeavesLoadedWalletsSelectable()
     QVERIFY(backup_file.open(QIODevice::WriteOnly));
     backup_file.close();
 
-    // Declared before the controller, so they outlive its drain.
+    // Declared before the manager, so they outlive its drain.
     QSemaphore restore_started;
     QSemaphore allow_restore_return;
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
     // A failed check returns early; the worker must not stay blocked while
-    // the controller drains.
+    // the manager drains.
     const auto unblock_restore = qScopeGuard([&] {
         if (allow_restore_return.available() == 0) allow_restore_return.release();
     });
@@ -884,41 +884,41 @@ void WalletQmlControllerTests::importWalletLeavesLoadedWalletsSelectable()
             std::make_unique<FakeWallet>("imported", &imported_state)};
     };
 
-    QSignalSpy import_spy(&controller, &WalletQmlController::walletImportSucceeded);
+    QSignalSpy import_spy(&manager, &WalletManager::walletImportSucceeded);
 
-    controller.importWallet(backup_path);
+    manager.importWallet(backup_path);
     QVERIFY(restore_started.tryAcquire(1, 5000));
-    QVERIFY(controller.walletImportInProgress());
-    QCOMPARE(controller.importingWalletName(), QString{"imported"});
-    QVERIFY(!controller.walletLoadInProgress());
+    QVERIFY(manager.walletImportInProgress());
+    QCOMPARE(manager.importingWalletName(), QString{"imported"});
+    QVERIFY(!manager.walletLoadInProgress());
 
-    controller.importWallet(backup_path);
-    controller.createSingleSigWallet("new_wallet", QString());
-    controller.setSelectedWallet("closed_wallet", "sqlite");
-    controller.setSelectedWallet("open_wallet", "sqlite");
-    QCOMPARE(controller.selectedWallet()->name(), QString{"open_wallet"});
-    QSignalSpy selected_spy(&controller, &WalletQmlController::selectedWalletChanged);
+    manager.importWallet(backup_path);
+    manager.createSingleSigWallet("new_wallet", QString());
+    manager.setSelectedWallet("closed_wallet", "sqlite");
+    manager.setSelectedWallet("open_wallet", "sqlite");
+    QCOMPARE(manager.selectedWallet()->name(), QString{"open_wallet"});
+    QSignalSpy selected_spy(&manager, &WalletManager::selectedWalletChanged);
 
     allow_restore_return.release();
     QTRY_COMPARE_WITH_TIMEOUT(import_spy.count(), 1, 5000);
     QCoreApplication::processEvents();
-    QVERIFY(!controller.walletImportInProgress());
-    QVERIFY(controller.importingWalletName().isEmpty());
-    QVERIFY(controller.isWalletOpen("imported"));
-    QCOMPARE(controller.selectedWallet()->name(), QString{"open_wallet"});
+    QVERIFY(!manager.walletImportInProgress());
+    QVERIFY(manager.importingWalletName().isEmpty());
+    QVERIFY(manager.isWalletOpen("imported"));
+    QCOMPARE(manager.selectedWallet()->name(), QString{"open_wallet"});
     QCOMPARE(selected_spy.count(), 0);
     QCOMPARE(restore_wallet_calls, 1);
     QCOMPARE(loader.create_wallet_calls, 0);
     QCOMPARE(loader.load_wallet_calls, 0);
 }
 
-void WalletQmlControllerTests::importWalletWithoutSelectedWalletSelectsIt()
+void WalletManagerTests::importWalletWithoutSelectedWalletSelectsIt()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
     FakeWallet::State imported_state;
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
     QTemporaryDir backup_dir;
     QVERIFY(backup_dir.isValid());
@@ -927,8 +927,8 @@ void WalletQmlControllerTests::importWalletWithoutSelectedWalletSelectsIt()
     QVERIFY(backup_file.open(QIODevice::WriteOnly));
     backup_file.close();
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
     loader.restore_wallet_fn = [&] {
         loader.captured_load_wallet_fn(std::make_unique<FakeWallet>("imported", &imported_state));
@@ -936,20 +936,20 @@ void WalletQmlControllerTests::importWalletWithoutSelectedWalletSelectsIt()
             std::make_unique<FakeWallet>("imported", &imported_state)};
     };
 
-    QSignalSpy import_spy(&controller, &WalletQmlController::walletImportSucceeded);
-    controller.importWallet(backup_path);
+    QSignalSpy import_spy(&manager, &WalletManager::walletImportSucceeded);
+    manager.importWallet(backup_path);
     QTRY_COMPARE_WITH_TIMEOUT(import_spy.count(), 1, 5000);
     QCoreApplication::processEvents();
-    QCOMPARE(controller.selectedWallet()->name(), QString{"imported"});
+    QCOMPARE(manager.selectedWallet()->name(), QString{"imported"});
 }
 
-void WalletQmlControllerTests::importWalletStaysInProgressUntilRestoreReturns()
+void WalletManagerTests::importWalletStaysInProgressUntilRestoreReturns()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
     FakeWallet::State imported_state;
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
     QTemporaryDir backup_dir;
     QVERIFY(backup_dir.isValid());
@@ -958,14 +958,14 @@ void WalletQmlControllerTests::importWalletStaysInProgressUntilRestoreReturns()
     QVERIFY(backup_file.open(QIODevice::WriteOnly));
     backup_file.close();
 
-    // Declared before the controller, so they outlive its drain.
+    // Declared before the manager, so they outlive its drain.
     QSemaphore wallet_announced;
     QSemaphore allow_restore_return;
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
     // A failed check returns early; the worker must not stay blocked while
-    // the controller drains.
+    // the manager drains.
     const auto unblock_restore = qScopeGuard([&] {
         if (allow_restore_return.available() == 0) allow_restore_return.release();
     });
@@ -977,28 +977,28 @@ void WalletQmlControllerTests::importWalletStaysInProgressUntilRestoreReturns()
             std::make_unique<FakeWallet>("imported", &imported_state)};
     };
 
-    QSignalSpy import_spy(&controller, &WalletQmlController::walletImportSucceeded);
-    controller.importWallet(backup_path);
+    QSignalSpy import_spy(&manager, &WalletManager::walletImportSucceeded);
+    manager.importWallet(backup_path);
     QVERIFY(wallet_announced.tryAcquire(1, 5000));
-    QTRY_VERIFY_WITH_TIMEOUT(controller.isWalletOpen("imported"), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(manager.isWalletOpen("imported"), 5000);
 
     // Core announces the wallet before restoreWallet() returns, so the worker
     // is still busy and the import has not been reported yet.
-    QVERIFY(controller.walletImportInProgress());
+    QVERIFY(manager.walletImportInProgress());
     QCOMPARE(import_spy.count(), 0);
 
     allow_restore_return.release();
     QTRY_COMPARE_WITH_TIMEOUT(import_spy.count(), 1, 5000);
-    QVERIFY(!controller.walletImportInProgress());
+    QVERIFY(!manager.walletImportInProgress());
 }
 
-void WalletQmlControllerTests::closeImportingWalletIsRefused()
+void WalletManagerTests::closeImportingWalletIsRefused()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
     FakeWallet::State imported_state;
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
     QTemporaryDir backup_dir;
     QVERIFY(backup_dir.isValid());
@@ -1007,11 +1007,11 @@ void WalletQmlControllerTests::closeImportingWalletIsRefused()
     QVERIFY(backup_file.open(QIODevice::WriteOnly));
     backup_file.close();
 
-    // Declared before the controller, so they outlive its drain.
+    // Declared before the manager, so they outlive its drain.
     QSemaphore wallet_announced;
     QSemaphore allow_restore_return;
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
     const auto unblock_restore = qScopeGuard([&] {
         if (allow_restore_return.available() == 0) allow_restore_return.release();
@@ -1024,30 +1024,30 @@ void WalletQmlControllerTests::closeImportingWalletIsRefused()
             std::make_unique<FakeWallet>("imported", &imported_state)};
     };
 
-    QSignalSpy import_spy(&controller, &WalletQmlController::walletImportSucceeded);
-    controller.importWallet(backup_path);
+    QSignalSpy import_spy(&manager, &WalletManager::walletImportSucceeded);
+    manager.importWallet(backup_path);
     QVERIFY(wallet_announced.tryAcquire(1, 5000));
-    QTRY_VERIFY_WITH_TIMEOUT(controller.isWalletOpen("imported"), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(manager.isWalletOpen("imported"), 5000);
 
-    controller.closeWallet("imported");
-    QVERIFY(controller.isWalletOpen("imported"));
+    manager.closeWallet("imported");
+    QVERIFY(manager.isWalletOpen("imported"));
 
     allow_restore_return.release();
     QTRY_COMPARE_WITH_TIMEOUT(import_spy.count(), 1, 5000);
-    QVERIFY(controller.isWalletOpen("imported"));
+    QVERIFY(manager.isWalletOpen("imported"));
 
-    controller.closeWallet("imported");
-    QVERIFY(!controller.isWalletOpen("imported"));
+    manager.closeWallet("imported");
+    QVERIFY(!manager.isWalletOpen("imported"));
 }
 
-void WalletQmlControllerTests::migrateWalletDuringImportIsRefused()
+void WalletManagerTests::migrateWalletDuringImportIsRefused()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
     FakeWallet::State imported_state;
     loader.wallet_dir_entries = {{"legacy_wallet", "bdb"}};
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
     QTemporaryDir backup_dir;
     QVERIFY(backup_dir.isValid());
@@ -1056,11 +1056,11 @@ void WalletQmlControllerTests::migrateWalletDuringImportIsRefused()
     QVERIFY(backup_file.open(QIODevice::WriteOnly));
     backup_file.close();
 
-    // Declared before the controller, so they outlive its drain.
+    // Declared before the manager, so they outlive its drain.
     QSemaphore restore_started;
     QSemaphore allow_restore_return;
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
     const auto unblock_restore = qScopeGuard([&] {
         if (allow_restore_return.available() == 0) allow_restore_return.release();
@@ -1072,15 +1072,15 @@ void WalletQmlControllerTests::migrateWalletDuringImportIsRefused()
             std::make_unique<FakeWallet>("imported", &imported_state)};
     };
 
-    QSignalSpy import_spy(&controller, &WalletQmlController::walletImportSucceeded);
-    QSignalSpy migration_failed_spy(&controller, &WalletQmlController::walletMigrationFailed);
-    controller.importWallet(backup_path);
+    QSignalSpy import_spy(&manager, &WalletManager::walletImportSucceeded);
+    QSignalSpy migration_failed_spy(&manager, &WalletManager::walletMigrationFailed);
+    manager.importWallet(backup_path);
     QVERIFY(restore_started.tryAcquire(1, 5000));
 
-    controller.migrateWallet("legacy_wallet", "");
+    manager.migrateWallet("legacy_wallet", "");
     QCOMPARE(migration_failed_spy.count(), 1);
-    QVERIFY(!controller.walletMigrationError().isEmpty());
-    QVERIFY(!controller.walletMigrationInProgress());
+    QVERIFY(!manager.walletMigrationError().isEmpty());
+    QVERIFY(!manager.walletMigrationInProgress());
 
     allow_restore_return.release();
     QTRY_COMPARE_WITH_TIMEOUT(import_spy.count(), 1, 5000);
@@ -1088,12 +1088,12 @@ void WalletQmlControllerTests::migrateWalletDuringImportIsRefused()
     QCOMPARE(loader.migrate_wallet_calls, 0);
 }
 
-void WalletQmlControllerTests::importWalletFailureEmitsImportFailed()
+void WalletManagerTests::importWalletFailureEmitsImportFailed()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
     QTemporaryDir backup_dir;
     QVERIFY(backup_dir.isValid());
@@ -1102,8 +1102,8 @@ void WalletQmlControllerTests::importWalletFailureEmitsImportFailed()
     QVERIFY(backup_file.open(QIODevice::WriteOnly));
     backup_file.close();
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
     loader.restore_wallet_fn = [] {
         return util::Result<std::unique_ptr<interfaces::Wallet>>{util::Error{Untranslated("Rescan failed")}};
@@ -1111,29 +1111,29 @@ void WalletQmlControllerTests::importWalletFailureEmitsImportFailed()
 
     node.shutdown_requested_fn = [] { return false; };
 
-    QSignalSpy failed_spy(&controller, &WalletQmlController::walletImportFailed);
-    QSignalSpy progress_spy(&controller, &WalletQmlController::walletImportInProgressChanged);
+    QSignalSpy failed_spy(&manager, &WalletManager::walletImportFailed);
+    QSignalSpy progress_spy(&manager, &WalletManager::walletImportInProgressChanged);
 
-    controller.importWallet(backup_path);
+    manager.importWallet(backup_path);
     QTRY_COMPARE_WITH_TIMEOUT(failed_spy.count(), 1, 5000);
     QCOMPARE(progress_spy.count(), 2);
-    QVERIFY(!controller.walletImportInProgress());
-    QVERIFY(controller.walletLoadError().isEmpty());
-    QCOMPARE(controller.walletImportErrorHelpText(), QString{"Rescan failed"});
+    QVERIFY(!manager.walletImportInProgress());
+    QVERIFY(manager.walletLoadError().isEmpty());
+    QCOMPARE(manager.walletImportErrorHelpText(), QString{"Rescan failed"});
 
     // Synchronous validation failures also emit walletImportFailed without touching walletLoadError.
-    controller.importWallet("/nonexistent/path/missing.dat");
+    manager.importWallet("/nonexistent/path/missing.dat");
     QCOMPARE(failed_spy.count(), 2);
-    QVERIFY(controller.walletLoadError().isEmpty());
-    QCOMPARE(controller.walletImportErrorHelpText(), QString{"The selected wallet path does not exist."});
+    QVERIFY(manager.walletLoadError().isEmpty());
+    QCOMPARE(manager.walletImportErrorHelpText(), QString{"The selected wallet path does not exist."});
 }
 
-void WalletQmlControllerTests::importWalletFailureDuringShutdownIsNotReported()
+void WalletManagerTests::importWalletFailureDuringShutdownIsNotReported()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
     QTemporaryDir backup_dir;
     QVERIFY(backup_dir.isValid());
@@ -1142,24 +1142,24 @@ void WalletQmlControllerTests::importWalletFailureDuringShutdownIsNotReported()
     QVERIFY(backup_file.open(QIODevice::WriteOnly));
     backup_file.close();
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
     loader.restore_wallet_fn = [] {
         return util::Result<std::unique_ptr<interfaces::Wallet>>{util::Error{Untranslated("Rescan aborted")}};
     };
     node.shutdown_requested_fn = [] { return true; };
 
-    QSignalSpy failed_spy(&controller, &WalletQmlController::walletImportFailed);
+    QSignalSpy failed_spy(&manager, &WalletManager::walletImportFailed);
 
-    controller.importWallet(backup_path);
-    QVERIFY(controller.walletImportInProgress());
-    QTRY_VERIFY_WITH_TIMEOUT(!controller.walletImportInProgress(), 5000);
+    manager.importWallet(backup_path);
+    QVERIFY(manager.walletImportInProgress());
+    QTRY_VERIFY_WITH_TIMEOUT(!manager.walletImportInProgress(), 5000);
     QCOMPARE(failed_spy.count(), 0);
-    QVERIFY(controller.walletLoadError().isEmpty());
+    QVERIFY(manager.walletLoadError().isEmpty());
 }
 
-void WalletQmlControllerTests::unrelatedLoadErrorDuringImportKeepsImportRunning()
+void WalletManagerTests::unrelatedLoadErrorDuringImportKeepsImportRunning()
 {
     FakeWallet::State alpha_state;
     FakeWallet::State imported_state;
@@ -1172,7 +1172,7 @@ void WalletQmlControllerTests::unrelatedLoadErrorDuringImportKeepsImportRunning(
         wallets.emplace_back(std::make_unique<FakeWallet>("alpha_wallet", &alpha_state));
         return wallets;
     };
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
     QTemporaryDir backup_dir;
     QVERIFY(backup_dir.isValid());
@@ -1183,15 +1183,15 @@ void WalletQmlControllerTests::unrelatedLoadErrorDuringImportKeepsImportRunning(
 
     QSemaphore close_entered, allow_close;
     QSemaphore restore_started, allow_restore_return;
-    DrainingWalletController controller{node};
-    controller.initialize();
+    DrainingWalletManager manager{node};
+    manager.initialize();
 
-    const auto session = controller.selectedWallet()->walletSession();
+    const auto session = manager.selectedWallet()->walletSession();
     QVERIFY(session != nullptr);
     QVERIFY(session->post([&](interfaces::Wallet&) { close_entered.release(); allow_close.acquire(); }));
     const auto release_close_on_exit = qScopeGuard([&] { allow_close.release(); });
     QTRY_VERIFY(close_entered.available() > 0);
-    controller.closeWallet("alpha_wallet");
+    manager.closeWallet("alpha_wallet");
 
     loader.restore_wallet_fn = [&] {
         restore_started.release();
@@ -1201,54 +1201,54 @@ void WalletQmlControllerTests::unrelatedLoadErrorDuringImportKeepsImportRunning(
     };
     const auto release_restore_on_exit = qScopeGuard([&] { allow_restore_return.release(); });
 
-    QSignalSpy failed_spy(&controller, &WalletQmlController::walletImportFailed);
-    QSignalSpy succeeded_spy(&controller, &WalletQmlController::walletImportSucceeded);
+    QSignalSpy failed_spy(&manager, &WalletManager::walletImportFailed);
+    QSignalSpy succeeded_spy(&manager, &WalletManager::walletImportSucceeded);
 
-    controller.importWallet(backup_path);
+    manager.importWallet(backup_path);
     QVERIFY(restore_started.tryAcquire(1, 5000));
 
-    controller.setSelectedWallet("alpha_wallet", "sqlite");
-    QCOMPARE(controller.walletLoadError(), QStringLiteral("This wallet is still closing."));
-    QVERIFY(controller.walletImportInProgress());
+    manager.setSelectedWallet("alpha_wallet", "sqlite");
+    QCOMPARE(manager.walletLoadError(), QStringLiteral("This wallet is still closing."));
+    QVERIFY(manager.walletImportInProgress());
     QCOMPARE(failed_spy.count(), 0);
 
     allow_restore_return.release();
     QTRY_COMPARE_WITH_TIMEOUT(succeeded_spy.count(), 1, 5000);
-    QVERIFY(!controller.walletImportInProgress());
+    QVERIFY(!manager.walletImportInProgress());
     QCOMPARE(failed_spy.count(), 0);
 }
 
-void WalletQmlControllerTests::migrateWalletBeforeInitializationSetsMigrationError()
+void WalletManagerTests::migrateWalletBeforeInitializationSetsMigrationError()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
-    DrainingWalletController controller(node);
+    DrainingWalletManager manager(node);
 
-    controller.migrateWallet("legacy_wallet", "secret");
-    QCOMPARE(controller.walletMigrationError(), QString{NOT_INITIALIZED_ERROR});
+    manager.migrateWallet("legacy_wallet", "secret");
+    QCOMPARE(manager.walletMigrationError(), QString{NOT_INITIALIZED_ERROR});
 }
 
-void WalletQmlControllerTests::selectWalletBeforeInitializationSetsLoadError()
+void WalletManagerTests::selectWalletBeforeInitializationSetsLoadError()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
-    DrainingWalletController controller(node);
+    DrainingWalletManager manager(node);
 
-    controller.setSelectedWallet("test_wallet");
-    QCOMPARE(controller.walletLoadError(), QString{NOT_INITIALIZED_ERROR});
+    manager.setSelectedWallet("test_wallet");
+    QCOMPARE(manager.walletLoadError(), QString{NOT_INITIALIZED_ERROR});
 }
 
-void WalletQmlControllerTests::initializedControllerPropagatesCreateErrors()
+void WalletManagerTests::initializedManagerPropagatesCreateErrors()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
-    QVERIFY(controller.initialized());
+    QVERIFY(manager.initialized());
 
     bool saw_expected_passphrase{false};
     bool saw_expected_flags{false};
@@ -1262,29 +1262,29 @@ void WalletQmlControllerTests::initializedControllerPropagatesCreateErrors()
             util::Error{Untranslated("Wallet creation failed.")}};
     };
 
-    QSignalSpy error_spy(&controller, &WalletQmlController::walletCreateErrorChanged);
-    controller.createSingleSigWallet("test_wallet", "secret");
+    QSignalSpy error_spy(&manager, &WalletManager::walletCreateErrorChanged);
+    manager.createSingleSigWallet("test_wallet", "secret");
     QVERIFY(error_spy.wait(5000));
     QVERIFY(saw_expected_passphrase);
     QVERIFY(saw_expected_flags);
     QCOMPARE(loader.create_wallet_calls, 1);
-    QCOMPARE(controller.walletCreateError(), QString{"Wallet creation failed."});
-    QVERIFY(!controller.isWalletLoaded());
-    QVERIFY(!controller.walletLoadInProgress());
+    QCOMPARE(manager.walletCreateError(), QString{"Wallet creation failed."});
+    QVERIFY(!manager.isWalletLoaded());
+    QVERIFY(!manager.walletLoadInProgress());
 }
 
-void WalletQmlControllerTests::initializedControllerForwardsMigrationPassphrase()
+void WalletManagerTests::initializedManagerForwardsMigrationPassphrase()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
     loader.wallet_dir_entries = {{"legacy_wallet", "bdb"}};
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
-    QSignalSpy failed_spy(&controller, &WalletQmlController::walletMigrationFailed);
+    QSignalSpy failed_spy(&manager, &WalletManager::walletMigrationFailed);
 
     bool saw_expected_name{false};
     bool saw_expected_passphrase{false};
@@ -1295,24 +1295,24 @@ void WalletQmlControllerTests::initializedControllerForwardsMigrationPassphrase(
             util::Error{Untranslated("Migration failed.")}};
     };
 
-    controller.migrateWallet("legacy_wallet", "secret");
+    manager.migrateWallet("legacy_wallet", "secret");
     QVERIFY(failed_spy.wait(5000));
     QVERIFY(saw_expected_name);
     QVERIFY(saw_expected_passphrase);
     QCOMPARE(loader.migrate_wallet_calls, 1);
-    QCOMPARE(controller.walletMigrationError(), QString{"Migration failed."});
-    QVERIFY(!controller.walletMigrationInProgress());
+    QCOMPARE(manager.walletMigrationError(), QString{"Migration failed."});
+    QVERIFY(!manager.walletMigrationInProgress());
 }
 
-void WalletQmlControllerTests::initializedControllerForwardsUtf8CreatePassphrase()
+void WalletManagerTests::initializedManagerForwardsUtf8CreatePassphrase()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
     const QString passphrase{QString::fromUtf8("pässwörd-₿")};
     const std::string expected_passphrase{passphrase.toUtf8().toStdString()};
@@ -1327,24 +1327,24 @@ void WalletQmlControllerTests::initializedControllerForwardsUtf8CreatePassphrase
             util::Error{Untranslated("Wallet creation failed.")}};
     };
 
-    QSignalSpy error_spy(&controller, &WalletQmlController::walletCreateErrorChanged);
-    controller.createSingleSigWallet("test_wallet", passphrase);
+    QSignalSpy error_spy(&manager, &WalletManager::walletCreateErrorChanged);
+    manager.createSingleSigWallet("test_wallet", passphrase);
     QVERIFY(error_spy.wait(5000));
     QVERIFY(saw_expected_passphrase);
     QCOMPARE(loader.create_wallet_calls, 1);
-    QCOMPARE(controller.walletCreateError(), QString{"Wallet creation failed."});
+    QCOMPARE(manager.walletCreateError(), QString{"Wallet creation failed."});
 }
 
-void WalletQmlControllerTests::initializedControllerEmitsWalletCreateSucceeded()
+void WalletManagerTests::initializedManagerEmitsWalletCreateSucceeded()
 {
     FakeWallet::State wallet_state;
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
     QVERIFY(loader.captured_load_wallet_fn);
 
     loader.create_wallet_fn = [&](const std::string& name,
@@ -1355,31 +1355,31 @@ void WalletQmlControllerTests::initializedControllerEmitsWalletCreateSucceeded()
             std::make_unique<FakeWallet>(name, &wallet_state)};
     };
 
-    QSignalSpy create_spy(&controller, &WalletQmlController::walletCreateSucceeded);
-    QSignalSpy create_calls_spy(&controller, &WalletQmlController::walletLoadInProgressChanged);
-    controller.createSingleSigWallet("created_wallet", "");
+    QSignalSpy create_spy(&manager, &WalletManager::walletCreateSucceeded);
+    QSignalSpy create_calls_spy(&manager, &WalletManager::walletLoadInProgressChanged);
+    manager.createSingleSigWallet("created_wallet", "");
 
     QTRY_COMPARE_WITH_TIMEOUT(create_spy.count(), 1, 5000);
-    QVERIFY(controller.isWalletLoaded());
-    QVERIFY(!controller.walletLoadInProgress());
-    QCOMPARE(controller.walletCreateError(), QString{});
+    QVERIFY(manager.isWalletLoaded());
+    QVERIFY(!manager.walletLoadInProgress());
+    QCOMPARE(manager.walletCreateError(), QString{});
     auto* created_model = create_spy.at(0).at(0).value<WalletQmlModel*>();
     QVERIFY(created_model);
     QCOMPARE(created_model->name(), QString{"created_wallet"});
-    QVERIFY(controller.openWallets().contains(created_model));
+    QVERIFY(manager.openWallets().contains(created_model));
 }
 
-void WalletQmlControllerTests::initializedControllerDoesNotCompleteCreateForUnrelatedLoadNotification()
+void WalletManagerTests::initializedManagerDoesNotCompleteCreateForUnrelatedLoadNotification()
 {
     FakeWallet::State created_state;
     FakeWallet::State unrelated_state;
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
     QVERIFY(loader.captured_load_wallet_fn);
 
     QSemaphore create_started;
@@ -1394,25 +1394,25 @@ void WalletQmlControllerTests::initializedControllerDoesNotCompleteCreateForUnre
             std::make_unique<FakeWallet>(name, &created_state)};
     };
 
-    QSignalSpy create_spy(&controller, &WalletQmlController::walletCreateSucceeded);
+    QSignalSpy create_spy(&manager, &WalletManager::walletCreateSucceeded);
 
-    controller.createSingleSigWallet("created_wallet", "");
+    manager.createSingleSigWallet("created_wallet", "");
     QVERIFY(create_started.tryAcquire(1, 5000));
-    QVERIFY(controller.walletLoadInProgress());
+    QVERIFY(manager.walletLoadInProgress());
 
     loader.captured_load_wallet_fn(std::make_unique<FakeWallet>("unrelated_wallet", &unrelated_state));
     QCoreApplication::processEvents();
 
     QCOMPARE(create_spy.count(), 0);
-    QVERIFY(controller.walletLoadInProgress());
+    QVERIFY(manager.walletLoadInProgress());
 
     allow_create_return.release();
     QTRY_COMPARE_WITH_TIMEOUT(create_spy.count(), 1, 5000);
-    QVERIFY(!controller.walletLoadInProgress());
-    QCOMPARE(controller.selectedWallet()->name(), QString{"created_wallet"});
+    QVERIFY(!manager.walletLoadInProgress());
+    QCOMPARE(manager.selectedWallet()->name(), QString{"created_wallet"});
 }
 
-void WalletQmlControllerTests::initializedControllerDoesNotCompleteLoadForUnrelatedLoadNotification()
+void WalletManagerTests::initializedManagerDoesNotCompleteLoadForUnrelatedLoadNotification()
 {
     FakeWallet::State loaded_state;
     FakeWallet::State unrelated_state;
@@ -1420,10 +1420,10 @@ void WalletQmlControllerTests::initializedControllerDoesNotCompleteLoadForUnrela
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
     loader.wallet_dir_entries = {{"target_wallet", "sqlite"}};
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
     QVERIFY(loader.captured_load_wallet_fn);
 
     QSemaphore load_started;
@@ -1436,33 +1436,33 @@ void WalletQmlControllerTests::initializedControllerDoesNotCompleteLoadForUnrela
             std::make_unique<FakeWallet>(name, &loaded_state)};
     };
 
-    QSignalSpy load_spy(&controller, &WalletQmlController::walletLoadSucceeded);
+    QSignalSpy load_spy(&manager, &WalletManager::walletLoadSucceeded);
 
-    controller.setSelectedWallet("target_wallet", "sqlite");
+    manager.setSelectedWallet("target_wallet", "sqlite");
     QVERIFY(load_started.tryAcquire(1, 5000));
-    QVERIFY(controller.walletLoadInProgress());
+    QVERIFY(manager.walletLoadInProgress());
 
     loader.captured_load_wallet_fn(std::make_unique<FakeWallet>("unrelated_wallet", &unrelated_state));
     QCoreApplication::processEvents();
 
     QCOMPARE(load_spy.count(), 0);
-    QVERIFY(controller.walletLoadInProgress());
+    QVERIFY(manager.walletLoadInProgress());
 
     allow_load_return.release();
     QTRY_COMPARE_WITH_TIMEOUT(load_spy.count(), 1, 5000);
-    QVERIFY(!controller.walletLoadInProgress());
-    QCOMPARE(controller.selectedWallet()->name(), QString{"target_wallet"});
+    QVERIFY(!manager.walletLoadInProgress());
+    QCOMPARE(manager.selectedWallet()->name(), QString{"target_wallet"});
 }
 
-void WalletQmlControllerTests::initializedControllerReportsCreateWarnings()
+void WalletManagerTests::initializedManagerReportsCreateWarnings()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
     loader.create_wallet_fn = [](const std::string&,
                                  const SecureString&,
@@ -1473,22 +1473,22 @@ void WalletQmlControllerTests::initializedControllerReportsCreateWarnings()
             util::Error{Untranslated("Wallet creation failed.")}};
     };
 
-    QSignalSpy warnings_spy(&controller, &WalletQmlController::walletLoadWarningsChanged);
-    controller.createSingleSigWallet("test_wallet", "secret");
+    QSignalSpy warnings_spy(&manager, &WalletManager::walletLoadWarningsChanged);
+    manager.createSingleSigWallet("test_wallet", "secret");
     QVERIFY(warnings_spy.wait(5000));
-    QCOMPARE(controller.walletLoadWarnings(), QString{"Disk space is low."});
-    QCOMPARE(controller.walletCreateError(), QString{"Wallet creation failed."});
+    QCOMPARE(manager.walletLoadWarnings(), QString{"Disk space is low."});
+    QCOMPARE(manager.walletCreateError(), QString{"Wallet creation failed."});
 }
 
-void WalletQmlControllerTests::initializedControllerIgnoresDuplicateCreateWhileInProgress()
+void WalletManagerTests::initializedManagerIgnoresDuplicateCreateWhileInProgress()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
     loader.create_wallet_fn = [](const std::string&,
                                  const SecureString&,
@@ -1498,38 +1498,38 @@ void WalletQmlControllerTests::initializedControllerIgnoresDuplicateCreateWhileI
             util::Error{Untranslated("Wallet creation failed.")}};
     };
 
-    QSignalSpy error_spy(&controller, &WalletQmlController::walletCreateErrorChanged);
-    controller.createSingleSigWallet("test_wallet", "secret");
+    QSignalSpy error_spy(&manager, &WalletManager::walletCreateErrorChanged);
+    manager.createSingleSigWallet("test_wallet", "secret");
     // Second call while the first is in flight must be dropped without
     // touching the loader. The flag is set synchronously before the worker
     // posts, so this check happens before the first call completes.
-    controller.createSingleSigWallet("test_wallet", "secret");
+    manager.createSingleSigWallet("test_wallet", "secret");
     QVERIFY(error_spy.wait(5000));
     QCOMPARE(loader.create_wallet_calls, 1);
 }
 
-void WalletQmlControllerTests::watchOnlyCreateBeforeInitializationSetsLoadError()
+void WalletManagerTests::watchOnlyCreateBeforeInitializationSetsLoadError()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
-    DrainingWalletController controller(node);
+    DrainingWalletManager manager(node);
 
-    controller.createWatchOnlyWallet("watch_only", VALID_XPUB);
+    manager.createWatchOnlyWallet("watch_only", VALID_XPUB);
 
-    QCOMPARE(controller.walletLoadError(), QString{NOT_INITIALIZED_ERROR});
-    QVERIFY(!controller.walletLoadInProgress());
+    QCOMPARE(manager.walletLoadError(), QString{NOT_INITIALIZED_ERROR});
+    QVERIFY(!manager.walletLoadInProgress());
 }
 
-void WalletQmlControllerTests::watchOnlyCreateWhileWalletLoadInProgressIsIgnored()
+void WalletManagerTests::watchOnlyCreateWhileWalletLoadInProgressIsIgnored()
 {
     FakeWallet::State wallet_state;
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
     QSemaphore create_started;
     QSemaphore allow_create_return;
@@ -1543,30 +1543,30 @@ void WalletQmlControllerTests::watchOnlyCreateWhileWalletLoadInProgressIsIgnored
             std::make_unique<FakeWallet>(name, &wallet_state)};
     };
 
-    controller.createSingleSigWallet("regular_wallet", "");
+    manager.createSingleSigWallet("regular_wallet", "");
     QVERIFY(create_started.tryAcquire(1, 5000));
-    QVERIFY(controller.walletLoadInProgress());
+    QVERIFY(manager.walletLoadInProgress());
 
-    controller.createWatchOnlyWallet("watch_only", VALID_XPUB);
+    manager.createWatchOnlyWallet("watch_only", VALID_XPUB);
 
     QCOMPARE(loader.create_wallet_calls, 1);
-    QVERIFY(controller.walletLoadInProgress());
+    QVERIFY(manager.walletLoadInProgress());
 
     allow_create_return.release();
-    QTRY_VERIFY_WITH_TIMEOUT(!controller.walletLoadInProgress(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!manager.walletLoadInProgress(), 5000);
 }
 
-void WalletQmlControllerTests::watchOnlyCreateFailureAfterCreateDoesNotPublishWallet()
+void WalletManagerTests::watchOnlyCreateFailureAfterCreateDoesNotPublishWallet()
 {
     FakeWallet::State returned_state;
     FakeWallet::State notified_state;
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
     QVERIFY(loader.captured_load_wallet_fn);
 
     loader.create_wallet_fn = [&](const std::string& name,
@@ -1578,21 +1578,21 @@ void WalletQmlControllerTests::watchOnlyCreateFailureAfterCreateDoesNotPublishWa
             std::make_unique<FakeWallet>(name, &returned_state)};
     };
 
-    QSignalSpy create_spy(&controller, &WalletQmlController::walletCreateSucceeded);
-    QSignalSpy error_spy(&controller, &WalletQmlController::walletLoadErrorChanged);
+    QSignalSpy create_spy(&manager, &WalletManager::walletCreateSucceeded);
+    QSignalSpy error_spy(&manager, &WalletManager::walletLoadErrorChanged);
 
-    controller.createWatchOnlyWallet("watch_only", VALID_XPUB);
+    manager.createWatchOnlyWallet("watch_only", VALID_XPUB);
 
     QTRY_COMPARE_WITH_TIMEOUT(error_spy.count(), 1, 5000);
     QCOMPARE(create_spy.count(), 0);
-    QVERIFY(!controller.isWalletLoaded());
-    QVERIFY(!controller.walletLoadInProgress());
-    QVERIFY(!controller.walletLoadError().isEmpty());
-    QCOMPARE(controller.selectedWallet()->name(), QString{});
+    QVERIFY(!manager.isWalletLoaded());
+    QVERIFY(!manager.walletLoadInProgress());
+    QVERIFY(!manager.walletLoadError().isEmpty());
+    QCOMPARE(manager.selectedWallet()->name(), QString{});
     QCOMPARE(returned_state.remove_calls.load(), 1);
 }
 
-void WalletQmlControllerTests::initializedControllerRequestsPassphraseBeforeEncryptedMigration()
+void WalletManagerTests::initializedManagerRequestsPassphraseBeforeEncryptedMigration()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
@@ -1601,23 +1601,23 @@ void WalletQmlControllerTests::initializedControllerRequestsPassphraseBeforeEncr
     loader.is_encrypted_fn = [](const std::string& name) {
         return name == "legacy_wallet";
     };
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
-    QSignalSpy passphrase_spy(&controller, &WalletQmlController::walletMigrationPassphraseRequired);
+    QSignalSpy passphrase_spy(&manager, &WalletManager::walletMigrationPassphraseRequired);
 
-    controller.migrateWallet("legacy_wallet", "");
+    manager.migrateWallet("legacy_wallet", "");
     QTRY_COMPARE_WITH_TIMEOUT(passphrase_spy.count(), 1, 5000);
     QCOMPARE(passphrase_spy.takeFirst().at(0).toString(), QString{"legacy_wallet"});
     QCOMPARE(loader.is_encrypted_calls.load(), 1);
     QCOMPARE(loader.migrate_wallet_calls.load(), 0);
-    QVERIFY(!controller.walletMigrationInProgress());
-    QVERIFY(controller.walletMigrationError().isEmpty());
+    QVERIFY(!manager.walletMigrationInProgress());
+    QVERIFY(manager.walletMigrationError().isEmpty());
 }
 
-void WalletQmlControllerTests::initializedControllerMigratesUnencryptedWalletWithoutPassphrase()
+void WalletManagerTests::initializedManagerMigratesUnencryptedWalletWithoutPassphrase()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
@@ -1626,12 +1626,12 @@ void WalletQmlControllerTests::initializedControllerMigratesUnencryptedWalletWit
     loader.is_encrypted_fn = [](const std::string&) {
         return false;
     };
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
-    QSignalSpy failed_spy(&controller, &WalletQmlController::walletMigrationFailed);
+    QSignalSpy failed_spy(&manager, &WalletManager::walletMigrationFailed);
 
     bool saw_empty_passphrase{false};
     loader.migrate_wallet_fn = [&](const std::string& name, const SecureString& passphrase, bool) {
@@ -1640,16 +1640,16 @@ void WalletQmlControllerTests::initializedControllerMigratesUnencryptedWalletWit
             util::Error{Untranslated("Migration failed.")}};
     };
 
-    controller.migrateWallet("legacy_wallet", "");
+    manager.migrateWallet("legacy_wallet", "");
     QVERIFY(failed_spy.wait(5000));
     QVERIFY(saw_empty_passphrase);
     QCOMPARE(loader.is_encrypted_calls, 1);
     QCOMPARE(loader.migrate_wallet_calls, 1);
-    QCOMPARE(controller.walletMigrationError(), QString{"Migration failed."});
-    QVERIFY(!controller.walletMigrationInProgress());
+    QCOMPARE(manager.walletMigrationError(), QString{"Migration failed."});
+    QVERIFY(!manager.walletMigrationInProgress());
 }
 
-void WalletQmlControllerTests::initializedControllerClosesSelectedWalletAndSelectsRemainingLoadedWallet()
+void WalletManagerTests::initializedManagerClosesSelectedWalletAndSelectsRemainingLoadedWallet()
 {
     FakeWallet::State alpha_state;
     FakeWallet::State beta_state;
@@ -1662,36 +1662,36 @@ void WalletQmlControllerTests::initializedControllerClosesSelectedWalletAndSelec
         wallets.emplace_back(std::make_unique<FakeWallet>("beta_wallet", &beta_state));
         return wallets;
     };
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
-    QCOMPARE(controller.selectedWallet()->name(), QString{"alpha_wallet"});
-    QVERIFY(controller.isWalletLoaded());
-    QVERIFY(controller.isWalletOpen("alpha_wallet"));
-    QVERIFY(controller.isWalletOpen("beta_wallet"));
-    QCOMPARE(controller.openWallets().size(), 2);
-    WalletQmlModel* beta_model = qobject_cast<WalletQmlModel*>(controller.openWallets().at(1));
+    QCOMPARE(manager.selectedWallet()->name(), QString{"alpha_wallet"});
+    QVERIFY(manager.isWalletLoaded());
+    QVERIFY(manager.isWalletOpen("alpha_wallet"));
+    QVERIFY(manager.isWalletOpen("beta_wallet"));
+    QCOMPARE(manager.openWallets().size(), 2);
+    WalletQmlModel* beta_model = qobject_cast<WalletQmlModel*>(manager.openWallets().at(1));
     QVERIFY(beta_model);
 
-    QSignalSpy selected_spy(&controller, &WalletQmlController::selectedWalletChanged);
-    QSignalSpy load_state_spy(&controller, &WalletQmlController::walletLoadStateChanged);
+    QSignalSpy selected_spy(&manager, &WalletManager::selectedWalletChanged);
+    QSignalSpy load_state_spy(&manager, &WalletManager::walletLoadStateChanged);
     QStringList signal_order;
-    QObject::connect(&controller, &WalletQmlController::selectedWalletChanged, [&]() {
+    QObject::connect(&manager, &WalletManager::selectedWalletChanged, [&]() {
         signal_order.append("selectedWalletChanged");
     });
-    QObject::connect(&controller, &WalletQmlController::walletLoadStateChanged, [&]() {
+    QObject::connect(&manager, &WalletManager::walletLoadStateChanged, [&]() {
         signal_order.append("walletLoadStateChanged");
     });
     // Views are keyed by the open wallets, so the next wallet must be
     // selected before the closed one leaves the list.
-    QObject::connect(&controller, &WalletQmlController::openWalletsChanged, [&]() {
+    QObject::connect(&manager, &WalletManager::openWalletsChanged, [&]() {
         signal_order.append("openWalletsChanged");
-        QCOMPARE(controller.selectedWallet(), beta_model);
+        QCOMPARE(manager.selectedWallet(), beta_model);
     });
 
-    controller.closeWallet("alpha_wallet");
+    manager.closeWallet("alpha_wallet");
 
     QTRY_COMPARE(alpha_state.remove_calls.load(), 1);
     QCOMPARE(beta_state.remove_calls.load(), 0);
@@ -1700,14 +1700,14 @@ void WalletQmlControllerTests::initializedControllerClosesSelectedWalletAndSelec
     QCOMPARE(load_state_spy.at(0).at(0).toString(), QString{"alpha_wallet"});
     QCOMPARE(load_state_spy.at(0).at(1).toBool(), false);
     QCOMPARE(signal_order, QStringList({"selectedWalletChanged", "openWalletsChanged", "walletLoadStateChanged"}));
-    QCOMPARE(controller.selectedWallet()->name(), QString{"beta_wallet"});
-    QCOMPARE(controller.openWallets(), QList<QObject*>({beta_model}));
-    QVERIFY(controller.isWalletLoaded());
-    QVERIFY(!controller.isWalletOpen("alpha_wallet"));
-    QVERIFY(controller.isWalletOpen("beta_wallet"));
+    QCOMPARE(manager.selectedWallet()->name(), QString{"beta_wallet"});
+    QCOMPARE(manager.openWallets(), QList<QObject*>({beta_model}));
+    QVERIFY(manager.isWalletLoaded());
+    QVERIFY(!manager.isWalletOpen("alpha_wallet"));
+    QVERIFY(manager.isWalletOpen("beta_wallet"));
 }
 
-void WalletQmlControllerTests::initializedControllerClosesNonSelectedWalletWithoutChangingSelection()
+void WalletManagerTests::initializedManagerClosesNonSelectedWalletWithoutChangingSelection()
 {
     FakeWallet::State alpha_state;
     FakeWallet::State beta_state;
@@ -1720,15 +1720,15 @@ void WalletQmlControllerTests::initializedControllerClosesNonSelectedWalletWitho
         wallets.emplace_back(std::make_unique<FakeWallet>("beta_wallet", &beta_state));
         return wallets;
     };
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
-    QSignalSpy selected_spy(&controller, &WalletQmlController::selectedWalletChanged);
-    QSignalSpy load_state_spy(&controller, &WalletQmlController::walletLoadStateChanged);
+    QSignalSpy selected_spy(&manager, &WalletManager::selectedWalletChanged);
+    QSignalSpy load_state_spy(&manager, &WalletManager::walletLoadStateChanged);
 
-    controller.closeWallet("beta_wallet");
+    manager.closeWallet("beta_wallet");
 
     QCOMPARE(alpha_state.remove_calls.load(), 0);
     QTRY_COMPARE(beta_state.remove_calls.load(), 1);
@@ -1736,13 +1736,13 @@ void WalletQmlControllerTests::initializedControllerClosesNonSelectedWalletWitho
     QCOMPARE(load_state_spy.count(), 1);
     QCOMPARE(load_state_spy.at(0).at(0).toString(), QString{"beta_wallet"});
     QCOMPARE(load_state_spy.at(0).at(1).toBool(), false);
-    QCOMPARE(controller.selectedWallet()->name(), QString{"alpha_wallet"});
-    QVERIFY(controller.isWalletLoaded());
-    QVERIFY(controller.isWalletOpen("alpha_wallet"));
-    QVERIFY(!controller.isWalletOpen("beta_wallet"));
+    QCOMPARE(manager.selectedWallet()->name(), QString{"alpha_wallet"});
+    QVERIFY(manager.isWalletLoaded());
+    QVERIFY(manager.isWalletOpen("alpha_wallet"));
+    QVERIFY(!manager.isWalletOpen("beta_wallet"));
 }
 
-void WalletQmlControllerTests::reopeningRetiringWalletReportsLoadErrorAndSucceedsAfterDrain()
+void WalletManagerTests::reopeningRetiringWalletReportsLoadErrorAndSucceedsAfterDrain()
 {
     FakeWallet::State state;
     StrictMockNode node;
@@ -1757,49 +1757,49 @@ void WalletQmlControllerTests::reopeningRetiringWalletReportsLoadErrorAndSucceed
     loader.load_wallet_fn = [&](const std::string& name, std::vector<bilingual_str>&) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
         return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>(name, &state)};
     };
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
     QSemaphore entered, release;
-    DrainingWalletController controller{node};
-    WalletListModel list{controller.testSession().session, controller.testSession().preferences};
+    DrainingWalletManager manager{node};
+    WalletListModel list{manager.testSession().session, manager.testSession().preferences};
     list.listWalletDir();
     QTRY_VERIFY(list.walletDirLoaded());
-    connect(&controller, &WalletQmlController::walletLoadStateChanged, &list, &WalletListModel::setWalletLoadState);
-    controller.initialize();
+    connect(&manager, &WalletManager::walletLoadStateChanged, &list, &WalletListModel::setWalletLoadState);
+    manager.initialize();
     const auto row = list.index(0);
     QCOMPARE(list.data(row, WalletListModel::LoadStateRole).toInt(), static_cast<int>(WalletListModel::LoadState::Open));
 
-    const auto session = controller.selectedWallet()->walletSession();
-    QSignalSpy retired{controller.selectedWallet(), &WalletQmlModel::shutdownFinished};
+    const auto session = manager.selectedWallet()->walletSession();
+    QSignalSpy retired{manager.selectedWallet(), &WalletQmlModel::shutdownFinished};
     QVERIFY(session->post([&](interfaces::Wallet&) { entered.release(); release.acquire(); }));
     const auto release_on_exit = qScopeGuard([&] { release.release(); });
     QTRY_VERIFY(entered.available() > 0);
-    controller.closeWallet("alpha_wallet");
-    QVERIFY(!controller.isWalletOpen("alpha_wallet"));
+    manager.closeWallet("alpha_wallet");
+    QVERIFY(!manager.isWalletOpen("alpha_wallet"));
     QCOMPARE(list.data(row, WalletListModel::LoadStateRole).toInt(), static_cast<int>(WalletListModel::LoadState::Closed));
 
     for (int attempt = 0; attempt < 2; ++attempt) {
-        controller.setSelectedWallet("alpha_wallet", "sqlite");
+        manager.setSelectedWallet("alpha_wallet", "sqlite");
         QCOMPARE(loader.load_wallet_calls, 0);
         QCOMPARE(list.data(row, WalletListModel::LoadStateRole).toInt(), static_cast<int>(WalletListModel::LoadState::LoadError));
         QCOMPARE(list.data(row, WalletListModel::ErrorMessageRole).toString(), QStringLiteral("This wallet is still closing."));
-        QCOMPARE(controller.walletLoadError(), list.data(row, WalletListModel::ErrorMessageRole).toString());
+        QCOMPARE(manager.walletLoadError(), list.data(row, WalletListModel::ErrorMessageRole).toString());
     }
 
     release.release();
     QTRY_COMPARE(retired.size(), 1);
     QVERIFY(session->isClosing());
-    QSignalSpy loaded{&controller, &WalletQmlController::walletLoadSucceeded};
-    controller.setSelectedWallet("alpha_wallet", "sqlite");
+    QSignalSpy loaded{&manager, &WalletManager::walletLoadSucceeded};
+    manager.setSelectedWallet("alpha_wallet", "sqlite");
     QCOMPARE(list.data(row, WalletListModel::LoadStateRole).toInt(), static_cast<int>(WalletListModel::LoadState::Loading));
     QTRY_COMPARE(loaded.size(), 1);
     QCOMPARE(loader.load_wallet_calls, 1);
-    QVERIFY(controller.isWalletOpen("alpha_wallet"));
+    QVERIFY(manager.isWalletOpen("alpha_wallet"));
     QCOMPARE(list.data(row, WalletListModel::LoadStateRole).toInt(), static_cast<int>(WalletListModel::LoadState::Open));
     QVERIFY(list.data(row, WalletListModel::ErrorMessageRole).toString().isEmpty());
-    QVERIFY(controller.walletLoadError().isEmpty());
+    QVERIFY(manager.walletLoadError().isEmpty());
 }
 
-void WalletQmlControllerTests::initializedControllerEmitsWalletLoadStateChanged()
+void WalletManagerTests::initializedManagerEmitsWalletLoadStateChanged()
 {
     FakeWallet::State alpha_state;
     FakeWallet::State beta_state;
@@ -1812,12 +1812,12 @@ void WalletQmlControllerTests::initializedControllerEmitsWalletLoadStateChanged(
         wallets.emplace_back(std::make_unique<FakeWallet>("beta_wallet", &beta_state));
         return wallets;
     };
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    QSignalSpy load_state_spy(&controller, &WalletQmlController::walletLoadStateChanged);
+    DrainingWalletManager manager(node);
+    QSignalSpy load_state_spy(&manager, &WalletManager::walletLoadStateChanged);
 
-    controller.initialize();
+    manager.initialize();
 
     QCOMPARE(load_state_spy.count(), 2);
     QCOMPARE(load_state_spy.at(0).at(0).toString(), QString{"alpha_wallet"});
@@ -1825,11 +1825,11 @@ void WalletQmlControllerTests::initializedControllerEmitsWalletLoadStateChanged(
     QCOMPARE(load_state_spy.at(1).at(0).toString(), QString{"beta_wallet"});
     QCOMPARE(load_state_spy.at(1).at(1).toBool(), true);
     QCOMPARE(loader.list_wallet_dir_calls.load(), 1);
-    QCOMPARE(controller.walletNameAvailabilityError("new_wallet"), QString{});
+    QCOMPARE(manager.walletNameAvailabilityError("new_wallet"), QString{});
     QCOMPARE(loader.list_wallet_dir_calls.load(), 1);
 }
 
-void WalletQmlControllerTests::initializedControllerHandlesExternalWalletUnload()
+void WalletManagerTests::initializedManagerHandlesExternalWalletUnload()
 {
     FakeWallet::State alpha_state;
     FakeWallet::State beta_state;
@@ -1842,15 +1842,15 @@ void WalletQmlControllerTests::initializedControllerHandlesExternalWalletUnload(
         wallets.emplace_back(std::make_unique<FakeWallet>("beta_wallet", &beta_state));
         return wallets;
     };
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
     QTRY_VERIFY(alpha_state.hasUnload());
-    QSignalSpy selected_spy(&controller, &WalletQmlController::selectedWalletChanged);
-    QSignalSpy load_state_spy(&controller, &WalletQmlController::walletLoadStateChanged);
-    WalletQmlModel* alpha_model = controller.selectedWallet();
+    QSignalSpy selected_spy(&manager, &WalletManager::selectedWalletChanged);
+    QSignalSpy load_state_spy(&manager, &WalletManager::walletLoadStateChanged);
+    WalletQmlModel* alpha_model = manager.selectedWallet();
     QVERIFY(alpha_model->available());
     QSignalSpy available_spy(alpha_model, &WalletQmlModel::availableChanged);
 
@@ -1859,7 +1859,7 @@ void WalletQmlControllerTests::initializedControllerHandlesExternalWalletUnload(
     // Actions are refused from the moment the backend reports the unload,
     // before the GUI thread hears about it or drops the wallet.
     QVERIFY(!alpha_model->available());
-    QVERIFY(controller.isWalletOpen("alpha_wallet"));
+    QVERIFY(manager.isWalletOpen("alpha_wallet"));
     QVERIFY(!alpha_model->backupWallet(QStringLiteral("/nonexistent/alpha.bak")));
     QCOMPARE(alpha_model->settingsError(), QString{"This wallet is closing."});
     QTRY_COMPARE(available_spy.count(), 1);
@@ -1868,15 +1868,15 @@ void WalletQmlControllerTests::initializedControllerHandlesExternalWalletUnload(
     QCOMPARE(load_state_spy.at(0).at(0).toString(), QString{"alpha_wallet"});
     QCOMPARE(load_state_spy.at(0).at(1).toBool(), false);
     QCOMPARE(selected_spy.count(), 1);
-    QCOMPARE(controller.selectedWallet()->name(), QString{"beta_wallet"});
-    QVERIFY(!controller.isWalletOpen("alpha_wallet"));
-    QVERIFY(controller.isWalletOpen("beta_wallet"));
-    QVERIFY(controller.isWalletLoaded());
+    QCOMPARE(manager.selectedWallet()->name(), QString{"beta_wallet"});
+    QVERIFY(!manager.isWalletOpen("alpha_wallet"));
+    QVERIFY(manager.isWalletOpen("beta_wallet"));
+    QVERIFY(manager.isWalletLoaded());
     QCOMPARE(alpha_state.remove_calls.load(), 0);
     QCOMPARE(beta_state.remove_calls.load(), 0);
 }
 
-void WalletQmlControllerTests::initializedControllerUnloadWalletsClearsSelectionAndOpenWallets()
+void WalletManagerTests::initializedManagerUnloadWalletsClearsSelectionAndOpenWallets()
 {
     FakeWallet::State alpha_state;
     FakeWallet::State beta_state;
@@ -1889,15 +1889,15 @@ void WalletQmlControllerTests::initializedControllerUnloadWalletsClearsSelection
         wallets.emplace_back(std::make_unique<FakeWallet>("beta_wallet", &beta_state));
         return wallets;
     };
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
-    QSignalSpy selected_spy(&controller, &WalletQmlController::selectedWalletChanged);
-    QSignalSpy load_state_spy(&controller, &WalletQmlController::walletLoadStateChanged);
+    QSignalSpy selected_spy(&manager, &WalletManager::selectedWalletChanged);
+    QSignalSpy load_state_spy(&manager, &WalletManager::walletLoadStateChanged);
 
-    controller.unloadWallets();
+    manager.unloadWallets();
 
     QCOMPARE(selected_spy.count(), 1);
     QCOMPARE(load_state_spy.count(), 2);
@@ -1905,27 +1905,27 @@ void WalletQmlControllerTests::initializedControllerUnloadWalletsClearsSelection
     QCOMPARE(load_state_spy.at(0).at(1).toBool(), false);
     QCOMPARE(load_state_spy.at(1).at(0).toString(), QString{"beta_wallet"});
     QCOMPARE(load_state_spy.at(1).at(1).toBool(), false);
-    QCOMPARE(controller.selectedWallet()->name(), QString{});
-    QVERIFY(!controller.isWalletOpen("alpha_wallet"));
-    QVERIFY(!controller.isWalletOpen("beta_wallet"));
+    QCOMPARE(manager.selectedWallet()->name(), QString{});
+    QVERIFY(!manager.isWalletOpen("alpha_wallet"));
+    QVERIFY(!manager.isWalletOpen("beta_wallet"));
     QCOMPARE(alpha_state.remove_calls.load(), 0);
     QCOMPARE(beta_state.remove_calls.load(), 0);
 }
 
-void WalletQmlControllerTests::initializedControllerEmitsLoadingThenLoadErrorOnFailedLoad()
+void WalletManagerTests::initializedManagerEmitsLoadingThenLoadErrorOnFailedLoad()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
     loader.wallet_dir_entries = {{"alpha_wallet", "sqlite"}};
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
-    QSignalSpy load_state_spy(&controller, &WalletQmlController::walletLoadStateChanged);
-    QSignalSpy load_error_spy(&controller, &WalletQmlController::walletLoadErrorChanged);
-    controller.setSelectedWallet("alpha_wallet", "sqlite");
+    QSignalSpy load_state_spy(&manager, &WalletManager::walletLoadStateChanged);
+    QSignalSpy load_error_spy(&manager, &WalletManager::walletLoadErrorChanged);
+    manager.setSelectedWallet("alpha_wallet", "sqlite");
 
     // FakeWalletLoader::loadWallet() defaults to returning an error, so
     // startWalletLoad must emit Loading synchronously and LoadError once the
@@ -1942,10 +1942,10 @@ void WalletQmlControllerTests::initializedControllerEmitsLoadingThenLoadErrorOnF
     QVERIFY(!load_state_spy.at(1).at(2).toString().isEmpty());
 
     QVERIFY(load_error_spy.count() >= 1);
-    QVERIFY(!controller.walletLoadInProgress());
+    QVERIFY(!manager.walletLoadInProgress());
 }
 
-void WalletQmlControllerTests::publishOpenWalletsInfoEmitsWalletInfoChangedForEachOpenWallet()
+void WalletManagerTests::publishOpenWalletsInfoEmitsWalletInfoChangedForEachOpenWallet()
 {
     FakeWallet::State alpha_state;
     FakeWallet::State beta_state;
@@ -1960,15 +1960,15 @@ void WalletQmlControllerTests::publishOpenWalletsInfoEmitsWalletInfoChangedForEa
         wallets.emplace_back(std::make_unique<FakeWallet>("beta_wallet", &beta_state));
         return wallets;
     };
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
-    controller.setSelectedWallet("alpha_wallet", "sqlite");
-    controller.setSelectedWallet("beta_wallet", "sqlite");
-    QSignalSpy info_spy(&controller, &WalletQmlController::walletInfoChanged);
-    controller.publishOpenWalletsInfo();
+    manager.setSelectedWallet("alpha_wallet", "sqlite");
+    manager.setSelectedWallet("beta_wallet", "sqlite");
+    QSignalSpy info_spy(&manager, &WalletManager::walletInfoChanged);
+    manager.publishOpenWalletsInfo();
 
     QCOMPARE(info_spy.count(), 2);
     QStringList names;
@@ -1983,63 +1983,63 @@ void WalletQmlControllerTests::publishOpenWalletsInfoEmitsWalletInfoChangedForEa
         }
     };
     verify_raw_balances();
-    controller.setSelectedWallet("alpha_wallet", "sqlite");
-    controller.selectedWallet()->setDisplayUnit(3);
-    controller.setSelectedWallet("beta_wallet", "sqlite");
+    manager.setSelectedWallet("alpha_wallet", "sqlite");
+    manager.selectedWallet()->setDisplayUnit(3);
+    manager.setSelectedWallet("beta_wallet", "sqlite");
     info_spy.clear();
-    controller.publishOpenWalletsInfo();
+    manager.publishOpenWalletsInfo();
     verify_raw_balances();
 }
 
-void WalletQmlControllerTests::walletNameAvailabilityErrorRejectsEmptyAndWhitespace()
+void WalletManagerTests::walletNameAvailabilityErrorRejectsEmptyAndWhitespace()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
-    QCOMPARE(controller.walletNameAvailabilityError(""), QString{"Enter a wallet name."});
-    QCOMPARE(controller.walletNameAvailabilityError("   "), QString{"Enter a wallet name."});
-    QCOMPARE(controller.walletNameAvailabilityError("\t\n"), QString{"Enter a wallet name."});
+    QCOMPARE(manager.walletNameAvailabilityError(""), QString{"Enter a wallet name."});
+    QCOMPARE(manager.walletNameAvailabilityError("   "), QString{"Enter a wallet name."});
+    QCOMPARE(manager.walletNameAvailabilityError("\t\n"), QString{"Enter a wallet name."});
 }
 
-void WalletQmlControllerTests::walletNameAvailabilityErrorRejectsExistingNameWithSurroundingWhitespace()
-{
-    StrictMockNode node;
-    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
-    FakeWalletLoader loader;
-    loader.wallet_dir_entries = {{"alpha_wallet", "sqlite"}};
-    ConfigureExpectedControllerInitialization(node, loader);
-
-    DrainingWalletController controller(node);
-    controller.initialize();
-
-    QCOMPARE(controller.walletNameAvailabilityError("alpha_wallet"),
-             QString{"A wallet with this name already exists"});
-    QCOMPARE(controller.walletNameAvailabilityError("  alpha_wallet  "),
-             QString{"A wallet with this name already exists"});
-    QCOMPARE(controller.walletNameAvailabilityError("ALPHA_WALLET"),
-             QString{"A wallet with this name already exists"});
-}
-
-void WalletQmlControllerTests::walletNameAvailabilityErrorReturnsEmptyForAvailableName()
+void WalletManagerTests::walletNameAvailabilityErrorRejectsExistingNameWithSurroundingWhitespace()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     FakeWalletLoader loader;
     loader.wallet_dir_entries = {{"alpha_wallet", "sqlite"}};
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
-    QCOMPARE(controller.walletNameAvailabilityError("brand_new_wallet"), QString{});
+    QCOMPARE(manager.walletNameAvailabilityError("alpha_wallet"),
+             QString{"A wallet with this name already exists"});
+    QCOMPARE(manager.walletNameAvailabilityError("  alpha_wallet  "),
+             QString{"A wallet with this name already exists"});
+    QCOMPARE(manager.walletNameAvailabilityError("ALPHA_WALLET"),
+             QString{"A wallet with this name already exists"});
 }
 
-void WalletQmlControllerTests::openWalletLocationOpensWalletDirectory()
+void WalletManagerTests::walletNameAvailabilityErrorReturnsEmptyForAvailableName()
+{
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    loader.wallet_dir_entries = {{"alpha_wallet", "sqlite"}};
+    ConfigureExpectedManagerInitialization(node, loader);
+
+    DrainingWalletManager manager(node);
+    manager.initialize();
+
+    QCOMPARE(manager.walletNameAvailabilityError("brand_new_wallet"), QString{});
+}
+
+void WalletManagerTests::openWalletLocationOpensWalletDirectory()
 {
     FakeWallet::State wallet_state;
     StrictMockNode node;
@@ -2054,18 +2054,18 @@ void WalletQmlControllerTests::openWalletLocationOpensWalletDirectory()
         wallets.emplace_back(std::make_unique<FakeWallet>("created_wallet", &wallet_state));
         return wallets;
     };
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
-    QVERIFY(controller.openWalletLocation(controller.selectedWallet()));
-    QCOMPARE(controller.urlOpener().openedUrls().size(), 1);
-    QCOMPARE(controller.urlOpener().lastOpenedUrl().toLocalFile(), QFileInfo{wallet_dir.filePath("created_wallet")}.absoluteFilePath());
-    QVERIFY(controller.walletLocationOpenError().isEmpty());
+    QVERIFY(manager.openWalletLocation(manager.selectedWallet()));
+    QCOMPARE(manager.urlOpener().openedUrls().size(), 1);
+    QCOMPARE(manager.urlOpener().lastOpenedUrl().toLocalFile(), QFileInfo{wallet_dir.filePath("created_wallet")}.absoluteFilePath());
+    QVERIFY(manager.walletLocationOpenError().isEmpty());
 }
 
-void WalletQmlControllerTests::openWalletLocationReportsOpenFailure()
+void WalletManagerTests::openWalletLocationReportsOpenFailure()
 {
     FakeWallet::State wallet_state;
     StrictMockNode node;
@@ -2080,19 +2080,19 @@ void WalletQmlControllerTests::openWalletLocationReportsOpenFailure()
         wallets.emplace_back(std::make_unique<FakeWallet>("created_wallet", &wallet_state));
         return wallets;
     };
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
-    controller.urlOpener().setOpenResult(false);
+    DrainingWalletManager manager(node);
+    manager.initialize();
+    manager.urlOpener().setOpenResult(false);
 
-    QVERIFY(!controller.openWalletLocation(controller.selectedWallet()));
-    QCOMPARE(controller.urlOpener().openedUrls().size(), 1);
-    QCOMPARE(controller.urlOpener().lastOpenedUrl().toLocalFile(), QFileInfo{wallet_dir.filePath("created_wallet")}.absoluteFilePath());
-    QCOMPARE(controller.walletLocationOpenError(), QString{"Could not open wallet file location."});
+    QVERIFY(!manager.openWalletLocation(manager.selectedWallet()));
+    QCOMPARE(manager.urlOpener().openedUrls().size(), 1);
+    QCOMPARE(manager.urlOpener().lastOpenedUrl().toLocalFile(), QFileInfo{wallet_dir.filePath("created_wallet")}.absoluteFilePath());
+    QCOMPARE(manager.walletLocationOpenError(), QString{"Could not open wallet file location."});
 }
 
-void WalletQmlControllerTests::openWalletLocationReportsMissingWalletPath()
+void WalletManagerTests::openWalletLocationReportsMissingWalletPath()
 {
     FakeWallet::State wallet_state;
     StrictMockNode node;
@@ -2106,27 +2106,27 @@ void WalletQmlControllerTests::openWalletLocationReportsMissingWalletPath()
         wallets.emplace_back(std::make_unique<FakeWallet>("missing_wallet", &wallet_state));
         return wallets;
     };
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    controller.initialize();
+    DrainingWalletManager manager(node);
+    manager.initialize();
 
-    QVERIFY(!controller.openWalletLocation(controller.selectedWallet()));
-    QVERIFY(controller.urlOpener().openedUrls().isEmpty());
-    QCOMPARE(controller.walletLocationOpenError(), QString{"Wallet file not found: %1"}.arg(QFileInfo{wallet_dir.filePath("missing_wallet")}.absoluteFilePath()));
+    QVERIFY(!manager.openWalletLocation(manager.selectedWallet()));
+    QVERIFY(manager.urlOpener().openedUrls().isEmpty());
+    QCOMPARE(manager.walletLocationOpenError(), QString{"Wallet file not found: %1"}.arg(QFileInfo{wallet_dir.filePath("missing_wallet")}.absoluteFilePath()));
 }
 
-void WalletQmlControllerTests::openWalletLocationReportsMissingWallet()
+void WalletManagerTests::openWalletLocationReportsMissingWallet()
 {
     StrictMockNode node;
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
-    DrainingWalletController controller(node);
+    DrainingWalletManager manager(node);
 
-    QVERIFY(!controller.openWalletLocation(nullptr));
-    QCOMPARE(controller.walletLocationOpenError(), QString{"No wallet file is available to view."});
+    QVERIFY(!manager.openWalletLocation(nullptr));
+    QCOMPARE(manager.walletLocationOpenError(), QString{"No wallet file is available to view."});
 }
 
-void WalletQmlControllerTests::openWalletsModelTracksOpenUnloadAndCloseIncrementally()
+void WalletManagerTests::openWalletsModelTracksOpenUnloadAndCloseIncrementally()
 {
     FakeWallet::State alpha_state;
     FakeWallet::State beta_state;
@@ -2147,10 +2147,10 @@ void WalletQmlControllerTests::openWalletsModelTracksOpenUnloadAndCloseIncrement
         }
         return util::Error{Untranslated("Unexpected loadWallet call")};
     };
-    ConfigureExpectedControllerInitialization(node, loader);
+    ConfigureExpectedManagerInitialization(node, loader);
 
-    DrainingWalletController controller(node);
-    OpenWalletsModel* model = controller.openWalletsModel();
+    DrainingWalletManager manager(node);
+    OpenWalletsModel* model = manager.openWalletsModel();
     QVERIFY(model != nullptr);
     QCOMPARE(QQmlEngine::objectOwnership(model), QQmlEngine::CppOwnership);
     QCOMPARE(model->roleNames().value(OpenWalletsModel::WalletRole), QByteArrayLiteral("wallet"));
@@ -2160,7 +2160,7 @@ void WalletQmlControllerTests::openWalletsModelTracksOpenUnloadAndCloseIncrement
     QSignalSpy removed_spy(model, &QAbstractItemModel::rowsRemoved);
     QSignalSpy reset_spy(model, &QAbstractItemModel::modelReset);
 
-    controller.initialize();
+    manager.initialize();
     QCOMPARE(reset_spy.count(), 0);
     QCOMPARE(removed_spy.count(), 0);
     QCOMPARE(inserted_spy.count(), 2);
@@ -2181,8 +2181,8 @@ void WalletQmlControllerTests::openWalletsModelTracksOpenUnloadAndCloseIncrement
 
     // Opening another wallet inserts a single row at the end without resetting.
     inserted_spy.clear();
-    QSignalSpy load_succeeded(&controller, &WalletQmlController::walletLoadSucceeded);
-    controller.setSelectedWallet("gamma_wallet", "sqlite");
+    QSignalSpy load_succeeded(&manager, &WalletManager::walletLoadSucceeded);
+    manager.setSelectedWallet("gamma_wallet", "sqlite");
     QTRY_COMPARE_WITH_TIMEOUT(load_succeeded.count(), 1, 5000);
     QCOMPARE(reset_spy.count(), 0);
     QCOMPARE(inserted_spy.count(), 1);
@@ -2200,9 +2200,9 @@ void WalletQmlControllerTests::openWalletsModelTracksOpenUnloadAndCloseIncrement
     removed_spy.clear();
     bool saw_removed_while_still_open{false};
     QMetaObject::Connection unload_check = QObject::connect(
-        model, &QAbstractItemModel::rowsRemoved, &controller,
+        model, &QAbstractItemModel::rowsRemoved, &manager,
         [&](const QModelIndex&, int first, int last) {
-            if (first == 0 && last == 0 && !alpha_model->available() && controller.isWalletOpen("alpha_wallet")) {
+            if (first == 0 && last == 0 && !alpha_model->available() && manager.isWalletOpen("alpha_wallet")) {
                 saw_removed_while_still_open = true;
             }
         });
@@ -2210,7 +2210,7 @@ void WalletQmlControllerTests::openWalletsModelTracksOpenUnloadAndCloseIncrement
     QTRY_COMPARE(removed_spy.count(), 1);
     QVERIFY(saw_removed_while_still_open);
     QObject::disconnect(unload_check);
-    QTRY_VERIFY(!controller.isWalletOpen("alpha_wallet"));
+    QTRY_VERIFY(!manager.isWalletOpen("alpha_wallet"));
     QCOMPARE(removed_spy.count(), 1);
     QCOMPARE(reset_spy.count(), 0);
     QCOMPARE(model->rowCount(), 2);
@@ -2218,16 +2218,16 @@ void WalletQmlControllerTests::openWalletsModelTracksOpenUnloadAndCloseIncrement
     QCOMPARE(model->data(model->index(1, 0), OpenWalletsModel::WalletRole).value<WalletQmlModel*>(), gamma_model);
 
     // Closing the selected wallet updates selection before removing its row.
-    controller.setSelectedWallet("beta_wallet", "sqlite");
-    QCOMPARE(controller.selectedWallet(), beta_model);
+    manager.setSelectedWallet("beta_wallet", "sqlite");
+    QCOMPARE(manager.selectedWallet(), beta_model);
     removed_spy.clear();
     WalletQmlModel* selected_during_remove{nullptr};
     QMetaObject::Connection close_check = QObject::connect(
-        model, &QAbstractItemModel::rowsRemoved, &controller,
+        model, &QAbstractItemModel::rowsRemoved, &manager,
         [&](const QModelIndex&, int, int) {
-            selected_during_remove = controller.selectedWallet();
+            selected_during_remove = manager.selectedWallet();
         });
-    controller.closeWallet("beta_wallet");
+    manager.closeWallet("beta_wallet");
     QObject::disconnect(close_check);
     QCOMPARE(removed_spy.count(), 1);
     QCOMPARE(removed_spy.at(0).at(1).toInt(), 0);
@@ -2239,7 +2239,7 @@ void WalletQmlControllerTests::openWalletsModelTracksOpenUnloadAndCloseIncrement
 
     // Unloading all wallets removes remaining rows incrementally without reset.
     removed_spy.clear();
-    controller.unloadWallets();
+    manager.unloadWallets();
     QCOMPARE(removed_spy.count(), 1);
     QCOMPARE(removed_spy.at(0).at(1).toInt(), 0);
     QCOMPARE(removed_spy.at(0).at(2).toInt(), 0);
@@ -2249,9 +2249,9 @@ void WalletQmlControllerTests::openWalletsModelTracksOpenUnloadAndCloseIncrement
 
 #ifdef BITCOINQML_NO_TEST_MAIN
 #include <test/qt_test_registry.h>
-BITCOINQML_REGISTER_QT_TEST(WalletQmlControllerTests)
+BITCOINQML_REGISTER_QT_TEST(WalletManagerTests)
 #else
-QTEST_MAIN(WalletQmlControllerTests)
+QTEST_MAIN(WalletManagerTests)
 #endif
 
-#include "test_walletqmlcontroller.moc"
+#include "test_walletmanager.moc"

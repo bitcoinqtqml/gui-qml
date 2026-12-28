@@ -259,8 +259,8 @@ PageStack {
             root.pendingImporter = SendCreate.NoImport
             reviewSweepAlert.close()
             const stayedOnWallet = root.wallet !== null
-                && ApplicationModels.walletController !== null
-                && ApplicationModels.walletController.selectedWallet === root.wallet
+                && ApplicationModels.walletManager !== null
+                && ApplicationModels.walletManager.selectedWallet === root.wallet
             root.interruptPaymentRequest(stayedOnWallet)
         }
     }
@@ -1049,7 +1049,7 @@ PageStack {
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.top: parent.top; anchors.topMargin: 28
                     spacing: 24
-                    enabled: ApplicationModels.walletController.initialized
+                    enabled: ApplicationModels.walletManager.initialized
                     RowLayout {
                         Layout.fillWidth: true
                         ColumnLayout {

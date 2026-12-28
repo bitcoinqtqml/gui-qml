@@ -2335,7 +2335,7 @@ private:
     QList<QObject*> m_visible_wallets;
 };
 
-class MockWalletController : public QObject
+class MockWalletManager : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(bool initialized MEMBER m_initialized NOTIFY initializedChanged)
@@ -2371,7 +2371,7 @@ class MockWalletController : public QObject
     Q_PROPERTY(int openWalletLocationCalls READ openWalletLocationCalls NOTIFY openWalletLocationCallsChanged)
 
 public:
-    explicit MockWalletController(QObject* parent = nullptr)
+    explicit MockWalletManager(QObject* parent = nullptr)
         : QObject(parent)
         , m_open_wallets_model(new MockOpenWalletsModel(this))
     {
@@ -5311,7 +5311,7 @@ class MockApplicationModels : public QObject
     Q_PROPERTY(MockBanListModel* banListModel READ banListModel CONSTANT)
     Q_PROPERTY(MockDebugLogModel* debugLogModel READ debugLogModel CONSTANT)
     Q_PROPERTY(QObject* rpcConsoleModel READ rpcConsoleModel CONSTANT)
-    Q_PROPERTY(MockWalletController* walletController READ walletController CONSTANT)
+    Q_PROPERTY(MockWalletManager* walletManager READ walletManager CONSTANT)
     Q_PROPERTY(MockWalletListModel* walletListModel READ walletListModel CONSTANT)
     Q_PROPERTY(MockExternalSignerModel* externalSignerModel READ externalSignerModel CONSTANT)
     Q_PROPERTY(MockDesktopWindowBehaviorModel* desktopWindowBehaviorModel READ desktopWindowBehaviorModel CONSTANT)
@@ -5335,7 +5335,7 @@ public:
     MockBanListModel* banListModel() const { return m_context->contextProperty(QStringLiteral("banListModel")).value<MockBanListModel*>(); }
     MockDebugLogModel* debugLogModel() const { return m_context->contextProperty(QStringLiteral("debugLogModel")).value<MockDebugLogModel*>(); }
     QObject* rpcConsoleModel() const { return m_context->contextProperty(QStringLiteral("rpcConsoleModel")).value<QObject*>(); }
-    MockWalletController* walletController() const { return m_context->contextProperty(QStringLiteral("walletController")).value<MockWalletController*>(); }
+    MockWalletManager* walletManager() const { return m_context->contextProperty(QStringLiteral("walletManager")).value<MockWalletManager*>(); }
     MockWalletListModel* walletListModel() const { return m_context->contextProperty(QStringLiteral("walletListModel")).value<MockWalletListModel*>(); }
     MockExternalSignerModel* externalSignerModel() const { return m_context->contextProperty(QStringLiteral("externalSignerModel")).value<MockExternalSignerModel*>(); }
     MockDesktopWindowBehaviorModel* desktopWindowBehaviorModel() const { return m_context->contextProperty(QStringLiteral("desktopWindowBehaviorModel")).value<MockDesktopWindowBehaviorModel*>(); }
@@ -5377,7 +5377,7 @@ public:
         wallet_model.setCoinsListModel(&coins_list_model);
         wallet_model.setCurrentTransaction(&wallet_transaction);
         wallet_model.setCurrentPaymentRequest(&payment_request);
-        wallet_controller.setSelectedWalletObject(&wallet_model);
+        wallet_manager.setSelectedWalletObject(&wallet_model);
 
         second_recipients_model.setCurrent(&second_send_recipient);
         second_wallet_model.setTransactionActivityModel(&second_transaction_activity_model);
@@ -5411,7 +5411,7 @@ public:
                  static_cast<QObject*>(&transaction_activity_model),
                  static_cast<QObject*>(&bump_model),
                  static_cast<QObject*>(&wallet_model),
-                 static_cast<QObject*>(&wallet_controller),
+                 static_cast<QObject*>(&wallet_manager),
                  static_cast<QObject*>(&external_signer_model),
                  static_cast<QObject*>(&wallet_list_model),
                  static_cast<QObject*>(&desktop_window_behavior_model),
@@ -5457,7 +5457,7 @@ public:
     MockTransactionActivityModel transaction_activity_model;
     MockBumpTransactionModel bump_model;
     MockWalletQmlModel wallet_model;
-    MockWalletController wallet_controller;
+    MockWalletManager wallet_manager;
     MockExternalSignerModel external_signer_model;
     MockWalletListModel wallet_list_model;
     MockDesktopWindowBehaviorModel desktop_window_behavior_model;
@@ -5621,7 +5621,7 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
         engine->rootContext()->setContextProperty(QStringLiteral("banListModel"), &env->ban_list_model);
         engine->rootContext()->setContextProperty(QStringLiteral("testPeerDetailsModel"), &env->peer_details_model);
         engine->rootContext()->setContextProperty(QStringLiteral("otherPeerDetailsModel"), &env->other_peer_details_model);
-        engine->rootContext()->setContextProperty(QStringLiteral("walletController"), &env->wallet_controller);
+        engine->rootContext()->setContextProperty(QStringLiteral("walletManager"), &env->wallet_manager);
         engine->rootContext()->setContextProperty(QStringLiteral("externalSignerModel"), &env->external_signer_model);
         engine->rootContext()->setContextProperty(QStringLiteral("walletListModel"), &env->wallet_list_model);
         engine->rootContext()->setContextProperty(QStringLiteral("testWalletModel"), &env->wallet_model);

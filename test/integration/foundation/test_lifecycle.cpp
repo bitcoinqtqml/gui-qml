@@ -60,7 +60,7 @@ private Q_SLOTS:
         QCOMPARE(m_app.window()->property("walletAvailableForUi").toBool(), enabled);
         QCOMPARE(m_app.window()->property("desktopWalletMode").toBool(), enabled);
         QCOMPARE(qmltest::Find(m_app, "desktopWalletsPage") != nullptr, enabled);
-        QCOMPARE(qmltest::Model<QObject>(m_app, "walletController") != nullptr, enabled);
+        QCOMPARE(qmltest::Model<QObject>(m_app, "walletManager") != nullptr, enabled);
         QCOMPARE(qmltest::Model<QObject>(m_app, "walletListModel") != nullptr, enabled);
         if (enabled) {
             const auto wallets = qmltest::Call(m_app, &interfaces::Node::executeRpc, "listwallets", UniValue{UniValue::VARR}, "");

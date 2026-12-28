@@ -25,8 +25,8 @@ OnboardingView {
     // finds the command not responding, setup takes this form's place.
     property bool setupIfNotResponding: false
     readonly property bool checking: ApplicationModels.externalSignerModel.checking
-    readonly property bool creatingWallet: submitted || ApplicationModels.walletController.walletLoadInProgress
-    readonly property bool canCreate: ApplicationModels.walletController.initialized
+    readonly property bool creatingWallet: submitted || ApplicationModels.walletManager.walletLoadInProgress
+    readonly property bool canCreate: ApplicationModels.walletManager.initialized
         && ApplicationModels.externalSignerModel.deviceReady
         && !creatingWallet && !checking && root.fieldsView
         && root.fieldsView.walletName.trim().length > 0
@@ -38,10 +38,10 @@ OnboardingView {
 
     function submit() {
         if (!canCreate) return
-        nameError = ApplicationModels.walletController.walletNameAvailabilityError(root.fieldsView.walletName)
+        nameError = ApplicationModels.walletManager.walletNameAvailabilityError(root.fieldsView.walletName)
         if (nameError.length > 0) return
         submitted = true
-        if (!ApplicationModels.walletController.createExternalSignerWallet(root.fieldsView.walletName.trim()))
+        if (!ApplicationModels.walletManager.createExternalSignerWallet(root.fieldsView.walletName.trim()))
             submitted = false
     }
 
@@ -75,7 +75,7 @@ OnboardingView {
 
     // The flow checked the signer, or started checking it, just before
     // showing this form.
-    Component.onCompleted: ApplicationModels.walletController.clearWalletLoadStatus()
+    Component.onCompleted: ApplicationModels.walletManager.clearWalletLoadStatus()
 
     // A device found by a check names the wallet, unless the name was
     // already typed.
@@ -95,14 +95,14 @@ OnboardingView {
     }
 
     Connections {
-        target: ApplicationModels.walletController
+        target: ApplicationModels.walletManager
         function onWalletLoadSucceeded(wallet) {
             if (!root.submitted) return
             root.submitted = false
             root.created(wallet)
         }
         function onWalletLoadErrorChanged() {
-            if (root.submitted && ApplicationModels.walletController.walletLoadError.length > 0)
+            if (root.submitted && ApplicationModels.walletManager.walletLoadError.length > 0)
                 root.submitted = false
         }
     }

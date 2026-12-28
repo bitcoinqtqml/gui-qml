@@ -84,7 +84,7 @@
 #include <qml/qmlfiledialog.h>
 #include <qml/networkstyle.h>
 #include <qml/util.h>
-#include <qml/walletqmlcontroller.h>
+#include <qml/walletmanager.h>
 #ifdef ENABLE_TEST_AUTOMATION
 #include <qml/test/testbridge.h>
 #endif
@@ -858,14 +858,14 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     // -nodebuglogfile are honoured rather than assuming <datadir>/debug.log.
     DebugLogModel debug_log_model{thread_pool, LogInstance().m_file_path, url_opener, LogInstance().m_print_to_file};
 #ifdef ENABLE_WALLET
-    std::unique_ptr<WalletQmlController> wallet_controller;
+    std::unique_ptr<WalletManager> wallet_manager;
     if (wallet_enabled) {
-        wallet_controller = std::make_unique<WalletQmlController>(node_session, preferences_store, url_opener);
+        wallet_manager = std::make_unique<WalletManager>(node_session, preferences_store, url_opener);
         QObject::connect(
-            &init_executor, &QmlInitExecutor::initializeResult, wallet_controller.get(),
-            [wallet_controller = wallet_controller.get(), &shutdown_requested](bool success, interfaces::BlockAndHeaderTipInfo, bool, bool backend_shutdown_requested) {
+            &init_executor, &QmlInitExecutor::initializeResult, wallet_manager.get(),
+            [wallet_manager = wallet_manager.get(), &shutdown_requested](bool success, interfaces::BlockAndHeaderTipInfo, bool, bool backend_shutdown_requested) {
                 if (success && !shutdown_requested && !backend_shutdown_requested) {
-                    wallet_controller->initialize();
+                    wallet_manager->initialize();
                 }
             });
     }
@@ -889,9 +889,9 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     shutdown_coordinator.addParticipant(&node_model, &NodeModel::workDrained, [&] { node_model.beginShutdown(); });
     shutdown_coordinator.addParticipant(&debug_log_model, &DebugLogModel::drained, [&] { debug_log_model.stop(); });
 #ifdef ENABLE_WALLET
-    if (wallet_controller) {
-        shutdown_coordinator.addParticipant(wallet_controller.get(), &WalletQmlController::walletsDrained,
-                                            [&] { wallet_controller->beginShutdown(); });
+    if (wallet_manager) {
+        shutdown_coordinator.addParticipant(wallet_manager.get(), &WalletManager::walletsDrained,
+                                            [&] { wallet_manager->beginShutdown(); });
     }
 #endif
     QObject::connect(&init_executor, &QmlInitExecutor::initializeResult, &node_model, &NodeModel::initializeResult);
@@ -981,31 +981,31 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     std::unique_ptr<WalletListModel> wallet_list_model;
     if (wallet_enabled) {
         wallet_list_model = std::make_unique<WalletListModel>(node_session, preferences_store, nullptr);
-        QObject::connect(wallet_controller.get(), &WalletQmlController::walletLoadStateChanged,
+        QObject::connect(wallet_manager.get(), &WalletManager::walletLoadStateChanged,
                          wallet_list_model.get(), &WalletListModel::setWalletLoadState);
-        QObject::connect(wallet_controller.get(), &WalletQmlController::walletImportInProgressChanged,
-                         wallet_list_model.get(), [controller = wallet_controller.get(), list_model = wallet_list_model.get()]() {
-                             list_model->setImportingWallet(controller->importingWalletName());
+        QObject::connect(wallet_manager.get(), &WalletManager::walletImportInProgressChanged,
+                         wallet_list_model.get(), [manager = wallet_manager.get(), list_model = wallet_list_model.get()]() {
+                             list_model->setImportingWallet(manager->importingWalletName());
                          });
-        QObject::connect(wallet_controller.get(), &WalletQmlController::walletInfoChanged,
+        QObject::connect(wallet_manager.get(), &WalletManager::walletInfoChanged,
                          wallet_list_model.get(), &WalletListModel::setWalletInfo);
-        QObject::connect(wallet_controller.get(), &WalletQmlController::walletDisplayNamesChanged,
+        QObject::connect(wallet_manager.get(), &WalletManager::walletDisplayNamesChanged,
                          wallet_list_model.get(), &WalletListModel::refreshDisplayNames);
         QObject::connect(wallet_list_model.get(), &WalletListModel::walletListChanged,
-                         wallet_controller.get(), [controller = wallet_controller.get()](bool has_wallets) {
-                             controller->setNoWalletsFound(!has_wallets);
+                         wallet_manager.get(), [manager = wallet_manager.get()](bool has_wallets) {
+                             manager->setNoWalletsFound(!has_wallets);
                          });
         // Re-publish open wallets' info whenever listWalletDir() updates rows so
         // newly discovered rows pick up already-open wallet balances/key schemes.
         QObject::connect(wallet_list_model.get(), &WalletListModel::walletListChanged,
-                         wallet_controller.get(), &WalletQmlController::publishOpenWalletsInfo);
-        QObject::connect(wallet_controller.get(), &WalletQmlController::initializedChanged,
-                         wallet_list_model.get(), [controller = wallet_controller.get(), list_model = wallet_list_model.get()]() {
-                             if (controller->initialized()) {
+                         wallet_manager.get(), &WalletManager::publishOpenWalletsInfo);
+        QObject::connect(wallet_manager.get(), &WalletManager::initializedChanged,
+                         wallet_list_model.get(), [manager = wallet_manager.get(), list_model = wallet_list_model.get()]() {
+                             if (manager->initialized()) {
                                  list_model->listWalletDir();
                              }
                          });
-        engine->rootContext()->setContextProperty("walletController", wallet_controller.get());
+        engine->rootContext()->setContextProperty("walletManager", wallet_manager.get());
         engine->rootContext()->setContextProperty("walletListModel", wallet_list_model.get());
     }
 #endif
@@ -1022,11 +1022,11 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     }
     // Runs the signer command on its own worker, so it must stop before Core does.
     std::unique_ptr<ExternalSignerModel> external_signer_model;
-    if (wallet_controller) {
+    if (wallet_manager) {
         external_signer_model = std::make_unique<ExternalSignerModel>(node_session, gArgs, options_model);
         shutdown_coordinator.addBeforeInterruptParticipant(external_signer_model.get(), &ExternalSignerModel::shutdownFinished,
                                             [&] { external_signer_model->beginShutdown(); });
-        wallet_controller->setExternalSignerModel(external_signer_model.get());
+        wallet_manager->setExternalSignerModel(external_signer_model.get());
         engine->rootContext()->setContextProperty("externalSignerModel", external_signer_model.get());
     }
 #endif
@@ -1071,7 +1071,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                 return tray->showNotification(title, message, icon);
             });
 #ifdef ENABLE_WALLET
-        if (wallet_controller) {
+        if (wallet_manager) {
             // Subscribe every open wallet, independent of the selected wallet
             // and lazy activity views. Only cached GUI state is read here.
             const auto update_notifications = [&] {
@@ -1081,7 +1081,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                     desktop_window_behavior_model.desktopNotifications() && desktop_tray_icon_controller.notificationsAvailable()) {
                     unit = options_model.displayUnit();
                 }
-                const auto wallets = wallet_controller->openWallets();
+                const auto wallets = wallet_manager->openWallets();
                 for (auto* object : wallets) {
                     auto* wallet = qobject_cast<WalletQmlModel*>(object);
                     if (!wallet) continue;
@@ -1094,7 +1094,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             const auto watch = [&](auto* sender, auto signal) {
                 QObject::connect(sender, signal, &options_model, update_notifications);
             };
-            watch(wallet_controller.get(), &WalletQmlController::openWalletsChanged);
+            watch(wallet_manager.get(), &WalletManager::openWalletsChanged);
             watch(&options_model, &OptionsQmlModel::settingsReadyChanged);
             watch(&options_model, &OptionsQmlModel::displayUnitChanged);
             watch(&options_model, &OptionsQmlModel::hideAmountsChanged);

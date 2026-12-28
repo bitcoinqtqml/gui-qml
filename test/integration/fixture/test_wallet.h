@@ -7,7 +7,7 @@
 
 #include <test/integration/fixture/test_util.h>
 #include <qml/models/walletbackupmodel.h>
-#include <qml/walletqmlcontroller.h>
+#include <qml/walletmanager.h>
 #include <script/descriptor.h>
 
 #include <QFileInfo>
@@ -37,22 +37,22 @@ inline UniValue Json(const std::string& text)
 
 inline WalletQmlModel* WaitForWallet(BitcoinQmlApplication& app, const QString& name)
 {
-    auto* controller = Model<WalletQmlController>(app, "walletController");
-    if (!controller || !QTest::qWaitFor([&] {
-            if (!controller->isWalletLoaded() || controller->walletLoadInProgress()) return false;
-            for (QObject* item : controller->openWallets()) {
+    auto* manager = Model<WalletManager>(app, "walletManager");
+    if (!manager || !QTest::qWaitFor([&] {
+            if (!manager->isWalletLoaded() || manager->walletLoadInProgress()) return false;
+            for (QObject* item : manager->openWallets()) {
                 auto* wallet = qobject_cast<WalletQmlModel*>(item);
                 if (wallet && wallet->name() == name) return true;
             }
             return false;
         }, 30'000)) return nullptr;
-    if (!controller->selectedWallet() || controller->selectedWallet()->name() != name) {
-        controller->setSelectedWallet(name);
+    if (!manager->selectedWallet() || manager->selectedWallet()->name() != name) {
+        manager->setSelectedWallet(name);
     }
     if (!QTest::qWaitFor([&] {
-            return controller->selectedWallet() && controller->selectedWallet()->name() == name;
+            return manager->selectedWallet() && manager->selectedWallet()->name() == name;
         }, 10'000)) return nullptr;
-    return controller->selectedWallet();
+    return manager->selectedWallet();
 }
 
 inline WalletQmlModel* CreateWallet(BitcoinQmlApplication& app, const QString& name = "integration")

@@ -197,7 +197,7 @@ SettingsPage {
                 width: Math.min(320, parent.width)
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: root.updating ? qsTr("Update password") : qsTr("Set password")
-                enabled: ApplicationModels.walletController.initialized
+                enabled: ApplicationModels.walletManager.initialized
                     && newPassword.text !== ""
                     && confirmPassword.text !== ""
                     && newPassword.text === confirmPassword.text

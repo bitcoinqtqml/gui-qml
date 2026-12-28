@@ -140,7 +140,7 @@ Page {
                             }) : []
                             currentValue: root.wallet && root.wallet.receivingAddress
                                 ? root.wallet.receivingAddress.addressType.toLowerCase() : ""
-                            enabled: ApplicationModels.walletController.initialized
+                            enabled: ApplicationModels.walletManager.initialized
                             onActivated: function(value) {
                                 receiveAddressTypeMenu.close()
                                 root.ensureReceivingAddress(false, value)
@@ -194,7 +194,7 @@ Page {
                     request: root.request
                     addressErrorText: root.addressErrorText
                     clipboard: root.clipboard
-                    enabled: ApplicationModels.walletController.initialized
+                    enabled: ApplicationModels.walletManager.initialized
                     onRetryAddressRequested: root.ensureReceivingAddress(root.pendingNextAddress, root.pendingAddressType)
                     onNewAddressRequested: root.ensureReceivingAddress(true, "")
                     onPickedAddressCancelled: {
@@ -278,7 +278,7 @@ Page {
         }
     }
     Connections {
-        target: ApplicationModels.walletController
+        target: ApplicationModels.walletManager
         function onOpenReceiveRequested(wallet) {
             if (wallet !== root.wallet) return
             root.pendingCardReset = true

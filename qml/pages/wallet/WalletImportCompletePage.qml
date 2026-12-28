@@ -39,16 +39,16 @@ OnboardingView {
             Layout.fillWidth: true
             title: qsTr("Wallet name")
             valueObjectName: "importWalletSuccessWalletName"
-            value: ApplicationModels.walletController.lastImportedWalletName.length > 0
-                ? ApplicationModels.walletController.lastImportedWalletName : qsTr("Unknown")
+            value: ApplicationModels.walletManager.lastImportedWalletName.length > 0
+                ? ApplicationModels.walletManager.lastImportedWalletName : qsTr("Unknown")
             valueWrap: true
         }
         ValueRow {
             Layout.fillWidth: true
             title: qsTr("Key scheme")
             valueObjectName: "importWalletSuccessKeyScheme"
-            value: ApplicationModels.walletController.lastImportedWalletKeyScheme.length > 0
-                ? ApplicationModels.walletController.lastImportedWalletKeyScheme : qsTr("Unknown")
+            value: ApplicationModels.walletManager.lastImportedWalletKeyScheme.length > 0
+                ? ApplicationModels.walletManager.lastImportedWalletKeyScheme : qsTr("Unknown")
             valueWrap: true
             showDivider: false
         }

@@ -179,7 +179,7 @@ Item {
     }
 
     Connections {
-        target: ApplicationModels.walletController
+        target: ApplicationModels.walletManager
         function onOpenReceiveRequested(wallet) {
             if (wallet === root.wallet) root.requestTab(WalletView.Receive)
         }

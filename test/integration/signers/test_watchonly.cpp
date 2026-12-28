@@ -89,9 +89,9 @@ private Q_SLOTS:
 
     void invalidXpubDoesNotCreateWallet()
     {
-        auto* controller = qmltest::Model<WalletQmlController>(m_app, "walletController");
-        QVERIFY(controller);
-        QSignalSpy created{controller, &WalletQmlController::walletCreateSucceeded};
+        auto* manager = qmltest::Model<WalletManager>(m_app, "walletManager");
+        QVERIFY(manager);
+        QSignalSpy created{manager, &WalletManager::walletCreateSucceeded};
 
         // Exercise the watch-only creation form's inline xpub validation first.
         QVERIFY(qmltest::Click(m_app, "walletBadge"));
@@ -108,15 +108,15 @@ private Q_SLOTS:
         QVERIFY(!create_button->property("enabled").toBool());
 
         // Bypassing the UI guard must also fail cleanly and surface the error on the form.
-        controller->createWatchOnlyWallet("invalid", "not an extended public key");
-        QVERIFY(!controller->walletLoadError().isEmpty());
-        QVERIFY(!controller->walletLoadInProgress());
+        manager->createWatchOnlyWallet("invalid", "not an extended public key");
+        QVERIFY(!manager->walletLoadError().isEmpty());
+        QVERIFY(!manager->walletLoadInProgress());
         auto* form_error = qmltest::WaitForVisible(m_app, "createWalletFormErrorText");
         QVERIFY(form_error);
-        QTRY_COMPARE(form_error->property("text").toString(), controller->walletLoadError());
+        QTRY_COMPARE(form_error->property("text").toString(), manager->walletLoadError());
         QCOMPARE(created.count(), 0);
         QCOMPARE(qmltest::Rpc(m_app, "listwallets").size(), 0U);
-        QVERIFY(!controller->walletPathExists("invalid"));
+        QVERIFY(!manager->walletPathExists("invalid"));
     }
 };
 

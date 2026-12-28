@@ -6,7 +6,7 @@
 
 #include <qml/models/nodemodel.h>
 #include <qml/models/walletlistmodel.h>
-#include <qml/walletqmlcontroller.h>
+#include <qml/walletmanager.h>
 #include <util/translation.h>
 
 #include <QByteArray>
@@ -104,10 +104,10 @@ void TestApplication::executeTests(const std::function<int()>& tests)
 bool TestApplication::waitForWallets()
 {
     if (m_wallet_mode == WalletMode::Disabled) return true;
-    auto* controller = qobject_cast<WalletQmlController*>(engine().rootContext()->contextProperty("walletController").value<QObject*>());
+    auto* manager = qobject_cast<WalletManager*>(engine().rootContext()->contextProperty("walletManager").value<QObject*>());
     auto* wallets = qobject_cast<WalletListModel*>(engine().rootContext()->contextProperty("walletListModel").value<QObject*>());
-    return controller && wallets && QTest::qWaitFor([&] {
-        return controller->initialized() && wallets->walletDirLoaded();
+    return manager && wallets && QTest::qWaitFor([&] {
+        return manager->initialized() && wallets->walletDirLoaded();
     }, 30'000);
 }
 

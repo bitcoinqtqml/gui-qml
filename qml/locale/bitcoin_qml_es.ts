@@ -8605,11 +8605,11 @@ A secure password consists of ten or more random characters, or eight or more wo
     </message>
 </context>
 <context>
-    <name>WalletQmlController</name>
+    <name>WalletManager</name>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="519"/>
-        <location filename="../walletqmlcontroller.cpp" line="541"/>
-        <location filename="../walletqmlcontroller.cpp" line="542"/>
+        <location filename="../walletmanager.cpp" line="519"/>
+        <location filename="../walletmanager.cpp" line="541"/>
+        <location filename="../walletmanager.cpp" line="542"/>
         <source>Wallet creation failed.</source>
         <translation type="unfinished">No se pudo crear la billetera.</translation>
     </message>
@@ -8618,174 +8618,174 @@ A secure password consists of ten or more random characters, or eight or more wo
         <translation type="obsolete">Elige un nombre de billetera.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="591"/>
+        <location filename="../walletmanager.cpp" line="591"/>
         <source>Set an external signer path in Wallet settings first.</source>
         <translation type="unfinished">Primero establece la ruta del firmante externo en los ajustes de billetera.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="599"/>
+        <location filename="../walletmanager.cpp" line="599"/>
         <source>Connect an external signer and try again.</source>
         <translation type="unfinished">Conecta un firmante externo e inténtalo de nuevo.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="603"/>
+        <location filename="../walletmanager.cpp" line="603"/>
         <source>More than one external signer was found. Connect only one device and try again.</source>
         <translation type="unfinished">Se encontró más de un firmante externo. Conecta solo un dispositivo e inténtalo de nuevo.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="765"/>
+        <location filename="../walletmanager.cpp" line="765"/>
         <source>More than one external signer was found. Connect only one device.</source>
         <translation type="unfinished">Se encontró más de un firmante externo. Conecta solo un dispositivo.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="768"/>
+        <location filename="../walletmanager.cpp" line="768"/>
         <source>The signer command did not return valid output. Check that the path is correct.</source>
         <translation type="unfinished">El comando del firmante no devolvió una salida válida. Verifica que la ruta sea correcta.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="857"/>
+        <location filename="../walletmanager.cpp" line="857"/>
         <source>This wallet needs to be migrated</source>
         <translation type="unfinished">Esta billetera necesita ser migrada</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="860"/>
+        <location filename="../walletmanager.cpp" line="860"/>
         <source>We couldn&apos;t find that file</source>
         <translation type="unfinished">No pudimos encontrar ese archivo</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="843"/>
-        <location filename="../walletqmlcontroller.cpp" line="863"/>
+        <location filename="../walletmanager.cpp" line="843"/>
+        <location filename="../walletmanager.cpp" line="863"/>
         <source>A wallet with this name already exists</source>
         <translation type="unfinished">Ya existe una billetera con este nombre</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="119"/>
+        <location filename="../walletmanager.cpp" line="119"/>
         <source>This wallet is still closing.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="125"/>
-        <location filename="../walletqmlcontroller.cpp" line="250"/>
-        <location filename="../walletqmlcontroller.cpp" line="555"/>
-        <location filename="../walletqmlcontroller.cpp" line="578"/>
-        <location filename="../walletqmlcontroller.cpp" line="626"/>
-        <location filename="../walletqmlcontroller.cpp" line="700"/>
-        <location filename="../walletqmlcontroller.cpp" line="721"/>
+        <location filename="../walletmanager.cpp" line="125"/>
+        <location filename="../walletmanager.cpp" line="250"/>
+        <location filename="../walletmanager.cpp" line="555"/>
+        <location filename="../walletmanager.cpp" line="578"/>
+        <location filename="../walletmanager.cpp" line="626"/>
+        <location filename="../walletmanager.cpp" line="700"/>
+        <location filename="../walletmanager.cpp" line="721"/>
         <source>Wallets are still loading. Try again in a moment.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="221"/>
+        <location filename="../walletmanager.cpp" line="221"/>
         <source>No wallet file is available to view.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="227"/>
+        <location filename="../walletmanager.cpp" line="227"/>
         <source>Wallet file not found: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="235"/>
+        <location filename="../walletmanager.cpp" line="235"/>
         <source>Could not open wallet file location.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="633"/>
+        <location filename="../walletmanager.cpp" line="633"/>
         <source>Invalid extended public key.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="660"/>
-        <location filename="../walletqmlcontroller.cpp" line="691"/>
+        <location filename="../walletmanager.cpp" line="660"/>
+        <location filename="../walletmanager.cpp" line="691"/>
         <source>Failed to import descriptors into watch-only wallet.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="839"/>
+        <location filename="../walletmanager.cpp" line="839"/>
         <source>Enter a wallet name.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="866"/>
+        <location filename="../walletmanager.cpp" line="866"/>
         <source>This wallet type is not supported</source>
         <translation type="unfinished">Este tipo de billetera no es compatible</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="868"/>
+        <location filename="../walletmanager.cpp" line="868"/>
         <source>This wallet couldn&apos;t be imported</source>
         <translation type="unfinished">No se pudo importar esta billetera</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="879"/>
+        <location filename="../walletmanager.cpp" line="879"/>
         <source>The selected backup appears to come from a legacy wallet format. It needs to be migrated before it can be used here.</source>
         <translation type="unfinished">El respaldo seleccionado parece provenir de un formato de billetera antiguo. Necesita ser migrado antes de poder usarse aquí.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="882"/>
+        <location filename="../walletmanager.cpp" line="882"/>
         <source>The selected file is no longer available at that location. Choose the backup file again and retry.</source>
         <translation type="unfinished">El archivo seleccionado ya no está disponible en esa ubicación. Elige el archivo de respaldo de nuevo e inténtalo otra vez.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="885"/>
+        <location filename="../walletmanager.cpp" line="885"/>
         <source>Importing this backup would create a wallet that already exists in your wallet directory. Remove or rename the existing wallet first, then try again.</source>
         <translation type="unfinished">Importar este respaldo crearía una billetera que ya existe en tu directorio de billeteras. Elimina o cambia el nombre de la billetera existente primero, luego inténtalo de nuevo.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="888"/>
+        <location filename="../walletmanager.cpp" line="888"/>
         <source>The file looks like a wallet backup, but this application could not verify or open it in a supported format.</source>
         <translation type="unfinished">El archivo parece ser un respaldo de billetera, pero esta aplicación no pudo verificarlo o abrirlo en un formato compatible.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="890"/>
+        <location filename="../walletmanager.cpp" line="890"/>
         <source>The selected file could not be restored as a wallet. Check that it is a valid wallet backup, then try another file.</source>
         <translation type="unfinished">El archivo seleccionado no se pudo restaurar como billetera. Verifica que sea un respaldo de billetera válido, luego intenta con otro archivo.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="901"/>
+        <location filename="../walletmanager.cpp" line="901"/>
         <source>If this is a legacy wallet backup, migrate it with the wallet migration tool before importing it here.</source>
         <translation type="unfinished">Si este es un respaldo de billetera antiguo, mígralo con la herramienta de migración de billeteras antes de importarlo aquí.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="1059"/>
+        <location filename="../walletmanager.cpp" line="1059"/>
         <source>Choose a wallet backup file.</source>
         <translation type="unfinished">Elige un archivo de respaldo de billetera.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="1064"/>
+        <location filename="../walletmanager.cpp" line="1064"/>
         <source>The selected wallet path does not exist.</source>
         <translation type="unfinished">La ruta de billetera seleccionada no existe.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="1085"/>
-        <location filename="../walletqmlcontroller.cpp" line="1093"/>
+        <location filename="../walletmanager.cpp" line="1085"/>
+        <location filename="../walletmanager.cpp" line="1093"/>
         <source>Wallet import failed.</source>
         <translation type="unfinished">No se pudo importar la billetera.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="1188"/>
+        <location filename="../walletmanager.cpp" line="1188"/>
         <source>Choose a wallet to open.</source>
         <translation type="unfinished">Elige una billetera para abrir.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="1200"/>
-        <location filename="../walletqmlcontroller.cpp" line="1254"/>
+        <location filename="../walletmanager.cpp" line="1200"/>
+        <location filename="../walletmanager.cpp" line="1254"/>
         <source>The selected wallet is not available in the wallet directory.</source>
         <translation type="unfinished">La billetera seleccionada no está disponible en el directorio de billeteras.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="1224"/>
-        <location filename="../walletqmlcontroller.cpp" line="1233"/>
+        <location filename="../walletmanager.cpp" line="1224"/>
+        <location filename="../walletmanager.cpp" line="1233"/>
         <source>Wallet could not be opened.</source>
         <translation type="unfinished">No se pudo abrir la billetera.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="1246"/>
+        <location filename="../walletmanager.cpp" line="1246"/>
         <source>Choose a wallet to update.</source>
         <translation type="unfinished">Elige una billetera para actualizar.</translation>
     </message>
     <message>
-        <location filename="../walletqmlcontroller.cpp" line="1272"/>
-        <location filename="../walletqmlcontroller.cpp" line="1287"/>
+        <location filename="../walletmanager.cpp" line="1272"/>
+        <location filename="../walletmanager.cpp" line="1287"/>
         <source>Wallet update failed.</source>
         <translation type="unfinished">No se pudo actualizar la billetera.</translation>
     </message>

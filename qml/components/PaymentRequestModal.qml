@@ -100,7 +100,7 @@ DialogPopup {
             Qt.callLater(function() {
                 if (!root || !requestWallet || requestWallet !== root.wallet) return
                 requestWallet.usePaymentRequestAsTemplate(requestId)
-                ApplicationModels.walletController.requestOpenReceive(requestWallet)
+                ApplicationModels.walletManager.requestOpenReceive(requestWallet)
             })
         }
     }
