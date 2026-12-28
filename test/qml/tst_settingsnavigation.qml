@@ -1189,6 +1189,7 @@ TestCase {
         verify(developerRow !== null)
         compare(developerRow.visible, true)
         compare(developerRow.enabled, true)
+        compare(findChild(view, "aboutVersionRow").showDivider, true)
         developerRow.clicked()
         const developerPage = findChild(view, "settingsDeveloper")
         verify(developerPage !== null)
@@ -1202,6 +1203,9 @@ TestCase {
         compare(scriptThreadsField.text, String(optionsModel.scriptThreads))
         compare(scriptThreadsField.validator.bottom, optionsModel.minScriptThreads)
         compare(scriptThreadsField.validator.top, optionsModel.maxScriptThreads)
+
+        findChild(developerPage, "settingsDeveloperBack").clicked()
+        tryCompare(view.pageContainer, "depth", 1)
     }
 
     function test_rpcConsoleToolIconsHaveTooltips() {

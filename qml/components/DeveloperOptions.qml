@@ -40,27 +40,22 @@ ColumnLayout {
             errorText: root.dbcacheError
             fieldObjectName: "developerDbcacheField"
             fieldWidth: 88
-            maximumLength: 5
             text: root.dbcacheText
-            validator: IntValidator {
+            validator: IntegerInputValidator {
+                id: dbcacheValidator
                 bottom: ApplicationModels.optionsModel.minDbcacheSizeMiB
                 top: ApplicationModels.optionsModel.maxDbcacheSizeMiB
+                onInputRejected: dbcacheRow.editingFinished()
             }
             onTextEdited: function(text) {
                 root.dbcacheText = text
                 root.dbcacheError = ""
             }
             onEditingFinished: {
-                const value = parseInt(dbcacheRow.text)
-                if (isNaN(value) || value < ApplicationModels.optionsModel.minDbcacheSizeMiB
-                        || value > ApplicationModels.optionsModel.maxDbcacheSizeMiB) {
-                    root.dbcacheError = qsTr("This is not a valid cache size. Please choose a value between %1 and %2 MiB.")
-                        .arg(ApplicationModels.optionsModel.minDbcacheSizeMiB).arg(ApplicationModels.optionsModel.maxDbcacheSizeMiB)
-                    return
+                root.dbcacheError = ApplicationModels.optionsModel.commitDbcacheSizeMiB(dbcacheRow.text, dbcacheValidator.locale)
+                if (root.dbcacheError.length === 0) {
+                    root.dbcacheText = String(ApplicationModels.optionsModel.dbcacheSizeMiB)
                 }
-                ApplicationModels.optionsModel.dbcacheSizeMiB = value
-                root.dbcacheText = String(value)
-                root.dbcacheError = ""
             }
         }
 
@@ -74,27 +69,22 @@ ColumnLayout {
             errorText: root.scriptThreadsError
             fieldObjectName: "developerScriptThreadsField"
             fieldWidth: 88
-            maximumLength: 5
             text: root.scriptThreadsText
-            validator: IntValidator {
+            validator: IntegerInputValidator {
+                id: scriptThreadsValidator
                 bottom: ApplicationModels.optionsModel.minScriptThreads
                 top: ApplicationModels.optionsModel.maxScriptThreads
+                onInputRejected: scriptThreadsRow.editingFinished()
             }
             onTextEdited: function(text) {
                 root.scriptThreadsText = text
                 root.scriptThreadsError = ""
             }
             onEditingFinished: {
-                const value = parseInt(scriptThreadsRow.text)
-                if (isNaN(value) || value < ApplicationModels.optionsModel.minScriptThreads
-                        || value > ApplicationModels.optionsModel.maxScriptThreads) {
-                    root.scriptThreadsError = qsTr("This is not a valid thread count. Please choose a value between %1 and %2 threads.")
-                        .arg(ApplicationModels.optionsModel.minScriptThreads).arg(ApplicationModels.optionsModel.maxScriptThreads)
-                    return
+                root.scriptThreadsError = ApplicationModels.optionsModel.commitScriptThreads(scriptThreadsRow.text, scriptThreadsValidator.locale)
+                if (root.scriptThreadsError.length === 0) {
+                    root.scriptThreadsText = String(ApplicationModels.optionsModel.scriptThreads)
                 }
-                ApplicationModels.optionsModel.scriptThreads = value
-                root.scriptThreadsText = String(value)
-                root.scriptThreadsError = ""
             }
         }
     }

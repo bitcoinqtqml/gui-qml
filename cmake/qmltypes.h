@@ -18,6 +18,7 @@
 #include <qml/controls/linegraph.h>
 #include <qml/datelocale.h>
 #include <qml/localeformat.h>
+#include <qml/localeinteger.h>
 #include <qml/models/activityfilterproxymodel.h>
 #include <qml/models/addresslistmodel.h>
 #include <qml/models/banlistmodel.h>
@@ -128,6 +129,12 @@ struct QmlFileDialogForeign {
     Q_GADGET
     QML_FOREIGN(QmlFileDialog)
     QML_NAMED_ELEMENT(AppFileDialog)
+};
+
+struct IntegerInputValidatorForeign {
+    Q_GADGET
+    QML_FOREIGN(IntegerInputValidator)
+    QML_NAMED_ELEMENT(IntegerInputValidator)
 };
 
 struct BlockClockDialForeign {

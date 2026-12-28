@@ -25,17 +25,6 @@ SettingsPage {
         return qsTr("%1 MB").arg(Number(valueMb).toLocaleString(Qt.locale(), "f", decimals))
     }
 
-    function validateMempoolSize(valueMb) {
-        if (isNaN(valueMb)
-                || valueMb < ApplicationModels.optionsModel.minMaxMempoolSizeMB
-                || valueMb > ApplicationModels.optionsModel.maxMaxMempoolSizeMB) {
-            return qsTr("Choose a value between %1 MB and %2 MB.")
-                .arg(ApplicationModels.optionsModel.minMaxMempoolSizeMB)
-                .arg(ApplicationModels.optionsModel.maxMaxMempoolSizeMB)
-        }
-        return ""
-    }
-
     ToastBanner {
         objectName: "mempoolRestartNotice"
         shown: ApplicationModels.optionsModel.mempoolSettingsDirty
@@ -73,9 +62,11 @@ SettingsPage {
             fieldObjectName: "mempoolSizeLimitInput"
             fieldWidth: 80
             text: root.mempoolSizeText
-            validator: IntValidator {
+            validator: IntegerInputValidator {
+                id: mempoolSizeValidator
                 bottom: ApplicationModels.optionsModel.minMaxMempoolSizeMB
                 top: ApplicationModels.optionsModel.maxMaxMempoolSizeMB
+                onInputRejected: mempoolSizeRow.editingFinished()
             }
             inputMethodHints: Qt.ImhDigitsOnly
             errorText: root.mempoolSizeError
@@ -88,11 +79,10 @@ SettingsPage {
                 root.mempoolSizeError = ""
             }
             onEditingFinished: {
-                const parsed = parseInt(mempoolSizeRow.text, 10)
-                root.mempoolSizeError = root.validateMempoolSize(parsed)
+                root.mempoolSizeError = ApplicationModels.optionsModel.commitMaxMempoolSizeMB(
+                    mempoolSizeRow.text, mempoolSizeValidator.locale)
                 if (root.mempoolSizeError.length === 0) {
-                    ApplicationModels.optionsModel.maxMempoolSizeMB = parsed
-                    root.mempoolSizeText = String(parsed)
+                    root.mempoolSizeText = String(ApplicationModels.optionsModel.maxMempoolSizeMB)
                 }
             }
         }
