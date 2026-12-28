@@ -339,6 +339,12 @@ struct WalletQmlControllerForeign {
     QML_ANONYMOUS
 };
 
+struct OpenWalletsModelForeign {
+    Q_GADGET
+    QML_FOREIGN(OpenWalletsModel)
+    QML_ANONYMOUS
+};
+
 struct GlobalSettingsForeign {
     Q_GADGET
     QML_FOREIGN(GlobalSettings)

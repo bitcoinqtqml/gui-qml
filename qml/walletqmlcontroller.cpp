@@ -38,6 +38,7 @@
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QMetaObject>
+#include <QQmlEngine>
 #include <QRegularExpression>
 #include <QStringList>
 #include <QTimer>
@@ -209,6 +210,69 @@ QString ResolveManagedWalletReference(interfaces::WalletLoader& loader, const QS
 }
 } // namespace
 
+OpenWalletsModel::OpenWalletsModel(QObject* parent)
+    : QAbstractListModel(parent)
+{
+    QQmlEngine::setObjectOwnership(this, QQmlEngine::CppOwnership);
+}
+
+int OpenWalletsModel::rowCount(const QModelIndex& parent) const
+{
+    return parent.isValid() ? 0 : static_cast<int>(m_wallets.size());
+}
+
+QVariant OpenWalletsModel::data(const QModelIndex& index, int role) const
+{
+    if (!index.isValid() || index.parent().isValid() || index.column() != 0
+        || index.row() < 0 || index.row() >= static_cast<int>(m_wallets.size())) {
+        return {};
+    }
+    if (role == WalletRole) {
+        return QVariant::fromValue(m_wallets[static_cast<size_t>(index.row())]);
+    }
+    return {};
+}
+
+QHash<int, QByteArray> OpenWalletsModel::roleNames() const
+{
+    return {
+        {WalletRole, QByteArrayLiteral("wallet")},
+    };
+}
+
+void OpenWalletsModel::appendWallet(WalletQmlModel* wallet)
+{
+    if (!wallet || !wallet->available()) return;
+    if (std::find(m_wallets.begin(), m_wallets.end(), wallet) != m_wallets.end()) {
+        return;
+    }
+    QQmlEngine::setObjectOwnership(wallet, QQmlEngine::CppOwnership);
+    const int row = static_cast<int>(m_wallets.size());
+    beginInsertRows(QModelIndex{}, row, row);
+    m_wallets.push_back(wallet);
+    endInsertRows();
+    connect(wallet, &WalletQmlModel::availableChanged, this, [this, wallet]() {
+        if (!wallet->available()) {
+            removeWallet(wallet);
+        }
+    });
+    connect(wallet, &QObject::destroyed, this, [this, wallet]() {
+        removeWallet(wallet);
+    });
+}
+
+void OpenWalletsModel::removeWallet(WalletQmlModel* wallet)
+{
+    if (!wallet) return;
+    const auto it = std::find(m_wallets.begin(), m_wallets.end(), wallet);
+    if (it == m_wallets.end()) return;
+    disconnect(wallet, nullptr, this, nullptr);
+    const int row = static_cast<int>(it - m_wallets.begin());
+    beginRemoveRows(QModelIndex{}, row, row);
+    m_wallets.erase(it);
+    endRemoveRows();
+}
+
 WalletQmlController::WalletQmlController(NodeSession& session, PreferencesStore& preferences, const UrlOpener& url_opener, QObject* parent)
     : QObject(parent)
     , m_session(session)
@@ -222,6 +286,7 @@ WalletQmlController::WalletQmlController(NodeSession& session, PreferencesStore&
     , m_load_notifications(std::make_shared<WalletLoadNotifications>())
     , m_url_opener(url_opener)
 {
+    QQmlEngine::setObjectOwnership(m_empty_wallet, QQmlEngine::CppOwnership);
     m_empty_wallet->setNodeSession(&m_session);
     m_preferences.post([target = m_drain_target](QSettings& settings) {
         QHash<QString, QString> aliases;
@@ -569,7 +634,9 @@ void WalletQmlController::checkShutdownFinished()
 
 void WalletQmlController::registerWalletModel(WalletQmlModel* wallet_model)
 {
-    if (wallet_model && wallet_model->backup()) {
+    if (!wallet_model) return;
+    QQmlEngine::setObjectOwnership(wallet_model, QQmlEngine::CppOwnership);
+    if (wallet_model->backup()) {
         wallet_model->backup()->setFileGuard(m_backup_file_guard);
     }
     connect(wallet_model, &WalletQmlModel::walletUnloaded, this, [this, wallet_model]() {
@@ -608,6 +675,7 @@ void WalletQmlController::removeWalletModel(WalletQmlModel* wallet_model, bool r
     }
     // Select the next wallet before dropping this one, so views never see a
     // selected wallet that is no longer open.
+    m_open_wallets_model.removeWallet(wallet_model);
     Q_EMIT openWalletsChanged();
 
     Q_EMIT walletLoadStateChanged(wallet_name,
@@ -679,6 +747,7 @@ WalletQmlModel* WalletQmlController::addOrSelectWalletModel(LoadedWallet loaded,
         }
         m_wallets.push_back(wallet_model);
     }
+    m_open_wallets_model.appendWallet(wallet_model);
     Q_EMIT openWalletsChanged();
     subscribeWalletInfo(wallet_model);
     Q_EMIT walletLoadStateChanged(loaded_wallet_name,
@@ -1327,6 +1396,10 @@ void WalletQmlController::initialize()
                 }
                 if (!self->m_wallets.empty()) {
                     self->m_selected_wallet = self->m_wallets.front();
+                    const auto initial_wallets = self->m_wallets;
+                    for (WalletQmlModel* wallet_model : initial_wallets) {
+                        self->m_open_wallets_model.appendWallet(wallet_model);
+                    }
                     Q_EMIT self->openWalletsChanged();
                     self->setWalletLoaded(true);
                     self->setNoWalletsFound(false);

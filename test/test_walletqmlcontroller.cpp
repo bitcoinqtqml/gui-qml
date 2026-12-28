@@ -22,9 +22,11 @@
 #include <wallet/types.h>
 #include <wallet/walletutil.h>
 
+#include <QAbstractItemModelTester>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QQmlEngine>
 #include <QScopeGuard>
 #include <QSemaphore>
 #include <QTemporaryDir>
@@ -372,6 +374,7 @@ private Q_SLOTS:
     void openWalletLocationReportsOpenFailure();
     void openWalletLocationReportsMissingWalletPath();
     void openWalletLocationReportsMissingWallet();
+    void openWalletsModelTracksOpenUnloadAndCloseIncrementally();
 };
 
 void WalletQmlControllerTests::initTestCase()
@@ -2121,6 +2124,127 @@ void WalletQmlControllerTests::openWalletLocationReportsMissingWallet()
 
     QVERIFY(!controller.openWalletLocation(nullptr));
     QCOMPARE(controller.walletLocationOpenError(), QString{"No wallet file is available to view."});
+}
+
+void WalletQmlControllerTests::openWalletsModelTracksOpenUnloadAndCloseIncrementally()
+{
+    FakeWallet::State alpha_state;
+    FakeWallet::State beta_state;
+    FakeWallet::State gamma_state;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    loader.wallet_dir_entries = {{"gamma_wallet", "sqlite"}};
+    loader.get_wallets_fn = [&]() {
+        std::vector<std::unique_ptr<interfaces::Wallet>> wallets;
+        wallets.emplace_back(std::make_unique<FakeWallet>("alpha_wallet", &alpha_state));
+        wallets.emplace_back(std::make_unique<FakeWallet>("beta_wallet", &beta_state));
+        return wallets;
+    };
+    loader.load_wallet_fn = [&](const std::string& name, std::vector<bilingual_str>&) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        if (name == "gamma_wallet") {
+            return std::unique_ptr<interfaces::Wallet>{std::make_unique<FakeWallet>("gamma_wallet", &gamma_state)};
+        }
+        return util::Error{Untranslated("Unexpected loadWallet call")};
+    };
+    ConfigureExpectedControllerInitialization(node, loader);
+
+    DrainingWalletController controller(node);
+    OpenWalletsModel* model = controller.openWalletsModel();
+    QVERIFY(model != nullptr);
+    QCOMPARE(QQmlEngine::objectOwnership(model), QQmlEngine::CppOwnership);
+    QCOMPARE(model->roleNames().value(OpenWalletsModel::WalletRole), QByteArrayLiteral("wallet"));
+
+    QAbstractItemModelTester tester(model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+    QSignalSpy inserted_spy(model, &QAbstractItemModel::rowsInserted);
+    QSignalSpy removed_spy(model, &QAbstractItemModel::rowsRemoved);
+    QSignalSpy reset_spy(model, &QAbstractItemModel::modelReset);
+
+    controller.initialize();
+    QCOMPARE(reset_spy.count(), 0);
+    QCOMPARE(removed_spy.count(), 0);
+    QCOMPARE(inserted_spy.count(), 2);
+    QCOMPARE(inserted_spy.at(0).at(1).toInt(), 0);
+    QCOMPARE(inserted_spy.at(0).at(2).toInt(), 0);
+    QCOMPARE(inserted_spy.at(1).at(1).toInt(), 1);
+    QCOMPARE(inserted_spy.at(1).at(2).toInt(), 1);
+    QCOMPARE(model->rowCount(), 2);
+
+    auto* alpha_model = model->data(model->index(0, 0), OpenWalletsModel::WalletRole).value<WalletQmlModel*>();
+    auto* beta_model = model->data(model->index(1, 0), OpenWalletsModel::WalletRole).value<WalletQmlModel*>();
+    QVERIFY(alpha_model != nullptr);
+    QVERIFY(beta_model != nullptr);
+    QCOMPARE(alpha_model->name(), QStringLiteral("alpha_wallet"));
+    QCOMPARE(beta_model->name(), QStringLiteral("beta_wallet"));
+    QCOMPARE(QQmlEngine::objectOwnership(alpha_model), QQmlEngine::CppOwnership);
+    QCOMPARE(QQmlEngine::objectOwnership(beta_model), QQmlEngine::CppOwnership);
+
+    // Opening another wallet inserts a single row at the end without resetting.
+    inserted_spy.clear();
+    QSignalSpy load_succeeded(&controller, &WalletQmlController::walletLoadSucceeded);
+    controller.setSelectedWallet("gamma_wallet", "sqlite");
+    QTRY_COMPARE_WITH_TIMEOUT(load_succeeded.count(), 1, 5000);
+    QCOMPARE(reset_spy.count(), 0);
+    QCOMPARE(inserted_spy.count(), 1);
+    QCOMPARE(inserted_spy.at(0).at(1).toInt(), 2);
+    QCOMPARE(inserted_spy.at(0).at(2).toInt(), 2);
+    QCOMPARE(model->rowCount(), 3);
+    auto* gamma_model = model->data(model->index(2, 0), OpenWalletsModel::WalletRole).value<WalletQmlModel*>();
+    QVERIFY(gamma_model != nullptr);
+    QCOMPARE(gamma_model->name(), QStringLiteral("gamma_wallet"));
+    QCOMPARE(QQmlEngine::objectOwnership(gamma_model), QQmlEngine::CppOwnership);
+
+    // External unload removes the wallet immediately when available flips false,
+    // before the queued walletUnloaded handler drops it from openWallets.
+    QTRY_VERIFY(alpha_state.hasUnload());
+    removed_spy.clear();
+    bool saw_removed_while_still_open{false};
+    QMetaObject::Connection unload_check = QObject::connect(
+        model, &QAbstractItemModel::rowsRemoved, &controller,
+        [&](const QModelIndex&, int first, int last) {
+            if (first == 0 && last == 0 && !alpha_model->available() && controller.isWalletOpen("alpha_wallet")) {
+                saw_removed_while_still_open = true;
+            }
+        });
+    alpha_state.notifyUnload();
+    QTRY_COMPARE(removed_spy.count(), 1);
+    QVERIFY(saw_removed_while_still_open);
+    QObject::disconnect(unload_check);
+    QTRY_VERIFY(!controller.isWalletOpen("alpha_wallet"));
+    QCOMPARE(removed_spy.count(), 1);
+    QCOMPARE(reset_spy.count(), 0);
+    QCOMPARE(model->rowCount(), 2);
+    QCOMPARE(model->data(model->index(0, 0), OpenWalletsModel::WalletRole).value<WalletQmlModel*>(), beta_model);
+    QCOMPARE(model->data(model->index(1, 0), OpenWalletsModel::WalletRole).value<WalletQmlModel*>(), gamma_model);
+
+    // Closing the selected wallet updates selection before removing its row.
+    controller.setSelectedWallet("beta_wallet", "sqlite");
+    QCOMPARE(controller.selectedWallet(), beta_model);
+    removed_spy.clear();
+    WalletQmlModel* selected_during_remove{nullptr};
+    QMetaObject::Connection close_check = QObject::connect(
+        model, &QAbstractItemModel::rowsRemoved, &controller,
+        [&](const QModelIndex&, int, int) {
+            selected_during_remove = controller.selectedWallet();
+        });
+    controller.closeWallet("beta_wallet");
+    QObject::disconnect(close_check);
+    QCOMPARE(removed_spy.count(), 1);
+    QCOMPARE(removed_spy.at(0).at(1).toInt(), 0);
+    QCOMPARE(removed_spy.at(0).at(2).toInt(), 0);
+    QCOMPARE(selected_during_remove, gamma_model);
+    QCOMPARE(reset_spy.count(), 0);
+    QCOMPARE(model->rowCount(), 1);
+    QCOMPARE(model->data(model->index(0, 0), OpenWalletsModel::WalletRole).value<WalletQmlModel*>(), gamma_model);
+
+    // Unloading all wallets removes remaining rows incrementally without reset.
+    removed_spy.clear();
+    controller.unloadWallets();
+    QCOMPARE(removed_spy.count(), 1);
+    QCOMPARE(removed_spy.at(0).at(1).toInt(), 0);
+    QCOMPARE(removed_spy.at(0).at(2).toInt(), 0);
+    QCOMPARE(reset_spy.count(), 0);
+    QCOMPARE(model->rowCount(), 0);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

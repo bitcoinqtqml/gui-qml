@@ -43,29 +43,6 @@ Page {
         return null
     }
 
-    // Mirror walletController.openWallets in a ListModel so the Repeater
-    // creates or destroys only the views of wallets that opened or closed.
-    // A wallet that is unloading loses its view at once, before the
-    // controller drops it from the list.
-    function syncOpenWallets() {
-        const wallets = ApplicationModels.walletController.openWallets.filter(function(wallet) {
-            return wallet.available !== false
-        })
-        for (let index = openWalletsModel.count - 1; index >= 0; --index) {
-            if (wallets.indexOf(openWalletsModel.get(index).wallet) < 0) openWalletsModel.remove(index)
-        }
-        for (let index = 0; index < wallets.length; ++index) {
-            let known = false
-            for (let row = 0; row < openWalletsModel.count; ++row) {
-                if (openWalletsModel.get(row).wallet === wallets[index]) {
-                    known = true
-                    break
-                }
-            }
-            if (!known) openWalletsModel.append({ "wallet": wallets[index] })
-        }
-    }
-
     function walletTabButton(tab) {
         if (tab === WalletView.Send) return sendTabButton
         if (tab === WalletView.Receive) return receiveTabButton
@@ -92,7 +69,6 @@ Page {
     }
 
     onActiveViewChanged: root.showActiveViewTab()
-    Component.onCompleted: root.syncOpenWallets()
 
     function navigateToTransaction(txid, outputIndex) {
         if (root.activeView) root.activeView.navigateToTransaction(txid, outputIndex)
@@ -222,13 +198,8 @@ Page {
         Qt.callLater(settingsLoader.applyPendingRoute)
     }
 
-    ListModel { id: openWalletsModel }
-
     Connections {
         target: ApplicationModels.walletController
-        function onOpenWalletsChanged() {
-            root.syncOpenWallets()
-        }
         function onWalletLoadStateChanged(name, state, error) {
             if (state === WalletListModel.LoadError) {
                 loadErrorPopup.message = error
@@ -459,7 +430,7 @@ Page {
 
             Repeater {
                 id: walletViews
-                model: openWalletsModel
+                model: ApplicationModels.walletController.openWalletsModel
                 onCountChanged: root.showActiveViewTab()
 
                 WalletView {
@@ -476,14 +447,6 @@ Page {
                         if (active) root.showSettingsSection("wallet")
                     }
                     onWalletSelectionRequested: root.openWalletSelection()
-
-                    Connections {
-                        target: walletView.wallet
-                        ignoreUnknownSignals: true
-                        function onAvailableChanged() {
-                            Qt.callLater(root.syncOpenWallets)
-                        }
-                    }
                 }
             }
         }
