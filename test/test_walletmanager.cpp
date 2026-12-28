@@ -1260,7 +1260,7 @@ void WalletManagerTests::reopenedWalletRecoversWhileItsCancelledJobWaits()
         return ImportRescanResult{ImportRescanResult::Status::Done};
     });
     controller.initialize();
-    QVERIFY(first_started.tryAcquire(1, 5000));
+    QTRY_VERIFY_WITH_TIMEOUT(first_started.available() > 0, 5000);
 
     QPointer<QObject> closed;
     for (QObject* wallet : controller.openWallets()) {
@@ -1418,7 +1418,7 @@ void WalletManagerTests::interruptedImportStaysPendingWhenItsWalletCloses()
         return ImportRescanResult{};
     });
     controller.initialize();
-    QVERIFY(started.tryAcquire(1, 5000));
+    QTRY_VERIFY_WITH_TIMEOUT(started.available() > 0, 5000);
 
     controller.closeWallet("pending_wallet");
     QTRY_COMPARE_WITH_TIMEOUT(wallet_state.remove_calls.load(), 1, 5000);
