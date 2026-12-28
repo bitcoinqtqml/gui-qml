@@ -12,11 +12,11 @@
 #include <qml/core_settings.h>
 #include <qml/datadir.h>
 #include <qml/guiconstants.h>
-#include <qml/legacy_settings_migration.h>
 #include <univalue.h>
 
 #include <algorithm>
 #include <cassert>
+#include <utility>
 
 #include <QDebug>
 #include <QEventLoop>
@@ -77,14 +77,6 @@ bool TokenLooksLikePath(const QString& token)
            QDir::isAbsolutePath(token);
 }
 
-constexpr const char* MONEY_FONT_EMBEDDED{"embedded"};
-constexpr const char* MONEY_FONT_BEST_SYSTEM{"best_system"};
-
-int NormalizeDisplayUnit(int display_unit)
-{
-    return display_unit >= 0 && display_unit <= 3 ? display_unit : 0;
-}
-
 bool IsThirdPartyTransactionUrlSchemeAllowed(const QUrl& url)
 {
     const QString scheme = url.scheme().toLower();
@@ -103,29 +95,6 @@ QVariantMap CoreSettingStatusesForNames(const QVariantMap& statuses, const QStri
     return subset;
 }
 } // namespace
-
-struct OptionsQmlModel::Snapshot : RuntimeNodeSettings::Snapshot {
-    int display_unit;
-    QString transaction_urls;
-    QString money_font;
-    bool hide_amounts;
-};
-
-OptionsQmlModel::Snapshot OptionsQmlModel::readSnapshot(RuntimeNodeSettings::Snapshot core, QSettings& settings)
-{
-    Snapshot result{std::move(core), 0, {}, {}, false};
-    if (result.language.isEmpty() && result.allow_language_fallback) {
-        result.language = settings.value(SettingsKeys::LANGUAGE,
-            QmlLegacySettings::ReadLegacyGuiLanguage(result.chain)).toString();
-    }
-    const int fallback = QmlLegacySettings::ReadLegacyGuiDisplayUnit(result.chain, 0);
-    result.display_unit = NormalizeDisplayUnit(settings.value(SettingsKeys::DISPLAY_UNIT, fallback).toInt());
-    result.transaction_urls = settings.value(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS, "").toString();
-    result.money_font = settings.value(SettingsKeys::MONEY_FONT_CHOICE, MONEY_FONT_EMBEDDED).toString();
-    if (result.money_font != MONEY_FONT_EMBEDDED && result.money_font != MONEY_FONT_BEST_SYSTEM) result.money_font = MONEY_FONT_EMBEDDED;
-    result.hide_amounts = settings.value(SettingsKeys::HIDE_AMOUNTS, false).toBool();
-    return result;
-}
 
 OptionsQmlModel::OptionsQmlModel(NodeSession& session, PreferencesStore& preferences, ArgsManager& args)
     : m_runtime{session, args, preferences.strand()},
@@ -192,7 +161,7 @@ void OptionsQmlModel::setPending(bool pending)
     Q_EMIT settingsPendingChanged();
 }
 
-void OptionsQmlModel::applySnapshot(Snapshot snapshot)
+void OptionsQmlModel::applySnapshot(RuntimeNodeSettings::Snapshot snapshot, std::optional<ApplicationPreferences> display)
 {
     const bool initial = !m_ready;
     const DirtySnapshot before = dirtySnapshot();
@@ -204,10 +173,6 @@ void OptionsQmlModel::applySnapshot(Snapshot snapshot)
     const bool default_data_dir_changed = m_default_data_dir != snapshot.default_data_dir;
     const bool custom_data_dir_changed = m_custom_datadir_string != snapshot.custom_data_dir;
     const bool language_changed = m_language != snapshot.language;
-    const bool display_unit_changed = m_display_unit != snapshot.display_unit;
-    const bool transaction_urls_changed = m_third_party_transaction_urls != snapshot.transaction_urls;
-    const bool hide_amounts_changed = m_hide_amounts != snapshot.hide_amounts;
-    const bool money_font_changed = m_money_font_choice != snapshot.money_font;
     m_core_setting_statuses = std::move(snapshot.statuses);
     m_applying_snapshot = true;
     m_core_settings.clearTouchedSettings();
@@ -222,10 +187,8 @@ void OptionsQmlModel::applySnapshot(Snapshot snapshot)
     m_custom_datadir_string = std::move(snapshot.custom_data_dir);
     m_language = std::move(snapshot.language);
     const bool languages_changed = listLanguage(m_language);
-    m_display_unit = snapshot.display_unit;
-    m_third_party_transaction_urls = std::move(snapshot.transaction_urls);
-    m_money_font_choice = std::move(snapshot.money_font);
-    m_hide_amounts = snapshot.hide_amounts;
+    m_chain = std::move(snapshot.chain);
+    if (display) std::swap(m_display, *display);
     m_ready = true;
     if (initial) {
         resetDirtySnapshots();
@@ -242,13 +205,7 @@ void OptionsQmlModel::applySnapshot(Snapshot snapshot)
     if (custom_data_dir_changed) Q_EMIT customDataDirStringChanged(m_custom_datadir_string);
     if (languages_changed) Q_EMIT availableLanguagesChanged();
     if (language_changed) Q_EMIT languageChanged();
-    if (display_unit_changed) Q_EMIT displayUnitChanged(m_display_unit);
-    if (transaction_urls_changed) Q_EMIT thirdPartyTransactionUrlsChanged();
-    if (hide_amounts_changed) Q_EMIT hideAmountsChanged();
-    if (money_font_changed) {
-        Q_EMIT moneyFontChoiceChanged();
-        Q_EMIT moneyFontChanged();
-    }
+    if (display) emitPreferenceChanges(*display);
     refreshCoreSettingStatuses();
     emitDirtySignals(before);
     if (initial) Q_EMIT settingsReadyChanged();
@@ -256,43 +213,40 @@ void OptionsQmlModel::applySnapshot(Snapshot snapshot)
 
 void OptionsQmlModel::runCommand(RuntimeNodeSettings::Command command,
                                  std::function<void(bool)> on_finished,
-                                 std::function<QString(QSettings&)> gui_command)
+                                 std::optional<QString> language)
 {
     if (m_stopping) return;
     if (m_pending_commands++ == 0) setError({});
     const quint64 revision = ++m_command_revision;
+    const bool initial = !m_ready;
     setPending(true);
     // Both posts use the same FIFO. The second sees the completed Core
     // operation, so a failed language override never updates the GUI key.
     auto core = std::make_shared<RuntimeNodeSettings::Result>();
     const bool posted = m_runtime.post(std::move(command), [core](auto result) { *core = std::move(result); }) &&
-        m_preferences.post([alive = m_alive, core, gui_command = std::move(gui_command),
+        m_preferences.post([alive = m_alive, core, language, initial,
                             on_finished = std::move(on_finished), revision](QSettings& settings) mutable {
-            std::optional<std::pair<Snapshot, QString>> result;
-            std::exception_ptr failure = core->failure;
+            std::optional<ApplicationPreferences> display;
             try {
                 if (core->snapshot) {
-                    if (core->error.isEmpty() && gui_command) core->error = gui_command(settings);
-                    result.emplace(readSnapshot(std::move(*core->snapshot), settings), core->error);
+                    auto& snapshot = *core->snapshot;
+                    if (initial) display = ApplicationPreferences::Read(settings, snapshot.chain);
+                    if (core->error.isEmpty() && language) core->error = ApplicationPreferences::SaveLanguage(settings, *language);
+                    if (snapshot.language.isEmpty() && snapshot.allow_language_fallback) {
+                        snapshot.language = ApplicationPreferences::ReadLanguage(settings, snapshot.chain);
+                    }
                 }
             } catch (...) {
-                failure = std::current_exception();
+                core->failure = std::current_exception();
             }
-            guithread::PostToGui([alive, revision, result = std::move(result), failure, on_finished = std::move(on_finished)]() mutable {
+            guithread::PostToGui([alive, revision, core, display = std::move(display), on_finished = std::move(on_finished)]() mutable {
                 auto* self = alive->load(std::memory_order_acquire);
                 if (!self) return;
-                bool ok{false};
-                if (failure) {
-                    try { std::rethrow_exception(failure); }
-                    catch (const std::exception& error) { self->setError(QString::fromUtf8(error.what())); }
-                    catch (...) { self->setError(tr("Unable to load or save settings.")); }
-                } else if (result) {
-                    if (revision == self->m_command_revision) self->applySnapshot(std::move(result->first));
-                    if (!result->second.isEmpty()) self->setError(result->second);
-                    else ok = true;
+                if (!core->failure && core->snapshot && revision == self->m_command_revision) {
+                    self->applySnapshot(std::move(*core->snapshot), std::move(display));
                 }
-                if (--self->m_pending_commands == 0) self->setPending(false);
-                if (on_finished) on_finished(ok);
+                self->finishCommand(core->error, core->failure);
+                if (on_finished) on_finished(!core->failure && core->error.isEmpty());
             });
         });
     if (!posted) {
@@ -565,18 +519,6 @@ QString SignerPathError(const QString& normalized_path)
     return {};
 }
 
-QString SaveGuiSetting(QSettings& settings, const QString& key, const QVariant& value)
-{
-    const QVariant previous = settings.value(key);
-    if (value.isValid()) settings.setValue(key, value);
-    else settings.remove(key);
-    settings.sync();
-    if (settings.status() == QSettings::NoError) return {};
-    if (previous.isValid()) settings.setValue(key, previous);
-    else settings.remove(key);
-    settings.sync();
-    return QObject::tr("Unable to save application settings.");
-}
 } // namespace
 
 void OptionsQmlModel::setExternalSignerPath(const QString& path)
@@ -816,12 +758,57 @@ QString OptionsQmlModel::languageCoverageNote(const QString& locale_tag) const
     return tr("Partially translated (%1%)").arg(percent);
 }
 
-void OptionsQmlModel::persistGuiSetting(const QString& key, const QVariant& value)
+void OptionsQmlModel::finishCommand(const QString& error, std::exception_ptr failure)
+{
+    if (failure) {
+        try { std::rethrow_exception(failure); }
+        catch (const std::exception& e) { setError(QString::fromUtf8(e.what())); }
+        catch (...) { setError(tr("Unable to load or save settings.")); }
+    } else if (!error.isEmpty()) {
+        setError(error);
+    }
+    if (--m_pending_commands == 0) setPending(false);
+}
+
+void OptionsQmlModel::emitPreferenceChanges(const ApplicationPreferences& previous)
+{
+    if (previous.display_unit != m_display.display_unit) Q_EMIT displayUnitChanged(m_display.display_unit);
+    if (previous.transaction_urls != m_display.transaction_urls) Q_EMIT thirdPartyTransactionUrlsChanged();
+    if (previous.hide_amounts != m_display.hide_amounts) Q_EMIT hideAmountsChanged();
+    if (previous.money_font != m_display.money_font) {
+        Q_EMIT moneyFontChoiceChanged();
+        Q_EMIT moneyFontChanged();
+    }
+}
+
+void OptionsQmlModel::persistPreference(ApplicationPreferences::Field field)
 {
     if (!m_ready || m_stopping || m_validation_pending) return;
-    runCommand({}, {}, [key, value](QSettings& settings) {
-        return SaveGuiSetting(settings, key, value);
+    if (m_pending_commands++ == 0) setError({});
+    // A display edit must not invalidate an in-flight node rollback or vice versa.
+    const quint64 revision = ++m_preference_revision;
+    setPending(true);
+    const bool posted = m_preferences.post([alive = m_alive, requested = m_display, field, chain = m_chain, revision](QSettings& settings) {
+        std::optional<ApplicationPreferences> saved;
+        QString error;
+        std::exception_ptr failure;
+        try {
+            error = requested.save(settings, field);
+            saved = ApplicationPreferences::Read(settings, chain);
+        } catch (...) {
+            failure = std::current_exception();
+        }
+        guithread::PostToGui([alive, revision, saved = std::move(saved), error, failure]() mutable {
+            auto* self = alive->load(std::memory_order_acquire);
+            if (!self) return;
+            if (saved && revision == self->m_preference_revision) {
+                std::swap(self->m_display, *saved);
+                self->emitPreferenceChanges(*saved);
+            }
+            self->finishCommand(error, failure);
+        });
     });
+    if (!posted && --m_pending_commands == 0) setPending(false);
 }
 
 void OptionsQmlModel::setLanguage(const QString& new_language)
@@ -830,9 +817,7 @@ void OptionsQmlModel::setLanguage(const QString& new_language)
     m_language = new_language;
     Q_EMIT languageChanged();
     runCommand(RuntimeNodeSettings::SaveOverride(QStringLiteral("lang"), common::SettingsValue{new_language.toStdString()}),
-               {}, [new_language](QSettings& settings) {
-        return SaveGuiSetting(settings, SettingsKeys::LANGUAGE, new_language);
-    });
+               {}, new_language);
 }
 
 QString OptionsQmlModel::languageSummary() const
@@ -866,25 +851,25 @@ QString OptionsQmlModel::languageLabel(const QString& locale_tag) const
 
 void OptionsQmlModel::setDisplayUnit(int new_display_unit)
 {
-    new_display_unit = NormalizeDisplayUnit(new_display_unit);
-    if (!m_ready || m_stopping || m_validation_pending || new_display_unit == m_display_unit) return;
-    m_display_unit = new_display_unit;
-    Q_EMIT displayUnitChanged(m_display_unit);
-    persistGuiSetting(SettingsKeys::DISPLAY_UNIT, new_display_unit);
+    new_display_unit = ApplicationPreferences::NormalizeDisplayUnit(new_display_unit);
+    if (!m_ready || m_stopping || m_validation_pending || new_display_unit == m_display.display_unit) return;
+    m_display.display_unit = new_display_unit;
+    Q_EMIT displayUnitChanged(m_display.display_unit);
+    persistPreference(ApplicationPreferences::Field::DisplayUnit);
 }
 
 void OptionsQmlModel::setThirdPartyTransactionUrls(const QString& urls)
 {
-    if (!m_ready || m_stopping || m_validation_pending || urls == m_third_party_transaction_urls) return;
-    m_third_party_transaction_urls = urls;
+    if (!m_ready || m_stopping || m_validation_pending || urls == m_display.transaction_urls) return;
+    m_display.transaction_urls = urls;
     Q_EMIT thirdPartyTransactionUrlsChanged();
-    persistGuiSetting(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS, urls);
+    persistPreference(ApplicationPreferences::Field::TransactionUrls);
 }
 
 QVariantList OptionsQmlModel::thirdPartyTransactionLinks(const QString& txid) const
 {
     QVariantList links;
-    const QStringList urls = m_third_party_transaction_urls.split(QLatin1Char('|'), Qt::SkipEmptyParts);
+    const QStringList urls = m_display.transaction_urls.split(QLatin1Char('|'), Qt::SkipEmptyParts);
     for (QString url : urls) {
         url = url.trimmed();
         if (!url.contains(QStringLiteral("%s"))) continue;
@@ -902,25 +887,25 @@ QVariantList OptionsQmlModel::thirdPartyTransactionLinks(const QString& txid) co
 
 void OptionsQmlModel::setMoneyFontChoice(const QString& choice)
 {
-    const QString normalized = choice == MONEY_FONT_BEST_SYSTEM ? QString{MONEY_FONT_BEST_SYSTEM} : QString{MONEY_FONT_EMBEDDED};
-    if (!m_ready || m_stopping || m_validation_pending || normalized == m_money_font_choice) return;
-    m_money_font_choice = normalized;
+    const QString normalized = ApplicationPreferences::NormalizeMoneyFont(choice);
+    if (!m_ready || m_stopping || m_validation_pending || normalized == m_display.money_font) return;
+    m_display.money_font = normalized;
     Q_EMIT moneyFontChoiceChanged();
     Q_EMIT moneyFontChanged();
-    persistGuiSetting(SettingsKeys::MONEY_FONT_CHOICE, normalized);
+    persistPreference(ApplicationPreferences::Field::MoneyFont);
 }
 
 void OptionsQmlModel::setHideAmounts(bool hide)
 {
-    if (!m_ready || m_stopping || m_validation_pending || hide == m_hide_amounts) return;
-    m_hide_amounts = hide;
+    if (!m_ready || m_stopping || m_validation_pending || hide == m_display.hide_amounts) return;
+    m_display.hide_amounts = hide;
     Q_EMIT hideAmountsChanged();
-    persistGuiSetting(SettingsKeys::HIDE_AMOUNTS, hide);
+    persistPreference(ApplicationPreferences::Field::HideAmounts);
 }
 
 QFont OptionsQmlModel::moneyFont() const
 {
-    if (m_money_font_choice == MONEY_FONT_BEST_SYSTEM) {
+    if (m_display.useSystemFont()) {
         return QFontDatabase::systemFont(QFontDatabase::FixedFont);
     }
     QFont font{QStringLiteral("Roboto Mono")};
@@ -930,10 +915,10 @@ QFont OptionsQmlModel::moneyFont() const
 
 QString OptionsQmlModel::displayUnitLabel() const
 {
-    return QmlBitcoinUnits::label(QmlBitcoinUnits::fromDisplayUnit(m_display_unit));
+    return QmlBitcoinUnits::label(QmlBitcoinUnits::fromDisplayUnit(m_display.display_unit));
 }
 
 QString OptionsQmlModel::displayUnitLabelForAmount(qint64 satoshi) const
 {
-    return QmlBitcoinUnits::displayLabel(QmlBitcoinUnits::fromDisplayUnit(m_display_unit), satoshi);
+    return QmlBitcoinUnits::displayLabel(QmlBitcoinUnits::fromDisplayUnit(m_display.display_unit), satoshi);
 }
