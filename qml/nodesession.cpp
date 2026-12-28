@@ -4,8 +4,6 @@
 
 #include <qml/nodesession.h>
 
-#include <qml/models/preferencesstore.h>
-
 #include <interfaces/handler.h>
 #include <interfaces/node.h>
 #include <univalue.h>
@@ -36,15 +34,6 @@ bool NodeSession::postOn(execution::Strand& strand, std::function<void(interface
 {
     if (!work) return false;
     return strand.post([node = &m_node, work = std::move(work)] { work(*node); });
-}
-
-bool NodeSession::postWithPreferences(PreferencesStore& preferences,
-                                      std::function<void(interfaces::Node&, QSettings&)> work)
-{
-    if (!work) return false;
-    return preferences.post([node = &m_node, work = std::move(work)](QSettings& settings) {
-        work(*node, settings);
-    });
 }
 
 bool NodeSession::requestRpcStop()

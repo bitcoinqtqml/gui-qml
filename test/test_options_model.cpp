@@ -85,6 +85,7 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void externalSignerPathFolderStartsNextToSigner();
     void connectionDirtyTracksRestartSettings();
     void natpmpAppliesLiveWithoutRestartDirty();
+    void failedNatpmpSaveDoesNotApplyLive();
     void storageDirtyIgnoresDisabledPruneSize();
     void pruneDisabledPreservesPreviousValue();
     void developerDirtyTracksRestartSettings();
@@ -1094,6 +1095,28 @@ void OptionsModelTests::natpmpAppliesLiveWithoutRestartDirty()
     QVERIFY(!model.restartRequired());
     QCOMPARE(applied.size(), 2U);
     QVERIFY(saved_before_apply.load());
+}
+
+void OptionsModelTests::failedNatpmpSaveDoesNotApplyLive()
+{
+    MockNode node;
+    ArgsManager args;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    PrepareRuntimePersistence(node, args, directory);
+    QVERIFY(QDir{}.mkdir(directory.filePath(QStringLiteral("runtime-settings.json.tmp"))));
+    std::atomic_bool applied{false};
+    node.map_port_fn = [&](bool) { applied = true; };
+    TestNodeSession ts{node};
+    OptionsQmlModel model(ts.session, ts.preferences, args);
+    QTRY_VERIFY(model.settingsReady() && !model.settingsPending());
+    const bool initial = model.natpmp();
+    model.setNatpmp(!initial);
+    QTRY_VERIFY(!model.settingsPending());
+    QVERIFY(!model.settingsError().isEmpty());
+    QVERIFY(!applied.load());
+    QCOMPARE(model.natpmp(), initial);
+    QVERIFY(!model.restartRequired());
 }
 
 void OptionsModelTests::storageDirtyIgnoresDisabledPruneSize()
