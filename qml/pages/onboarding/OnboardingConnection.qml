@@ -27,15 +27,31 @@ OnboardingView {
     imageSize: 200
     primaryButtonText: qsTr("Start")
     primaryButtonObjectName: "onboardingConnectionButton"
-    onBackClicked: root.back()
+    primaryButtonEnabled: root.settingsModel.canFinish
+    onBackClicked: {
+        root.settingsModel.cancelSubmission()
+        root.back()
+    }
     onPrimaryClicked: root.next()
 
-    childView: RowLayout {
+    childView: ColumnLayout {
+        spacing: Theme.space.l
+
         LinkButton {
             objectName: "connectionSettingsButton"
             Layout.alignment: Qt.AlignHCenter
             text: qsTr("Network settings")
+            enabled: !root.settingsModel.submissionPending
             onClicked: connectionPopup.open()
+        }
+
+        CoreText {
+            objectName: "onboardingConnectionSubmissionError"
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: root.settingsModel.submissionError
+            color: Theme.color.dangerText
+            textStyle: Theme.text.description
         }
     }
 

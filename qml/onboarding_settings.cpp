@@ -24,6 +24,7 @@
 #include <util/log.h>
 #include <wallet/db.h>
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -42,6 +43,12 @@
 
 namespace {
 constexpr const char* QML_ONBOARDED_KEY{"qml_onboarded"};
+constexpr const char* DATA_DIR_LOCK_FILENAME{".lock"};
+
+QString OnboardingSettingsTr(const char* source_text)
+{
+    return QCoreApplication::translate("OnboardingOptionsModel", source_text);
+}
 
 class PreviewArgsManager : public ArgsManager
 {
@@ -877,6 +884,56 @@ std::optional<bool> CommandLineBoolArg(ArgsManager& args, const std::string& nam
     return value;
 }
 
+QmlOnboardingSettings::DirectoryLockCheckResult ProbeDirectoryLock(
+    const fs::path& dir,
+    const QmlOnboardingSettings::DirectoryLockProbe& probe)
+{
+    QmlOnboardingSettings::DirectoryLockCheckResult result;
+    if (!DirectoryExists(dir)) return result;
+
+    // Only probe when Core's lockfile already exists so preview never creates
+    // a new .lock file in a clean or browsed directory.
+    if (!PathExists(dir / DATA_DIR_LOCK_FILENAME)) return result;
+
+    const util::LockResult lock_result = probe
+        ? probe(dir, DATA_DIR_LOCK_FILENAME)
+        : util::LockDirectory(dir, DATA_DIR_LOCK_FILENAME, /*probe_only=*/true);
+    switch (lock_result) {
+    case util::LockResult::Success:
+        return result;
+    case util::LockResult::ErrorLock:
+        result.state = QmlOnboardingSettings::DirectoryLockState::Locked;
+        result.directory = QmlDataDir::NormalizeLocalPath(QString::fromStdString(fs::PathToString(dir)));
+        result.error = OnboardingSettingsTr(
+            "Bitcoin Core is using this directory. Close the other instance.");
+        return result;
+    case util::LockResult::ErrorWrite:
+        result.state = QmlOnboardingSettings::DirectoryLockState::ErrorWrite;
+        result.directory = QmlDataDir::NormalizeLocalPath(QString::fromStdString(fs::PathToString(dir)));
+        result.error = OnboardingSettingsTr(
+            "Cannot access the lock file in \"%1\". Check directory permissions.").arg(result.directory);
+        return result;
+    }
+    return result;
+}
+
+QString ResolvedBlocksDirString(const ArgsManager& args, const QString& resolved_data_dir, const QString& resolved_network_dir)
+{
+    fs::path base;
+    if (args.IsArgSet("-blocksdir")) {
+        const fs::path blocks_arg = args.GetPathArg("-blocksdir");
+        if (!blocks_arg.empty()) base = fs::absolute(blocks_arg);
+    } else if (!resolved_data_dir.isEmpty()) {
+        base = QmlDataDir::QStringToPath(resolved_data_dir);
+    }
+    if (base.empty()) return {};
+    if (!resolved_network_dir.isEmpty()) {
+        base /= QmlDataDir::QStringToPath(resolved_network_dir);
+    }
+    base /= "blocks";
+    return QmlDataDir::NormalizeLocalPath(QString::fromStdString(fs::PathToString(base)));
+}
+
 } // namespace
 
 namespace QmlOnboardingSettings {
@@ -1080,6 +1137,43 @@ OnboardingStartupStatus ResolveOnboardingStartupStatus(const std::vector<std::st
     return status;
 }
 
+DirectoryLockCheckResult CheckResolvedDataDirLock(
+    const QString& resolved_data_dir,
+    const QString& resolved_network_dir,
+    const QString& resolved_blocks_dir,
+    const DirectoryLockProbe& probe)
+{
+    fs::path network_data_dir;
+    if (!resolved_data_dir.isEmpty()) {
+        network_data_dir = QmlDataDir::QStringToPath(resolved_data_dir);
+        if (!resolved_network_dir.isEmpty()) {
+            network_data_dir /= QmlDataDir::QStringToPath(resolved_network_dir);
+        }
+        const auto net_result = ProbeDirectoryLock(network_data_dir, probe);
+        if (net_result.state != DirectoryLockState::Available) {
+            return net_result;
+        }
+    }
+
+    if (!resolved_blocks_dir.isEmpty()) {
+        const fs::path blocks_dir = QmlDataDir::QStringToPath(resolved_blocks_dir);
+        if (!blocks_dir.empty() && blocks_dir != network_data_dir) {
+            auto blocks_result = ProbeDirectoryLock(blocks_dir, probe);
+            if (blocks_result.state != DirectoryLockState::Available) {
+                blocks_result.is_blocks_dir = true;
+                if (blocks_result.state == DirectoryLockState::Locked) {
+                    blocks_result.error = OnboardingSettingsTr(
+                        "Bitcoin Core is using the blocks directory \"%1\". Close the other instance.")
+                                              .arg(blocks_result.directory);
+                }
+                return blocks_result;
+            }
+        }
+    }
+
+    return {};
+}
+
 PreviewResult Preview(const std::vector<std::string>& argv, bool can_listen_ipc, const DataDirSelection& data_dir_selection)
 {
     PreviewResult result;
@@ -1201,6 +1295,7 @@ PreviewResult Preview(const std::vector<std::string>& argv, bool can_listen_ipc,
     // A custom signet challenge selects its own directory; Core names it.
     result.resolved_network_dir = QString::fromStdString(
         CreateBaseChainParams(preview_args, preview_args.GetChainType())->DataDir());
+    result.resolved_blocks_dir = ResolvedBlocksDirString(preview_args, result.resolved_data_dir, result.resolved_network_dir);
     if (apply_datadir_before_config && !custom_datadir_exists) {
         result.resolved_settings_path = SettingsPathForNewDataDir(preview_args, result.resolved_data_dir);
     } else {

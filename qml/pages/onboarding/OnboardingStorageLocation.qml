@@ -27,9 +27,17 @@ OnboardingView {
     subheading: qsTr("Where do you want to store the downloaded block data? You need a minimum of %1GB of storage.").arg(root.minimumStorageRequiredGB)
     primaryButtonText: qsTr("Next")
     primaryButtonObjectName: "onboardingStorageLocationButton"
-    primaryButtonEnabled: !root.loadedChildView || (root.loadedChildView as StorageLocations).validSelection
-    onBackClicked: root.back()
-    onPrimaryClicked: root.next()
+    primaryButtonEnabled: root.loadedChildView !== null && (root.loadedChildView as StorageLocations).validSelection
+    onBackClicked: {
+        root.settingsModel.cancelSubmission()
+        root.back()
+    }
+    onPrimaryClicked: root.settingsModel.requestStorageLocationNext()
+
+    Connections {
+        target: root.settingsModel
+        function onStorageLocationApproved() { root.next() }
+    }
 
     childView: StorageLocations {
         settingsModel: root.settingsModel

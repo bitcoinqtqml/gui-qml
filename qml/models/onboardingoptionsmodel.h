@@ -51,6 +51,8 @@ class OnboardingOptionsModel : public QObject
     Q_PROPERTY(QVariantMap coreSettingStatuses READ coreSettingStatuses NOTIFY coreSettingStatusesChanged)
     Q_PROPERTY(bool validationPending READ validationPending NOTIFY validationPendingChanged)
     Q_PROPERTY(QString previewError READ previewError NOTIFY previewErrorChanged)
+    Q_PROPERTY(bool submissionPending READ submissionPending NOTIFY submissionChanged)
+    Q_PROPERTY(QString submissionError READ submissionError NOTIFY submissionChanged)
     Q_PROPERTY(bool canFinish READ canFinish NOTIFY canFinishChanged)
     Q_PROPERTY(bool connectionSettingsDirty READ dirtyState CONSTANT)
     Q_PROPERTY(bool storageSettingsDirty READ dirtyState CONSTANT)
@@ -75,7 +77,11 @@ class OnboardingOptionsModel : public QObject
     Q_PROPERTY(bool storageEnoughForFull READ storageEnoughForFull NOTIFY storageStatusChanged)
 
 public:
-    explicit OnboardingOptionsModel(execution::Executor& executor, std::vector<std::string> argv, bool can_listen_ipc, QObject* parent = nullptr);
+    explicit OnboardingOptionsModel(execution::Executor& executor,
+                                    std::vector<std::string> argv,
+                                    bool can_listen_ipc,
+                                    QObject* parent = nullptr,
+                                    QmlOnboardingSettings::DirectoryLockProbe lock_probe = {});
     ~OnboardingOptionsModel() override;
 
     // Keep args and the preparation callback's dependencies alive until nodePrepared.
@@ -92,6 +98,9 @@ public:
     Q_INVOKABLE bool selectCustomDataDir(const QString& path);
     Q_INVOKABLE void useDefaultDataDir();
     Q_INVOKABLE bool setCustomDataDirArgs(QString path) { return selectCustomDataDir(path); }
+    Q_INVOKABLE void requestStorageLocationNext();
+    Q_INVOKABLE void requestFinish();
+    Q_INVOKABLE void cancelSubmission();
 
     bool prune() const { return m_core_settings.values().prune; }
     void setPrune(bool prune);
@@ -117,7 +126,9 @@ public:
     QObject* coreSettings() { return &m_core_settings; }
     QVariantMap coreSettingStatuses() const { return m_core_settings.statuses(); }
     QString previewError() const { return m_preview_error; }
-    bool canFinish() const { return !m_preparing && !m_stopping && !m_preview_pending && m_preview_error.isEmpty() && !m_storage_check_pending && m_storage_error_text.isEmpty(); }
+    bool submissionPending() const { return m_submission != Submission::None; }
+    QString submissionError() const { return m_submission_error; }
+    bool canFinish() const { return !m_preparing && !m_stopping && !m_preview_pending && m_preview_error.isEmpty() && !m_storage_check_pending && m_storage_error_text.isEmpty() && !submissionPending(); }
     bool dirtyState() const { return false; }
     int assumedBlockchainSize() const { return m_assumed_blockchain_size; }
     int assumedChainstateSize() const { return m_assumed_chainstate_size; }
@@ -166,6 +177,9 @@ Q_SIGNALS:
     void proxyDraftSaved(bool ok);
     void coreSettingStatusesChanged();
     void previewErrorChanged();
+    void submissionChanged();
+    void storageLocationApproved();
+    void finishApproved();
     void validationPendingChanged();
     void dataDirSelectionFinished(bool success, const QString& error);
     void shutdownFinished();
@@ -191,12 +205,16 @@ private:
     QmlOnboardingStorage::State storageState() const;
     QmlOnboardingStorage::Info storageInfo() const;
     void setPreviewError(const QString& error);
+    enum class Submission { None, StorageLocation, Finish };
+    void submit(Submission submission);
+    void applyDataDirLockCheckResult(uint64_t request_id, const QmlOnboardingSettings::DirectoryLockCheckResult& result);
 
     execution::Strand m_strand;
     std::shared_ptr<std::atomic<OnboardingOptionsModel*>> m_drain_target;
     execution::AsyncTask m_startup_task;
     execution::AsyncTask m_preview_task;
     execution::AsyncTask m_storage_task;
+    execution::AsyncTask m_lock_check_task;
     execution::AsyncTask m_prepare_task;
     bool m_drained{false};
     bool m_preparing{false};
@@ -207,16 +225,21 @@ private:
     uint64_t m_preview_request_id{0};
     std::vector<std::string> m_argv;
     bool m_can_listen_ipc;
+    QmlOnboardingSettings::DirectoryLockProbe m_lock_probe;
     QString m_data_dir;
     QString m_resolved_data_dir;
     QString m_resolved_chain;
     QString m_resolved_network_dir;
+    QString m_resolved_blocks_dir;
     QString m_resolved_settings_path;
     bool m_effective_reset{false};
     QmlOnboardingSettings::DataDirSource m_data_dir_source{QmlOnboardingSettings::DataDirSource::Default};
     QString m_custom_datadir_string;
     CoreSettingsModel m_core_settings;
     QString m_preview_error;
+    Submission m_submission{Submission::None};
+    QString m_submission_error;
+    uint64_t m_lock_check_request_id{0};
     QmlOnboardingSettings::ProfileSummary m_profile;
     QmlCoreSettings::Values m_preview_values;
     int64_t m_current_prune_target_mib{0};

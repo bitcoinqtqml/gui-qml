@@ -36,14 +36,19 @@ ApplicationWindow {
     }
 
     OnboardingWizard {
+        id: wizard
         anchors.fill: parent
         anchors.bottomMargin: previewError.visible ? previewError.height + 40 : 0
         preInit: true
         settingsModel: ApplicationModels.onboardingOptionsModel
         assumedBlockchainSize: ApplicationModels.onboardingOptionsModel.assumedBlockchainSize
         assumedChainstateSize: ApplicationModels.onboardingOptionsModel.assumedChainstateSize
-        onFinished: {
-            if (!ApplicationModels.onboardingOptionsModel.canFinish) return
+        onFinished: ApplicationModels.onboardingOptionsModel.requestFinish()
+    }
+
+    Connections {
+        target: ApplicationModels.onboardingOptionsModel
+        function onFinishApproved() {
             appWindow.completed = true
             appWindow.starting = true
             appWindow.finished()
@@ -57,7 +62,9 @@ ApplicationWindow {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.margins: 20
-        visible: !appWindow.starting && ApplicationModels.onboardingOptionsModel.previewError.length > 0
+        // Storage location already shows preview errors beside the selection.
+        visible: !appWindow.starting && !(wizard && wizard.currentItem instanceof OnboardingStorageLocation)
+            && ApplicationModels.onboardingOptionsModel.previewError.length > 0
         text: ApplicationModels.onboardingOptionsModel.previewError
         color: Theme.color.dangerText
         horizontalAlignment: Text.AlignHCenter
