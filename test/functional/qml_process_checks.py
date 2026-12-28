@@ -18,6 +18,9 @@ _EXPECTED_STDERR = (
     # before the app runs; Core Text on macOS has none, so Qt prints this
     # one-off cost hint. Families the app names itself are not matched.
     r'(?:qt\.qpa\.fonts: )?Populating font family aliases took \d+ ms\. Replace uses of missing font family "Sans Serif" with one that exists to avoid this cost\.',
+    # On headless Linux without a user session (containers, CI), Qt logs when
+    # QStandardPaths::RuntimeLocation falls back to /tmp/runtime-<user>.
+    r"(?:qt\.core\.qstandardpaths: )?QStandardPaths: XDG_RUNTIME_DIR not set, defaulting to '[^'\n]+'",
 )
 
 

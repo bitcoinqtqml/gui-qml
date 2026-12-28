@@ -16,9 +16,15 @@ void PaymentUriController::setHandler(PaymentUriHandler* handler)
     if (m_handler) disconnect(m_handler, nullptr, this, nullptr);
     m_handler = handler;
     m_paused_wallet.clear();
+    m_no_wallet_dismissed = false;
     if (handler) {
         connect(handler, &PaymentUriHandler::pendingRequestChanged, this, [this] {
             m_paused_wallet.clear();
+            m_no_wallet_dismissed = false;
+            schedule();
+        });
+        connect(handler, &PaymentUriHandler::requestQueued, this, [this] {
+            m_no_wallet_dismissed = false;
             schedule();
         });
         connect(handler, &PaymentUriHandler::deliveryInFlightChanged, this, &PaymentUriController::schedule);
@@ -34,6 +40,13 @@ void PaymentUriController::pauseNavigation(QObject* wallet)
     m_paused_wallet = wallet;
 }
 
+void PaymentUriController::reportNoWalletClosed()
+{
+    if (!m_showing_no_wallet) return;
+    m_showing_no_wallet = false;
+    m_no_wallet_dismissed = true;
+}
+
 void PaymentUriController::schedule()
 {
     if (m_scheduled) return;
@@ -45,9 +58,12 @@ void PaymentUriController::evaluate()
 {
     m_scheduled = false;
     const bool pending = m_enabled && m_handler && m_handler->hasPendingRequest() && !m_handler->deliveryInFlight();
-    if (m_showing_no_wallet && !(pending && m_wallet_available && m_no_wallet)) {
-        m_showing_no_wallet = false;
-        Q_EMIT hideNoWallet();
+    if (!(pending && m_wallet_available && m_no_wallet)) {
+        m_no_wallet_dismissed = false;
+        if (m_showing_no_wallet) {
+            m_showing_no_wallet = false;
+            Q_EMIT hideNoWallet();
+        }
     }
     if (!pending) return;
     if (!m_wallet_available) {
@@ -55,11 +71,13 @@ void PaymentUriController::evaluate()
         return;
     }
     if (m_no_wallet) {
-        m_showing_no_wallet = true;
-        Q_EMIT showNoWallet();
+        if (!m_showing_no_wallet && !m_no_wallet_dismissed) {
+            m_showing_no_wallet = true;
+            Q_EMIT showNoWallet();
+        }
         return;
     }
-    if (!m_send_ready) return;
+    if (m_modal_overlay_active || !m_send_ready) return;
     if (!m_send_visible) {
         // Navigation can change the wallet or give the form to a manual
         // importer. Only a later evaluation of the visible form may claim it.

@@ -16,6 +16,7 @@ private Q_SLOTS:
     void notifiesOnlyWhenTheFrontChanges();
     void deliveryClaimsOnlyTheFrontRequest();
     void interruptedDeliveryKeepsTheRequest();
+    void notifiesEveryArrivalAndTracksCount();
 };
 
 void PaymentUriHandlerTests::requestsAreHandedOutInArrivalOrder()
@@ -104,6 +105,21 @@ void PaymentUriHandlerTests::interruptedDeliveryKeepsTheRequest()
     QVERIFY(!handler.deliveryInFlight());
     QCOMPARE(handler.pendingRequest(), QStringLiteral("bitcoin:first"));
     QCOMPARE(handler.beginDelivery(), QStringLiteral("bitcoin:first"));
+}
+
+void PaymentUriHandlerTests::notifiesEveryArrivalAndTracksCount()
+{
+    PaymentUriHandler handler;
+    QSignalSpy spy(&handler, &PaymentUriHandler::requestQueued);
+
+    QCOMPARE(handler.pendingCount(), 0);
+    handler.queueRequests({QStringLiteral("bitcoin:first"), QString(), QStringLiteral("bitcoin:second")});
+    QCOMPARE(handler.pendingCount(), 2);
+    QCOMPARE(spy.count(), 2);
+
+    handler.completePendingRequest();
+    QCOMPARE(handler.pendingCount(), 1);
+    QCOMPARE(spy.count(), 2);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

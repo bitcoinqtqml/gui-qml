@@ -56,6 +56,16 @@ ApplicationWindow {
     readonly property bool menuNavigationEnabled: main.depth === 1
         && (!appWindow.waitForPostOnboardingWalletRoute || appWindow.postOnboardingWalletRouteResolved)
         && !walletCreationModal.visible
+    readonly property bool modalOverlayActive: {
+        const overlay = appWindow.Overlay.overlay
+        if (!overlay) return false
+        const children = overlay.children
+        for (let i = 0; i < children.length; ++i) {
+            const child = children[i]
+            if (child && child.visible && child.objectName === "dialogPopupDimmer") return true
+        }
+        return false
+    }
 
     function routeToShell(method, argument) {
         if (!appWindow.menuNavigationEnabled) {
@@ -398,6 +408,7 @@ ApplicationWindow {
         //: Message of the notice shown when a payment request arrives and no wallet is open. The request is kept until a wallet is opened or created.
         message: qsTr("A payment request is waiting. Open or create a wallet to review it.")
         messageObjectName: "paymentUriNoWalletMessage"
+        onAboutToHide: paymentRoute.reportNoWalletClosed()
 
         AlertAction {
             //: Button in the no wallet notice that drops the waiting payment request. No wallet or Send form is changed.
@@ -503,6 +514,8 @@ ApplicationWindow {
         noWallet: shellReady && !ApplicationModels.walletManager.isWalletLoaded
             && !ApplicationModels.walletManager.walletLoadInProgress
             && !appWindow.activeDesktopShell.walletSelectionOpen
+        modalOverlayActive: appWindow.modalOverlayActive
+            || (appWindow.activeDesktopShell !== null && appWindow.activeDesktopShell.walletSelectionOpen)
         openWallets: appWindow.desktopWalletMode ? ApplicationModels.walletManager.openWallets : []
         sendVisible: page !== null && page.visible
         sendReady: page !== null && page.paymentRequestReady

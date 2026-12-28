@@ -15,6 +15,8 @@ private Q_SLOTS:
     void leavingSendPausesNavigation();
     void noticesFollowTheQueue();
     void staleEvaluationDoesNotClaim();
+    void newArrivalReannouncesClosedNoWalletNotice();
+    void modalOverlayHoldsDeliveryWithoutBlockingNotices();
 };
 
 void PaymentUriControllerTests::navigationPrecedesClaim()
@@ -126,6 +128,67 @@ void PaymentUriControllerTests::staleEvaluationDoesNotClaim()
     queue.completePendingRequest();
     QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
     QCOMPARE(delivered.count(), 0);
+}
+
+void PaymentUriControllerTests::newArrivalReannouncesClosedNoWalletNotice()
+{
+    PaymentUriHandler queue;
+    PaymentUriController controller;
+    QSignalSpy show(&controller, &PaymentUriController::showNoWallet);
+    controller.setHandler(&queue);
+    QVERIFY(controller.setProperty("enabled", true));
+    QVERIFY(controller.setProperty("walletAvailable", true));
+    QVERIFY(controller.setProperty("noWallet", true));
+
+    queue.queueRequest(QStringLiteral("bitcoin:first"));
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(show.count(), 1);
+
+    // Direct close suppresses re-opening on unrelated input changes until a new request arrives.
+    controller.reportNoWalletClosed();
+    QVERIFY(controller.setProperty("sendVisible", true));
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(show.count(), 1);
+
+    queue.queueRequests({QString(), QStringLiteral("bitcoin:second")});
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(show.count(), 2);
+    QCOMPARE(queue.pendingRequest(), QStringLiteral("bitcoin:first"));
+}
+
+void PaymentUriControllerTests::modalOverlayHoldsDeliveryWithoutBlockingNotices()
+{
+    PaymentUriHandler queue;
+    PaymentUriController controller;
+    QSignalSpy navigate(&controller, &PaymentUriController::navigateToSend);
+    QSignalSpy delivered(&controller, &PaymentUriController::deliver);
+    QSignalSpy show(&controller, &PaymentUriController::showNoWallet);
+    controller.setHandler(&queue);
+    QVERIFY(controller.setProperty("enabled", true));
+    QVERIFY(controller.setProperty("walletAvailable", true));
+    QVERIFY(controller.setProperty("sendReady", true));
+    QVERIFY(controller.setProperty("sendVisible", true));
+    QVERIFY(controller.setProperty("modalOverlayActive", true));
+
+    queue.queueRequest(QStringLiteral("bitcoin:held"));
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(navigate.count(), 0);
+    QCOMPARE(delivered.count(), 0);
+    QVERIFY(!queue.deliveryInFlight());
+
+    QVERIFY(controller.setProperty("modalOverlayActive", false));
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(delivered.count(), 1);
+    QCOMPARE(delivered.first().first().toString(), QStringLiteral("bitcoin:held"));
+    queue.reportDeliveryResolved();
+    QVERIFY(!queue.hasPendingRequest());
+
+    // Modal overlay does not block the no-wallet notice itself.
+    QVERIFY(controller.setProperty("noWallet", true));
+    QVERIFY(controller.setProperty("modalOverlayActive", true));
+    queue.queueRequest(QStringLiteral("bitcoin:nowallet"));
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(show.count(), 1);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

@@ -44,6 +44,7 @@ add_executable(bitcoinqml_unit_tests
   test_qmlfiledialog.cpp
   test_paymenturicontroller.cpp
   test_paymenturihandler.cpp
+  test_paymenturiserver.cpp
   test_amountparse.cpp
   test_bitcoinamount.cpp
   test_debuglogmodel.cpp

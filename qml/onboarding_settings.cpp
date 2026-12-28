@@ -1098,6 +1098,7 @@ OnboardingStartupStatus ResolveOnboardingStartupStatus(const std::vector<std::st
             status.settings_file_unreadable = profile_read.settings_file_unreadable;
             return status;
         }
+        status.network_data_dir = QString::fromStdString(fs::PathToString(PreviewNetworkDataDir(preview_args)));
         const QString resolved_data_dir = ActiveDataDirString(preview_args);
         SetStartupDataDirs(status, selected_data_dir, selected_data_dir_source, resolved_data_dir, explicit_datadir);
     } else {
