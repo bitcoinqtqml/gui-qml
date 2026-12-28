@@ -63,7 +63,8 @@ TestCase {
         "designSystemSkeleton", "designSystemSpinningIndicator",
         "designSystemContextMenu",
         "designSystemAlertPopup", "designSystemDialogPopup", "designSystemPaymentRequestReviewPopup",
-        "designSystemBitcoinAmountDisplayLabel", "designSystemAddressLabel", "designSystemSelectableText",
+        "designSystemBitcoinAmountDisplayLabel", "designSystemAddressLabel", "designSystemDescriptorText",
+        "designSystemSelectableText",
         "designSystemQRImage"
     ]
 

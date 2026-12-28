@@ -636,6 +636,7 @@ class MockFileDialog : public QObject
     Q_PROPERTY(QUrl selectedFile MEMBER m_selected_file NOTIFY selectedFileChanged)
     Q_PROPERTY(bool visible MEMBER m_visible NOTIFY visibleChanged)
     Q_PROPERTY(int openCalls MEMBER m_open_calls NOTIFY openCallsChanged)
+    Q_PROPERTY(bool confirmOverwrite MEMBER m_confirm_overwrite NOTIFY confirmOverwriteChanged)
 
 public:
     enum FileMode { OpenFile, SaveFile, Directory };
@@ -650,6 +651,7 @@ public:
     QUrl m_selected_file;
     bool m_visible{false};
     int m_open_calls{0};
+    bool m_confirm_overwrite{true};
 
     Q_INVOKABLE void open()
     {
@@ -676,6 +678,7 @@ public:
     }
 
 Q_SIGNALS:
+    void confirmOverwriteChanged();
     void titleChanged();
     void fileModeChanged();
     void defaultSuffixChanged();
@@ -1254,6 +1257,302 @@ public:
     Q_INVOKABLE void clear() {}
 };
 
+class MockWalletBackupModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(bool exportingWatchOnly READ exportingWatchOnly NOTIFY busyChanged)
+    Q_PROPERTY(bool canExportWatchOnly READ canExportWatchOnly NOTIFY capabilitiesChanged)
+    Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+    Q_PROPERTY(bool overwriteConfirmationPending READ overwriteConfirmationPending NOTIFY overwriteConfirmationChanged)
+    Q_PROPERTY(QString pendingOverwritePath READ pendingOverwritePath NOTIFY overwriteConfirmationChanged)
+    Q_PROPERTY(QString pendingOverwriteFolder READ pendingOverwriteFolder NOTIFY overwriteConfirmationChanged)
+    Q_PROPERTY(QString pendingOverwriteFileName READ pendingOverwriteFileName NOTIFY overwriteConfirmationChanged)
+    Q_PROPERTY(bool pendingOverwriteIsWalletFile READ pendingOverwriteIsWalletFile NOTIFY overwriteConfirmationChanged)
+    Q_PROPERTY(QString pendingKeepBothPath READ pendingKeepBothPath NOTIFY overwriteConfirmationChanged)
+    Q_PROPERTY(QString pendingKeepBothFileName READ pendingKeepBothFileName NOTIFY overwriteConfirmationChanged)
+    Q_PROPERTY(bool pendingOverwriteWatchOnly READ pendingOverwriteWatchOnly NOTIFY overwriteConfirmationChanged)
+    Q_PROPERTY(int backupCalls READ backupCalls NOTIFY callsChanged)
+    Q_PROPERTY(QString lastBackupPath READ lastBackupPath NOTIFY callsChanged)
+    Q_PROPERTY(bool lastBackupReplace READ lastBackupReplace NOTIFY callsChanged)
+    Q_PROPERTY(int watchOnlyExportCalls READ watchOnlyExportCalls NOTIFY callsChanged)
+    Q_PROPERTY(QString lastWatchOnlyExportPath READ lastWatchOnlyExportPath NOTIFY callsChanged)
+    Q_PROPERTY(bool lastWatchOnlyExportReplace READ lastWatchOnlyExportReplace NOTIFY callsChanged)
+    Q_PROPERTY(QString backupTestError MEMBER m_backup_test_error NOTIFY callsChanged)
+
+public:
+    explicit MockWalletBackupModel(QObject* parent = nullptr)
+        : QObject(parent)
+    {
+    }
+
+    bool busy() const { return m_busy; }
+    bool exportingWatchOnly() const { return m_busy && m_exporting_watch_only; }
+    bool canExportWatchOnly() const { return m_can_export_watch_only; }
+    QString error() const { return m_error; }
+    bool overwriteConfirmationPending() const { return m_overwrite_pending; }
+    QString pendingOverwritePath() const { return m_pending_path; }
+    QString pendingOverwriteFolder() const { return m_pending_folder; }
+    QString pendingOverwriteFileName() const { return m_pending_file_name; }
+    bool pendingOverwriteIsWalletFile() const { return m_pending_is_wallet_file; }
+    QString pendingKeepBothPath() const { return m_pending_keep_both_path; }
+    QString pendingKeepBothFileName() const { return m_pending_keep_both_file_name; }
+    bool pendingOverwriteWatchOnly() const { return m_overwrite_pending && m_pending_watch_only; }
+    int backupCalls() const { return m_backup_calls; }
+    QString lastBackupPath() const { return m_last_backup_path; }
+    bool lastBackupReplace() const { return m_last_backup_replace; }
+    int watchOnlyExportCalls() const { return m_watch_only_export_calls; }
+    QString lastWatchOnlyExportPath() const { return m_last_watch_only_export_path; }
+    bool lastWatchOnlyExportReplace() const { return m_last_watch_only_export_replace; }
+
+    Q_INVOKABLE QString defaultFileName(bool watch_only = false) const
+    {
+        return watch_only
+            ? QStringLiteral("wallet-watchonly-2026-01-02.dat")
+            : QStringLiteral("wallet-2026-01-02.bak");
+    }
+
+    Q_INVOKABLE QString defaultFilePath(bool watch_only = false, const QString& folder = {}) const
+    {
+        const QString base = folder.isEmpty() ? QStringLiteral("/tmp/a#b%c") : folder;
+        return base + QLatin1Char('/') + defaultFileName(watch_only);
+    }
+
+    Q_INVOKABLE void setTestDestination(const QString& path, const QVariantMap& dest)
+    {
+        m_test_destinations.insert(path, dest);
+    }
+
+    Q_INVOKABLE void clearTestDestinations() { m_test_destinations.clear(); }
+
+    Q_INVOKABLE void setCanExportWatchOnly(bool value)
+    {
+        if (m_can_export_watch_only == value) return;
+        m_can_export_watch_only = value;
+        Q_EMIT capabilitiesChanged();
+    }
+
+    Q_INVOKABLE bool saveWalletFile(const QString& path, bool watch_only = false)
+    {
+        clearError();
+        cancelOverwrite();
+        if (m_busy || (watch_only && !m_can_export_watch_only)) return false;
+
+        if (m_test_destinations.contains(path)) {
+            const QVariantMap dest = m_test_destinations.value(path).toMap();
+            const QString status = dest.value(QStringLiteral("status")).toString();
+            if (status == QLatin1String("blocked")) {
+                const QString err = dest.value(QStringLiteral("error")).toString();
+                m_error = err;
+                Q_EMIT errorChanged();
+                Q_EMIT saveFinished(false, watch_only, path, err);
+                return true;
+            }
+            if (status == QLatin1String("walletFile") || status == QLatin1String("otherFile")) {
+                m_overwrite_pending = true;
+                m_pending_watch_only = watch_only;
+                m_pending_path = dest.value(QStringLiteral("path"), path).toString();
+                m_pending_folder = dest.value(QStringLiteral("folder")).toString();
+                m_pending_file_name = dest.value(QStringLiteral("fileName")).toString();
+                m_pending_is_wallet_file = (status == QLatin1String("walletFile"));
+                m_pending_keep_both_path = dest.value(QStringLiteral("keepBothPath")).toString();
+                m_pending_keep_both_file_name = dest.value(QStringLiteral("keepBothFileName")).toString();
+                Q_EMIT overwriteConfirmationChanged();
+                return true;
+            }
+        }
+        return runWrite(path, watch_only, /*replace=*/false);
+    }
+
+    Q_INVOKABLE bool backupWallet(const QString& path) { return saveWalletFile(path, false); }
+    Q_INVOKABLE bool exportWatchOnlyWallet(const QString& path) { return saveWalletFile(path, true); }
+
+    Q_INVOKABLE bool confirmOverwrite()
+    {
+        if (!m_overwrite_pending) return false;
+        const QString path = m_pending_path;
+        const bool watch_only = m_pending_watch_only;
+        cancelOverwrite();
+        return runWrite(path, watch_only, /*replace=*/true);
+    }
+
+    Q_INVOKABLE bool confirmKeepBoth()
+    {
+        if (!m_overwrite_pending) return false;
+        const QString path = m_pending_keep_both_path;
+        const bool watch_only = m_pending_watch_only;
+        cancelOverwrite();
+        return runWrite(path, watch_only, /*replace=*/false);
+    }
+
+    Q_INVOKABLE void cancelOverwrite()
+    {
+        if (!m_overwrite_pending) return;
+        m_overwrite_pending = false;
+        m_pending_watch_only = false;
+        m_pending_path.clear();
+        m_pending_folder.clear();
+        m_pending_file_name.clear();
+        m_pending_is_wallet_file = false;
+        m_pending_keep_both_path.clear();
+        m_pending_keep_both_file_name.clear();
+        Q_EMIT overwriteConfirmationChanged();
+    }
+
+    Q_INVOKABLE void finishWatchOnlyExport(const QString& error)
+    {
+        if (!m_busy || !m_exporting_watch_only) return;
+        m_busy = false;
+        m_exporting_watch_only = false;
+        Q_EMIT busyChanged();
+        m_error = error;
+        Q_EMIT errorChanged();
+        Q_EMIT saveFinished(error.isEmpty(), true, m_last_watch_only_export_path, error);
+    }
+
+    Q_INVOKABLE void clearError()
+    {
+        if (m_error.isEmpty()) return;
+        m_error.clear();
+        Q_EMIT errorChanged();
+    }
+
+    void reset()
+    {
+        cancelOverwrite();
+        m_test_destinations.clear();
+        m_busy = false;
+        m_exporting_watch_only = false;
+        m_can_export_watch_only = true;
+        m_backup_calls = 0;
+        m_last_backup_path.clear();
+        m_last_backup_replace = false;
+        m_watch_only_export_calls = 0;
+        m_last_watch_only_export_path.clear();
+        m_last_watch_only_export_replace = false;
+        m_backup_test_error.clear();
+        clearError();
+        Q_EMIT busyChanged();
+        Q_EMIT capabilitiesChanged();
+        Q_EMIT callsChanged();
+    }
+
+Q_SIGNALS:
+    void busyChanged();
+    void capabilitiesChanged();
+    void errorChanged();
+    void overwriteConfirmationChanged();
+    void callsChanged();
+    void backupFinished(bool success, const QString& error);
+    void saveFinished(bool success, bool watchOnly, const QString& path, const QString& error);
+
+private:
+    bool runWrite(const QString& path, bool watch_only, bool replace)
+    {
+        if (watch_only) {
+            ++m_watch_only_export_calls;
+            m_last_watch_only_export_path = path;
+            m_last_watch_only_export_replace = replace;
+            m_busy = true;
+            m_exporting_watch_only = true;
+            Q_EMIT callsChanged();
+            Q_EMIT busyChanged();
+            return true;
+        }
+        ++m_backup_calls;
+        m_last_backup_path = path;
+        m_last_backup_replace = replace;
+        Q_EMIT callsChanged();
+        if (m_backup_test_error.isEmpty()) {
+            Q_EMIT saveFinished(true, false, path, {});
+            Q_EMIT backupFinished(true, {});
+            return true;
+        }
+        m_error = m_backup_test_error;
+        Q_EMIT errorChanged();
+        Q_EMIT saveFinished(false, false, path, m_backup_test_error);
+        Q_EMIT backupFinished(false, m_backup_test_error);
+        return true;
+    }
+
+    QVariantMap m_test_destinations;
+    bool m_busy{false};
+    bool m_exporting_watch_only{false};
+    bool m_can_export_watch_only{true};
+    QString m_error;
+    bool m_overwrite_pending{false};
+    bool m_pending_watch_only{false};
+    QString m_pending_path;
+    QString m_pending_folder;
+    QString m_pending_file_name;
+    bool m_pending_is_wallet_file{false};
+    QString m_pending_keep_both_path;
+    QString m_pending_keep_both_file_name;
+    int m_backup_calls{0};
+    QString m_last_backup_path;
+    bool m_last_backup_replace{false};
+    int m_watch_only_export_calls{0};
+    QString m_last_watch_only_export_path;
+    bool m_last_watch_only_export_replace{false};
+    QString m_backup_test_error;
+};
+
+class MockWalletDescriptorsModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool canShow READ canShow NOTIFY changed)
+    Q_PROPERTY(QVariantList activeExports READ activeExports NOTIFY changed)
+    Q_PROPERTY(QVariantList inactiveExports READ inactiveExports NOTIFY changed)
+    Q_PROPERTY(int omittedImportCount READ omittedImportCount NOTIFY importDataChanged)
+    Q_PROPERTY(QString importJson READ importJson NOTIFY importDataChanged)
+    Q_PROPERTY(bool importDataLoading READ importDataLoading NOTIFY importDataChanged)
+
+public:
+    explicit MockWalletDescriptorsModel(QObject* parent = nullptr)
+        : QObject(parent)
+    {
+    }
+
+    bool canShow() const { return !m_active_exports.isEmpty() || !m_inactive_exports.isEmpty(); }
+    QVariantList activeExports() const { return m_active_exports; }
+    QVariantList inactiveExports() const { return m_inactive_exports; }
+    int omittedImportCount() const { return m_omitted_import_count; }
+    QString importJson() const { return m_import_json; }
+    bool importDataLoading() const { return false; }
+
+    Q_INVOKABLE void refresh() {}
+    Q_INVOKABLE void ensureImportData() {}
+
+    void setExportsForTest(const QVariantList& active, const QVariantList& inactive)
+    {
+        m_active_exports = active;
+        m_inactive_exports = inactive;
+        m_import_json = (!active.isEmpty() || !inactive.isEmpty()) ? QStringLiteral("[]") : QString{};
+        Q_EMIT changed();
+        Q_EMIT importDataChanged();
+    }
+
+    void reset()
+    {
+        m_active_exports.clear();
+        m_inactive_exports.clear();
+        m_omitted_import_count = 0;
+        m_import_json.clear();
+        Q_EMIT changed();
+        Q_EMIT importDataChanged();
+    }
+
+Q_SIGNALS:
+    void changed();
+    void importDataChanged();
+
+private:
+    QVariantList m_active_exports;
+    QVariantList m_inactive_exports;
+    int m_omitted_import_count{0};
+    QString m_import_json;
+};
+
 class MockWalletQmlModel : public QObject
 {
     Q_OBJECT
@@ -1295,6 +1594,8 @@ private:
     Q_PROPERTY(QObject* receiveRequests READ receiveRequests CONSTANT)
     Q_PROPERTY(bool receiveRequestReconciliationPending MEMBER m_receive_request_reconciliation_pending NOTIFY receiveRequestReconciliationPendingChanged)
     Q_PROPERTY(MockAddressListModel* addressListModel READ addressListModel CONSTANT)
+    Q_PROPERTY(MockWalletBackupModel* backup READ backup CONSTANT)
+    Q_PROPERTY(MockWalletDescriptorsModel* descriptors READ descriptors CONSTANT)
     Q_PROPERTY(bool hasExternalSigner MEMBER m_has_external_signer NOTIFY walletInfoChanged)
     Q_PROPERTY(int displayUnit MEMBER m_display_unit NOTIFY displayUnitChanged)
     Q_PROPERTY(int targetBlocks READ targetBlocks WRITE setTargetBlocks NOTIFY targetBlocksChanged)
@@ -1467,6 +1768,20 @@ public:
     QObject* detailPaymentRequest() { return &m_detail_payment_request; }
     QObject* receiveRequests() { return &m_receive_requests; }
     MockAddressListModel* addressListModel() { return &m_address_list_model; }
+    MockWalletBackupModel* backup()
+    {
+        QQmlEngine::setObjectOwnership(&m_backup, QQmlEngine::CppOwnership);
+        return &m_backup;
+    }
+    MockWalletDescriptorsModel* descriptors()
+    {
+        QQmlEngine::setObjectOwnership(&m_descriptors, QQmlEngine::CppOwnership);
+        return &m_descriptors;
+    }
+    Q_INVOKABLE void setDescriptorExportsForTest(const QVariantList& exports, const QVariantList& inactive)
+    {
+        m_descriptors.setExportsForTest(exports, inactive);
+    }
     Q_INVOKABLE QVariantList availableReceiveAddressTypes() const
     {
         return {
@@ -1801,6 +2116,8 @@ public:
     }
     Q_INVOKABLE void resetWalletSettingsTestState()
     {
+        m_backup.reset();
+        m_descriptors.reset();
         m_last_backup_path.clear();
         m_backup_wallet_calls = 0;
         m_key_scheme = QStringLiteral("Descriptor");
@@ -1817,6 +2134,7 @@ public:
         m_private_keys_status = QStringLiteral("Disabled");
         m_external_signer_status = QStringLiteral("Enabled");
         m_can_manage_passphrase = false;
+        m_backup.setCanExportWatchOnly(false);
         Q_EMIT walletInfoChanged();
     }
     Q_INVOKABLE void usePaymentRequestAsTemplate(const QString& request_id)
@@ -2049,6 +2367,8 @@ private:
     int m_discard_current_transaction_calls{0};
     int m_import_psbt_calls{0};
     MockAddressListModel m_address_list_model;
+    MockWalletBackupModel m_backup;
+    MockWalletDescriptorsModel m_descriptors;
 };
 
 class MockWalletQmlModelTransaction : public QObject
@@ -2423,7 +2743,7 @@ public:
     QString walletImportErrorTitle() const { return m_wallet_import_error.isEmpty() ? QString{} : QStringLiteral("Failed to load wallet"); }
     QString walletImportErrorDescription() const { return m_wallet_import_error; }
     QString walletImportErrorHelpText() const { return QString{}; }
-    Q_INVOKABLE QString normalizeWalletPath(const QString& path) const { return path; }
+    Q_INVOKABLE QString normalizeWalletPath(const QString& path) const { return FilePaths::LocalFilePath(path); }
     Q_INVOKABLE bool walletPathExists(const QString&) const { return false; }
     Q_INVOKABLE QString walletNameAvailabilityError(const QString&) const { return QString{}; }
     Q_INVOKABLE void clearWalletLoadStatus()

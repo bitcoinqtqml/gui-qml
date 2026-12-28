@@ -113,15 +113,104 @@ private Q_SLOTS:
         }
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        QCOMPARE(backup::Inspect(dir.filePath("missing/a.bak"), QStringLiteral("wallet")).error, backup::Error::Inspection);
-        const auto directory = backup::Inspect(dir.path(), QStringLiteral("folder/wallet\\name"));
-        QCOMPARE(directory.path, dir.filePath("folder_wallet_name.bak"));
+        const QDateTime now{QDate{2026, 11, 11}, QTime{14, 32}};
+        QCOMPARE(backup::Inspect(dir.filePath("missing/a.bak"), QStringLiteral("wallet"), false, now).error, backup::Error::Inspection);
+        const auto directory = backup::Inspect(dir.path(), QStringLiteral("folder/wallet\\name"), false, now);
+        QCOMPARE(directory.path, dir.filePath("name-2026-11-11.bak"));
         QVERIFY(!directory.renamed);
-        QCOMPARE(backup::Inspect(dir.path(), QString{}).path, dir.filePath("wallet.bak"));
+        QCOMPARE(backup::Inspect(dir.path(), QString{}, false, now).path, dir.filePath("wallet-2026-11-11.bak"));
+        QCOMPARE(backup::Inspect(dir.path(), QStringLiteral("savings"), true, now).path, dir.filePath("savings-watchonly-2026-11-11.dat"));
+        QCOMPARE(backup::Inspect(dir.filePath("copy"), QStringLiteral("savings"), true, now).path, dir.filePath("copy.dat"));
         QVERIFY(Save(dir.filePath("target.bak"), "original"));
-        QCOMPARE(backup::Inspect(dir.filePath("target.bak/child.bak"), QStringLiteral("wallet")).error, backup::Error::Inspection);
+        QCOMPARE(backup::Inspect(dir.filePath("target.bak/child.bak"), QStringLiteral("wallet"), false, now).error, backup::Error::Inspection);
         QVERIFY(QFile::link(dir.filePath("target.bak"), dir.filePath("link.bak")));
-        QCOMPARE(backup::Inspect(dir.filePath("link.bak"), QStringLiteral("wallet")).error, backup::Error::UnsupportedTarget);
+        QCOMPARE(backup::Inspect(dir.filePath("link.bak"), QStringLiteral("wallet"), false, now).error, backup::Error::UnsupportedTarget);
+    }
+
+    void defaultNamesAndKeepBothPaths()
+    {
+        const QDate date{2026, 11, 11};
+        const QDateTime now{date, QTime{14, 32}};
+        QCOMPARE(backup::DefaultFileName(QStringLiteral("savings"), false, date), QStringLiteral("savings-2026-11-11.bak"));
+        QCOMPARE(backup::DefaultFileName(QStringLiteral("savings"), true, date), QStringLiteral("savings-watchonly-2026-11-11.dat"));
+        QCOMPARE(backup::DefaultFileName(QString{}, false, date), QStringLiteral("wallet-2026-11-11.bak"));
+        QCOMPARE(backup::DefaultFileName(QStringLiteral("/home/me/wallets/cold/"), false, date), QStringLiteral("cold-2026-11-11.bak"));
+        QCOMPARE(backup::DefaultFileName(QStringLiteral("a:b?"), false, date), QStringLiteral("a_b_-2026-11-11.bak"));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString existing{dir.filePath(QStringLiteral("wallet-2026-11-10.bak"))};
+        QVERIFY(Save(existing, "old"));
+        QCOMPARE(backup::KeepBothPath(existing, false, now), dir.filePath(QStringLiteral("wallet-2026-11-11-1432.bak")));
+        QVERIFY(Save(dir.filePath(QStringLiteral("wallet-2026-11-11-1432.bak")), "taken"));
+        QCOMPARE(backup::KeepBothPath(existing, false, now), dir.filePath(QStringLiteral("wallet-2026-11-11-1432-2.bak")));
+        QCOMPARE(backup::KeepBothPath(existing, true, now), dir.filePath(QStringLiteral("wallet-watchonly-2026-11-11-1432.dat")));
+        const QString watch_only{dir.filePath(QStringLiteral("wallet-watchonly-2026-11-10.dat"))};
+        QCOMPARE(backup::KeepBothPath(watch_only, false, now), dir.filePath(QStringLiteral("wallet-2026-11-11-1432-2.bak")));
+        QCOMPARE(backup::KeepBothPath(dir.filePath(QStringLiteral("mine.txt")), false, now), dir.filePath(QStringLiteral("mine-2026-11-11-1432.txt")));
+    }
+
+    void walletDatabasesOfAnyNetworkAreRecognizedReadOnly()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        auto make_sqlite_header = [](const QByteArray& app_id) {
+            QByteArray data{QByteArray("SQLite format 3\0", 16)};
+            data.append(QByteArray(68 - data.size(), '\0'));
+            data.append(app_id);
+            data.append(QByteArray(512 - data.size(), '\0'));
+            return data;
+        };
+        const QString mainnet{dir.filePath(QStringLiteral("mainnet.bak"))};
+        QVERIFY(Save(mainnet, make_sqlite_header(QByteArray("\xf9\xbe\xb4\xd9", 4))));
+        QVERIFY(backup::IsWalletDatabaseFile(mainnet));
+
+        const QString plain_sqlite{dir.filePath(QStringLiteral("other.db"))};
+        QVERIFY(Save(plain_sqlite, make_sqlite_header(QByteArray(4, '\0'))));
+        QVERIFY(!backup::IsWalletDatabaseFile(plain_sqlite));
+
+        QByteArray bdb(4096, '\0');
+        bdb.replace(12, 4, QByteArray("\x62\x31\x05\x00", 4));
+        const QString legacy{dir.filePath(QStringLiteral("legacy.dat"))};
+        QVERIFY(Save(legacy, bdb));
+        QVERIFY(backup::IsWalletDatabaseFile(legacy));
+
+        const QString text{dir.filePath(QStringLiteral("notes.bak"))};
+        QVERIFY(Save(text, "not a wallet"));
+        QVERIFY(!backup::IsWalletDatabaseFile(text));
+        QVERIFY(!backup::IsWalletDatabaseFile(dir.filePath(QStringLiteral("missing.bak"))));
+
+        const QDateTime now{QDate{2026, 11, 11}, QTime{14, 32}};
+        const auto wallet_proposal = backup::Inspect(mainnet, QStringLiteral("wallet"), true, now);
+        QVERIFY(wallet_proposal.exists);
+        QVERIFY(wallet_proposal.is_wallet_file);
+        QCOMPARE(wallet_proposal.keep_both_file_name, QStringLiteral("mainnet-watchonly-2026-11-11-1432.dat"));
+        const auto text_proposal = backup::Inspect(text, QStringLiteral("wallet"), true, now);
+        QVERIFY(text_proposal.exists);
+        QVERIFY(!text_proposal.is_wallet_file);
+    }
+
+    void protectedDirectoriesAreBlocked()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString wallets{dir.filePath(QStringLiteral("wallets"))};
+        QVERIFY(QDir{}.mkpath(QDir{wallets}.filePath(QStringLiteral("savings"))));
+        backup::FileGuard guard;
+        guard.protected_dirs = [wallets] { return std::vector<QString>{wallets}; };
+
+        for (const QString& blocked : QStringList{
+                 QDir{wallets}.filePath(QStringLiteral("savings/wallet.dat")),
+                 QDir{wallets}.filePath(QStringLiteral("copy.bak")),
+                 QString{wallets + QStringLiteral("/savings/../copy.bak")},
+             }) {
+            const auto screened = backup::Screen(backup::Inspect(blocked, QStringLiteral("savings")), guard);
+            QCOMPARE(screened.error, backup::Error::ProtectedDirectory);
+        }
+
+        // A sibling sharing only the prefix is allowed.
+        const auto sibling = backup::Screen(backup::Inspect(wallets + QStringLiteral("-backup.bak"), QStringLiteral("savings")), guard);
+        QCOMPARE(sibling.error, backup::Error::None);
     }
 
     void writeRequiresUnchangedApprovedDestination_data()

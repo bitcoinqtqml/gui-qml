@@ -30,6 +30,7 @@
 
 struct LoadedWallet;
 struct WalletLoadNotifications;
+struct ProtectedWalletPaths;
 
 class ExternalSignerModel;
 class UrlOpener;
@@ -203,6 +204,8 @@ private:
     void applyWalletDisplayName(WalletQmlModel* wallet_model) const;
     bool walletNameExists(const QString& name) const;
     QString walletLocationPath(const WalletQmlModel* wallet) const;
+    QString walletLocationPath(const QString& name) const;
+    void syncBackupFileGuard();
     void setWalletCreateError(const QString& error);
     void setWalletLoadInProgress(bool in_progress);
     void setImportingWalletName(const QString& wallet_name);
@@ -245,6 +248,7 @@ private:
     OpenWalletsModel m_open_wallets_model;
     std::unique_ptr<interfaces::Handler> m_handler_load_wallet;
     std::shared_ptr<WalletLoadNotifications> m_load_notifications;
+    std::shared_ptr<ProtectedWalletPaths> m_protected_wallet_paths;
     std::shared_ptr<backup::FileGuard> m_backup_file_guard{std::make_shared<backup::FileGuard>()};
     bool m_is_wallet_loaded{false};
     bool m_no_wallets_found{false};

@@ -343,20 +343,22 @@ public:
     }
     mutable std::mutex handler_mutex;
     ShowProgressFn progress_fn;
-    TransactionChangedFn transaction_changed_fn;
+    std::vector<TransactionChangedFn> transaction_changed_fns;
     bool hasTransactionChanged() const
     {
         std::lock_guard lock(handler_mutex);
-        return bool(transaction_changed_fn);
+        return !transaction_changed_fns.empty();
     }
     void notifyTransactionChanged(const Txid& txid, ChangeType status)
     {
-        TransactionChangedFn fn;
+        std::vector<TransactionChangedFn> fns;
         {
             std::lock_guard lock(handler_mutex);
-            fn = transaction_changed_fn;
+            fns = transaction_changed_fns;
         }
-        if (fn) fn(txid, status);
+        for (const auto& fn : fns) {
+            if (fn) fn(txid, status);
+        }
     }
     interfaces::WalletTx getWalletTx(const Txid& txid) override
     {
@@ -666,7 +668,7 @@ public:
     std::unique_ptr<interfaces::Handler> handleTransactionChanged(TransactionChangedFn fn) override
     {
         std::lock_guard lock(handler_mutex);
-        transaction_changed_fn = std::move(fn);
+        transaction_changed_fns.push_back(std::move(fn));
         return MakeNoopHandler();
     }
     std::unique_ptr<interfaces::Handler> handleCanGetAddressesChanged(CanGetAddressesChangedFn) override { return MakeNoopHandler(); }
@@ -2868,11 +2870,11 @@ void WalletQmlModelTests::transactionChangedEmitsBalanceChanged()
 
     std::atomic<CAmount> balance{50 * COIN};
     std::mutex tx_cb_mutex;
-    interfaces::Wallet::TransactionChangedFn transaction_changed;
+    std::vector<interfaces::Wallet::TransactionChangedFn> transaction_changed;
     wallet_ptr->get_balance_fn = [&] { return balance.load(); };
     wallet_ptr->handle_transaction_changed_fn = [&](interfaces::Wallet::TransactionChangedFn fn) {
         std::lock_guard lock(tx_cb_mutex);
-        transaction_changed = std::move(fn);
+        transaction_changed.push_back(std::move(fn));
         return std::unique_ptr<interfaces::Handler>{};
     };
 
@@ -2880,18 +2882,21 @@ void WalletQmlModelTests::transactionChangedEmitsBalanceChanged()
     WalletQmlModel model{ws.session};
     QSignalSpy balance_spy{&model, &WalletQmlModel::balanceChanged};
 
+    QVERIFY(WaitForWalletModelReady(model));
     QTRY_COMPARE(model.balance(), QStringLiteral("50.00000000"));
     balance_spy.clear();
-    QTRY_VERIFY(([&] { std::lock_guard lock(tx_cb_mutex); return bool(transaction_changed); })());
 
     balance = 75 * COIN;
     {
-        interfaces::Wallet::TransactionChangedFn cb;
+        std::vector<interfaces::Wallet::TransactionChangedFn> callbacks;
         {
             std::lock_guard lock(tx_cb_mutex);
-            cb = transaction_changed;
+            callbacks = transaction_changed;
         }
-        cb(Txid::FromUint256(uint256{}), CT_UPDATED);
+        QVERIFY(!callbacks.empty());
+        for (const auto& cb : callbacks) {
+            cb(Txid::FromUint256(uint256{}), CT_UPDATED);
+        }
     }
 
     QTRY_COMPARE(balance_spy.count(), 1);

@@ -375,6 +375,8 @@ private Q_SLOTS:
     void openWalletLocationReportsMissingWalletPath();
     void openWalletLocationReportsMissingWallet();
     void openWalletsModelTracksOpenUnloadAndCloseIncrementally();
+    void backupFileGuardProtectsWalletsFolderAndLoadedWallets();
+    void backupFileGuardProtectsWalletFolderEndingInASpace();
 };
 
 void WalletManagerTests::initTestCase()
@@ -2245,6 +2247,100 @@ void WalletManagerTests::openWalletsModelTracksOpenUnloadAndCloseIncrementally()
     QCOMPARE(removed_spy.at(0).at(2).toInt(), 0);
     QCOMPARE(reset_spy.count(), 0);
     QCOMPARE(model->rowCount(), 0);
+}
+
+void WalletManagerTests::backupFileGuardProtectsWalletsFolderAndLoadedWallets()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString wallets{dir.filePath(QStringLiteral("wallets"))};
+    const QString elsewhere{dir.filePath(QStringLiteral("elsewhere"))};
+    QVERIFY(QDir{}.mkpath(wallets));
+    QVERIFY(QDir{}.mkpath(elsewhere));
+
+    FakeWallet::State alpha_state;
+    FakeWallet::State beta_state;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    loader.wallet_dir = wallets.toStdString();
+    loader.get_wallets_fn = [&]() {
+        std::vector<std::unique_ptr<interfaces::Wallet>> loaded;
+        loaded.emplace_back(std::make_unique<FakeWallet>("alpha_wallet", &alpha_state));
+        loaded.emplace_back(std::make_unique<FakeWallet>(elsewhere.toStdString(), &beta_state));
+        return loaded;
+    };
+    ConfigureExpectedManagerInitialization(node, loader);
+
+    DrainingWalletManager manager(node);
+    manager.initialize();
+    WalletQmlModel* alpha = manager.selectedWallet();
+    QVERIFY(alpha && alpha->backup());
+    QCOMPARE(alpha->name(), QStringLiteral("alpha_wallet"));
+
+    QSignalSpy finished{alpha->backup(), &WalletBackupModel::saveFinished};
+    // Saving into the wallets folder is refused.
+    QVERIFY(alpha->backup()->backupWallet(QDir{wallets}.filePath(QStringLiteral("copy.bak"))));
+    QTRY_COMPARE(finished.count(), 1);
+    QCOMPARE(finished.at(0).at(0).toBool(), false);
+    QVERIFY(finished.at(0).at(3).toString().contains(QStringLiteral("wallets folder")));
+
+    // Saving into another loaded wallet's folder outside wallets dir is refused.
+    QVERIFY(alpha->backup()->backupWallet(QDir{elsewhere}.filePath(QStringLiteral("wallet.dat"))));
+    QTRY_COMPARE(finished.count(), 2);
+    QCOMPARE(finished.at(1).at(0).toBool(), false);
+    QVERIFY(finished.at(1).at(3).toString().contains(QStringLiteral("wallets folder")));
+
+    // Saving to a sibling outside protected folders passes screening.
+    QVERIFY(alpha->backup()->backupWallet(dir.filePath(QStringLiteral("copy.bak"))));
+    QTRY_COMPARE(finished.count(), 3);
+    QVERIFY(!finished.at(2).at(3).toString().contains(QStringLiteral("wallets folder")));
+}
+
+void WalletManagerTests::backupFileGuardProtectsWalletFolderEndingInASpace()
+{
+#ifdef Q_OS_WIN
+    QSKIP("Windows folder names can't end in a space.");
+#else
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString wallets{dir.filePath(QStringLiteral("wallets"))};
+    const QString spaced{dir.filePath(QStringLiteral("external "))};
+    QVERIFY(QDir{}.mkpath(wallets));
+    QVERIFY(QDir{}.mkpath(spaced));
+    QVERIFY(QDir{}.mkpath(dir.filePath(QStringLiteral("external"))));
+
+    FakeWallet::State alpha_state;
+    FakeWallet::State spaced_state;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    loader.wallet_dir = wallets.toStdString();
+    loader.get_wallets_fn = [&]() {
+        std::vector<std::unique_ptr<interfaces::Wallet>> loaded;
+        loaded.emplace_back(std::make_unique<FakeWallet>("alpha_wallet", &alpha_state));
+        loaded.emplace_back(std::make_unique<FakeWallet>(spaced.toStdString(), &spaced_state));
+        return loaded;
+    };
+    ConfigureExpectedManagerInitialization(node, loader);
+
+    DrainingWalletManager manager(node);
+    manager.initialize();
+    QVERIFY(manager.isWalletOpen(spaced));
+    WalletQmlModel* alpha = manager.selectedWallet();
+    QVERIFY(alpha && alpha->backup());
+
+    QSignalSpy finished{alpha->backup(), &WalletBackupModel::saveFinished};
+    QVERIFY(alpha->backup()->backupWallet(QDir{spaced}.filePath(QStringLiteral("wallet.dat"))));
+    QTRY_COMPARE(finished.count(), 1);
+    QCOMPARE(finished.at(0).at(0).toBool(), false);
+    QVERIFY(finished.at(0).at(3).toString().contains(QStringLiteral("wallets folder")));
+
+    // Sibling without trailing space is not blocked as a protected directory.
+    QVERIFY(alpha->backup()->backupWallet(dir.filePath(QStringLiteral("external/copy.bak"))));
+    QTRY_COMPARE(finished.count(), 2);
+    QVERIFY(!finished.at(1).at(3).toString().contains(QStringLiteral("wallets folder")));
+#endif
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

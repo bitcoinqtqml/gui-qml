@@ -805,6 +805,7 @@ WalletQmlModel::WalletQmlModel(std::shared_ptr<WalletSession> session, WalletPre
     connect(m_backup_model, &WalletBackupModel::errorChanged, this, [this] {
         if (!m_backup_model->error().isEmpty()) setSettingsError(m_backup_model->error());
     });
+    m_descriptors_model = new WalletDescriptorsModel(m_session, this);
     m_bump_transaction_model = new BumpTransactionModel(m_session, this);
     m_bump_transaction_model->setSecurityStateChangedFn([this]() { refreshSecurityState(); });
     m_coins_list_model = new CoinsListModel(this);
@@ -1020,6 +1021,7 @@ void WalletQmlModel::beginShutdown(bool remove_wallet)
     if (m_bump_transaction_model) m_bump_transaction_model->detachWallet();
     if (m_security_model) m_security_model->stop();
     if (m_backup_model) m_backup_model->stop();
+    if (m_descriptors_model) m_descriptors_model->stop();
     if (m_imported_psbt_model) m_imported_psbt_model->detachWallet();
     m_sign_verify_message_model->detachWallet();
     m_sign_verify_message_model->setSecurityStateChangedFn({});

@@ -49,6 +49,8 @@
 #include <qml/models/signverifymessagemodel.h>
 #include <qml/models/transaction.h>
 #include <qml/models/transactionactivitymodel.h>
+#include <qml/models/walletbackupmodel.h>
+#include <qml/models/walletdescriptorsmodel.h>
 #include <qml/models/walletlistmodel.h>
 #include <qml/models/walletqmlmodel.h>
 #include <qml/models/walletqmlmodeltransaction.h>
@@ -350,6 +352,18 @@ struct WalletManagerForeign {
 struct OpenWalletsModelForeign {
     Q_GADGET
     QML_FOREIGN(OpenWalletsModel)
+    QML_ANONYMOUS
+};
+
+struct WalletBackupModelForeign {
+    Q_GADGET
+    QML_FOREIGN(WalletBackupModel)
+    QML_ANONYMOUS
+};
+
+struct WalletDescriptorsModelForeign {
+    Q_GADGET
+    QML_FOREIGN(WalletDescriptorsModel)
     QML_ANONYMOUS
 };
 

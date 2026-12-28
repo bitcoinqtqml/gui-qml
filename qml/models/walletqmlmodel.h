@@ -16,6 +16,7 @@
 #include <qml/models/signverifymessagemodel.h>
 #include <qml/models/transactionactivitymodel.h>
 #include <qml/models/walletbackupmodel.h>
+#include <qml/models/walletdescriptorsmodel.h>
 #include <qml/models/walletpreferences.h>
 #include <qml/models/walletqmlmodeltransaction.h>
 #include <qml/models/walletsecuritymodel.h>
@@ -120,6 +121,7 @@ private:
     Q_PROPERTY(BumpTransactionModel* bumpModel READ bumpModel CONSTANT)
     Q_PROPERTY(WalletSecurityModel* security READ security CONSTANT)
     Q_PROPERTY(WalletBackupModel* backup READ backup CONSTANT)
+    Q_PROPERTY(WalletDescriptorsModel* descriptors READ descriptors CONSTANT)
     Q_PROPERTY(bool isWalletLoaded READ isWalletLoaded NOTIFY walletIsLoadedChanged)
     Q_PROPERTY(int displayUnit READ displayUnit WRITE setDisplayUnit NOTIFY displayUnitChanged)
     Q_PROPERTY(bool isEncrypted READ isEncrypted NOTIFY securityStateChanged)
@@ -168,6 +170,7 @@ public:
     BumpTransactionModel* bumpModel() const { return m_bump_transaction_model; }
     WalletSecurityModel* security() const { return m_security_model; }
     WalletBackupModel* backup() const { return m_backup_model; }
+    WalletDescriptorsModel* descriptors() const { return m_descriptors_model; }
     CoinsListModel* coinsListModel() const { return m_coins_list_model; }
     SendRecipientsListModel* sendRecipientList() const { return m_send_recipients; }
     SignVerifyMessageModel* signVerifyMessageModel() const { return m_sign_verify_message_model; }
@@ -409,6 +412,7 @@ private:
     BumpTransactionModel* m_bump_transaction_model{nullptr};
     WalletSecurityModel* m_security_model{nullptr};
     WalletBackupModel* m_backup_model{nullptr};
+    WalletDescriptorsModel* m_descriptors_model{nullptr};
     CoinsListModel* m_coins_list_model{nullptr};
     SendRecipientsListModel* m_send_recipients{nullptr};
     SignVerifyMessageModel* m_sign_verify_message_model{nullptr};

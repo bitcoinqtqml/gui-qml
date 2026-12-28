@@ -144,12 +144,47 @@ private Q_SLOTS:
 
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
+        const QString backup_path = directory.filePath(QStringLiteral("settings.bak"));
         auto* path = qmltest::Find(m_app, "walletSettingsBackupPathField");
         QVERIFY(path);
-        QVERIFY(path->setProperty("text", directory.path()));
+        QVERIFY(path->setProperty("text", backup_path));
         QVERIFY(qmltest::Click(m_app, "walletBackupRow"));
-        QTRY_VERIFY(QFileInfo{directory.filePath("settings.bak")}.size() > 0);
+        auto* popup = qmltest::WaitForVisible(m_app, "backupWalletPopup");
+        QVERIFY(popup);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QVERIFY(qmltest::Click(m_app, "backupSaveButton"));
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo{backup_path}.size() > 0, 15'000);
+        auto* result_text = qmltest::Find(m_app, "walletSettingsResultText");
+        QVERIFY(result_text);
+        QTRY_COMPARE_WITH_TIMEOUT(result_text->property("text").toString(), QStringLiteral("Backup saved to ") + backup_path, 10'000);
         QCOMPARE(settings_page->property("errorText").toString(), QString{});
+
+        // A watch-only copy aimed at the backup must not replace it unasked.
+        QFile original_file{backup_path};
+        QVERIFY(original_file.open(QIODevice::ReadOnly));
+        const QByteArray original_bytes = original_file.readAll();
+        QVERIFY(path->setProperty("text", backup_path));
+        QVERIFY(qmltest::Click(m_app, "walletBackupRow"));
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QVERIFY(qmltest::Click(m_app, "backupTypeWatchOnly"));
+        QVERIFY(qmltest::Click(m_app, "backupSaveButton"));
+        auto* alert = qmltest::WaitForVisible(m_app, "backupReplaceAlert");
+        QVERIFY(alert);
+        QTRY_VERIFY(alert->property("opened").toBool());
+        QCOMPARE(alert->property("title").toString(), QStringLiteral("Replace wallet file?"));
+        auto* keep_both_name_item = qmltest::Find(m_app, "backupReplaceKeepBothName");
+        QVERIFY(keep_both_name_item);
+        const QString keep_both_name = keep_both_name_item->property("text").toString();
+        QVERIFY(keep_both_name.startsWith(QStringLiteral("settings-watchonly-")));
+        QVERIFY(keep_both_name.endsWith(QStringLiteral(".dat")));
+        QVERIFY(qmltest::Click(m_app, "backupReplaceKeepBoth"));
+        const QString keep_both_path = directory.filePath(keep_both_name);
+        QTRY_COMPARE_WITH_TIMEOUT(result_text->property("text").toString(),
+                                  QStringLiteral("Watch-only copy saved to ") + keep_both_path, 20'000);
+        QVERIFY(QFileInfo{keep_both_path}.size() > 0);
+        QFile reread_file{backup_path};
+        QVERIFY(reread_file.open(QIODevice::ReadOnly));
+        QCOMPARE(reread_file.readAll(), original_bytes);
     }
 
     void wrongCurrentPasswordPreservesTheFieldAndTheWallet()
@@ -410,6 +445,128 @@ private Q_SLOTS:
         const auto info = qmltest::Rpc(m_app, "getwalletinfo", {}, wallet->name());
         QVERIFY(info.find_value("private_keys_enabled").get_bool());
         QVERIFY(info.find_value("unlocked_until").isNull());
+    }
+
+    void descriptorExportImportsIntoWatchOnlyWallet()
+    {
+        auto* wallet = qmltest::CreateWallet(m_app, "descriptors_source");
+        QVERIFY(wallet && wallet->descriptors());
+        QTRY_VERIFY_WITH_TIMEOUT(wallet->descriptors()->canShow(), 10'000);
+
+        QVERIFY(qmltest::Click(m_app, "desktopWalletSettingsTabButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "walletDescriptorsRow"));
+        QVERIFY(qmltest::Click(m_app, "walletDescriptorsRow"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "walletDescriptorsPage"));
+        QVERIFY(qmltest::Click(m_app, "descriptorsType_bech32"));
+        auto* detail = qmltest::WaitForVisible(m_app, "walletDescriptorDetailPage");
+        QVERIFY(detail);
+        QTRY_COMPARE(detail->property("addressType").toString(), QStringLiteral("bech32"));
+        const QString descriptor = detail->property("payload").toString();
+        QVERIFY(descriptor.startsWith(QStringLiteral("wpkh(")));
+        QVERIFY(descriptor.contains(QStringLiteral("/<0;1>/*")));
+
+        QVERIFY(qmltest::Click(m_app, "descriptorsFormatPickerOption_1"));
+        QTRY_COMPARE(detail->property("extendedKeyFormat").toBool(), true);
+        QVERIFY(detail->property("payload").toString().startsWith(QStringLiteral("vpub")));
+
+        QVERIFY(qmltest::Click(m_app, "walletDescriptorDetailBackButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "walletDescriptorsPage"));
+        QVERIFY(qmltest::Click(m_app, "walletDescriptorsBackButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "walletDescriptorsRow"));
+
+        UniValue create_params{UniValue::VARR};
+        create_params.push_back("descriptors_watch_only");
+        create_params.push_back(true);  // disable_private_keys
+        create_params.push_back(true);  // blank
+        create_params.push_back("");    // passphrase
+        create_params.push_back(false); // avoid_reuse
+        create_params.push_back(true);  // descriptors
+        create_params.push_back(false); // load_on_startup
+        qmltest::Rpc(m_app, "createwallet", create_params);
+
+        UniValue req{UniValue::VOBJ};
+        req.pushKV("desc", descriptor.toStdString());
+        req.pushKV("timestamp", "now");
+        req.pushKV("active", true);
+        UniValue reqs{UniValue::VARR};
+        reqs.push_back(std::move(req));
+        UniValue import_params{UniValue::VARR};
+        import_params.push_back(std::move(reqs));
+        const auto imported = qmltest::Rpc(m_app, "importdescriptors", import_params, "descriptors_watch_only");
+        QVERIFY(imported.isArray() && !imported.empty());
+        for (const UniValue& item : imported.getValues()) {
+            QVERIFY(item.find_value("success").get_bool());
+        }
+
+        UniValue addr_params{UniValue::VARR};
+        addr_params.push_back("");
+        addr_params.push_back("bech32");
+        QCOMPARE(qmltest::Rpc(m_app, "getnewaddress", addr_params, "descriptors_source").get_str(),
+                 qmltest::Rpc(m_app, "getnewaddress", addr_params, "descriptors_watch_only").get_str());
+        UniValue change_params{UniValue::VARR};
+        change_params.push_back("bech32");
+        QCOMPARE(qmltest::Rpc(m_app, "getrawchangeaddress", change_params, "descriptors_source").get_str(),
+                 qmltest::Rpc(m_app, "getrawchangeaddress", change_params, "descriptors_watch_only").get_str());
+    }
+
+    void watchOnlyCopyExportsAndRestoresOnCore()
+    {
+        auto* wallet = qmltest::CreateWallet(m_app, "watch_only_export_source");
+        QVERIFY(wallet && wallet->backup() && wallet->descriptors());
+        const QString old_address = qmltest::NewAddress(m_app, wallet->name(), "bech32");
+        UniValue mine_params{UniValue::VARR};
+        mine_params.push_back(1);
+        mine_params.push_back(old_address.toStdString());
+        qmltest::Rpc(m_app, "generatetoaddress", mine_params);
+        // Encrypting replaces active descriptors with a new seed, leaving the funded descriptor inactive.
+        QVERIFY(qmltest::EncryptWallet(*wallet, "watch-export-pass"));
+
+        QTRY_VERIFY_WITH_TIMEOUT(!wallet->descriptors()->inactiveExports().isEmpty(), 10'000);
+        wallet->descriptors()->ensureImportData();
+        QTRY_VERIFY_WITH_TIMEOUT(!wallet->descriptors()->importJson().isEmpty(), 10'000);
+        const QString import_json = wallet->descriptors()->importJson();
+
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString export_path = directory.filePath(QStringLiteral("watch_only_copy.dat"));
+        QSignalSpy saved{wallet->backup(), &WalletBackupModel::saveFinished};
+        QVERIFY(wallet->backup()->exportWatchOnlyWallet(export_path));
+        QTRY_COMPARE_WITH_TIMEOUT(saved.count(), 1, 30'000);
+        QVERIFY2(saved.at(0).at(0).toBool(), qPrintable(saved.at(0).at(3).toString()));
+        QVERIFY(saved.at(0).at(1).toBool());
+        QVERIFY(QFileInfo::exists(export_path));
+
+        UniValue restore_params{UniValue::VARR};
+        restore_params.push_back("watch_only_restored");
+        restore_params.push_back(export_path.toStdString());
+        qmltest::Rpc(m_app, "restorewallet", restore_params);
+
+        const auto info = qmltest::Rpc(m_app, "getwalletinfo", {}, "watch_only_restored");
+        QCOMPARE(info.find_value("private_keys_enabled").get_bool(), false);
+        UniValue addr_check{UniValue::VARR};
+        addr_check.push_back(old_address.toStdString());
+        QVERIFY(qmltest::Rpc(m_app, "getaddressinfo", addr_check, "watch_only_restored").find_value("ismine").get_bool());
+        const auto orig_balances = qmltest::Rpc(m_app, "getbalances", {}, "watch_only_export_source").find_value("mine").write();
+        const auto watch_balances = qmltest::Rpc(m_app, "getbalances", {}, "watch_only_restored").find_value("mine").write();
+        QCOMPARE(orig_balances, watch_balances);
+
+        UniValue create_imported{UniValue::VARR};
+        create_imported.push_back("watch_only_imported");
+        create_imported.push_back(true);
+        create_imported.push_back(true);
+        qmltest::Rpc(m_app, "createwallet", create_imported);
+        UniValue parsed_import;
+        QVERIFY(parsed_import.read(import_json.toStdString()));
+        UniValue import_params{UniValue::VARR};
+        import_params.push_back(std::move(parsed_import));
+        const auto import_results = qmltest::Rpc(m_app, "importdescriptors", import_params, "watch_only_imported");
+        QVERIFY(import_results.isArray() && !import_results.empty());
+        for (const UniValue& item : import_results.getValues()) {
+            QVERIFY(item.find_value("success").get_bool());
+        }
+        QVERIFY(qmltest::Rpc(m_app, "getaddressinfo", addr_check, "watch_only_imported").find_value("ismine").get_bool());
+        const auto imported_balances = qmltest::Rpc(m_app, "getbalances", {}, "watch_only_imported").find_value("mine").write();
+        QCOMPARE(orig_balances, imported_balances);
     }
 };
 
