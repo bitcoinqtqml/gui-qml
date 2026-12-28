@@ -47,19 +47,24 @@ Page {
         flickable.contentY = Math.max(0, Math.min(y, flickable.contentHeight - flickable.height))
     }
 
+    // Disconnect before child teardown so a focus change during destruction
+    // cannot reach focusScrollTimer after it has already been destroyed.
+    Connections {
+        id: windowFocusConnections
+        target: root.visible ? root.Window.window : null
+        function onActiveFocusItemChanged() {
+            if (focusScrollTimer) focusScrollTimer.restart()
+        }
+    }
+
+    Component.onDestruction: windowFocusConnections.target = null
+
     // A timer instead of Qt.callLater: it's destroyed with the page, so it
     // never runs on a page that's gone, which Qt 6.2 would.
     Timer {
         id: focusScrollTimer
         interval: 0
         onTriggered: root.ensureFocusedItemVisible()
-    }
-
-    Connections {
-        target: root.Window.window
-        function onActiveFocusItemChanged() {
-            if (focusScrollTimer) focusScrollTimer.restart()
-        }
     }
 
     signal back
