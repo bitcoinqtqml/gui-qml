@@ -115,6 +115,7 @@ public:
     bool initialIsLocked() const noexcept { return m_initial_is_locked; }
     OutputType defaultAddressType() const noexcept { return m_default_address_type; }
     const std::vector<OutputType>& supportedReceiveAddressTypes() const noexcept { return m_supported_receive_address_types; }
+    static std::vector<OutputType> SupportedReceiveAddressTypes(interfaces::Wallet& wallet);
     CAmount initialBalance() const noexcept { return m_initial_balance; }
     CAmount initialAvailableBalance() const noexcept { return m_initial_available_balance; }
     CAmount minimumRelayFeePerKvB() const noexcept { return m_minimum_relay_fee_per_kvb; }

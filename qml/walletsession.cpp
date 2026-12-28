@@ -36,6 +36,35 @@ bool WalletUsesMultiKeyDescriptor(const wallet::CWallet& wallet)
 }
 } // namespace
 
+std::vector<OutputType> WalletSession::SupportedReceiveAddressTypes(interfaces::Wallet& wallet)
+{
+    std::vector<OutputType> types;
+    const std::array ordered_types{
+        OutputType::BECH32M,
+        OutputType::BECH32,
+        OutputType::P2SH_SEGWIT,
+        OutputType::LEGACY,
+    };
+    if (const wallet::CWallet* raw_wallet = wallet.wallet()) {
+        LOCK(raw_wallet->cs_wallet);
+        if (!wallet.canGetAddresses()) return types;
+        for (const OutputType type : ordered_types) {
+            if (const auto* spk_man = raw_wallet->GetScriptPubKeyMan(type, /*internal=*/false);
+                spk_man && spk_man->CanGetAddresses()) {
+                types.push_back(type);
+            }
+        }
+        return types;
+    }
+    if (!wallet.canGetAddresses()) return types;
+    const bool taproot_enabled = wallet.taprootEnabled();
+    for (const OutputType type : ordered_types) {
+        if (type == OutputType::BECH32M && !taproot_enabled) continue;
+        types.push_back(type);
+    }
+    return types;
+}
+
 std::shared_ptr<WalletSession> WalletSession::Create(
     execution::Executor& pool,
     std::unique_ptr<interfaces::Wallet> wallet,
@@ -60,17 +89,10 @@ WalletSession::WalletSession(execution::Executor& pool,
         m_private_keys_disabled = m_wallet->privateKeysDisabled();
         m_initial_is_crypted = m_wallet->isCrypted();
         m_initial_is_locked = m_wallet->isLocked();
-        const bool can_get_addresses = m_wallet->canGetAddresses();
-        const bool taproot_enabled = m_wallet->taprootEnabled();
         m_default_address_type = m_wallet->getDefaultAddressType();
         m_initial_balance = m_wallet->getBalance();
         m_initial_available_balance = m_wallet->getAvailableBalance(wallet::CCoinControl{});
-        const std::array ordered_types{
-            OutputType::BECH32M,
-            OutputType::BECH32,
-            OutputType::P2SH_SEGWIT,
-            OutputType::LEGACY,
-        };
+        m_supported_receive_address_types = SupportedReceiveAddressTypes(*m_wallet);
         if (const wallet::CWallet* raw_wallet = m_wallet->wallet()) {
             LOCK(raw_wallet->cs_wallet);
             m_is_external_signer_key_scheme = raw_wallet->IsWalletFlagSet(wallet::WALLET_FLAG_EXTERNAL_SIGNER);
@@ -80,17 +102,6 @@ WalletSession::WalletSession(execution::Executor& pool,
             }
             m_minimum_relay_fee_per_kvb = std::max<CAmount>(
                 DEFAULT_MIN_RELAY_TX_FEE, raw_wallet->chain().relayMinFee().GetFeePerK());
-            for (const OutputType type : ordered_types) {
-                if (const auto* spk_man = raw_wallet->GetScriptPubKeyMan(type, /*internal=*/false);
-                    spk_man && spk_man->CanGetAddresses()) {
-                    m_supported_receive_address_types.push_back(type);
-                }
-            }
-        } else if (can_get_addresses) {
-            for (const OutputType type : ordered_types) {
-                if (type == OutputType::BECH32M && !taproot_enabled) continue;
-                m_supported_receive_address_types.push_back(type);
-            }
         }
         if (m_node_session) m_dust_relay_fee = m_node_session->m_node.getDustRelayFee();
     }

@@ -241,6 +241,17 @@ Page {
             }
         }
 
+        HistoryRecoveryBanner {
+            objectName: "activityHistoryRecoveryBanner"
+            wallet: root.wallet
+            Layout.fillWidth: true
+            Layout.leftMargin: root.activitySideInset
+            Layout.rightMargin: root.activitySideInset
+            Layout.bottomMargin: 20
+            titleObjectName: "activityHistoryRecoveryTitle"
+            messageObjectName: "activityHistoryRecoveryMessage"
+        }
+
         RowLayout {
             Layout.fillWidth: true
             Layout.leftMargin: root.activitySideInset

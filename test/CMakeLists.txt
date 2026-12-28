@@ -78,6 +78,8 @@ add_executable(bitcoinqml_unit_tests
   test_walletlistmodel.cpp
   test_bumptransactionmodel.cpp
   test_walletmanager.cpp
+  test_viewonlyimport.cpp
+  test_descriptorhighlighter.cpp
   test_walletbackupmodel.cpp
   test_walletdescriptorsmodel.cpp
   test_walletsecuritymodel.cpp
@@ -158,6 +160,7 @@ add_executable(bitcoinqml_qmltests
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/components/blockclockdial.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/controls/linegraph.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/datelocale.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/descriptorhighlighter.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/filepaths.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/globalsettings.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/localeformat.cpp

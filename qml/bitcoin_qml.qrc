@@ -195,6 +195,7 @@
         <file>pages/wallet/ActivityRow.qml</file>
         <file>pages/wallet/ActivityIcon.qml</file>
         <file>pages/wallet/ActivityRequestBadge.qml</file>
+        <file>pages/wallet/HistoryRecoveryBanner.qml</file>
         <file>pages/wallet/RebroadcastFeedback.qml</file>
         <file>pages/wallet/TransactionDetail.qml</file>
         <file>pages/wallet/AddressList.qml</file>

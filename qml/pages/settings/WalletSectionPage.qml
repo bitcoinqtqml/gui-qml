@@ -46,6 +46,21 @@ SettingsPage {
         root.resultText = ""
         root.wallet.clearSettingsError()
         root.wallet.backup.clearError()
+        // A backup restored elsewhere loses the state that finishes the import.
+        if (root.wallet.historyRecovery === "running") {
+            root.errorText = qsTr("This wallet's import hasn't finished, so a backup could be missing older transactions. Back it up once the import is done.")
+            return
+        }
+        if (root.wallet.historyRecovery) {
+            incompleteBackupWarning.pendingWatchOnly = watchOnly === true
+            incompleteBackupWarning.open()
+            return
+        }
+        root.openBackupPopup(watchOnly)
+    }
+
+    function openBackupPopup(watchOnly) {
+        if (!root.wallet || !root.wallet.backup) return
         backupPopup.targetWallet = root.wallet
         // Only a wallet with private keys can export a watch-only copy.
         backupPopup.privateKeys = root.wallet.backup.canExportWatchOnly
@@ -113,6 +128,29 @@ SettingsPage {
             if (!backupPopup.visible || selectedFile.toString().length === 0) return
             backupPopup.destinationPath = ApplicationModels.walletManager.normalizeWalletPath(selectedFile.toString())
             backupPopup.errorText = ""
+        }
+    }
+
+    AlertPopup {
+        id: incompleteBackupWarning
+        objectName: "walletSettingsIncompleteBackupWarning"
+        property bool pendingWatchOnly: false
+        parent: Overlay.overlay
+        title: qsTr("Back up an incomplete wallet?")
+        message: qsTr("This wallet's import didn't finish, so some of its older transactions may be missing. The backup won't have them either, and restoring it won't look for them.")
+        messageObjectName: "walletSettingsIncompleteBackupMessage"
+
+        AlertAction {
+            text: qsTr("Cancel")
+            role: AlertAction.Cancel
+            buttonObjectName: "walletSettingsIncompleteBackupCancelButton"
+        }
+
+        AlertAction {
+            text: qsTr("Back up anyway…")
+            role: AlertAction.Normal
+            buttonObjectName: "walletSettingsIncompleteBackupConfirmButton"
+            onTriggered: root.openBackupPopup(incompleteBackupWarning.pendingWatchOnly)
         }
     }
 
@@ -206,7 +244,6 @@ SettingsPage {
                 }
             }
         }
-
         AlertAction {
             text: qsTr("Cancel")
             role: AlertAction.Cancel
@@ -288,6 +325,7 @@ SettingsPage {
     onWalletChanged: {
         root.errorText = ""
         root.resultText = ""
+        if (incompleteBackupWarning.visible) incompleteBackupWarning.close()
         // Save would refuse a sheet opened for another wallet, so don't leave it open.
         if (backupPopup.targetWallet !== null && backupPopup.targetWallet !== root.wallet) {
             if (backupPopup.targetWallet.backup && backupPopup.targetWallet.backup.overwriteConfirmationPending) {

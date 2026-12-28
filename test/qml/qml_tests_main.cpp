@@ -49,6 +49,7 @@
 #include <vector>
 
 #include <qml/applocale.h>
+#include <qml/descriptorhighlighter.h>
 #include <qml/bitcoinamount.h>
 #include <qml/buttonkeyactivation.h>
 #include <qml/components/blockclockdial.h>
@@ -1577,6 +1578,10 @@ private:
     Q_PROPERTY(QString balance MEMBER m_balance NOTIFY balanceChanged)
     Q_PROPERTY(qint64 balanceSatoshi MEMBER m_balance_satoshi NOTIFY balanceChanged)
     Q_PROPERTY(QObject* transactionActivityModel READ transactionActivityModel CONSTANT)
+    Q_PROPERTY(QString historyRecovery MEMBER m_history_recovery NOTIFY historyRecoveryChanged)
+    Q_PROPERTY(int historyRecoveryProgress MEMBER m_history_recovery_progress NOTIFY historyRecoveryChanged)
+    Q_PROPERTY(bool newAddressesPaused READ newAddressesPaused NOTIFY historyRecoveryChanged)
+    Q_PROPERTY(int ensureReceivingAddressCalls MEMBER m_ensure_receiving_address_calls)
     Q_PROPERTY(QObject* bumpModel READ bumpModel CONSTANT)
     Q_PROPERTY(QObject* importedPsbt READ importedPsbt CONSTANT)
     Q_PROPERTY(QObject* recipients READ recipients CONSTANT)
@@ -1592,6 +1597,7 @@ private:
     Q_PROPERTY(bool ensureReceivingAddressResult MEMBER m_ensure_receiving_address_result)
     Q_PROPERTY(QObject* detailPaymentRequest READ detailPaymentRequest CONSTANT)
     Q_PROPERTY(QObject* receiveRequests READ receiveRequests CONSTANT)
+    Q_PROPERTY(QVariantList availableReceiveAddressTypes READ availableReceiveAddressTypes CONSTANT)
     Q_PROPERTY(bool receiveRequestReconciliationPending MEMBER m_receive_request_reconciliation_pending NOTIFY receiveRequestReconciliationPendingChanged)
     Q_PROPERTY(MockAddressListModel* addressListModel READ addressListModel CONSTANT)
     Q_PROPERTY(MockWalletBackupModel* backup READ backup CONSTANT)
@@ -1716,8 +1722,14 @@ public:
     QObject* receivingAddress() { return &m_receiving_address; }
     int m_receiving_sequence{0};
     bool m_ensure_receiving_address_result{true};
+    int m_ensure_receiving_address_calls{0};
+    bool newAddressesPaused() const
+    {
+        return m_history_recovery == QStringLiteral("running") || m_history_recovery == QStringLiteral("failed");
+    }
     Q_INVOKABLE bool ensureReceivingAddress(bool next = false, const QString& type = {})
     {
+        ++m_ensure_receiving_address_calls;
         if (!m_ensure_receiving_address_result) {
             Q_EMIT receivingAddressFinished(false, m_receiving_address.m_needs_unlock, m_receiving_address.m_unlock_error);
             return false;
@@ -1782,7 +1794,7 @@ public:
     {
         m_descriptors.setExportsForTest(exports, inactive);
     }
-    Q_INVOKABLE QVariantList availableReceiveAddressTypes() const
+    QVariantList availableReceiveAddressTypes() const
     {
         return {
             QVariantMap{
@@ -2124,9 +2136,12 @@ public:
         m_private_keys_status = QStringLiteral("Enabled");
         m_external_signer_status = QStringLiteral("Not used");
         m_can_manage_passphrase = true;
+        m_history_recovery.clear();
+        m_history_recovery_progress = -1;
         clearSettingsError();
         Q_EMIT backupWalletCallsChanged();
         Q_EMIT walletInfoChanged();
+        Q_EMIT historyRecoveryChanged();
     }
     Q_INVOKABLE void setExternalSignerWalletSettingsTestState()
     {
@@ -2324,6 +2339,7 @@ Q_SIGNALS:
     void rebroadcastFeedbackChanged();
     void transactionRebroadcastFinished(const QString& txid, const QString& error);
     void walletUnloaded();
+    void historyRecoveryChanged();
 
 private:
     void setTransactionStatus(const QString& error, bool needs_unlock)
@@ -2369,6 +2385,8 @@ private:
     MockAddressListModel m_address_list_model;
     MockWalletBackupModel m_backup;
     MockWalletDescriptorsModel m_descriptors;
+    QString m_history_recovery;
+    int m_history_recovery_progress{-1};
 };
 
 class MockWalletQmlModelTransaction : public QObject
@@ -2690,6 +2708,12 @@ class MockWalletManager : public QObject
     Q_PROPERTY(int openReceiveRequests MEMBER m_open_receive_requests NOTIFY openReceiveRequestsChanged)
     Q_PROPERTY(QString walletLocationOpenError READ walletLocationOpenError NOTIFY walletLocationOpenErrorChanged)
     Q_PROPERTY(int openWalletLocationCalls READ openWalletLocationCalls NOTIFY openWalletLocationCallsChanged)
+    Q_PROPERTY(int retryHistoryRecoveryCalls MEMBER m_retry_history_recovery_calls)
+    Q_PROPERTY(int importProgress MEMBER m_import_progress NOTIFY importProgressChanged)
+    Q_PROPERTY(qint64 importHistoryStart MEMBER m_import_history_start NOTIFY importHistoryStartChanged)
+    Q_PROPERTY(int refreshImportHistoryStartCalls MEMBER m_refresh_import_history_start_calls)
+    Q_PROPERTY(bool holdWatchOnlyImport MEMBER m_hold_watch_only_import)
+    Q_PROPERTY(int cancelImportCalls MEMBER m_cancel_import_calls)
 
 public:
     explicit MockWalletManager(QObject* parent = nullptr)
@@ -2698,7 +2722,15 @@ public:
     {
     }
 
+    int m_retry_history_recovery_calls{0};
+    Q_INVOKABLE void retryHistoryRecovery(QObject*) { ++m_retry_history_recovery_calls; }
     bool m_initialized{true};
+    int m_import_progress{-1};
+    qint64 m_import_history_start{-1};
+    int m_refresh_import_history_start_calls{0};
+    Q_INVOKABLE void refreshImportHistoryStart() { ++m_refresh_import_history_start_calls; }
+    bool m_hold_watch_only_import{false};
+    int m_cancel_import_calls{0};
     bool m_is_wallet_loaded{true};
     bool m_no_wallets_found{false};
     bool m_wallet_load_in_progress{false};
@@ -2707,6 +2739,9 @@ public:
     int m_import_wallet_calls{0};
     QString m_importing_wallet_name;
     QString m_wallet_load_error;
+    QString m_last_watch_only_import;
+    double m_last_watch_only_birth_time{-1};
+    QString m_last_watch_only_address_type;
     QString m_wallet_import_error;
     QString m_wallet_load_warnings;
     QString m_wallet_create_error;
@@ -2767,11 +2802,31 @@ public:
         Q_EMIT walletMigrationInProgressChanged();
         Q_EMIT walletMigrationErrorChanged();
     }
-    Q_INVOKABLE void createWatchOnlyWallet(const QString& /*name*/, const QString& /*xpub*/)
+    Q_INVOKABLE void createWatchOnlyWallet(const QString& /*name*/, const QString& import_text, double birth_time = -1,
+                                           const QString& address_type = {})
     {
         clearWalletLoadStatus();
+        m_last_watch_only_import = import_text;
+        m_last_watch_only_birth_time = birth_time;
+        m_last_watch_only_address_type = address_type;
+        if (m_hold_watch_only_import) {
+            m_wallet_load_in_progress = true;
+            Q_EMIT walletLoadInProgressChanged();
+            return;
+        }
         Q_EMIT walletCreateSucceeded(reportedWallet());
     }
+    Q_INVOKABLE void cancelViewOnlyImport()
+    {
+        ++m_cancel_import_calls;
+        m_wallet_load_in_progress = false;
+        m_wallet_load_error = QStringLiteral("The import was cancelled, and its wallet was deleted.");
+        Q_EMIT walletLoadInProgressChanged();
+        Q_EMIT walletLoadErrorChanged();
+    }
+    Q_INVOKABLE QString lastWatchOnlyImport() const { return m_last_watch_only_import; }
+    Q_INVOKABLE double lastWatchOnlyBirthTime() const { return m_last_watch_only_birth_time; }
+    Q_INVOKABLE QString lastWatchOnlyAddressType() const { return m_last_watch_only_address_type; }
     Q_INVOKABLE void createSingleSigWallet(const QString&, const QString&)
     {
         clearWalletCreateStatus();
@@ -2882,6 +2937,17 @@ public:
         Q_EMIT walletImportInProgressChanged();
         m_last_imported_wallet_name.clear();
         m_last_imported_wallet_key_scheme.clear();
+        m_retry_history_recovery_calls = 0;
+        m_import_progress = -1;
+        m_import_history_start = -1;
+        m_refresh_import_history_start_calls = 0;
+        m_hold_watch_only_import = false;
+        m_cancel_import_calls = 0;
+        m_last_watch_only_import.clear();
+        m_last_watch_only_birth_time = -1;
+        m_last_watch_only_address_type.clear();
+        Q_EMIT importHistoryStartChanged();
+        Q_EMIT importProgressChanged();
         Q_EMIT lastSelectedWalletNameChanged();
         Q_EMIT lastClosedWalletNameChanged();
         Q_EMIT closeWalletCallsChanged();
@@ -2902,10 +2968,45 @@ public:
         Q_EMIT openReceiveRequestsChanged();
         if (wallet) Q_EMIT openReceiveRequested(wallet);
     }
-    Q_INVOKABLE bool validateXpub(const QString& xpub)
+    Q_INVOKABLE QVariantMap describeViewOnlyImport(const QString& import_text, const QString& address_type = {}) const
     {
-        QString t = xpub.trimmed();
-        return t.length() >= 100 && (t.startsWith("xpub") || t.startsWith("tpub"));
+        const QString text{import_text.trimmed()};
+        QVariantMap result;
+        if (text.isEmpty()) {
+            result.insert(QStringLiteral("status"), QStringLiteral("empty"));
+            return result;
+        }
+        const bool key{text.length() >= 100 && (text.startsWith(QStringLiteral("xpub")) || text.startsWith(QStringLiteral("tpub")))};
+        const bool json{text.startsWith(QLatin1Char('[')) || text.startsWith(QLatin1Char('{'))};
+        if (!key && !json && !text.contains(QLatin1Char('('))) {
+            result.insert(QStringLiteral("status"), QStringLiteral("invalid"));
+            result.insert(QStringLiteral("error"), QStringLiteral("Enter descriptors, or an extended public key (xpub)."));
+            return result;
+        }
+        result.insert(QStringLiteral("status"), QStringLiteral("valid"));
+        result.insert(QStringLiteral("kind"), key ? QStringLiteral("extendedKey") : json ? QStringLiteral("descriptorJson") : QStringLiteral("descriptors"));
+        result.insert(QStringLiteral("descriptorCount"), json ? 4 : 2);
+        result.insert(QStringLiteral("addressTypes"), json ? QStringList{QStringLiteral("Bech32 (SegWit)"), QStringLiteral("Bech32m (Taproot)")}
+                                                           : QStringList{QStringLiteral("Bech32 (SegWit)")});
+        result.insert(QStringLiteral("needsBirthDate"), !json);
+        result.insert(QStringLiteral("createdTime"), json ? 1700000000LL : -1LL);
+        result.insert(QStringLiteral("needsAddressType"), key);
+        result.insert(QStringLiteral("importId"), text);
+        if (json) {
+            const QVariantMap segwit{{QStringLiteral("addressType"), QStringLiteral("Bech32 (SegWit)")}, {QStringLiteral("key"), QStringLiteral("[d34db33f/84h/0h/0h]")}, {QStringLiteral("receive"), true},
+                                     {QStringLiteral("change"), true}, {QStringLiteral("active"), true}, {QStringLiteral("ranged"), true}, {QStringLiteral("createdTime"), 1700000000LL}};
+            const QVariantMap taproot{{QStringLiteral("addressType"), QStringLiteral("Bech32m (Taproot)")}, {QStringLiteral("key"), QStringLiteral("[d34db33f/86h/0h/0h]")}, {QStringLiteral("receive"), true},
+                                      {QStringLiteral("change"), false}, {QStringLiteral("active"), false}, {QStringLiteral("ranged"), true}, {QStringLiteral("createdTime"), 1800000000LL}};
+            result.insert(QStringLiteral("rows"), QVariantList{segwit, taproot});
+        }
+        if (key) {
+            const QVariantMap taproot{{QStringLiteral("id"), QStringLiteral("bech32m")}, {QStringLiteral("label"), QStringLiteral("Bech32m (Taproot)")}};
+            const QVariantMap segwit{{QStringLiteral("id"), QStringLiteral("bech32")}, {QStringLiteral("label"), QStringLiteral("Bech32 (SegWit)")}};
+            result.insert(QStringLiteral("addressTypeOptions"), QVariantList{segwit, taproot});
+            result.insert(QStringLiteral("addressTypes"), address_type == QStringLiteral("bech32m") ? QStringList{QStringLiteral("Bech32m (Taproot)")}
+                                          : address_type == QStringLiteral("bech32") ? QStringList{QStringLiteral("Bech32 (SegWit)")} : QStringList{});
+        }
+        return result;
     }
     Q_INVOKABLE void setOpenWalletLocationResult(const bool result, const QString& error = QString())
     {
@@ -2968,6 +3069,8 @@ Q_SIGNALS:
     void walletMigrationFailed();
     void walletLocationOpenErrorChanged();
     void openWalletLocationCallsChanged();
+    void importProgressChanged();
+    void importHistoryStartChanged();
 };
 
 class MockCoreSettingsModel;
@@ -5995,6 +6098,7 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
         qmlRegisterType<IntegerInputValidator>("org.bitcoincore.qt", 1, 0, "IntegerInputValidator");
         qmlRegisterType<BlockClockDial>("org.bitcoincore.qt", 1, 0, "BlockClockDial");
         qmlRegisterType<LineGraph>("org.bitcoincore.qt", 1, 0, "LineGraph");
+        qmlRegisterType<DescriptorHighlighter>("org.bitcoincore.qt", 1, 0, "DescriptorHighlighter");
     }
 
     void processDeferredDeletes()

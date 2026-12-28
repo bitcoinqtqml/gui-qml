@@ -98,7 +98,46 @@ TestCase {
         testWalletModel.updatePaymentRequestResult = true
         testWalletModel.ensureReceivingAddressResult = true
         testWalletModel.receiveRequestReconciliationPending = false
+        testWalletModel.historyRecovery = ""
+        testWalletModel.historyRecoveryProgress = -1
         walletManager.closePaymentRequestDetailRequests = 0
+    }
+
+    function test_new_addresses_pause_while_import_recovers() {
+        try {
+            const page = createTemporaryObject(requestPaymentComponent, this, { width: 900, height: 700 })
+            verify(page !== null)
+            const banner = findChild(page, "receiveHistoryRecoveryBanner")
+            verify(banner !== null)
+            tryVerify(function() { return testWalletModel.ensureReceivingAddressCalls > 0 })
+            verify(!banner.visible)
+
+            testWalletModel.historyRecoveryProgress = 40
+            testWalletModel.historyRecovery = "running"
+            const calls = testWalletModel.ensureReceivingAddressCalls
+            verify(banner.visible)
+            verify(findChild(page, "receiveHistoryRecoveryMessage").text.indexOf("40% done") > 0)
+            verify(!page.draftCard.enabled)
+            page.ensureReceivingAddress(true, "")
+            compare(testWalletModel.ensureReceivingAddressCalls, calls)
+            compare(page.addressErrorText, "")
+
+            testWalletModel.historyRecovery = "failed"
+            const retry = findChild(page, "receiveHistoryRecoveryBannerPrimaryButton")
+            tryVerify(function() { return retry.visible && retry.width > 0 })
+            const retries = walletManager.retryHistoryRecoveryCalls
+            mouseClick(retry)
+            compare(walletManager.retryHistoryRecoveryCalls, retries + 1)
+
+            // An import that can't finish has no rescan to wait for.
+            testWalletModel.historyRecovery = "incomplete"
+            verify(!banner.visible)
+            verify(page.draftCard.enabled)
+            tryVerify(function() { return testWalletModel.ensureReceivingAddressCalls > calls })
+        } finally {
+            testWalletModel.historyRecovery = ""
+            testWalletModel.historyRecoveryProgress = -1
+        }
     }
 
     function test_formatRelativeTime_empty() {

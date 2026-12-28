@@ -17,6 +17,7 @@
 #include <qml/components/blockclockdial.h>
 #include <qml/controls/linegraph.h>
 #include <qml/datelocale.h>
+#include <qml/descriptorhighlighter.h>
 #include <qml/localeformat.h>
 #include <qml/localeinteger.h>
 #include <qml/models/activityfilterproxymodel.h>
@@ -149,6 +150,12 @@ struct LineGraphForeign {
     Q_GADGET
     QML_FOREIGN(LineGraph)
     QML_NAMED_ELEMENT(LineGraph)
+};
+
+struct DescriptorHighlighterForeign {
+    Q_GADGET
+    QML_FOREIGN(DescriptorHighlighter)
+    QML_NAMED_ELEMENT(DescriptorHighlighter)
 };
 
 struct PeerDetailsModelForeign {
