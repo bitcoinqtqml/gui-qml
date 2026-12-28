@@ -1343,9 +1343,13 @@ void WalletQmlModelTests::receiveWaitsForSavedReservationBeforeGeneratingAddress
         ManualExecutor preferences_executor;
         NodeSession node_session{wallet_executor, fixture.node};
         PreferencesStore store{preferences_executor};
+        auto new_destination_calls = std::make_shared<std::atomic_int>(0);
         auto wallet = std::make_unique<FakePasswordWallet>();
         wallet->get_address_result = true;
-        FakePasswordWallet* const wallet_view{wallet.get()};
+        wallet->get_new_destination_fn = [new_destination_calls](OutputType, const std::string&) -> util::Result<CTxDestination> {
+            ++(*new_destination_calls);
+            return DecodeDestination(VALID_MAINNET_ADDRESS.toStdString());
+        };
         auto session = WalletSession::Create(wallet_executor, std::move(wallet), &node_session);
         WalletPreferences wallet_prefs{session->walletName(), store, &fixture.args};
         WalletQmlModel model{session, std::move(wallet_prefs)};
@@ -1358,7 +1362,7 @@ void WalletQmlModelTests::receiveWaitsForSavedReservationBeforeGeneratingAddress
         wallet_executor.drain();
         QCoreApplication::processEvents();
         QVERIFY(finished.isEmpty());
-        QCOMPARE(wallet_view->get_new_destination_calls.load(), 0);
+        QCOMPARE(new_destination_calls->load(), 0);
         QVERIFY(model.receivingAddress()->address().isEmpty());
 
         preferences_executor.drain();
@@ -1367,7 +1371,7 @@ void WalletQmlModelTests::receiveWaitsForSavedReservationBeforeGeneratingAddress
         QCoreApplication::processEvents();
         QCOMPARE(finished.size(), 1);
         QVERIFY(finished.first().at(0).toBool());
-        QCOMPARE(wallet_view->get_new_destination_calls.load(), 0);
+        QCOMPARE(new_destination_calls->load(), 0);
         QCOMPARE(model.receivingAddress()->address(), saved_address);
         QCOMPARE(model.defaultReceiveAddressType(), QStringLiteral("bech32"));
 
@@ -1387,9 +1391,13 @@ void WalletQmlModelTests::receiveWaitsForSavedReservationBeforeGeneratingAddress
         ManualExecutor preferences_executor;
         NodeSession node_session{wallet_executor, fixture.node};
         PreferencesStore store{preferences_executor};
+        auto new_destination_calls = std::make_shared<std::atomic_int>(0);
         auto wallet = std::make_unique<FakePasswordWallet>();
         wallet->get_address_result = true;
-        FakePasswordWallet* const wallet_view{wallet.get()};
+        wallet->get_new_destination_fn = [new_destination_calls](OutputType, const std::string&) -> util::Result<CTxDestination> {
+            ++(*new_destination_calls);
+            return DecodeDestination(VALID_MAINNET_ADDRESS.toStdString());
+        };
         auto session = WalletSession::Create(wallet_executor, std::move(wallet), &node_session);
         WalletPreferences wallet_prefs{session->walletName(), store, &fixture.args};
         WalletQmlModel model{session, std::move(wallet_prefs)};
@@ -1412,7 +1420,7 @@ void WalletQmlModelTests::receiveWaitsForSavedReservationBeforeGeneratingAddress
         QCoreApplication::processEvents();
         QCOMPARE(shutdown_spy.size(), 1);
         QVERIFY(finished.isEmpty());
-        QCOMPARE(wallet_view->get_new_destination_calls.load(), 0);
+        QCOMPARE(new_destination_calls->load(), 0);
     }
 }
 
