@@ -55,6 +55,7 @@ private:
     bool m_scheduled{false};
     bool m_showing_no_wallet{false};
     bool m_no_wallet_dismissed{false};
+    bool m_wallet_disabled_announced{false};
 };
 
 #endif // BITCOIN_QML_CONTROLLERS_PAYMENTURICONTROLLER_H

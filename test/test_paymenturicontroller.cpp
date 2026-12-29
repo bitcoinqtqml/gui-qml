@@ -17,6 +17,7 @@ private Q_SLOTS:
     void staleEvaluationDoesNotClaim();
     void newArrivalReannouncesClosedNoWalletNotice();
     void modalOverlayHoldsDeliveryWithoutBlockingNotices();
+    void walletDisabledNoticeDeduplicatesOverlayToggleAndReannouncesNextRequest();
 };
 
 void PaymentUriControllerTests::navigationPrecedesClaim()
@@ -189,6 +190,49 @@ void PaymentUriControllerTests::modalOverlayHoldsDeliveryWithoutBlockingNotices(
     queue.queueRequest(QStringLiteral("bitcoin:nowallet"));
     QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
     QCOMPARE(show.count(), 1);
+}
+
+void PaymentUriControllerTests::walletDisabledNoticeDeduplicatesOverlayToggleAndReannouncesNextRequest()
+{
+    PaymentUriHandler queue;
+    PaymentUriController controller;
+    QSignalSpy disabled(&controller, &PaymentUriController::showWalletDisabled);
+    controller.setHandler(&queue);
+    QVERIFY(controller.setProperty("walletAvailable", false));
+    QVERIFY(controller.setProperty("enabled", true));
+
+    queue.queueRequests({QStringLiteral("bitcoin:first"), QStringLiteral("bitcoin:second")});
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(disabled.count(), 1);
+
+    // Opening the notice flips modalOverlayActive; this must not re-emit showWalletDisabled.
+    QVERIFY(controller.setProperty("modalOverlayActive", true));
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(disabled.count(), 1);
+
+    // A later request queued behind the current front does not re-open the active notice.
+    queue.queueRequest(QStringLiteral("bitcoin:third"));
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(disabled.count(), 1);
+
+    // Dismissing the current request advances the queue and re-announces the next one.
+    queue.completePendingRequest();
+    QVERIFY(controller.setProperty("modalOverlayActive", false));
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(disabled.count(), 2);
+
+    QVERIFY(controller.setProperty("modalOverlayActive", true));
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(disabled.count(), 2);
+
+    queue.completePendingRequest();
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(disabled.count(), 3);
+
+    queue.completePendingRequest();
+    QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+    QCOMPARE(disabled.count(), 3);
+    QVERIFY(!queue.hasPendingRequest());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

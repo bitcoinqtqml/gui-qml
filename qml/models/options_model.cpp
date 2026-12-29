@@ -212,11 +212,14 @@ void OptionsQmlModel::applySnapshot(RuntimeNodeSettings::Snapshot snapshot, std:
     if (initial) Q_EMIT settingsReadyChanged();
 }
 
-void OptionsQmlModel::runCommand(RuntimeNodeSettings::Command command,
+bool OptionsQmlModel::runCommand(RuntimeNodeSettings::Command command,
                                  std::function<void(bool)> on_finished,
                                  std::optional<QString> language)
 {
-    if (m_stopping) return;
+    if (m_stopping) {
+        if (on_finished) on_finished(false);
+        return false;
+    }
     if (m_pending_commands++ == 0) setError({});
     const quint64 revision = ++m_command_revision;
     const bool initial = !m_ready;
@@ -224,9 +227,10 @@ void OptionsQmlModel::runCommand(RuntimeNodeSettings::Command command,
     // Both posts use the same FIFO. The second sees the completed Core
     // operation, so a failed language override never updates the GUI key.
     auto core = std::make_shared<RuntimeNodeSettings::Result>();
+    auto on_finished_cb = std::make_shared<std::function<void(bool)>>(std::move(on_finished));
     const bool posted = m_runtime.post(std::move(command), [core](auto result) { *core = std::move(result); }) &&
         m_preferences.post([alive = m_alive, core, language, initial,
-                            on_finished = std::move(on_finished), revision](QSettings& settings) mutable {
+                            on_finished_cb, revision](QSettings& settings) mutable {
             std::optional<ApplicationPreferences> display;
             try {
                 if (core->snapshot) {
@@ -240,19 +244,22 @@ void OptionsQmlModel::runCommand(RuntimeNodeSettings::Command command,
             } catch (...) {
                 core->failure = std::current_exception();
             }
-            guithread::PostToGui([alive, revision, core, display = std::move(display), on_finished = std::move(on_finished)]() mutable {
+            guithread::PostToGui([alive, revision, core, display = std::move(display),
+                                  on_finished_cb = std::move(on_finished_cb)]() mutable {
                 auto* self = alive->load(std::memory_order_acquire);
                 if (!self) return;
                 if (!core->failure && core->snapshot && revision == self->m_command_revision) {
                     self->applySnapshot(std::move(*core->snapshot), std::move(display));
                 }
                 self->finishCommand(core->error, core->failure);
-                if (on_finished) on_finished(!core->failure && core->error.isEmpty());
+                if (*on_finished_cb) (*on_finished_cb)(!core->failure && core->error.isEmpty());
             });
         });
     if (!posted) {
         if (--m_pending_commands == 0) setPending(false);
+        if (*on_finished_cb) (*on_finished_cb)(false);
     }
+    return posted;
 }
 
 bool OptionsQmlModel::connectionSettingsDirty() const
@@ -523,10 +530,9 @@ bool OptionsQmlModel::commitProxyDraft(bool proxy_enabled, const QString& proxy_
     std::optional<RuntimeNodeSettings::Proxy> proxy, onion;
     if (can_edit_proxy) proxy = RuntimeNodeSettings::Proxy{proxy_enabled, trimmed_proxy};
     if (can_edit_tor) onion = RuntimeNodeSettings::Proxy{tor_enabled, trimmed_tor};
-    runCommand(RuntimeNodeSettings::SaveProxies(proxy, onion), [this](bool ok) {
+    return runCommand(RuntimeNodeSettings::SaveProxies(proxy, onion), [this](bool ok) {
         Q_EMIT proxyDraftSaved(ok);
     });
-    return true;
 }
 
 QString OptionsQmlModel::defaultProxyAddress() const

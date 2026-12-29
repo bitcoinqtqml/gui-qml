@@ -55,7 +55,6 @@
 #include <QPointer>
 #include <QRegularExpression>
 #include <QScopeGuard>
-#include <QSettings>
 #include <QStringList>
 #include <QTimer>
 

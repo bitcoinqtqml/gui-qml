@@ -349,6 +349,20 @@ TestCase {
         verify(findChild(window, "nodeRunner") === null)
     }
 
+    function test_preinit_onboarding_shutdown_before_wallet_scan_skips_wallet_creation() {
+        const window = createMain(true, true, true, false, false)
+        verify(findChild(window, "desktopWalletsPage") !== null)
+        nodeModel.requestShutdown()
+        compare(window.shutdownInProgress, true)
+        compare(window.activeDesktopShell, null)
+
+        walletManager.setInitialized(true)
+        walletListModel.setWalletDirLoaded(true)
+        wait(0)
+        compare(window.postOnboardingWalletRouteResolved, false)
+        compare(findChild(window, "walletCreationModal").visible, false)
+    }
+
     function test_preinit_onboarding_existing_wallets_opens_wallet_shell_after_scan() {
         const window = createMain(true, true, false, false, false)
         verify(findChild(window, "desktopWalletsPage") !== null)

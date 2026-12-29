@@ -51,6 +51,7 @@ public:
     bool pendingOverwriteWatchOnly() const { return m_pending_proposal.has_value() && m_pending_watch_only; }
 
     void setFileGuard(std::shared_ptr<backup::FileGuard> file_guard);
+    void setHistoryRecoveryRunning(bool running);
     void stop();
     Q_INVOKABLE QString defaultFileName(bool watch_only = false) const;
     Q_INVOKABLE QString defaultFilePath(bool watch_only = false, const QString& folder = {}) const;
@@ -73,6 +74,7 @@ private:
     void setError(const QString& error);
     void clearPendingOverwrite();
     void emitFinished(bool success, bool watch_only, const QString& path, const QString& err);
+    static QString historyRecoveryBlockedError();
     static QString errorMessageFor(backup::Error error,
                                    bool watch_only,
                                    const QString& producer_error = {},
@@ -84,6 +86,7 @@ private:
     std::optional<backup::Proposal> m_pending_proposal;
     bool m_pending_watch_only{false};
     bool m_active_watch_only{false};
+    bool m_history_recovery_running{false};
     QString m_error;
 };
 

@@ -17,10 +17,12 @@ void PaymentUriController::setHandler(PaymentUriHandler* handler)
     m_handler = handler;
     m_paused_wallet.clear();
     m_no_wallet_dismissed = false;
+    m_wallet_disabled_announced = false;
     if (handler) {
         connect(handler, &PaymentUriHandler::pendingRequestChanged, this, [this] {
             m_paused_wallet.clear();
             m_no_wallet_dismissed = false;
+            m_wallet_disabled_announced = false;
             schedule();
         });
         connect(handler, &PaymentUriHandler::requestQueued, this, [this] {
@@ -58,6 +60,9 @@ void PaymentUriController::evaluate()
 {
     m_scheduled = false;
     const bool pending = m_enabled && m_handler && m_handler->hasPendingRequest() && !m_handler->deliveryInFlight();
+    if (!(pending && !m_wallet_available)) {
+        m_wallet_disabled_announced = false;
+    }
     if (!(pending && m_wallet_available && m_no_wallet)) {
         m_no_wallet_dismissed = false;
         if (m_showing_no_wallet) {
@@ -67,7 +72,10 @@ void PaymentUriController::evaluate()
     }
     if (!pending) return;
     if (!m_wallet_available) {
-        Q_EMIT showWalletDisabled();
+        if (!m_wallet_disabled_announced) {
+            m_wallet_disabled_announced = true;
+            Q_EMIT showWalletDisabled();
+        }
         return;
     }
     if (m_no_wallet) {

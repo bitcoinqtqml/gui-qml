@@ -433,6 +433,23 @@ private Q_SLOTS:
         QCOMPARE(model.dataDir(), path);
         QVERIFY(QDir(path).exists());
     }
+
+    void failedProxyDraftPostEmitsFailure()
+    {
+        Fixture fixture;
+        TestNodeSession ts_model{fixture.node};
+        OptionsQmlModel model(ts_model.session, ts_model.preferences, fixture.args);
+        QTRY_VERIFY(model.settingsReady() && !model.settingsPending());
+
+        // Closing PreferencesStore's strand forces m_runtime.post() to reject subsequent saves.
+        ts_model.preferences.close();
+
+        QSignalSpy saved_spy(&model, &OptionsQmlModel::proxyDraftSaved);
+        QVERIFY(!model.commitProxyDraft(true, QStringLiteral("127.0.0.1:9050"), false, QString{}));
+        QVERIFY(!model.settingsPending());
+        QCOMPARE(saved_spy.size(), 1);
+        QCOMPARE(saved_spy.front().front().toBool(), false);
+    }
 };
 
 #ifdef BITCOINQML_NO_TEST_MAIN

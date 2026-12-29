@@ -264,7 +264,7 @@ private:
     execution::AsyncTask m_signer_task;
     execution::AsyncTask m_datadir_task;
     void applySnapshot(RuntimeNodeSettings::Snapshot snapshot, std::optional<ApplicationPreferences> display);
-    void runCommand(RuntimeNodeSettings::Command command, std::function<void(bool)> on_finished = {},
+    bool runCommand(RuntimeNodeSettings::Command command, std::function<void(bool)> on_finished = {},
                     std::optional<QString> language = std::nullopt);
     void finishCommand(const QString& error, std::exception_ptr failure);
     void emitPreferenceChanges(const ApplicationPreferences& previous);

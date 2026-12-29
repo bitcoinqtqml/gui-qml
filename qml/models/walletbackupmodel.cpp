@@ -103,6 +103,16 @@ void WalletBackupModel::setFileGuard(std::shared_ptr<backup::FileGuard> file_gua
     m_file_guard = file_guard ? std::move(file_guard) : std::make_shared<backup::FileGuard>();
 }
 
+void WalletBackupModel::setHistoryRecoveryRunning(bool running)
+{
+    m_history_recovery_running = running;
+}
+
+QString WalletBackupModel::historyRecoveryBlockedError()
+{
+    return tr("This wallet's import hasn't finished, so a backup could be missing older transactions. Back it up once the import is done.");
+}
+
 void WalletBackupModel::stop()
 {
     clearPendingOverwrite();
@@ -192,6 +202,10 @@ bool WalletBackupModel::saveWalletFile(const QString& path, bool watch_only)
         emitFinished(false, watch_only, {}, err);
         return false;
     }
+    if (m_history_recovery_running) {
+        emitFinished(false, watch_only, {}, historyRecoveryBlockedError());
+        return false;
+    }
     if (watch_only && !canExportWatchOnly()) {
         const QString err = tr("A watch-only wallet cannot export a watch-only copy.");
         emitFinished(false, true, {}, err);
@@ -261,6 +275,12 @@ bool WalletBackupModel::confirmOverwrite()
     if (busy() || !m_pending_proposal || !m_session || !m_backup_task) {
         return false;
     }
+    if (m_history_recovery_running) {
+        const bool watch_only = m_pending_watch_only;
+        clearPendingOverwrite();
+        emitFinished(false, watch_only, {}, historyRecoveryBlockedError());
+        return false;
+    }
     clearError();
     const auto proposal = *m_pending_proposal;
     const bool watch_only = m_pending_watch_only;
@@ -289,6 +309,12 @@ bool WalletBackupModel::confirmOverwrite()
 bool WalletBackupModel::confirmKeepBoth()
 {
     if (busy() || !m_pending_proposal || !m_session || !m_backup_task) {
+        return false;
+    }
+    if (m_history_recovery_running) {
+        const bool watch_only = m_pending_watch_only;
+        clearPendingOverwrite();
+        emitFinished(false, watch_only, {}, historyRecoveryBlockedError());
         return false;
     }
     clearError();

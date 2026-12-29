@@ -15,12 +15,12 @@ The Qt 6.2 and Qt 6.4 jobs continue to build and test the application.
 The other repository, Core, clang-tidy and sanitizer jobs are described in
 [CI checks](ci-checks.md).
 
-The target checks every QML and JavaScript file shipped in the resource
-collections, using both the Qt 6.2 and Qt 6.5 compatibility aliases. It stages
-the actual resource paths so relative imports and aliases resolve as they do
-in the application. Test-only QML fixtures use separate mock registrations;
-they are exercised by the QML runtime tests rather than this production lint
-target.
+The target checks every QML and JavaScript file discovered via `--qml-dir` and
+`--compat-dir` alongside `qml/bitcoin_qml.qrc` (which supplies `qmldir`), using
+both the Qt 6.2 and Qt 6.5 compatibility variants. It stages the actual
+resource paths so relative imports and aliases resolve as they do in the
+application. Test-only QML fixtures use separate mock registrations; they are
+exercised by the QML runtime tests rather than this production lint target.
 
 C++ properties and methods come from generated moc metadata. The foreign
 declarations in `cmake/qmltypes.h` describe the existing imperative QML
