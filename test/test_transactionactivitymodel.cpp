@@ -8,6 +8,7 @@
 #include <qml/models/sendrecipientslistmodel.h>
 #include <qml/models/walletqmlmodel.h>
 #include <qml/threadpool.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/mockwallet.h>
 
 #include <core_io.h>
@@ -294,6 +295,7 @@ private Q_SLOTS:
     void largeDetailPreviewDoesNotWaitForInputReads();
     void bumpEligibilityIsOnlyReadForTheSelectedTransaction();
     void deletingWalletDoesNotWaitForActivityReads();
+    void rejectedSnapshotClearsLoading();
     void readFailuresCanBeRetried();
     void failedInitialHistoryRetainsWorkAfterNotification_data();
     void failedInitialHistoryRetainsWorkAfterNotification();
@@ -562,6 +564,31 @@ void TransactionActivityModelTests::opensNewTransactionBeforeItsNotification()
     QCOMPARE(model->rowCount(), 1);
     QVERIFY(model->transactionDetails(Id(tx), true).contains("flow"));
     QVERIFY(!f.state->blocking_read_on_gui);
+}
+
+void TransactionActivityModelTests::rejectedSnapshotClearsLoading()
+{
+    ManualExecutor executor;
+    auto session = WalletSession::Create(executor, std::make_unique<MockWallet>());
+    WalletQmlModel wallet{session};
+    auto* model = wallet.transactionActivityModel();
+    const QString txid = Id(MakeTx({{50'000, false}}, {{49'000, true}}));
+    model->requestTransactionDetails(txid);
+    QVERIFY(model->loading());
+    QVERIFY(model->transactionDetails(txid, true).value("detailsLoading").toBool());
+
+    // The wallet closes between scheduling the GUI update and submitting the read.
+    session->close();
+    QCoreApplication::processEvents();
+    QVERIFY(!model->loading());
+    QVERIFY(!model->loadError().isEmpty());
+    const auto details = model->transactionDetails(txid, true);
+    QCOMPARE(details.value("detailsLoading").toBool(), false);
+    QCOMPARE(details.value("detailsError").toString(), model->loadError());
+
+    wallet.beginShutdown();
+    executor.drain();
+    QCoreApplication::processEvents();
 }
 
 void TransactionActivityModelTests::readFailuresCanBeRetried()

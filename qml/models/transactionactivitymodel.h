@@ -18,6 +18,7 @@
 
 #include <optional>
 
+namespace execution { class AsyncTask; }
 class WalletQmlModel;
 
 /** One row per wallet transaction or unpaid request. Actions belong to their
@@ -183,8 +184,7 @@ private:
     QMap<QString, QString> m_detail_labels;
     bool m_detail_can_bump{false}, m_detail_missing{false}, m_details_loading{false};
     Work m_pending;
-    bool m_work_pending{false};
-    std::shared_ptr<std::atomic_bool> m_cancelled{std::make_shared<std::atomic_bool>(false)};
+    std::unique_ptr<execution::AsyncTask> m_read_task;
     quint64 m_generation{0}, m_detail_generation{0};
     bool m_scheduled{false}, m_stopped{false}, m_loading{false};
     bool m_request_rebuild_pending{false};
