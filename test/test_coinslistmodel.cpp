@@ -207,6 +207,79 @@ private Q_SLOTS:
         QLocale::setDefault(QLocale{QStringLiteral("ja_JP")});
         QCOMPARE(coins->data(coins->index(0), CoinsListModel::GroupRole).toString(), QStringLiteral("2026 January 15 Thursday"));
     }
+
+    void updateOnlyEmitsSelectionChangedWhenSelectionChanges() {
+        auto wallet = std::make_unique<CoinWallet>();
+        auto* source = wallet.get();
+        wallet->add(0, 1000, 1700000000, 1, "First");
+        wallet->add(1, 2000, 1700000010, 2, "Second");
+        TestWalletSession ws{std::move(wallet)};
+        WalletQmlModel model{ws.session};
+        auto* coins = model.coinsListModel();
+        QTRY_COMPARE(coins->rowCount(), 2);
+
+        QSignalSpy count_spy{coins, &CoinsListModel::coinCountChanged};
+        QSignalSpy selected_spy{coins, &CoinsListModel::selectedCoinsCountChanged};
+
+        // Background refresh with no selected coins must not emit selectedCoinsCountChanged.
+        coins->update();
+        QTRY_COMPARE(count_spy.count(), 1);
+        QCOMPARE(selected_spy.count(), 0);
+
+        // Select coin 0, then replace unselected coin 1 with coin 2 (same coinCount, different coins).
+        coins->setSortBy(QStringLiteral("amount"));
+        coins->setSortDescending(false);
+        const QString first_id = coins->data(coins->index(0), CoinsListModel::CoinIdRole).toString();
+        const QString second_id = coins->data(coins->index(1), CoinsListModel::CoinIdRole).toString();
+        QVERIFY(coins->toggleCoinSelectionById(first_id));
+        QCOMPARE(selected_spy.count(), 1);
+        selected_spy.clear();
+        count_spy.clear();
+
+        source->coins.clear();
+        source->add(0, 1000, 1700000000, 1, "First");
+        source->add(2, 5000, 1700000020, 3, "Third");
+        coins->update();
+        QTRY_COMPARE(count_spy.count(), 1);
+        QCOMPARE(coins->coinCount(), 2);
+        QCOMPARE(coins->totalSatoshi(), 6000);
+        QCOMPARE(coins->selectedCoinsCount(), 1);
+        QCOMPARE(coins->totalSelectedSatoshi(), 1000);
+        QCOMPARE(selected_spy.count(), 0);
+
+        // Locking an unselected coin does not change selection; wait for the
+        // follow-up update() to finish before mutating source->coins.
+        const QString third_id = coins->data(coins->index(1), CoinsListModel::CoinIdRole).toString();
+        QVERIFY(third_id != second_id);
+        count_spy.clear();
+        QVERIFY(coins->setCoinsLocked({third_id}, true));
+        QTRY_COMPARE(count_spy.count(), 2);
+        QCOMPARE(coins->lockedCoinsCount(), 1);
+        QCOMPARE(selected_spy.count(), 0);
+        QCOMPARE(coins->selectedCoinsCount(), 1);
+
+        // Replacing the selected coin with a different coin (same coinCount) prunes and emits.
+        count_spy.clear();
+        source->coins.clear();
+        source->add(3, 4000, 1700000030, 4, "Replacement");
+        source->add(2, 5000, 1700000020, 3, "Third");
+        coins->update();
+        QTRY_COMPARE(count_spy.count(), 1);
+        QCOMPARE(coins->coinCount(), 2);
+        QCOMPARE(coins->selectedCoinsCount(), 0);
+        QCOMPARE(coins->totalSelectedSatoshi(), 0);
+        QCOMPARE(selected_spy.count(), 1);
+
+        // Locking a selected coin unselects it and emits selectedCoinsCountChanged once.
+        const QString replacement_id = coins->data(coins->index(0), CoinsListModel::CoinIdRole).toString();
+        QVERIFY(coins->toggleCoinSelectionById(replacement_id));
+        selected_spy.clear();
+        count_spy.clear();
+        QVERIFY(coins->setCoinsLocked({replacement_id}, true));
+        QTRY_COMPARE(count_spy.count(), 2);
+        QCOMPARE(coins->selectedCoinsCount(), 0);
+        QCOMPARE(selected_spy.count(), 1);
+    }
 };
 BITCOINQML_REGISTER_QT_TEST(CoinsListModelTests)
 #include "test_coinslistmodel.moc"

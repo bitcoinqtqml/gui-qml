@@ -373,6 +373,10 @@ PageStack {
 
     Connections {
         target: root.wallet ? root.wallet.coinsListModel : null
+        function onCoinCountChanged() {
+            root.clearPrepareTransactionError()
+            root.scheduleFeeEstimates()
+        }
         function onSelectedCoinsCountChanged() {
             root.draftChanged()
             root.clearPrepareTransactionError()
