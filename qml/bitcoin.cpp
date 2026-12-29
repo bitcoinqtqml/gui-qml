@@ -366,6 +366,7 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
         QQmlEngine::setObjectOwnership(url_opener_instance, QQmlEngine::CppOwnership);
         return url_opener_instance;
     });
+    qmlRegisterUncreatableType<BitcoinUriFileImport>("org.bitcoincore.qt", 1, 0, "BitcoinUriFileImport", "Created by BitcoinUri");
     qmlRegisterSingletonType<BitcoinUriModel>("org.bitcoincore.qt", 1, 0, "BitcoinUri", [](QQmlEngine*, QJSEngine*) -> QObject* {
         QQmlEngine::setObjectOwnership(bitcoin_uri_model_instance, QQmlEngine::CppOwnership);
         return bitcoin_uri_model_instance;
@@ -749,7 +750,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     BuildInfo build_info;
     Clipboard clipboard;
     UrlOpener url_opener;
-    BitcoinUriModel bitcoin_uri_model;
+    BitcoinUriModel bitcoin_uri_model{thread_pool};
     PreferencesStore global_store{thread_pool, QStringLiteral(QAPP_APP_NAME_DEFAULT "-global"),
                                   bootstrap_gui_settings.organization_name, bootstrap_gui_settings.format, bootstrap_gui_settings.scope};
     GlobalPreferences global_preferences;

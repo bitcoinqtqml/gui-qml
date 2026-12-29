@@ -27,36 +27,57 @@ QVariantMap BuildBitcoinUriResultMap(const BitcoinUriParseResult& r)
         {QStringLiteral("hasMessage"), r.has_message},
     };
 }
+
+BitcoinUriParseResult FileError(const QString& message)
+{
+    BitcoinUriParseResult result;
+    result.error = message;
+    return result;
+}
+
+BitcoinUriParseResult ReadPaymentFile(const QString& path)
+{
+    constexpr qint64 MAX_FILE_SIZE = 1024 * 1024; // 1 MiB
+    QFile file(FilePaths::LocalFilePath(path));
+    if (!file.open(QIODevice::ReadOnly)) {
+        return FileError(BitcoinUriModel::tr("Cannot open file: %1").arg(file.errorString()));
+    }
+    // Skip large files and also bound the read in case the file grows.
+    const auto too_large = [] { return FileError(BitcoinUriModel::tr("File is too large to be a payment URI.")); };
+    if (file.size() > MAX_FILE_SIZE) return too_large();
+    const QByteArray data = file.read(MAX_FILE_SIZE + 1);
+    if (file.error() != QFileDevice::NoError) {
+        return FileError(BitcoinUriModel::tr("Cannot read file: %1").arg(file.errorString()));
+    }
+    if (data.size() > MAX_FILE_SIZE) return too_large();
+    return BitcoinUri::Parse(QString::fromUtf8(data).trimmed());
+}
 } // namespace
 
-BitcoinUriModel::BitcoinUriModel(QObject* parent)
-    : QObject(parent)
+BitcoinUriFileImport::BitcoinUriFileImport(execution::Executor& executor, QObject* parent)
+    : QObject(parent),
+      m_task(executor, execution::SingleFlightPolicy::CancelPrevious, [this] { Q_EMIT pendingChanged(); })
 {
+}
+
+void BitcoinUriFileImport::load(const QString& path)
+{
+    const auto failed = [this](std::exception_ptr) {
+        Q_EMIT finished(BuildBitcoinUriResultMap(FileError(tr("Could not read payment request file."))));
+    };
+    if (!m_task.run([path] { return ReadPaymentFile(path); },
+                    [this](const BitcoinUriParseResult& result) { Q_EMIT finished(BuildBitcoinUriResultMap(result)); },
+                    failed)) {
+        failed(nullptr);
+    }
+}
+
+BitcoinUriFileImport* BitcoinUriModel::createFileImport(QObject* owner)
+{
+    return m_executor ? new BitcoinUriFileImport(*m_executor, owner) : nullptr;
 }
 
 QVariantMap BitcoinUriModel::parseBitcoinUri(const QString& uri_text)
 {
     return BuildBitcoinUriResultMap(BitcoinUri::Parse(uri_text));
-}
-
-QVariantMap BitcoinUriModel::parseBitcoinUriFromFile(const QString& source_path)
-{
-    constexpr qint64 MAX_FILE_SIZE = 1024 * 1024; // 1 MiB
-
-    // File is read synchronously on the GUI thread. For local storage the
-    // 1 MiB guard makes this acceptable; see issue #541 for async file I/O
-    // on network-mounted paths (NFS, SMB).
-    QFile file(FilePaths::LocalFilePath(source_path));
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        BitcoinUriParseResult err;
-        err.error = tr("Cannot open file: %1").arg(file.errorString());
-        return BuildBitcoinUriResultMap(err);
-    }
-    if (file.size() > MAX_FILE_SIZE) {
-        BitcoinUriParseResult err;
-        err.error = tr("File is too large to be a payment URI.");
-        return BuildBitcoinUriResultMap(err);
-    }
-    const QString content = QString::fromUtf8(file.readAll()).trimmed();
-    return BuildBitcoinUriResultMap(BitcoinUri::Parse(content));
 }

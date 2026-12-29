@@ -105,6 +105,92 @@ TestCase {
         return page
     }
 
+    function test_file_import_holds_incoming_requests_until_completion() {
+        const page = makeVisibleSendPage()
+        const sendPage = findChild(page, "walletSendPage")
+        sendPage.applyPaymentRequestFromFile("request.txt")
+        compare(page.paymentRequestReady, false)
+        compare(page.recipient.address.address, "bcrt1qsendtoaddress")
+        page.fileImport.complete(BitcoinUri.parseBitcoinUri("bitcoin:bcrt1qfile"))
+        compare(page.recipient.address.address, "bcrt1qfile")
+        compare(page.paymentRequestReady, true)
+
+        sendPage.applyPaymentRequestFromFile("missing.txt")
+        page.fileImport.complete({success: false, error: "Missing file"})
+        compare(sendPage.paymentRequestStatus, "Missing file")
+        compare(sendPage.paymentRequestIsError, true)
+        compare(page.recipient.address.address, "bcrt1qfile")
+        compare(page.paymentRequestReady, true)
+    }
+
+    function test_file_import_cannot_overwrite_newer_input() {
+        const page = makeVisibleSendPage()
+        const sendPage = findChild(page, "walletSendPage")
+        const staleResult = BitcoinUri.parseBitcoinUri("bitcoin:bcrt1qstale?amount=0.09&label=stale")
+
+        // Unrelated coin list growth refreshes fee estimates without cancelling a pending file read.
+        const feeCallsBeforeCoinRefresh = testWalletModel.scheduleFeeEstimatesCalls
+        const draftRevisionBeforeCoinRefresh = page.draftRevision
+        sendPage.applyPaymentRequestFromFile("survives-coin-refresh.txt")
+        verify(page.fileImport.pending)
+        testCoinsListModel.prependCoinForTest()
+        verify(testWalletModel.scheduleFeeEstimatesCalls > feeCallsBeforeCoinRefresh)
+        compare(page.draftRevision, draftRevisionBeforeCoinRefresh)
+        verify(page.fileImport.pending)
+        page.fileImport.complete(BitcoinUri.parseBitcoinUri("bitcoin:bcrt1qrefreshed?amount=0.02"))
+        compare(page.recipient.address.address, "bcrt1qrefreshed")
+        compare(page.recipient.amount.satoshi, 2000000)
+
+        // Genuine draft edits cancel the pending read and prevent stale results from overwriting them.
+        sendPage.applyPaymentRequestFromFile("note-edit.txt")
+        verify(page.fileImport.pending)
+        page.recipient.label = "private note"
+        verify(!page.fileImport.pending)
+        page.fileImport.complete(staleResult)
+        compare(page.recipient.address.address, "bcrt1qrefreshed")
+        compare(page.recipient.label, "private note")
+
+        sendPage.applyPaymentRequestFromFile("address-edit.txt")
+        verify(page.fileImport.pending)
+        page.recipient.address.setAddress("bcrt1qtyped", 0)
+        verify(!page.fileImport.pending)
+        page.fileImport.complete(staleResult)
+        compare(page.recipient.address.address, "bcrt1qtyped")
+
+        sendPage.applyPaymentRequestFromFile("amount-edit.txt")
+        verify(page.fileImport.pending)
+        page.recipient.amount.satoshi = 50000
+        testRecipientsModel.totalAmountSatoshi = 50000
+        verify(!page.fileImport.pending)
+        page.fileImport.complete(staleResult)
+        compare(page.recipient.amount.satoshi, 50000)
+
+        sendPage.applyPaymentRequestFromFile("coin-selection-edit.txt")
+        verify(page.fileImport.pending)
+        testCoinsListModel.toggleCoinSelection(0)
+        verify(!page.fileImport.pending)
+        page.fileImport.complete(staleResult)
+        compare(page.recipient.address.address, "bcrt1qtyped")
+        compare(page.recipient.amount.satoshi, 50000)
+
+        sendPage.applyPaymentRequestFromFile("second.txt")
+        verify(page.fileImport.pending)
+        sendPage.applyPaymentRequestFromText("bitcoin:bcrt1qnewer", "drag and drop")
+        verify(!page.fileImport.pending)
+        page.fileImport.complete(staleResult)
+        compare(page.recipient.address.address, "bcrt1qnewer")
+
+        sendPage.applyPaymentRequestFromFile("third.txt")
+        verify(page.fileImport.pending)
+        page.visible = false
+        verify(!page.fileImport.pending)
+        page.visible = true
+        sendPage.applyPaymentRequestFromFile("fourth.txt")
+        verify(page.fileImport.pending)
+        page.wallet = null
+        verify(!page.fileImport.pending)
+    }
+
     function test_incoming_payment_request_is_reviewed_before_it_is_applied() {
         const page = makeVisibleSendPage()
         const sendPage = findChild(page, "walletSendPage")

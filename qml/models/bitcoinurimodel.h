@@ -5,8 +5,30 @@
 #ifndef BITCOIN_QML_MODELS_BITCOINURIMODEL_H
 #define BITCOIN_QML_MODELS_BITCOINURIMODEL_H
 
+#include <qml/asynctask.h>
+
 #include <QObject>
 #include <QVariantMap>
+
+/** One independent file import per Send form. */
+class BitcoinUriFileImport : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool pending READ pending NOTIFY pendingChanged)
+
+public:
+    explicit BitcoinUriFileImport(execution::Executor& executor, QObject* parent = nullptr);
+    bool pending() const { return m_task.busy(); }
+    Q_INVOKABLE void load(const QString& path);
+    Q_INVOKABLE void cancel() { m_task.cancel(); }
+
+Q_SIGNALS:
+    void pendingChanged();
+    void finished(const QVariantMap& result);
+
+private:
+    execution::AsyncTask m_task;
+};
 
 /**
  * QML-accessible singleton that wraps the BitcoinUri static parser.
@@ -19,17 +41,18 @@ class BitcoinUriModel : public QObject
 {
     Q_OBJECT
 public:
-    explicit BitcoinUriModel(QObject* parent = nullptr);
+    BitcoinUriModel() = default; // Startup error UI has no executor.
+    explicit BitcoinUriModel(execution::Executor& executor) : m_executor(&executor) {}
 
     /** Parse a bitcoin: URI string. Returns a QVariantMap with keys:
      *  success, error, address, amountSats, hasAmount,
      *  label, hasLabel, uriMessage, hasMessage. */
     Q_INVOKABLE QVariantMap parseBitcoinUri(const QString& uri_text);
 
-    /** Read a local file and parse its contents as a bitcoin: URI.
-     *  Accepts plain paths and file:// URLs (QUrl::toLocalFile is used
-     *  for platform-correct conversion). Capped at 1 MiB. */
-    Q_INVOKABLE QVariantMap parseBitcoinUriFromFile(const QString& source_path);
+    Q_INVOKABLE BitcoinUriFileImport* createFileImport(QObject* owner);
+
+private:
+    execution::Executor* const m_executor{nullptr};
 };
 
 #endif // BITCOIN_QML_MODELS_BITCOINURIMODEL_H

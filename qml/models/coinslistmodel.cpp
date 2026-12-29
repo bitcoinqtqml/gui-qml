@@ -125,19 +125,25 @@ void CoinsListModel::update()
         return coins;
     }, [this](std::vector<Coin> coins) {
         if (m_stopped) return;
+        const qint64 previous_selected_total = totalSelectedSatoshi();
+        bool selection_changed = false;
         // Remove spent inputs without changing surviving manual selections. Locked
         // coins remain valid when the user explicitly selects them.
         if (m_wallet_model && (!coins.empty() || !m_coins.empty())) {
             for (const auto& selected : m_wallet_model->listSelectedCoins()) {
-                if (std::none_of(coins.begin(), coins.end(), [&](const auto& coin) { return coin.outpoint == selected; }))
+                if (std::none_of(coins.begin(), coins.end(), [&](const auto& coin) { return coin.outpoint == selected; })) {
                     m_wallet_model->unselectCoin(selected);
+                    selection_changed = true;
+                }
             }
         }
         m_coins = std::move(coins);
         rebuildView();
         Q_EMIT coinCountChanged();
         Q_EMIT lockedCoinsCountChanged();
-        Q_EMIT selectedCoinsCountChanged();
+        if (selection_changed || totalSelectedSatoshi() != previous_selected_total) {
+            Q_EMIT selectedCoinsCountChanged();
+        }
     });
 }
 void CoinsListModel::rebuildView()
@@ -248,16 +254,22 @@ bool CoinsListModel::setCoinsLocked(const QStringList& ids, bool locked)
         }
         guithread::PostToGui([guard, wallet_guard, changed_outpoints = std::move(changed_outpoints), locked] {
             if (!guard || guard->m_stopped) return;
+            bool selection_changed = false;
             for (const auto& outpoint : changed_outpoints) {
                 for (auto& coin : guard->m_coins) {
                     if (coin.outpoint == outpoint) coin.locked = locked;
                 }
-                if (locked && wallet_guard) wallet_guard->unselectCoin(outpoint);
+                if (locked && wallet_guard && wallet_guard->isSelectedCoin(outpoint)) {
+                    wallet_guard->unselectCoin(outpoint);
+                    selection_changed = true;
+                }
             }
             guard->rebuildView();
             Q_EMIT guard->coinCountChanged();
             Q_EMIT guard->lockedCoinsCountChanged();
-            Q_EMIT guard->selectedCoinsCountChanged();
+            if (selection_changed) {
+                Q_EMIT guard->selectedCoinsCountChanged();
+            }
             guard->update();
             if (wallet_guard) wallet_guard->scheduleFeeEstimates();
         });

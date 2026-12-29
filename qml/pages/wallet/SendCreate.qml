@@ -137,6 +137,7 @@ PageStack {
     property int draftRevision: 0
 
     function draftChanged() {
+        if (root.fileImport) root.fileImport.cancel()
         root.draftRevision++
         reviewSweepAlert.close()
     }
@@ -190,8 +191,10 @@ PageStack {
         sendPage.handleIncomingPaymentUri(uri, source)
     }
 
-    // Coin selection, async imports/prepares and open reviews own the form; a request waits.
-    readonly property bool paymentRequestReady: root.wallet !== null
+    readonly property BitcoinUriFileImport fileImport: BitcoinUri.createFileImport(root)
+    // Another drop can replace a pending read. Incoming requests must wait.
+    readonly property bool paymentRequestReady: root.paymentFormFree && (!root.fileImport || !root.fileImport.pending)
+    readonly property bool paymentFormFree: root.wallet !== null
         && root.recipient !== null
         && root.depth === 1
         && !root.pendingPrepare
@@ -207,6 +210,13 @@ PageStack {
         && !coinSelectionPopup.visible
         && !reviewSweepAlert.visible
         && !reviewPassphrasePopup.visible
+
+    onPaymentFormFreeChanged: {
+        if (!root.paymentFormFree && root.fileImport) root.fileImport.cancel()
+    }
+    onRecipientChanged: {
+        if (root.fileImport) root.fileImport.cancel()
+    }
 
     function clearPrepareTransactionError() {
         if (prepareTransactionErrorText.length > 0) {
@@ -256,6 +266,7 @@ PageStack {
         if (visible) {
             sendPage.checkClipboard()
         } else {
+            if (root.fileImport) root.fileImport.cancel()
             root.pendingImporter = SendCreate.NoImport
             reviewSweepAlert.close()
             const stayedOnWallet = root.wallet !== null
@@ -265,6 +276,7 @@ PageStack {
         }
     }
     onWalletChanged: {
+        if (root.fileImport) root.fileImport.cancel()
         reviewSweepAlert.close()
         root.pendingPrepare = false
         root.pendingPreparePassphrase = false
@@ -361,6 +373,10 @@ PageStack {
 
     Connections {
         target: root.wallet ? root.wallet.coinsListModel : null
+        function onCoinCountChanged() {
+            root.clearPrepareTransactionError()
+            root.scheduleFeeEstimates()
+        }
         function onSelectedCoinsCountChanged() {
             root.draftChanged()
             root.clearPrepareTransactionError()
@@ -828,6 +844,7 @@ PageStack {
 
         // Apply a pre-parsed URI result to the current recipient form fields.
         function applyParsedPaymentRequest(result, source) {
+            if (root.fileImport && root.fileImport.pending) root.fileImport.cancel()
             if (!result.success) {
                 paymentRequestStatus = result.error
                 paymentRequestIsError = true
@@ -863,8 +880,16 @@ PageStack {
 
         // Parse a URI from a file path and apply to form.
         function applyPaymentRequestFromFile(path) {
-            const result = BitcoinUri.parseBitcoinUriFromFile(path)
-            applyParsedPaymentRequest(result, qsTr("file"))
+            if (root.visible && root.paymentFormFree && root.fileImport) root.fileImport.load(path)
+        }
+
+        Connections {
+            target: root.fileImport
+            function onFinished(result) {
+                if (root.visible && root.paymentFormFree) {
+                    sendPage.applyParsedPaymentRequest(result, qsTr("file"))
+                }
+            }
         }
 
         PaymentRequestReviewPopup {
@@ -951,6 +976,7 @@ PageStack {
         Connections {
             target: root.recipient
             function onLabelChanged() {
+                if (root.fileImport) root.fileImport.cancel()
                 if (!sendPage.m_applyingUri) sendPage.checkClipboard()
             }
         }
