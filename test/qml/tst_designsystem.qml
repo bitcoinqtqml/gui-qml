@@ -109,7 +109,11 @@ TestCase {
         Accessible.PageTab, Accessible.ListItem, Accessible.MenuItem, Accessible.Link, Accessible.ButtonMenu,
         Accessible.ButtonDropDown, Accessible.ComboBox]
 
-    // The landing page in a StackView, as Settings shows it.
+    property Item showcase
+    property var activePopup: null
+    property bool accessibilitySupported: false
+
+    // Navigation tests need a real stack that they can pop, hide and destroy.
     Component {
         id: stackComponent
 
@@ -162,7 +166,7 @@ TestCase {
     }
 
     function createStack() {
-        failOnQmlWarnings()
+        showcase.visible = false
         const view = createTemporaryObject(stackComponent, testCase)
         verify(view !== null)
         waitForRendering(view)
@@ -186,25 +190,57 @@ TestCase {
         compare(view.depth, 1)
     }
 
-    function createAllPages() {
+    function initTestCase() {
         failOnQmlWarnings()
-        const host = createTemporaryObject(allPagesComponent, testCase)
-        verify(host !== null)
+        // Probe before creating the shared showcase: on Qt 6.5 and older,
+        // QAccessible::setActive() notifies existing controls and resets
+        // explicit Accessible.role values even when activation fails.
+        accessibilitySupported = testAccessibility.activate()
+        testAccessibility.deactivate()
+        // Temporary objects are deleted after each test. Keep the independent
+        // specimens alive for the entire suite instead.
+        showcase = allPagesComponent.createObject(testCase)
+        verify(showcase !== null)
         const pages = []
-        for (const page of host.landing.pages) {
-            pages.push(sectionPageComponent.createObject(host, {
+        for (const page of showcase.landing.pages) {
+            const section = sectionPageComponent.createObject(showcase, {
                 objectName: "designSystem" + page.id + "Page",
                 title: page.name,
                 section: page.section
-            }))
+            })
+            verify(section !== null, page.id)
+            pages.push(section)
         }
-        host.sectionPages = pages
-        waitForRendering(host)
-        return host
+        showcase.sectionPages = pages
+        waitForRendering(showcase)
+    }
+
+    function init() {
+        failOnQmlWarnings()
+    }
+
+    function cleanup() {
+        // Restore window state even when an assertion interrupts a test.
+        if (activePopup && activePopup.visible) activePopup.close()
+        activePopup = null
+        testCase.forceActiveFocus()
+        showcase.visible = true
+        for (const page of [showcase.landing].concat(showcase.sectionPages)) {
+            page.visible = true
+            page.scrollArea.contentY = 0
+        }
+    }
+
+    function cleanupTestCase() {
+        failOnQmlWarnings()
+        if (showcase) {
+            showcase.destroy()
+            wait(0)
+        }
     }
 
     function test_everySectionAndSpecimenLoads() {
-        const page = createAllPages()
+        const page = showcase
         for (const name of sectionNames) verify(findChild(page, name) !== null, name)
         for (const name of specimenNames) verify(findChild(page, name) !== null, name)
     }
@@ -222,7 +258,7 @@ TestCase {
     }
 
     function test_everySharedTypeHasAShowcaseEntry() {
-        const page = createAllPages()
+        const page = showcase
         const types = testResources.qmlTypes("controls").concat(testResources.qmlTypes("components"))
         verify(types.length > 0)
         const shown = {}
@@ -246,7 +282,7 @@ TestCase {
     }
 
     function test_foundationsListEveryThemeRole() {
-        const page = createAllPages()
+        const page = showcase
         for (const name of roleNames(Theme.color)) {
             const type = typeof Theme.color[name]
             if (type === "string" || type === "boolean" || type === "number") continue
@@ -368,7 +404,7 @@ TestCase {
         const originalScale = Theme.textScale
         try {
             Theme.textScale = 1
-            const page = createAllPages()
+            const page = showcase
             const picker = findChild(page, "designSystemTextSizePicker")
             verify(picker !== null)
             compare(Theme.textScales.length, 7)
@@ -404,7 +440,7 @@ TestCase {
     function test_palettePickerFollowsEveryPalette() {
         const originalPaletteId = Theme.paletteId
         try {
-            const page = createAllPages()
+            const page = showcase
             const picker = findChild(page, "designSystemPalettePicker")
             verify(picker !== null)
             compare(picker.model.length, Theme.palettes.length)
@@ -436,12 +472,13 @@ TestCase {
     }
 
     function test_menuAndAlertsOpen() {
-        const page = createAllPages()
+        const page = showcase
 
         const menuButton = findChild(page, "designSystemContextMenuButton")
         const menu = findChild(page, "designSystemExampleMenu")
         verify(menuButton !== null)
         verify(menu !== null)
+        activePopup = menu
         menuButton.clicked()
         tryCompare(menu, "opened", true)
         menu.close()
@@ -462,6 +499,7 @@ TestCase {
         for (const [buttonName, alertName] of alerts) {
             const alert = findChild(page, alertName)
             verify(alert !== null, alertName)
+            activePopup = alert
             findChild(page, buttonName).clicked()
             tryCompare(alert, "opened", true)
             alert.close()
@@ -469,6 +507,7 @@ TestCase {
         }
 
         const longAlert = findChild(page, "designSystemLongAlert")
+        activePopup = longAlert
         findChild(page, "designSystemLongAlertButton").clicked()
         tryCompare(longAlert, "opened", true)
         verify(longAlert.height <= longAlert.maximumHeight)
@@ -477,6 +516,7 @@ TestCase {
         tryCompare(longAlert, "visible", false)
 
         const longReview = findChild(page, "designSystemLongPaymentRequestReview")
+        activePopup = longReview
         findChild(page, "designSystemLongPaymentRequestReviewButton").clicked()
         tryCompare(longReview, "opened", true)
         compare(findChild(longReview, "paymentRequestReviewLabel").text, "<b>Alice</b>")
@@ -548,7 +588,7 @@ TestCase {
     }
 
     function test_tabWalksTheShowcaseWithVisibleFocus() {
-        const host = createAllPages()
+        const host = showcase
         const pages = [host.landing].concat(host.sectionPages)
         let total = 0
         for (const page of pages) {
@@ -653,13 +693,14 @@ TestCase {
     // without a platform bridge, and then reset explicit roles, so these
     // checks only hold where activation works.
     function activateAccessibility() {
-        if (testAccessibility.activate()) return
-        testAccessibility.deactivate()
-        skip("accessibility can't be activated on this Qt version and platform")
+        if (!accessibilitySupported) {
+            skip("accessibility can't be activated on this Qt version and platform")
+        }
+        verify(testAccessibility.activate())
     }
 
     function test_controlsExposeNameRoleAndState() {
-        const page = createAllPages()
+        const page = showcase
         activateAccessibility()
         try {
             const problems = accessibilityProblems(page, [])
@@ -677,7 +718,7 @@ TestCase {
     }
 
     function test_tabsBadgesAndIndicatorsUseTheirRoles() {
-        const page = createAllPages()
+        const page = showcase
         activateAccessibility()
         try {
 
@@ -723,24 +764,28 @@ TestCase {
     }
 
     function test_segmentedPickerArrowKeysMoveSelection() {
-        const page = createAllPages()
+        const page = showcase
         const picker = itemsOfType(findChild(page, "designSystemSegmentedPicker"), "SegmentedPicker", [])[0]
         const segments = itemsOfType(picker, "Segment", [])
         compare(picker.currentIndex, 0)
-        segments[0].forceActiveFocus(Qt.TabFocusReason)
-        keyClick(Qt.Key_Right)
-        compare(picker.currentIndex, 1)
-        verify(segments[1].activeFocus)
-        for (let i = 0; i < segments.length; ++i) compare(segments[i].activeFocusOnTab, i === 1)
-        keyClick(Qt.Key_Left)
-        compare(picker.currentIndex, 0)
-        verify(segments[0].activeFocus)
-        keyClick(Qt.Key_Left)
-        compare(picker.currentIndex, 0)
+        try {
+            segments[0].forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Right)
+            compare(picker.currentIndex, 1)
+            verify(segments[1].activeFocus)
+            for (let i = 0; i < segments.length; ++i) compare(segments[i].activeFocusOnTab, i === 1)
+            keyClick(Qt.Key_Left)
+            compare(picker.currentIndex, 0)
+            verify(segments[0].activeFocus)
+            keyClick(Qt.Key_Left)
+            compare(picker.currentIndex, 0)
+        } finally {
+            if (picker.currentIndex !== 0) picker.selected(0, picker.model[0])
+        }
     }
 
     function test_addressesAndAmountsReadAsOneValue() {
-        const page = createAllPages()
+        const page = showcase
         activateAccessibility()
         try {
             const addresses = itemsOfType(findChild(page, "designSystemAddressLabel"), "AddressLabel", [])
@@ -772,7 +817,7 @@ TestCase {
     }
 
     function test_rowsNameTheirControls() {
-        const page = createAllPages()
+        const page = showcase
         activateAccessibility()
         try {
             const startup = testAccessibility.info(findChild(page, "designSystemStartupSwitch"))
@@ -788,16 +833,19 @@ TestCase {
             compare(info.checkable, true)
             compare(info.checked, false)
             acknowledgement.toggle()
-            testAccessibility.activate()
-            compare(testAccessibility.info(acknowledgement).checked, true)
-            acknowledgement.toggle()
+            try {
+                testAccessibility.activate()
+                compare(testAccessibility.info(acknowledgement).checked, true)
+            } finally {
+                acknowledgement.toggle()
+            }
         } finally {
             testAccessibility.deactivate()
         }
     }
 
     function test_existingFormExamplesStayAvailable() {
-        const page = createAllPages()
+        const page = showcase
         verify(findChild(page, "settingsPageContentLayout") !== null)
         verify(findChild(page, "designSystemThemeRow") !== null)
         verify(findChild(page, "designSystemLanguagePicker") !== null)
