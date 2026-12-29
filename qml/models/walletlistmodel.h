@@ -40,7 +40,6 @@ public:
     explicit WalletListModel(NodeSession& session, PreferencesStore& preferences, QObject* parent = nullptr);
     ~WalletListModel() override;
     void beginShutdown();
-    bool isDrained() const { return m_drained; }
 
     enum Roles {
         NameRole = Qt::UserRole + 1,
@@ -61,7 +60,6 @@ public:
     bool walletDirLoaded() const { return m_wallet_dir_loaded; }
 
 Q_SIGNALS:
-    void drained();
     void walletListChanged(bool has_wallets);
     void walletDirLoadedChanged();
 
@@ -94,7 +92,6 @@ private:
 
     NodeSession& m_session;
     PreferencesStore& m_preferences;
-    execution::Strand m_strand;
     std::shared_ptr<std::atomic<WalletListModel*>> m_alive;
     execution::AsyncTask m_list_task;
     int m_display_unit{0};
@@ -106,7 +103,6 @@ private:
     std::optional<QPair<QString, QString>> m_load_error;
     bool m_wallet_dir_loaded{false};
     bool m_stopping{false};
-    bool m_drained{false};
 };
 
 #endif // BITCOIN_QML_MODELS_WALLETLISTMODEL_H

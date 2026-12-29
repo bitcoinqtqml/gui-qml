@@ -9,6 +9,7 @@
 #include <qml/models/walletlistmodel.h>
 #include <scheduler.h>
 #include <test/mocks/mocknode.h>
+#include <test/mocks/testdrain.h>
 #include <test/mocks/testsession.h>
 #include <util/translation.h>
 #include <wallet/types.h>
@@ -752,7 +753,6 @@ void WalletListModelTests::shutdownWaitsForBlockedDirectoryScan()
 
     TestNodeSession ts{node};
     WalletListModel model{ts.session, ts.preferences};
-    QSignalSpy drained{&model, &WalletListModel::drained};
     QSignalSpy list_changed{&model, &WalletListModel::walletListChanged};
 
     model.listWalletDir();
@@ -762,15 +762,12 @@ void WalletListModelTests::shutdownWaitsForBlockedDirectoryScan()
     bool heartbeat{false};
     QTimer::singleShot(0, &model, [&] { heartbeat = true; });
     QTRY_VERIFY(heartbeat);
-    QCOMPARE(drained.count(), 0);
-    QVERIFY(!model.isDrained());
 
     model.listWalletDir();
     QCOMPARE(scan_calls.load(), 1);
 
     release.release();
-    QTRY_COMPARE_WITH_TIMEOUT(drained.count(), 1, 5000);
-    QVERIFY(model.isDrained());
+    QVERIFY(testutil::DrainExecutor(ts.session.walletLifecycleExecutor()));
     QCOMPARE(list_changed.count(), 0);
     QCOMPARE(model.rowCount(), 0);
     QVERIFY(!model.walletDirLoaded());

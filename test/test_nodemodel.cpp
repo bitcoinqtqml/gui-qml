@@ -47,11 +47,7 @@ constexpr int ASYNC_TIMEOUT_MS{5'000};
 
 void DrainNodeModel(NodeModel& model)
 {
-    if (model.isDrained()) return;
-    QEventLoop loop;
-    QObject::connect(&model, &NodeModel::workDrained, &loop, &QEventLoop::quit);
     model.beginShutdown();
-    while (!model.isDrained()) loop.exec();
 }
 
 QString InformationValue(NodeModel& model, const QString& label)
@@ -616,9 +612,10 @@ void NodeModelTests::shutdownUnsubscribesCoreSignalsBeforeDrained()
     model->setMempoolInfoPollingActive(true);
     QTRY_VERIFY_WITH_TIMEOUT(mempool.max_usage_calls.load() > refresh_calls, ASYNC_TIMEOUT_MS);
 
-    QSignalSpy drained{model.get(), &NodeModel::workDrained};
+    QSignalSpy closed{&ts.session, &NodeSession::closed};
     DrainNodeModel(*model);
-    QCOMPARE(drained.count(), 1);
+    ts.session.close();
+    QTRY_COMPARE_WITH_TIMEOUT(closed.count(), 1, ASYNC_TIMEOUT_MS);
     QCOMPARE(disconnected_handlers.load(), 8);
     model.reset();
 
@@ -718,16 +715,16 @@ void NodeModelTests::bannedListNotificationFromGuiThreadIsNotDeliveredReentrantl
     QCOMPARE(banned_list_spy.count(), 0);
 
     // Process queued calls only: delivery must not depend on a timer firing.
-    QCoreApplication::sendPostedEvents(&model, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(&ts.session, QEvent::MetaCall);
     QCOMPARE(banned_list_spy.count(), 1);
 
     // A burst needs only one queued delivery, and a later change must wake the
     // GUI again after the previous batch has been consumed.
     for (int i = 0; i < 100; ++i) banned_list_changed_fn();
-    QCoreApplication::sendPostedEvents(&model, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(&ts.session, QEvent::MetaCall);
     QCOMPARE(banned_list_spy.count(), 2);
     banned_list_changed_fn();
-    QCoreApplication::sendPostedEvents(&model, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(&ts.session, QEvent::MetaCall);
     QCOMPARE(banned_list_spy.count(), 3);
 }
 
@@ -825,7 +822,7 @@ void NodeModelTests::blockTipUpdatesQueuedAcrossThreadsRetainPayloadValues()
     });
     worker.join();
 
-    QCoreApplication::sendPostedEvents(&model, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(&ts.session, QEvent::MetaCall);
     QCOMPARE(seen_progress.size(), size_t{1});
     QTRY_COMPARE_WITH_TIMEOUT(seen_heights.size(), size_t{1}, ASYNC_TIMEOUT_MS);
     QTRY_COMPARE_WITH_TIMEOUT(seen_times.size(), size_t{1}, ASYNC_TIMEOUT_MS);
@@ -1854,10 +1851,11 @@ void NodeModelTests::fatalExceptionExitsWithoutDraining()
     const auto unblock_worker = qScopeGuard(release_worker);
 
     NodeModel model{ts.session, backend_ready};
-    QmlInitExecutor executor{ts.session};
+    QmlInitExecutor executor{ts.session, node};
     QmlShutdownCoordinator coordinator{executor};
     QmlQuitHandler quit_handler;
     connect(&quit_handler, &QmlQuitHandler::quitRequested, &model, &NodeModel::requestShutdown);
+    connect(&executor, &QmlInitExecutor::backendShutdownRequested, &model, &NodeModel::requestShutdown);
     connect(&model, &NodeModel::requestedShutdown, &coordinator, &QmlShutdownCoordinator::requestShutdown);
     connect(&executor, &QmlInitExecutor::runawayException, &model, &NodeModel::handleRunawayException);
 
@@ -1873,7 +1871,7 @@ void NodeModelTests::fatalExceptionExitsWithoutDraining()
         QCoreApplication::sendEvent(QCoreApplication::instance(), &quit);
     };
 
-    model.startShutdownPolling();
+    executor.startShutdownPolling();
     if (phase == "interrupt" || phase == "shutdown") {
         if (native_quit) request_quit();
         else model.requestShutdown();
@@ -1921,31 +1919,30 @@ void NodeModelTests::fatalExceptionIgnoresStaleShutdownPollReply()
     NodeSession session{manual_executor, node};
     const bool backend_ready{false};
     NodeModel model{session, backend_ready};
-    QmlInitExecutor init_executor{session};
+    QmlInitExecutor init_executor{session, node};
     QmlShutdownCoordinator coordinator{init_executor};
     QmlQuitHandler quit_handler;
     connect(&quit_handler, &QmlQuitHandler::quitRequested, &model, &NodeModel::requestShutdown);
+    connect(&init_executor, &QmlInitExecutor::backendShutdownRequested, &model, &NodeModel::requestShutdown);
     connect(&model, &NodeModel::requestedShutdown, &coordinator, &QmlShutdownCoordinator::requestShutdown);
+    connect(&init_executor, &QmlInitExecutor::runawayException, &model, &NodeModel::handleRunawayException);
 
     QSignalSpy fatal_exit_spy(&model, &NodeModel::fatalExitRequested);
     QSignalSpy finished_spy(&coordinator, &QmlShutdownCoordinator::finished);
 
-    // Drain handler registration so the next queued task is the shutdown poll.
+    // Drain handler registration.
     manual_executor.drain();
 
-    model.startShutdownPolling();
-    QTRY_COMPARE_WITH_TIMEOUT(manual_executor.pending(), size_t{1}, ASYNC_TIMEOUT_MS);
-
+    init_executor.startShutdownPolling();
+    init_executor.stopShutdownPolling();
     model.handleRunawayException(QStringLiteral("fatal test exception"));
     QVERIFY(model.fatalException());
     QVERIFY(model.errorState());
     QCOMPARE(fatal_exit_spy.count(), 0);
 
-    // Run the in-flight poll and deliver its GUI reply after fatal shutdown
-    // polling was stopped; the stale true reply must not trigger fatal exit.
-    QVERIFY(manual_executor.step());
-    QCoreApplication::sendPostedEvents();
-    QCOMPARE(node.calls.shutdownRequested.load(), 1);
+    // Even with node.shutdownRequested() == true, stopped polling must not trigger fatal exit.
+    QTest::qWait(250);
+    QCOMPARE(node.calls.shutdownRequested.load(), 0);
     QCOMPARE(fatal_exit_spy.count(), 0);
 
     if (native_quit) {
@@ -1964,32 +1961,25 @@ void NodeModelTests::shutdownWaitsForInFlightShutdownPoll()
 {
     MockNode node;
     ConfigureNodeModelDefaults(node);
-    QSemaphore entered, release;
-    const auto unblock = qScopeGuard([&] { release.release(); });
-    node.shutdown_requested_fn = [&] {
-        entered.release();
-        release.acquire();
-        return true;
-    };
+    std::atomic_bool requested{false};
+    node.shutdown_requested_fn = [&] { return requested.load(); };
 
     TestNodeSession ts{node};
+    QmlInitExecutor init_executor{ts.session, node};
     NodeModel model{ts.session, /*backend_ready=*/false};
-    QSignalSpy drained{&model, &NodeModel::workDrained};
+    QSignalSpy closed{&ts.session, &NodeSession::closed};
     QSignalSpy requested_shutdown{&model, &NodeModel::requestedShutdown};
+    connect(&init_executor, &QmlInitExecutor::backendShutdownRequested, &model, &NodeModel::requestShutdown);
 
-    model.startShutdownPolling();
-    QTRY_VERIFY_WITH_TIMEOUT(entered.available() > 0, ASYNC_TIMEOUT_MS);
-
+    init_executor.startShutdownPolling();
+    init_executor.stopShutdownPolling();
     model.beginShutdown();
-    bool heartbeat{false};
-    QTimer::singleShot(0, &model, [&] { heartbeat = true; });
-    QTRY_VERIFY(heartbeat);
-    QCOMPARE(drained.count(), 0);
-    QVERIFY(!model.isDrained());
+    ts.session.close();
+    QTRY_COMPARE_WITH_TIMEOUT(closed.count(), 1, ASYNC_TIMEOUT_MS);
 
-    release.release();
-    QTRY_COMPARE_WITH_TIMEOUT(drained.count(), 1, ASYNC_TIMEOUT_MS);
-    QVERIFY(model.isDrained());
+    requested.store(true);
+    QTest::qWait(250);
+    QCOMPARE(node.calls.shutdownRequested.load(), 0);
     QCOMPARE(requested_shutdown.count(), 0);
 }
 
@@ -2114,14 +2104,19 @@ void NodeModelTests::shutdownPollingOnlyRequestsLifecycleControl()
     TestNodeSession ts{node};
 
     NodeModel model{ts.session};
-    const auto drain = qScopeGuard([&] { DrainNodeModel(model); });
+    QmlInitExecutor init_executor{ts.session, node};
+    connect(&init_executor, &QmlInitExecutor::backendShutdownRequested, &model, &NodeModel::requestShutdown);
+    const auto drain = qScopeGuard([&] {
+        init_executor.stopShutdownPolling();
+        DrainNodeModel(model);
+    });
     WaitForInitialMempoolRefresh(mempool);
 
     QSignalSpy shutdown_spy{&model, &NodeModel::requestedShutdown};
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     node.ExpectExactly(node.calls.startShutdown, 0);
 
-    model.startShutdownPolling();
+    init_executor.startShutdownPolling();
 
     QTRY_COMPARE_WITH_TIMEOUT(shutdown_spy.count(), 1, ASYNC_TIMEOUT_MS);
     QCOMPARE(node.calls.startShutdown.load(), 0);

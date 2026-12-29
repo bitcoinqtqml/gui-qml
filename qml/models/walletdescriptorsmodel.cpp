@@ -407,23 +407,12 @@ WalletDescriptorsModel::WalletDescriptorsModel(std::shared_ptr<WalletSession> se
             execution::SingleFlightPolicy::CancelPrevious,
             [this] { Q_EMIT importDataChanged(); });
 
-        const QPointer<WalletDescriptorsModel> guard{this};
         // Core signals this when the active descriptors change.
-        m_session->registerHandler([guard](interfaces::Wallet& wallet) {
-            return wallet.handleCanGetAddressesChanged([guard] {
-                guithread::PostToGui([guard] {
-                    if (guard && !guard->m_stopping) guard->refresh();
-                });
-            });
-        });
+        connect(m_session.get(), &WalletSession::canGetAddressesChanged,
+                this, &WalletDescriptorsModel::refresh);
         // A payment to a previous key can advance next_index so it counts as used.
-        m_session->registerHandler([guard](interfaces::Wallet& wallet) {
-            return wallet.handleTransactionChanged([guard](const Txid&, ChangeType) {
-                guithread::PostToGui([guard] {
-                    if (guard && !guard->m_stopping) guard->refresh();
-                });
-            });
-        });
+        connect(m_session.get(), &WalletSession::transactionChanged,
+                this, &WalletDescriptorsModel::refresh);
         refresh();
     }
 }

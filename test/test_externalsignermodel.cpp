@@ -493,7 +493,10 @@ void ExternalSignerModelTests::destroyingWhileACheckRunsWaitsForIt()
     model->check();
     QVERIFY(QTest::qWaitFor([&] { return started.available() == 1; }, 5000));
     model.reset();
-    // The node the check used was still there when it finished.
+    // NodeSession drains the signer executor before shutdown completes.
+    QSignalSpy closed{&fixture.node_session.session, &NodeSession::closed};
+    fixture.node_session.session.close();
+    QTRY_COMPARE_WITH_TIMEOUT(closed.count(), 1, 5000);
     QVERIFY(finished.load());
 }
 

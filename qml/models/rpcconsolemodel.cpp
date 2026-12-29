@@ -383,20 +383,16 @@ RpcExecutionResult ExecuteAndFormatRpc(interfaces::Node& node,
 RpcConsoleModel::RpcConsoleModel(NodeSession& session, QObject* parent)
     : QObject(parent),
       m_session(session),
-      m_strand(session.pool()),
-      m_drain_target(std::make_shared<std::atomic<RpcConsoleModel*>>(this)),
-      m_command_task(m_strand, execution::SingleFlightPolicy::RejectIfBusy),
-      m_commands_list_task(m_strand, execution::SingleFlightPolicy::Coalesce),
+      m_command_task(session.consoleExecutor(), execution::SingleFlightPolicy::RejectIfBusy),
+      m_commands_list_task(session.consoleExecutor(), execution::SingleFlightPolicy::Coalesce),
       m_output_model(&session.pool())
 {
 }
 
 RpcConsoleModel::~RpcConsoleModel()
 {
-    m_drain_target->store(nullptr, std::memory_order_release);
     m_command_task.stop();
     m_commands_list_task.stop();
-    m_strand.close();
 }
 
 void RpcConsoleModel::appendFormattedRow(const QString& time, int category, const QString& rawText,
@@ -601,12 +597,4 @@ void RpcConsoleModel::beginShutdown()
     m_stopping = true;
     m_command_task.stop();
     m_commands_list_task.stop();
-    m_strand.close();
-    m_strand.whenDrained([target = m_drain_target] {
-        guithread::PostToGui([target] {
-            if (auto* self = target->load(std::memory_order_acquire)) {
-                Q_EMIT self->drained();
-            }
-        });
-    });
 }

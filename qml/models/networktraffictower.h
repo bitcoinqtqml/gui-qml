@@ -48,7 +48,6 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     Q_INVOKABLE void updateFilterWindowSize(int new_size);
 
 Q_SIGNALS:
-    void drained();
     void activeChanged();
     void totalBytesReceivedChanged();
     void totalBytesSentChanged();
@@ -65,7 +64,6 @@ private:
     void applySnapshot(TrafficSnapshot snapshot);
 
     NodeSession& m_session;
-    execution::Strand m_strand;
     std::shared_ptr<SamplerState> m_state;
     std::shared_ptr<std::atomic<NetworkTrafficTower*>> m_drain_target;
     execution::AsyncTask m_sample_task;

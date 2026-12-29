@@ -374,8 +374,9 @@ private:
     bool commitPaymentRequestInternal(std::optional<SecureString> passphrase, bool from_receiving);
     void refreshReceiveRequestPayments();
     void removeReceiveRequestPayment(const Txid& txid);
-    void handleReceiveTransactionUpdate(const Txid& id, ChangeType change, std::shared_ptr<std::atomic<int>> pending,
+    void handleReceiveTransactionUpdate(const Txid& id, ChangeType change,
                                         std::optional<quint64> notification_generation);
+    bool hasPendingTransactionNotifications() const;
     void pollUnconfirmedReceiveRequestPayments();
     void updateReceivePaymentPollTimer();
     CAmount receivedPaymentRequestAmount(const QString& address) const;
@@ -447,7 +448,7 @@ private:
     bool m_receive_reconciliation_pending{false};
     bool m_receive_reconciliation_applying{false};
     bool m_receive_reconciliation_requested{false};
-    std::shared_ptr<std::atomic<int>> m_receive_request_notifications_pending{std::make_shared<std::atomic<int>>(0)};
+    int m_pending_tx_reconciliations{0};
     WalletQmlModelTransaction* m_current_transaction{nullptr};
     wallet::CCoinControl m_coin_control;
     QPointer<SendRecipient> m_maximum_recipient;
@@ -480,7 +481,8 @@ private:
     int m_history_recovery_progress{-1};
     // Core callbacks can precede both GUI dispatch and wallet-strand completion.
     // Invalidate queued notifications whenever the presentation policy changes.
-    std::shared_ptr<std::atomic<quint64>> m_notification_generation{std::make_shared<std::atomic<quint64>>(0)};
+    quint64 m_notification_generation{0};
+    quint64 m_notification_min_seq{0};
     std::optional<int> m_notification_unit;
     bool m_include_notification_wallet{false};
     std::shared_ptr<std::atomic<bool>> m_unload_requested{std::make_shared<std::atomic<bool>>(false)};

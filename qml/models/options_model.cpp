@@ -98,7 +98,7 @@ QVariantMap CoreSettingStatusesForNames(const QVariantMap& statuses, const QStri
 } // namespace
 
 OptionsQmlModel::OptionsQmlModel(NodeSession& session, PreferencesStore& preferences, ArgsManager& args)
-    : m_runtime{session, args, preferences.strand()},
+    : m_runtime{session, args, preferences},
       m_preferences{preferences},
       m_alive{std::make_shared<std::atomic<OptionsQmlModel*>>(this)},
       m_signer_task{preferences.strand(), execution::SingleFlightPolicy::CancelPrevious},

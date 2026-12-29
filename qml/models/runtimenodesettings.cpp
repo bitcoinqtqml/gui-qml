@@ -99,7 +99,7 @@ RuntimeNodeSettings::Command RuntimeNodeSettings::SaveProxies(std::optional<Prox
 
 bool RuntimeNodeSettings::post(Command command, std::function<void(Result)> done)
 {
-    return m_session.postOn(m_strand, [args = &m_args, command = std::move(command), done = std::move(done)](interfaces::Node& node) {
+    return m_session.postOnPreferences(m_preferences, [args = &m_args, command = std::move(command), done = std::move(done)](interfaces::Node& node) {
         Result result;
         try {
             if (command) result.error = command(node, *args);

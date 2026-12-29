@@ -59,32 +59,31 @@
 #include <QTimer>
 
 struct LoadedWallet {
-    std::shared_ptr<WalletSession> session;
+    WalletSession::Pending session;
     WalletPreferences preferences;
 };
 
 struct WalletLoadState {
     std::mutex mutex;
     std::atomic_bool stopping{false};
-    std::unique_ptr<interfaces::Handler> load_wallet_handler;
-    std::vector<std::shared_ptr<WalletSession>> tracked_sessions;
+    std::vector<WalletSession::Pending> tracked_sessions;
     std::atomic<int> pending_handoffs{0};
     // Suppress global wallet-loaded notifications while a create flow finishes setup.
     QString deferred_create_name;
 
-    void track(const std::shared_ptr<WalletSession>& session)
+    void track(const WalletSession::Pending& session)
     {
         if (!session) return;
         std::lock_guard lock{mutex};
         tracked_sessions.push_back(session);
     }
 
-    void untrack(const WalletSession* session)
+    void untrack(const void* session_id)
     {
-        if (!session) return;
+        if (!session_id) return;
         std::lock_guard lock{mutex};
-        std::erase_if(tracked_sessions, [session](const std::shared_ptr<WalletSession>& entry) {
-            return entry.get() == session;
+        std::erase_if(tracked_sessions, [session_id](const WalletSession::Pending& entry) {
+            return entry.identity() == session_id;
         });
     }
 };
@@ -95,21 +94,16 @@ struct ProtectedWalletPaths {
 };
 
 namespace {
-void DrainLoadStateOnWorker(std::shared_ptr<WalletLoadState> state, std::function<void()> on_done)
+void DrainLoadStateOnWorker(NodeSession& node_session, std::shared_ptr<WalletLoadState> state, std::function<void()> on_done)
 {
-    std::unique_ptr<interfaces::Handler> handler;
     {
         std::lock_guard lock{state->mutex};
-        handler = std::move(state->load_wallet_handler);
         state->deferred_create_name.clear();
     }
     // Disconnect outside state->mutex: Core serializes NotifyWalletLoaded with
     // wallets_mutex, so callbacks cannot run after disconnect() returns.
-    if (handler) {
-        handler->disconnect();
-        handler.reset();
-    }
-    std::vector<std::shared_ptr<WalletSession>> sessions;
+    node_session.disconnectWalletLoadHandler();
+    std::vector<WalletSession::Pending> sessions;
     {
         std::lock_guard lock{state->mutex};
         sessions = std::exchange(state->tracked_sessions, {});
@@ -131,12 +125,11 @@ void DrainLoadStateOnWorker(std::shared_ptr<WalletLoadState> state, std::functio
             finish_one();
             continue;
         }
-        session->close(/*remove_wallet=*/false);
-        session->strand().whenDrained(finish_one);
+        session.closeAndDrainOnWorker(/*remove_wallet=*/false, finish_one);
     }
 }
 
-WalletQmlModel::KeyScheme KeySchemeForSession(const WalletSession& session)
+WalletQmlModel::KeyScheme KeySchemeForSession(const WalletSession::Pending& session)
 {
     if (session.isExternalSignerKeyScheme()) return WalletQmlModel::KeyScheme::ExternalSigner;
     if (session.privateKeysDisabled()) return WalletQmlModel::KeyScheme::WatchOnly;
@@ -416,21 +409,20 @@ int64_t ChainNow(interfaces::WalletLoader& loader)
     return QDateTime::currentSecsSinceEpoch();
 }
 
-ImportRescanResult ResumeImport(interfaces::Node& node, const std::string& wallet_name, int64_t time, RescanControl& control,
+ImportRescanResult ResumeImport(interfaces::Wallet& wallet_iface, int64_t time, RescanControl& control,
                                 const std::function<void(int)>& progress)
 {
     using Status = ImportRescanResult::Status;
-    wallet::WalletContext* context{node.walletLoader().context()};
-    const std::shared_ptr<wallet::CWallet> wallet{context ? wallet::GetWallet(*context, wallet_name) : nullptr};
+    wallet::CWallet* wallet{wallet_iface.wallet()};
     if (!wallet) return {Status::Stopped};
     wallet::WalletRescanReserver reserver{*wallet};
     // Another rescan of this wallet is running.
     if (!reserver.reserve()) return {Status::Failed};
-    if (!control.attach([&wallet] { wallet->Scanner().Abort(); })) return {Status::Stopped};
+    if (!control.attach([&wallet_iface] { wallet_iface.abortRescan(); })) return {Status::Stopped};
     // The abort refers to this frame, and Scan can throw.
     const auto detach{qScopeGuard([&control] { control.detach(); })};
-    const auto progress_handler{interfaces::MakeSignalHandler(
-        wallet->ShowProgress.connect([&progress](const std::string&, int percent) { progress(percent); }))};
+    const auto progress_handler{wallet_iface.handleShowProgress(
+        [&progress](const std::string&, int percent) { progress(percent); })};
     int start_height{0};
     uint256 start_block;
     if (!wallet->chain().findFirstBlockWithTimeAndHeight(time - TIMESTAMP_WINDOW, 0,
@@ -548,13 +540,10 @@ WalletManager::WalletManager(NodeSession& session, PreferencesStore& preferences
     : QObject(parent)
     , m_session(session)
     , m_preferences(preferences)
-    , m_lifecycle_strand(std::make_shared<execution::Strand>(session.pool()))
-    , m_import_rescan_strand(session.pool())
     , m_drain_target(std::make_shared<std::atomic<WalletManager*>>(this))
     , m_inflight_preferences_ops(std::make_shared<std::atomic<int>>(0))
-    , m_command_task(*m_lifecycle_strand, execution::SingleFlightPolicy::RejectIfBusy)
-    , m_signer_task(session.pool(), execution::SingleFlightPolicy::CancelPrevious)
-    , m_history_start_task(session.strand(), execution::SingleFlightPolicy::CancelPrevious)
+    , m_command_task(session.walletLifecycleExecutor(), execution::SingleFlightPolicy::RejectIfBusy)
+    , m_history_start_task(session.normalExecutor(), execution::SingleFlightPolicy::CancelPrevious)
     , m_empty_wallet(new WalletQmlModel(this))
     , m_selected_wallet(m_empty_wallet)
     , m_load_state(std::make_shared<WalletLoadState>())
@@ -655,7 +644,6 @@ bool WalletManager::isWalletOpen(const QString& path)
         return false;
     }
 
-    QMutexLocker locker(&m_wallets_mutex);
     for (WalletQmlModel* wallet : m_wallets) {
         if (wallet->name() == path) {
             return true;
@@ -675,11 +663,7 @@ void WalletManager::publishWalletInfo(WalletQmlModel* wallet_model)
 
 void WalletManager::publishOpenWalletsInfo()
 {
-    std::vector<WalletQmlModel*> snapshot;
-    {
-        QMutexLocker locker(&m_wallets_mutex);
-        snapshot = m_wallets;
-    }
+    const auto snapshot = m_wallets;
     for (WalletQmlModel* wallet_model : snapshot) {
         publishWalletInfo(wallet_model);
     }
@@ -725,14 +709,11 @@ void WalletManager::syncBackupFileGuard()
     if (!m_wallet_dir.isEmpty()) {
         dirs.push_back(m_wallet_dir);
     }
-    {
-        QMutexLocker locker(&m_wallets_mutex);
-        for (const WalletQmlModel* loaded : m_wallets) {
-            if (!loaded || loaded == m_empty_wallet) continue;
-            // Keep the exact wallet name: trimming could name a different folder.
-            const QString location = walletLocationPath(loaded->name());
-            if (!location.isEmpty()) dirs.push_back(location);
-        }
+    for (const WalletQmlModel* loaded : m_wallets) {
+        if (!loaded || loaded == m_empty_wallet) continue;
+        // Keep the exact wallet name: trimming could name a different folder.
+        const QString location = walletLocationPath(loaded->name());
+        if (!location.isEmpty()) dirs.push_back(location);
     }
     for (const QString& retiring : m_retiring_wallet_names) {
         const QString location = walletLocationPath(retiring);
@@ -790,19 +771,13 @@ void WalletManager::closeWallet(const QString& path)
     clearWalletLoadStatus();
     clearWalletMigrationStatus();
 
-    WalletQmlModel* wallet_to_close{nullptr};
-
-    {
-        QMutexLocker locker(&m_wallets_mutex);
-        const auto wallet_it = std::find_if(m_wallets.begin(), m_wallets.end(), [&](WalletQmlModel* wallet) {
-            return wallet->name() == path;
-        });
-        if (wallet_it == m_wallets.end()) {
-            return;
-        }
-
-        wallet_to_close = *wallet_it;
+    const auto wallet_it = std::find_if(m_wallets.begin(), m_wallets.end(), [&](WalletQmlModel* wallet) {
+        return wallet->name() == path;
+    });
+    if (wallet_it == m_wallets.end()) {
+        return;
     }
+    WalletQmlModel* wallet_to_close = *wallet_it;
 
     removeWalletModel(wallet_to_close, true);
 }
@@ -844,12 +819,9 @@ bool WalletManager::setWalletDisplayName(const QString& path, const QString& dis
         });
     }
 
-    {
-        QMutexLocker locker(&m_wallets_mutex);
-        for (WalletQmlModel* wallet : m_wallets) {
-            if (wallet->name() == trimmed_path) {
-                applyWalletDisplayName(wallet);
-            }
+    for (WalletQmlModel* wallet : m_wallets) {
+        if (wallet->name() == trimmed_path) {
+            applyWalletDisplayName(wallet);
         }
     }
 
@@ -864,7 +836,6 @@ WalletQmlModel* WalletManager::selectedWallet() const
 
 QList<QObject*> WalletManager::openWallets() const
 {
-    QMutexLocker locker(&m_wallets_mutex);
     return QList<QObject*>(m_wallets.begin(), m_wallets.end());
 }
 
@@ -893,24 +864,14 @@ void WalletManager::beginShutdown()
     for (auto* wallet : wallets) removeWalletModel(wallet);
     retireWallet(m_empty_wallet, false);
     if (m_import_control) m_import_control->cancel();
-    for (const auto& [name, control] : m_import_rescans) control->cancel();
     m_command_task.stop();
-    m_signer_task.stop();
     m_history_start_task.stop();
-    m_import_rescan_strand.close();
-    m_import_rescan_strand.whenDrained([target = m_drain_target] {
-        guithread::PostToGui([target] {
-            if (auto* self = target->load(std::memory_order_acquire)) {
-                self->m_import_rescans_drained = true;
-                self->checkShutdownFinished();
-            }
-        });
-    });
     // Sweep 1: disconnect the load-wallet handler and close tracked unadopted
-    // sessions directly on the elastic pool rather than m_lifecycle_strand so
-    // an in-flight migration rollback blocked in WaitForDeleteWallet unblocks.
-    if (!m_session.pool().post([state = m_load_state, target = m_drain_target] {
-            DrainLoadStateOnWorker(state, [target] {
+    // sessions directly on the elastic pool rather than the wallet lifecycle
+    // strand so an in-flight migration rollback blocked in WaitForDeleteWallet
+    // unblocks.
+    if (!m_session.pool().post([node_session = &m_session, state = m_load_state, target = m_drain_target] {
+            DrainLoadStateOnWorker(*node_session, state, [target] {
                 guithread::PostToGui([target] {
                     if (auto* self = target->load(std::memory_order_acquire)) {
                         self->m_notifications_drained = true;
@@ -921,11 +882,10 @@ void WalletManager::beginShutdown()
         })) {
         m_notifications_drained = true;
     }
-    // Sweep 2: after m_lifecycle_strand drains, catch any handler or session
-    // created by an already-running initialize() or wallet command after Sweep 1.
-    m_lifecycle_strand->close();
-    m_lifecycle_strand->whenDrained([state = m_load_state, target = m_drain_target] {
-        DrainLoadStateOnWorker(state, [target] {
+    // Sweep 2: after wallet lifecycle strand drains, catch any handler or
+    // session created by an already-running initialize() or wallet command.
+    m_session.closeWalletLifecycle([node_session = &m_session, state = m_load_state, target = m_drain_target] {
+        DrainLoadStateOnWorker(*node_session, state, [target] {
             guithread::PostToGui([target] {
                 if (auto* self = target->load(std::memory_order_acquire)) {
                     self->m_manager_drained = true;
@@ -936,12 +896,12 @@ void WalletManager::beginShutdown()
     });
 }
 
-void WalletManager::retireSession(std::shared_ptr<WalletSession> session, bool remove_wallet)
+void WalletManager::retireSession(WalletSession::Pending session, bool remove_wallet)
 {
     if (!session) return;
-    m_load_state->untrack(session.get());
+    m_load_state->untrack(session.identity());
     ++m_retiring_sessions;
-    session->close(remove_wallet, [target = m_drain_target] {
+    session.close(remove_wallet, [target = m_drain_target] {
         if (auto* self = target->load(std::memory_order_acquire)) {
             --self->m_retiring_sessions;
             self->checkShutdownFinished();
@@ -963,18 +923,18 @@ bool WalletManager::startCommandWalletHandoff(
         std::lock_guard lock{load_state->mutex};
         load_state->tracked_sessions.push_back(session);
         if (load_state->stopping.load(std::memory_order_acquire)) {
-            session->close(/*remove_wallet=*/false);
+            session.close(/*remove_wallet=*/false);
             return true;
         }
         load_state->pending_handoffs.fetch_add(1, std::memory_order_acq_rel);
     }
-    session->prepareAsync([target, load_state, preferences, on_gui_complete = std::move(on_gui_complete)](
-                              std::shared_ptr<WalletSession> prepared, bool ready) mutable {
+    session.prepareAsync([target, load_state, preferences, on_gui_complete = std::move(on_gui_complete)](
+                             WalletSession::Pending prepared, bool ready) mutable {
         if (!ready || load_state->stopping.load(std::memory_order_acquire)) {
             if (ready) {
-                prepared->close(/*remove_wallet=*/false);
+                prepared.close(/*remove_wallet=*/false);
             } else {
-                load_state->untrack(prepared.get());
+                load_state->untrack(prepared.identity());
             }
             if (load_state->stopping.load(std::memory_order_acquire)) {
                 load_state->pending_handoffs.fetch_sub(1, std::memory_order_acq_rel);
@@ -995,7 +955,7 @@ bool WalletManager::startCommandWalletHandoff(
             });
             return;
         }
-        WalletPreferences wallet_prefs{prepared->walletName(), *preferences, &gArgs};
+        WalletPreferences wallet_prefs{prepared.walletName(), *preferences, &gArgs};
         LoadedWallet loaded{std::move(prepared), std::move(wallet_prefs)};
         guithread::PostToGui([target, load_state, loaded = std::move(loaded), on_gui_complete = std::move(on_gui_complete)]() mutable {
             auto* self = target->load(std::memory_order_acquire);
@@ -1004,7 +964,7 @@ bool WalletManager::startCommandWalletHandoff(
                 if (self) {
                     self->retireSession(std::move(loaded.session));
                 } else if (loaded.session) {
-                    loaded.session->close(/*remove_wallet=*/false);
+                    loaded.session.close(/*remove_wallet=*/false);
                 }
                 load_state->pending_handoffs.fetch_sub(1, std::memory_order_acq_rel);
                 if (self) self->checkShutdownFinished();
@@ -1039,7 +999,7 @@ void WalletManager::retireWallet(WalletQmlModel* model, bool remove)
 
 void WalletManager::checkShutdownFinished()
 {
-    if (!m_shutting_down || !m_manager_drained || !m_notifications_drained || !m_import_rescans_drained ||
+    if (!m_shutting_down || !m_manager_drained || !m_notifications_drained ||
         m_inflight_preferences_ops->load(std::memory_order_acquire) != 0 ||
         !m_retiring_wallets.empty() || m_retiring_sessions > 0 ||
         m_load_state->pending_handoffs.load(std::memory_order_acquire) > 0 ||
@@ -1083,9 +1043,9 @@ void WalletManager::registerWalletModel(WalletQmlModel* wallet_model)
 void WalletManager::resumeInterruptedImport(WalletQmlModel* wallet_model)
 {
     if (!wallet_model || m_shutting_down) return;
+    const auto session = wallet_model->walletSession();
+    if (!session || session->isClosing() || session->backgroundActive()) return;
     const QString name{wallet_model->name()};
-    // A cancelled job belonged to a model that closed. It still runs, and stops at once.
-    if (const auto it{m_import_rescans.find(name)}; it != m_import_rescans.end() && !it->second->cancelled()) return;
     if (m_pending_import_lookups.contains(name)) return;
     m_pending_import_lookups.insert(name);
 
@@ -1127,12 +1087,14 @@ void WalletManager::resumeInterruptedImport(WalletQmlModel* wallet_model)
 }
 
 void WalletManager::startHistoryRecoveryRescan(WalletQmlModel* wallet_model, const QString& name,
-                                                     const std::string& path, int64_t start)
+                                               const std::string& path, int64_t start)
 {
     if (!wallet_model || m_shutting_down) return;
-    if (const auto it{m_import_rescans.find(name)}; it != m_import_rescans.end() && !it->second->cancelled()) return;
+    const auto session = wallet_model->walletSession();
+    if (!session || session->isClosing() || session->backgroundActive()) return;
+
     auto control{std::make_shared<RescanControl>()};
-    m_import_rescans[name] = control;
+    auto result_out{std::make_shared<ImportRescanResult>(ImportRescanResult{ImportRescanResult::Status::Failed})};
     wallet_model->setHistoryRecovery(QStringLiteral("running"));
 
     const QPointer<WalletQmlModel> model{wallet_model};
@@ -1145,32 +1107,32 @@ void WalletManager::startHistoryRecoveryRescan(WalletQmlModel* wallet_model, con
             }
         });
     };
-    const auto post_finished = [target, inflight, name, control, model](bool failed, bool decrement_inflight) {
-        guithread::PostToGui([target, inflight, name, control, model, failed, decrement_inflight] {
-            if (decrement_inflight) inflight->fetch_sub(1, std::memory_order_acq_rel);
+    const auto post_finished = [target, inflight, model](bool failed) {
+        guithread::PostToGui([target, inflight, model, failed] {
+            inflight->fetch_sub(1, std::memory_order_acq_rel);
+            if (model) model->setHistoryRecovery(failed ? QStringLiteral("failed") : QString{});
             if (auto* self = target->load(std::memory_order_acquire)) {
-                const auto it{self->m_import_rescans.find(name)};
-                if (it != self->m_import_rescans.end() && it->second == control) self->m_import_rescans.erase(it);
-                if (model) model->setHistoryRecovery(failed ? QStringLiteral("failed") : QString{});
                 self->checkShutdownFinished();
             }
         });
     };
 
-    if (!m_session.postOn(m_import_rescan_strand,
-        [resume = m_resume_import_fn, preferences = &m_preferences, inflight,
-         name_str = name.toStdString(), path, start, control, progress = std::move(progress),
-         post_finished](interfaces::Node& node) mutable {
-            using Status = ImportRescanResult::Status;
-            ImportRescanResult result{Status::Failed};
+    inflight->fetch_add(1, std::memory_order_acq_rel);
+    const bool started = session->runBackground(
+        [resume = m_resume_import_fn, name_str = name.toStdString(), start, control,
+         progress = std::move(progress), result_out](interfaces::Wallet& wallet) mutable {
             try {
-                result = resume
+                *result_out = resume
                     ? resume(name_str, start, *control, progress)
-                    : ResumeImport(node, name_str, start, *control, progress);
+                    : ResumeImport(wallet, start, *control, progress);
             } catch (const std::exception&) {
-                result = {Status::Failed};
+                *result_out = {ImportRescanResult::Status::Failed};
             }
-
+        },
+        [control] { control->cancel(); },
+        [preferences = &m_preferences, path, start, result_out, post_finished]() {
+            using Status = ImportRescanResult::Status;
+            const ImportRescanResult result{*result_out};
             const bool failed{result.status != Status::Done};
             std::optional<std::optional<PendingImport>> marker_update;
             if (result.status == Status::Done) {
@@ -1181,20 +1143,19 @@ void WalletManager::startHistoryRecoveryRescan(WalletQmlModel* wallet_model, con
             }
 
             if (marker_update) {
-                inflight->fetch_add(1, std::memory_order_acq_rel);
                 if (!preferences->post([path, next = *marker_update, failed, post_finished](QSettings& settings) {
                     WritePendingImport(settings, path, next);
-                    post_finished(failed, /*decrement_inflight=*/true);
+                    post_finished(failed);
                 })) {
-                    post_finished(failed, /*decrement_inflight=*/true);
+                    post_finished(failed);
                 }
             } else {
                 // The marker stays otherwise, so the next load tries again.
-                post_finished(failed, /*decrement_inflight=*/false);
+                post_finished(failed);
             }
-        })) {
-        const auto it{m_import_rescans.find(name)};
-        if (it != m_import_rescans.end() && it->second == control) m_import_rescans.erase(it);
+        });
+    if (!started) {
+        inflight->fetch_sub(1, std::memory_order_acq_rel);
         wallet_model->setHistoryRecovery(QStringLiteral("failed"));
     }
 }
@@ -1213,22 +1174,19 @@ void WalletManager::removeWalletModel(WalletQmlModel* wallet_model, bool remove)
 
     QString wallet_name;
     WalletQmlModel* next_selected_wallet{nullptr};
-    {
-        QMutexLocker locker(&m_wallets_mutex);
-        const auto wallet_it = std::find(m_wallets.begin(), m_wallets.end(), wallet_model);
-        if (wallet_it == m_wallets.end()) {
-            return;
-        }
-
-        wallet_name = wallet_model->name();
-        for (WalletQmlModel* wallet : m_wallets) {
-            if (wallet != wallet_model) {
-                next_selected_wallet = wallet;
-                break;
-            }
-        }
-        m_wallets.erase(wallet_it);
+    const auto wallet_it = std::find(m_wallets.begin(), m_wallets.end(), wallet_model);
+    if (wallet_it == m_wallets.end()) {
+        return;
     }
+
+    wallet_name = wallet_model->name();
+    for (WalletQmlModel* wallet : m_wallets) {
+        if (wallet != wallet_model) {
+            next_selected_wallet = wallet;
+            break;
+        }
+    }
+    m_wallets.erase(wallet_it);
 
     if (m_selected_wallet == wallet_model) {
         m_selected_wallet = next_selected_wallet ? next_selected_wallet : m_empty_wallet;
@@ -1243,7 +1201,6 @@ void WalletManager::removeWalletModel(WalletQmlModel* wallet_model, bool remove)
                                   WalletListModel::LoadState::Closed,
                                   QString{});
     setWalletLoaded(next_selected_wallet != nullptr);
-    if (const auto it{m_import_rescans.find(wallet_name)}; it != m_import_rescans.end()) it->second->cancel();
     retireWallet(wallet_model, remove);
 }
 
@@ -1254,29 +1211,24 @@ WalletQmlModel* WalletManager::addOrSelectWalletModel(LoadedWallet loaded, bool 
         return nullptr;
     }
 
-    if (m_shutting_down || session->isClosing() || session->isUnloaded()) {
+    if (m_shutting_down || session.isClosing() || session.isUnloaded()) {
         loaded.preferences.beginShutdown();
         retireSession(std::move(session));
         return nullptr;
     }
 
-    const QString loaded_wallet_name = session->walletName();
+    const QString loaded_wallet_name = session.walletName();
     WalletQmlModel* existing_wallet{nullptr};
     bool selection_changed{false};
-    {
-        QMutexLocker locker(&m_wallets_mutex);
-        if (!m_wallets.empty()) {
-            for (WalletQmlModel* wallet_model : m_wallets) {
-                if (wallet_model->name() == loaded_wallet_name) {
-                    existing_wallet = wallet_model;
-                    if (select || m_selected_wallet == m_empty_wallet) {
-                        selection_changed = (m_selected_wallet != wallet_model);
-                        m_selected_wallet = wallet_model;
-                    }
-                    publishWalletInfo(wallet_model);
-                    break;
-                }
+    for (WalletQmlModel* wallet_model : m_wallets) {
+        if (wallet_model->name() == loaded_wallet_name) {
+            existing_wallet = wallet_model;
+            if (select || m_selected_wallet == m_empty_wallet) {
+                selection_changed = (m_selected_wallet != wallet_model);
+                m_selected_wallet = wallet_model;
             }
+            publishWalletInfo(wallet_model);
+            break;
         }
     }
     if (existing_wallet) {
@@ -1299,19 +1251,16 @@ WalletQmlModel* WalletManager::addOrSelectWalletModel(LoadedWallet loaded, bool 
         m_known_wallet_names.append(loaded_wallet_name);
     }
 
-    m_load_state->untrack(session.get());
-    auto wallet_model = new WalletQmlModel(std::move(session), std::move(loaded.preferences));
+    m_load_state->untrack(session.identity());
+    auto wallet_model = new WalletQmlModel(WalletSession::Adopt(std::move(session)), std::move(loaded.preferences));
     wallet_model->moveToThread(this->thread());
     registerWalletModel(wallet_model);
     const bool should_select = select || m_selected_wallet == m_empty_wallet;
-    {
-        QMutexLocker locker(&m_wallets_mutex);
-        applyWalletDisplayName(wallet_model);
-        if (should_select) {
-            m_selected_wallet = wallet_model;
-        }
-        m_wallets.push_back(wallet_model);
+    applyWalletDisplayName(wallet_model);
+    if (should_select) {
+        m_selected_wallet = wallet_model;
     }
+    m_wallets.push_back(wallet_model);
     m_open_wallets_model.appendWallet(wallet_model);
     syncBackupFileGuard();
     Q_EMIT openWalletsChanged();
@@ -1591,16 +1540,15 @@ void WalletManager::createWatchOnlyWallet(const QString& name, const QString& im
                 self->finishWatchOnlyCreate(wallet_name, path, control, std::move(loaded), error, warnings);
             } else {
                 loaded.preferences.beginShutdown();
-                if (loaded.session) loaded.session->close(/*remove_wallet=*/false);
+                if (loaded.session) loaded.session.close(/*remove_wallet=*/false);
             }
             if (decrement_inflight) inflight->fetch_sub(1, std::memory_order_acq_rel);
             if (self) self->checkShutdownFinished();
         });
     };
 
-    const auto lifecycle_strand = m_lifecycle_strand;
-    if (!m_session.postOn(*lifecycle_strand,
-        [lifecycle_strand, node_session = &m_session, preferences = &m_preferences, target, inflight, load_state,
+    if (!m_session.postWalletLifecycle(
+        [node_session = &m_session, preferences = &m_preferences, target, inflight, load_state,
          wallet_name, oldest_dated, chosen_date, requests = std::move(requests),
          control, post_finish](interfaces::Node& node) mutable {
             const auto clear_deferred = qScopeGuard([load_state, wallet_name] {
@@ -1649,15 +1597,15 @@ void WalletManager::createWatchOnlyWallet(const QString& name, const QString& im
             auto created_wallet = std::make_shared<std::unique_ptr<interfaces::Wallet>>(std::move(*wallet));
 
             // Persist the pending-import marker on PreferencesStore's strand without blocking
-            // m_lifecycle_strand, then resume descriptor import back on m_lifecycle_strand.
+            // the wallet lifecycle strand, then resume descriptor import back on it.
             // Keep inflight incremented until the GUI completion callback runs so shutdown
             // cannot emit walletsDrained() while a worker or queued GUI callback owns session.
             inflight->fetch_add(1, std::memory_order_acq_rel);
-            if (!preferences->post([lifecycle_strand, node_session, preferences, target, load_state, wallet_name,
+            if (!preferences->post([node_session, preferences, target, load_state, wallet_name,
                                     path, start, warnings_text, created_wallet, requests, control,
                                     post_finish](QSettings& settings) mutable {
                 const bool marker_ok = WritePendingImport(settings, path, PendingImport{start, /*installed=*/false});
-                const bool posted_resume = node_session->postOn(*lifecycle_strand,
+                const bool posted_resume = node_session->postWalletLifecycle(
                     [node_session, preferences, target, load_state, wallet_name, path, start,
                      warnings_text, created_wallet, requests, control, marker_ok,
                      post_finish](interfaces::Node& node) mutable {
@@ -1734,25 +1682,25 @@ void WalletManager::createWatchOnlyWallet(const QString& name, const QString& im
                                 std::lock_guard lock{load_state->mutex};
                                 load_state->tracked_sessions.push_back(session);
                                 if (load_state->stopping.load(std::memory_order_acquire)) {
-                                    session->close(/*remove_wallet=*/false);
+                                    session.close(/*remove_wallet=*/false);
                                     post_finish(path, {}, {}, warnings_text, /*decrement_inflight=*/true);
                                     return;
                                 }
                             }
-                            session->prepareAsync([preferences, load_state, path, warnings_text, post_finish](
-                                                      std::shared_ptr<WalletSession> prepared, bool ready) mutable {
+                            session.prepareAsync([preferences, load_state, path, warnings_text, post_finish](
+                                                     WalletSession::Pending prepared, bool ready) mutable {
                                 if (!ready || load_state->stopping.load(std::memory_order_acquire)) {
                                     if (ready) {
-                                        prepared->close(/*remove_wallet=*/false);
+                                        prepared.close(/*remove_wallet=*/false);
                                     } else {
-                                        load_state->untrack(prepared.get());
+                                        load_state->untrack(prepared.identity());
                                     }
                                     post_finish(path, {},
                                                 load_state->stopping.load(std::memory_order_acquire) ? QString{} : tr("Wallet creation failed."),
                                                 warnings_text, /*decrement_inflight=*/true);
                                     return;
                                 }
-                                WalletPreferences wallet_prefs{prepared->walletName(), *preferences, &gArgs};
+                                WalletPreferences wallet_prefs{prepared.walletName(), *preferences, &gArgs};
                                 LoadedWallet prepared_loaded{std::move(prepared), std::move(wallet_prefs)};
                                 if (!preferences->post([path, prepared_loaded, warnings_text, post_finish](QSettings& s) mutable {
                                         WritePendingImport(s, path, std::nullopt);
@@ -1861,34 +1809,33 @@ void WalletManager::finishWatchOnlyCreate(const QString& wallet_name,
     checkShutdownFinished();
 }
 
-void WalletManager::discardWalletSession(std::shared_ptr<WalletSession> session,
-                                               const QString& wallet_name,
-                                               const std::string& path)
+void WalletManager::discardWalletSession(WalletSession::Pending session,
+                                         const QString& wallet_name,
+                                         const std::string& path)
 {
     if (!session) return;
-    m_load_state->untrack(session.get());
+    m_load_state->untrack(session.identity());
     const auto target = m_drain_target;
     const auto inflight = m_inflight_preferences_ops;
     const std::string name_str = wallet_name.toStdString();
 
-    const auto lifecycle_strand = m_lifecycle_strand;
     inflight->fetch_add(1, std::memory_order_acq_rel);
-    if (!m_session.postOn(*lifecycle_strand,
-        [lifecycle_strand, target, inflight, session, name_str, path](interfaces::Node& node) mutable {
+    if (!m_session.postWalletLifecycle(
+        [target, inflight, session, name_str, path](interfaces::Node& node) mutable {
             wallet::WalletContext* context{node.walletLoader().context()};
             auto shared_wallet = std::make_shared<std::shared_ptr<wallet::CWallet>>(
                 context ? wallet::GetWallet(*context, name_str) : nullptr);
             auto files = std::make_shared<std::vector<fs::path>>(
                 *shared_wallet ? (*shared_wallet)->GetDatabase().Files() : std::vector<fs::path>{});
 
-            session->close(/*remove_wallet=*/true, [lifecycle_strand, target, inflight, name_str, path, files, shared_wallet]() {
+            session.close(/*remove_wallet=*/true, [target, inflight, name_str, path, files, shared_wallet]() {
                 auto* self = target->load(std::memory_order_acquire);
                 if (!self) {
                     shared_wallet->reset();
                     inflight->fetch_sub(1, std::memory_order_acq_rel);
                     return;
                 }
-                if (!self->m_session.postOn(*lifecycle_strand,
+                if (!self->m_session.postWalletLifecycle(
                     [preferences = &self->m_preferences, target, inflight, name_str, path, files, shared_wallet](interfaces::Node&) {
                         if (*shared_wallet) {
                             wallet::WaitForDeleteWallet(std::move(*shared_wallet));
@@ -2066,7 +2013,6 @@ bool WalletManager::walletNameExists(const QString& name) const
         }
     }
 
-    QMutexLocker locker(&m_wallets_mutex);
     for (WalletQmlModel* wallet : m_wallets) {
         if (wallet->name().compare(candidate, Qt::CaseInsensitive) == 0) {
             return true;
@@ -2219,10 +2165,9 @@ void WalletManager::startWalletImport(const QString& path)
     const auto target = m_drain_target;
     const auto inflight = m_inflight_preferences_ops;
     const auto load_state = m_load_state;
-    const auto lifecycle_strand = m_lifecycle_strand;
-    auto post_restore = [lifecycle_strand, node_session = &m_session, preferences = &m_preferences,
+    auto post_restore = [node_session = &m_session, preferences = &m_preferences,
                          target, inflight, load_state, normalized_path, restore_wallet_name]() {
-        if (!node_session->postOn(*lifecycle_strand,
+        if (!node_session->postWalletLifecycle(
             [node_session, preferences, target, inflight, load_state,
              normalized_path, restore_wallet_name](interfaces::Node& node) {
                 WalletCommandResult out;
@@ -2244,7 +2189,7 @@ void WalletManager::startWalletImport(const QString& path)
                                     self.finishWalletImport({}, tr("Wallet import failed."), warnings_copy, {}, false);
                                     return;
                                 }
-                                const QString key_scheme = WalletQmlModel::keySchemeDisplayText(KeySchemeForSession(*loaded.session));
+                                const QString key_scheme = WalletQmlModel::keySchemeDisplayText(KeySchemeForSession(loaded.session));
                                 self.finishWalletImport(std::move(loaded), {}, warnings_copy, key_scheme, false);
                             });
                         if (!handed_off) out.error = tr("Wallet import failed.");
@@ -2323,7 +2268,7 @@ void WalletManager::finishWalletImport(LoadedWallet loaded,
         checkShutdownFinished();
         return;
     }
-    setLastImportedWalletInfo(loaded.session->walletName(), imported_key_scheme);
+    setLastImportedWalletInfo(loaded.session.walletName(), imported_key_scheme);
     WalletQmlModel* wallet_model = addOrSelectWalletModel(std::move(loaded), /*select=*/m_selected_wallet == m_empty_wallet);
     // Core announces the wallet before restoreWallet() returns, so only
     // this result marks the end of the import.
@@ -2354,7 +2299,7 @@ void WalletManager::initialize()
     };
     const auto target = m_drain_target;
     const auto load_state = m_load_state;
-    const bool posted = m_session.postOn(*m_lifecycle_strand,
+    const bool posted = m_session.postWalletLifecycle(
         [target, load_state,
          node_session = &m_session, preferences = &m_preferences](interfaces::Node& node) mutable {
             if (load_state->stopping.load(std::memory_order_acquire)) return;
@@ -2377,17 +2322,17 @@ void WalletManager::initialize()
                         std::lock_guard lock{load_state->mutex};
                         load_state->tracked_sessions.push_back(session);
                         if (load_state->stopping.load(std::memory_order_acquire)) {
-                            session->close(/*remove_wallet=*/false);
+                            session.close(/*remove_wallet=*/false);
                             return;
                         }
                         load_state->pending_handoffs.fetch_add(1, std::memory_order_acq_rel);
                     }
-                    session->prepareAsync([target, load_state, preferences](std::shared_ptr<WalletSession> prepared, bool ready) {
+                    session.prepareAsync([target, load_state, preferences](WalletSession::Pending prepared, bool ready) {
                         if (!ready || load_state->stopping.load(std::memory_order_acquire)) {
                             if (ready) {
-                                prepared->close(/*remove_wallet=*/false);
+                                prepared.close(/*remove_wallet=*/false);
                             } else {
-                                load_state->untrack(prepared.get());
+                                load_state->untrack(prepared.identity());
                             }
                             load_state->pending_handoffs.fetch_sub(1, std::memory_order_acq_rel);
                             guithread::PostToGui([target] {
@@ -2397,7 +2342,7 @@ void WalletManager::initialize()
                             });
                             return;
                         }
-                        WalletPreferences wallet_prefs{prepared->walletName(), *preferences, &gArgs};
+                        WalletPreferences wallet_prefs{prepared.walletName(), *preferences, &gArgs};
                         LoadedWallet loaded{std::move(prepared), std::move(wallet_prefs)};
                         guithread::PostToGui([target, load_state, loaded = std::move(loaded)]() mutable {
                             auto* self = target->load(std::memory_order_acquire);
@@ -2406,7 +2351,7 @@ void WalletManager::initialize()
                                 if (self) {
                                     self->retireSession(std::move(loaded.session));
                                 } else if (loaded.session) {
-                                    loaded.session->close(/*remove_wallet=*/false);
+                                    loaded.session.close(/*remove_wallet=*/false);
                                 }
                                 load_state->pending_handoffs.fetch_sub(1, std::memory_order_acq_rel);
                                 if (self) self->checkShutdownFinished();
@@ -2423,20 +2368,14 @@ void WalletManager::initialize()
                     });
                 });
 
-            bool stopped_during_register{false};
-            {
-                std::lock_guard lock{load_state->mutex};
-                if (load_state->stopping.load(std::memory_order_acquire)) {
-                    stopped_during_register = true;
-                } else {
-                    load_state->load_wallet_handler = std::move(handler);
-                }
-            }
-            if (stopped_during_register) {
+            if (load_state->stopping.load(std::memory_order_acquire)) {
                 if (handler) {
                     handler->disconnect();
                     handler.reset();
                 }
+                return;
+            }
+            if (!node_session->installWalletLoadHandler(std::move(handler))) {
                 return;
             }
 
@@ -2447,7 +2386,7 @@ void WalletManager::initialize()
                 result->known_wallet_names.append(QString::fromStdString(wallet_path));
             }
             auto wallets = node.walletLoader().getWallets();
-            std::vector<std::shared_ptr<WalletSession>> pending_sessions;
+            std::vector<WalletSession::Pending> pending_sessions;
             pending_sessions.reserve(wallets.size());
             {
                 std::lock_guard lock{load_state->mutex};
@@ -2461,7 +2400,7 @@ void WalletManager::initialize()
 
             if (load_state->stopping.load(std::memory_order_acquire)) {
                 for (auto& session : pending_sessions) {
-                    session->close(/*remove_wallet=*/false);
+                    session.close(/*remove_wallet=*/false);
                 }
                 return;
             }
@@ -2472,7 +2411,7 @@ void WalletManager::initialize()
                 if (load_state->stopping.load(std::memory_order_acquire)) {
                     for (auto& loaded : result->initial_sessions) {
                         loaded.preferences.beginShutdown();
-                        if (loaded.session) loaded.session->close(/*remove_wallet=*/false);
+                        if (loaded.session) loaded.session.close(/*remove_wallet=*/false);
                     }
                     result->initial_sessions.clear();
                     load_state->pending_handoffs.fetch_sub(1, std::memory_order_acq_rel);
@@ -2492,7 +2431,7 @@ void WalletManager::initialize()
                             if (self) {
                                 self->retireSession(std::move(loaded.session));
                             } else if (loaded.session) {
-                                loaded.session->close(/*remove_wallet=*/false);
+                                loaded.session.close(/*remove_wallet=*/false);
                             }
                         }
                         result->initial_sessions.clear();
@@ -2509,18 +2448,18 @@ void WalletManager::initialize()
                     loaded_wallet_names.reserve(static_cast<qsizetype>(result->initial_sessions.size()));
                     for (auto& [session, wallet_preferences] : result->initial_sessions) {
                         if (!session) continue;
-                        if (session->isClosing() || session->isUnloaded()) {
+                        if (session.isClosing() || session.isUnloaded()) {
                             wallet_preferences.beginShutdown();
                             self->retireSession(std::move(session));
                             continue;
                         }
-                        load_state->untrack(session.get());
-                        const QString wallet_name = session->walletName();
+                        load_state->untrack(session.identity());
+                        const QString wallet_name = session.walletName();
                         loaded_wallet_names.append(wallet_name);
                         if (!wallet_name.isEmpty() && !self->m_known_wallet_names.contains(wallet_name)) {
                             self->m_known_wallet_names.append(wallet_name);
                         }
-                        auto* wallet_model = new WalletQmlModel(std::move(session), std::move(wallet_preferences));
+                        auto* wallet_model = new WalletQmlModel(WalletSession::Adopt(std::move(session)), std::move(wallet_preferences));
                         self->registerWalletModel(wallet_model);
                         self->applyWalletDisplayName(wallet_model);
                         self->m_wallets.push_back(wallet_model);
@@ -2565,16 +2504,16 @@ void WalletManager::initialize()
 
             auto remaining = std::make_shared<std::atomic<size_t>>(pending_sessions.size());
             for (size_t i = 0; i < pending_sessions.size(); ++i) {
-                pending_sessions[i]->prepareAsync(
+                pending_sessions[i].prepareAsync(
                     [i, result, remaining, deliver_init, load_state, preferences](
-                        std::shared_ptr<WalletSession> prepared, bool ready) mutable {
+                        WalletSession::Pending prepared, bool ready) mutable {
                         if (ready && !load_state->stopping.load(std::memory_order_acquire)) {
-                            WalletPreferences wallet_prefs{prepared->walletName(), *preferences, &gArgs};
+                            WalletPreferences wallet_prefs{prepared.walletName(), *preferences, &gArgs};
                             result->initial_sessions[i] = LoadedWallet{std::move(prepared), std::move(wallet_prefs)};
                         } else if (ready) {
-                            prepared->close(/*remove_wallet=*/false);
+                            prepared.close(/*remove_wallet=*/false);
                         } else {
-                            load_state->untrack(prepared.get());
+                            load_state->untrack(prepared.identity());
                         }
                         if (remaining->fetch_sub(1, std::memory_order_acq_rel) == 1) {
                             deliver_init();

@@ -374,7 +374,7 @@ void RpcConsoleModelTests::sessionDrainWaitsForStop()
     QVERIFY(!session.requestRpcStop());
     pool.drain();
     QVERIFY(ran);
-    QCOMPARE(closed, 1);
+    QTRY_COMPARE_WITH_TIMEOUT(closed, 1, 5000);
 }
 
 void RpcConsoleModelTests::walletNameScopesRpcToWalletUri()

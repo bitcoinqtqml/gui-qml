@@ -1254,6 +1254,8 @@ void WalletManagerTests::reopenedWalletRecoversWhileItsCancelledJobWaits()
 
     QSemaphore first_started;
     QSemaphore first_release;
+    QSemaphore second_started;
+    std::atomic_bool second_aborted{false};
     std::atomic<int> second_scans{0};
     const auto release_first{qScopeGuard([&] { first_release.release(); })};
     DrainingWalletManager controller(node, [&](const std::string& name, int64_t, RescanControl& control, const std::function<void(int)>&) {
@@ -1262,24 +1264,36 @@ void WalletManagerTests::reopenedWalletRecoversWhileItsCancelledJobWaits()
             first_release.tryAcquire(1, 10000);
             return ImportRescanResult{ImportRescanResult::Status::Done};
         }
+        const int run = ++second_scans;
+        if (run == 1) {
+            if (!control.attach([&] { second_aborted.store(true); })) return ImportRescanResult{};
+            second_started.release();
+            while (!second_aborted.load()) QThread::msleep(5);
+            control.detach();
+            return ImportRescanResult{};
+        }
         if (!control.attach([] {})) return ImportRescanResult{};
         control.detach();
-        ++second_scans;
         return ImportRescanResult{ImportRescanResult::Status::Done};
     });
     controller.initialize();
     QTRY_VERIFY_WITH_TIMEOUT(first_started.available() > 0, 5000);
+    // With WalletSession-owned pool rescans, second_wallet starts concurrently
+    // without blocking behind first_wallet.
+    QTRY_VERIFY_WITH_TIMEOUT(second_started.available() > 0, 5000);
 
     QPointer<QObject> closed;
     for (QObject* wallet : controller.openWallets()) {
         if (wallet->property("name").toString() == "second_wallet") closed = wallet;
     }
     QVERIFY(closed);
-    // Ensure second_wallet's initial recovery job is queued before closing.
     QTRY_COMPARE_WITH_TIMEOUT(closed->property("historyRecovery").toString(), QStringLiteral("running"), 5000);
-    // The second job waits behind the first, so closing only cancels it.
+    // Closing aborts and drains second_wallet's rescan before removing its handle.
     controller.closeWallet("second_wallet");
+    QTRY_COMPARE_WITH_TIMEOUT(second_state.remove_calls.load(), 1, 5000);
+    QVERIFY(second_aborted.load());
     QTRY_VERIFY_WITH_TIMEOUT(!closed, 5000);
+
     loader.captured_load_wallet_fn(std::make_unique<FakeWallet>("second_wallet", &second_state));
     QTRY_VERIFY_WITH_TIMEOUT(controller.isWalletOpen("second_wallet"), 5000);
     const auto second_recovery = [&] {
@@ -1288,12 +1302,10 @@ void WalletManagerTests::reopenedWalletRecoversWhileItsCancelledJobWaits()
         }
         return QStringLiteral("closed");
     };
-    QTRY_COMPARE_WITH_TIMEOUT(second_recovery(), QStringLiteral("running"), 5000);
-
-    first_release.release();
-    QTRY_COMPARE_WITH_TIMEOUT(second_scans.load(), 1, 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(second_scans.load(), 2, 5000);
     QTRY_COMPARE_WITH_TIMEOUT(second_recovery(), QString{}, 5000);
     QVERIFY(!PendingImportTime("second_wallet").isValid());
+    first_release.release();
 }
 
 void WalletManagerTests::cancelledImportDiscardsItsWallet()

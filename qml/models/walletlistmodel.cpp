@@ -31,9 +31,8 @@ WalletListModel::WalletListModel(NodeSession& session, PreferencesStore& prefere
     : QAbstractListModel(parent),
       m_session(session),
       m_preferences(preferences),
-      m_strand(session.pool()),
       m_alive(std::make_shared<std::atomic<WalletListModel*>>(this)),
-      m_list_task(m_strand, execution::SingleFlightPolicy::Coalesce)
+      m_list_task(session.walletLifecycleExecutor(), execution::SingleFlightPolicy::Coalesce)
 {
     refreshDisplayNames();
 }
@@ -49,17 +48,6 @@ void WalletListModel::beginShutdown()
     if (m_stopping) return;
     m_stopping = true;
     m_list_task.stop();
-    m_strand.close();
-    m_strand.whenDrained([alive = m_alive] {
-        guithread::PostToGui([alive] {
-            if (auto* self = alive->load(std::memory_order_acquire)) {
-                if (!self->m_drained) {
-                    self->m_drained = true;
-                    Q_EMIT self->drained();
-                }
-            }
-        });
-    });
 }
 
 namespace {

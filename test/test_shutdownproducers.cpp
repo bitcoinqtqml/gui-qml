@@ -100,9 +100,14 @@ private Q_SLOTS:
         }
         QVERIFY(model);
         QCOMPARE(model->findChild<QThread*>(), nullptr);
-        QSignalSpy drained(model.get(), producer == 0 ? SIGNAL(workDrained()) : SIGNAL(drained()));
+        const bool is_debug_log = (producer == 3);
+        QSignalSpy drained(is_debug_log ? model.get() : static_cast<QObject*>(&ts.session),
+                           is_debug_log ? SIGNAL(drained()) : SIGNAL(closed()));
         QVERIFY(drained.isValid());
         stop();
+        if (!is_debug_log) {
+            ts.session.close();
+        }
         if (destroy_owner_before_join_completion) {
             model.reset();
             ts.pool.stopAndJoin();
@@ -145,12 +150,12 @@ private Q_SLOTS:
         QTRY_VERIFY(node.calls.getNodesStats.load() >= 1);
         QTRY_COMPARE(node.calls.getBanned.load(), 1);
         QVERIFY(peers.findChild<QTimer*>()->isActive());
-        QSignalSpy drained(&model, &NodeModel::workDrained);
+        QSignalSpy closed{&ts.session, &NodeSession::closed};
         model.beginShutdown();
         peers.beginShutdown();
         bans.beginShutdown();
-        QTRY_COMPARE(drained.size(), 1);
-        QVERIFY(testutil::DrainNodeStrand(ts.session));
+        ts.session.close();
+        QTRY_COMPARE(closed.size(), 1);
         const int mempool_queries = node.calls.getMempoolSize.load();
         const int peer_queries = node.calls.getNodesStats.load();
         const int ban_queries = node.calls.getBanned.load();
@@ -216,24 +221,28 @@ private Q_SLOTS:
         std::atomic<bool> gui_call{false};
         MockNode node;
         QThread* const gui_thread = QThread::currentThread();
+        std::atomic<bool> registered{false};
         node.handle_notify_alert_changed_fn = [&](interfaces::Node::NotifyAlertChangedFn) {
+            registered.store(true, std::memory_order_release);
             return std::make_unique<Handler>(entered, release, gui_call, gui_thread);
         };
         TestNodeSession ts{node};
         NodeModel model(ts.session);
         const auto unblock = qScopeGuard([&] { release.release(); });
-        QSignalSpy drained(&model, &NodeModel::workDrained);
+        QTRY_VERIFY(registered.load(std::memory_order_acquire));
+        QSignalSpy closed(&ts.session, &NodeSession::closed);
         model.beginShutdown();
+        ts.session.close();
         QTRY_VERIFY(entered.available() > 0);
         bool heartbeat{false};
         QTimer::singleShot(0, &model, [&] { heartbeat = true; });
         QTRY_VERIFY(heartbeat);
-        QCOMPARE(drained.size(), 0);
+        QCOMPARE(closed.size(), 0);
         QVERIFY(!gui_call.load());
         QVERIFY(model.nodeInformationRows().isEmpty());
         QVERIFY(!model.disconnectPeer(1));
         release.release();
-        QTRY_COMPARE(drained.size(), 1);
+        QTRY_COMPARE(closed.size(), 1);
     }
 
 
@@ -264,8 +273,10 @@ private Q_SLOTS:
         QVERIFY(!model.runtimeDialogVisible());
         QVERIFY(!question_cb(Untranslated("Late question"), "Late question", CClientUIInterface::BTN_OK));
         QVERIFY(!model.runtimeDialogVisible());
+        QSignalSpy closed(&ts.session, &NodeSession::closed);
         model.beginShutdown();
-        QTRY_VERIFY(model.isDrained());
+        ts.session.close();
+        QTRY_COMPARE(closed.size(), 1);
     }
 
     void walletListScanDelaysCoreShutdown()
@@ -317,11 +328,11 @@ private Q_SLOTS:
         MockNode node;
         node.wallet_loader_fn = [&loader]() -> interfaces::WalletLoader& { return loader; };
         TestNodeSession ts{node};
-        QmlInitExecutor init_executor{ts.session};
+        QmlInitExecutor init_executor{ts.session, node};
         QmlShutdownCoordinator coordinator{init_executor};
         WalletListModel wallet_list{ts.session, ts.preferences};
-        coordinator.addParticipant(&wallet_list, &WalletListModel::drained,
-                                   [&] { wallet_list.beginShutdown(); });
+        QObject::connect(&coordinator, &QmlShutdownCoordinator::shutdownStarted,
+                         &wallet_list, &WalletListModel::beginShutdown);
         QSignalSpy finished{&coordinator, &QmlShutdownCoordinator::finished};
 
         wallet_list.listWalletDir();
@@ -337,7 +348,6 @@ private Q_SLOTS:
         loader.release.release();
         QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
         QCOMPARE(node.calls.appShutdown.load(), 1);
-        QVERIFY(wallet_list.isDrained());
     }
 };
 

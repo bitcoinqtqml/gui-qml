@@ -17,6 +17,7 @@ NODE_ALLOWED = {
     "qml/bitcoinqmlapplication.h",
     "qml/core_settings.h",
     "qml/core_settings.cpp",
+    "qml/initexecutor.h",
     "qml/initexecutor.cpp",
     "qml/models/banlistmodel.cpp",
     "qml/models/blockclockhistory.h",
@@ -85,6 +86,7 @@ WALLET_ALLOWED = {
 # wallet-strand relock guard may hold interfaces::Node / Chain / Wallet / WalletLoader members.
 RAW_INTERFACE_MEMBER_ALLOWED = {
     "qml/bitcoinqmlapplication.h",
+    "qml/initexecutor.h",
     "qml/nodesession.h",
     "qml/walletsession.h",
     "qml/models/walletunlock.h",

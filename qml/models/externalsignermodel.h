@@ -7,7 +7,6 @@
 
 #include <qml/asynctask.h>
 #include <qml/nodesession.h>
-#include <qml/strand.h>
 
 #include <QObject>
 #include <QString>
@@ -99,7 +98,6 @@ Q_SIGNALS:
     void stateChanged();
     // A check finished, with a result or without (the save failed).
     void checkFinished();
-    void shutdownFinished();
 
 private:
     QString effectivePath() const;
@@ -114,7 +112,6 @@ private:
     OptionsQmlModel& m_options;
     // The command line can't change while the app runs.
     const bool m_command_line;
-    execution::Strand m_strand;
     execution::AsyncTask m_discovery_task;
     QString m_draft_path;
     bool m_draft_edited{false};
@@ -125,7 +122,6 @@ private:
     Result m_result;
     quint64 m_revision{0};
     bool m_stopping{false};
-    bool m_drained{false};
 };
 
 #endif // BITCOIN_QML_MODELS_EXTERNALSIGNERMODEL_H

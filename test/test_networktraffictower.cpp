@@ -5,6 +5,7 @@
 #include <QtTest/QtTest>
 
 #include <test/mocks/mocknode.h>
+#include <test/mocks/testdrain.h>
 #include <test/mocks/testsession.h>
 #include <test/qt_test_registry.h>
 
@@ -46,9 +47,8 @@ void NetworkTrafficTowerTests::samplesOnlyAfterInitializationAndNeverAfterShutdo
     tower.startSampling();
     tower.startSampling();
     QTRY_VERIFY_WITH_TIMEOUT(calls.load() >= 3, ASYNC_TIMEOUT_MS);
-    QSignalSpy drained(&tower, &NetworkTrafficTower::drained);
     tower.beginShutdown();
-    QTRY_COMPARE_WITH_TIMEOUT(drained.size(), 1, ASYNC_TIMEOUT_MS);
+    QVERIFY(testutil::DrainNodeStrand(ts.session));
     const int stopped_calls = calls.load();
     tower.startSampling();
     tower.setActive(false);

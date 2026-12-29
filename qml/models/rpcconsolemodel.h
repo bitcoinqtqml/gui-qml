@@ -134,7 +134,6 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void onNodeInitialized();
 
 Q_SIGNALS:
-    void drained();
     void executingChanged();
     void availableCommandsChanged();
     void recallWarningChanged();
@@ -157,8 +156,6 @@ private:
     void setRecallWarning(const QString& warning);
 
     NodeSession& m_session;
-    execution::Strand m_strand;
-    std::shared_ptr<std::atomic<RpcConsoleModel*>> m_drain_target;
     execution::AsyncTask m_command_task;
     execution::AsyncTask m_commands_list_task;
     RpcOutputListModel m_output_model;

@@ -13,9 +13,7 @@
 #include <interfaces/node.h>
 #include <univalue.h>
 
-#include <QPointer>
 #include <QRegularExpression>
-#include <QSemaphore>
 #include <QTextDocument>
 #include <QVariantMap>
 
@@ -38,8 +36,7 @@ QString SignerPathSetting(interfaces::Node& node, ArgsManager& args, bool comman
 ExternalSignerModel::ExternalSignerModel(NodeSession& session, ArgsManager& args, OptionsQmlModel& options, QObject* parent)
     : QObject(parent), m_session{session}, m_args{args}, m_options{options},
       m_command_line{QmlCoreSettings::IsCommandLineOverridden(args, QStringLiteral("signer"))},
-      m_strand{session.pool()},
-      m_discovery_task{m_strand, execution::SingleFlightPolicy::RejectIfBusy}
+      m_discovery_task{session.signerExecutor(), execution::SingleFlightPolicy::RejectIfBusy}
 {
     m_draft_path = m_options.externalSignerPath();
 
@@ -74,14 +71,8 @@ ExternalSignerModel::ExternalSignerModel(NodeSession& session, ArgsManager& args
 
 ExternalSignerModel::~ExternalSignerModel()
 {
-    // A running check uses Node and Args, so they must outlive it, like in
-    // OptionsQmlModel. Normal shutdown has drained the strand already.
+    // NodeSession owns and drains the signer executor before Core shutdown.
     beginShutdown();
-    if (m_drained) return;
-    QSemaphore drained;
-    m_strand.whenDrained([&drained] { drained.release(); });
-    drained.acquire();
-    m_drained = true;
 }
 
 void ExternalSignerModel::beginShutdown()
@@ -89,15 +80,6 @@ void ExternalSignerModel::beginShutdown()
     if (m_stopping) return;
     m_stopping = true;
     m_discovery_task.stop();
-    m_strand.close();
-    const QPointer<ExternalSignerModel> guard{this};
-    m_strand.whenDrained([guard] {
-        guithread::PostToGui([guard] {
-            if (!guard || guard->m_drained) return;
-            guard->m_drained = true;
-            Q_EMIT guard->shutdownFinished();
-        });
-    });
 }
 
 void ExternalSignerModel::setDraftPath(const QString& path)
