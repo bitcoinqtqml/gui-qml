@@ -82,7 +82,6 @@ TabBar {
             width: Math.max(0, (root.availableWidth - root.spacing * (root.model.length - 1)) / Math.max(1, root.model.length))
             height: root.availableHeight
             enabled: typeof optionData !== "object" || optionData === null || optionData.enabled !== false
-            activeFocusOnTab: checked
             autoExclusive: true
             checked: index === root.currentIndex
             text: root.optionText(optionData)
@@ -102,7 +101,7 @@ TabBar {
 
         checkable: true
         hoverEnabled: AppMode.isDesktop
-        focusPolicy: Qt.StrongFocus
+        focusPolicy: segment.checked ? Qt.StrongFocus : Qt.ClickFocus
         leftPadding: Theme.space.ml
         rightPadding: Theme.space.ml
         topPadding: 5

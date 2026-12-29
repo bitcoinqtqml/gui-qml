@@ -768,12 +768,19 @@ TestCase {
         const picker = itemsOfType(findChild(page, "designSystemSegmentedPicker"), "SegmentedPicker", [])[0]
         const segments = itemsOfType(picker, "Segment", [])
         compare(picker.currentIndex, 0)
+        for (let i = 0; i < segments.length; ++i) {
+            compare(segments[i].activeFocusOnTab, i === 0)
+            compare(segments[i].focusPolicy, i === 0 ? Qt.StrongFocus : Qt.ClickFocus)
+        }
         try {
             segments[0].forceActiveFocus(Qt.TabFocusReason)
             keyClick(Qt.Key_Right)
             compare(picker.currentIndex, 1)
             verify(segments[1].activeFocus)
-            for (let i = 0; i < segments.length; ++i) compare(segments[i].activeFocusOnTab, i === 1)
+            for (let i = 0; i < segments.length; ++i) {
+                compare(segments[i].activeFocusOnTab, i === 1)
+                compare(segments[i].focusPolicy, i === 1 ? Qt.StrongFocus : Qt.ClickFocus)
+            }
             keyClick(Qt.Key_Left)
             compare(picker.currentIndex, 0)
             verify(segments[0].activeFocus)
