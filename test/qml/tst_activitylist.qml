@@ -1203,6 +1203,24 @@ TestCase {
         compare(dialog.currentFolder.toString(), "file://server/share")
     }
 
+    function test_export_waits_for_completion_and_reports_failure() {
+        const page = createPage()
+        const proxy = findChild(page, "activityFilterProxyModel")
+        openMore(page)
+        const button = findChild(findChild(page, "activityMoreMenu").contentItem, "activityExportButton")
+        mouseClick(button)
+        const result = findChild(page, "activityExportResultPopup")
+        findChild(page, "activityExportDialog").selectAndAccept("file:///tmp/activity.csv")
+        verify(proxy.exportPending)
+        verify(!button.enabled)
+        verify(!result.visible)
+        proxy.finishExport(false)
+        tryCompare(result, "opened", true)
+        compare(findChild(result.contentItem, "activityExportResultTitle").text, "Export failed")
+        verify(button.enabled)
+        result.close()
+    }
+
     function test_export_dialog_remembers_the_last_export_folder() {
         const page = createPage()
         const dialog = findChild(page, "activityExportDialog")
@@ -1211,6 +1229,7 @@ TestCase {
         compare(dialog.currentFolder.toString(), "file:///tmp/a%23b%25c")
 
         dialog.selectAndAccept("file:///tmp/activity-folder-test.csv")
+        findChild(page, "activityFilterProxyModel").finishExport(true)
         const result = findChild(page, "activityExportResultPopup")
         tryCompare(result, "opened", true)
         result.close()
@@ -1250,6 +1269,7 @@ TestCase {
         findChild(page, "activityExportPathField").text = "/tmp/activity-list-test.csv"
         openMore(page)
         mouseClick(findChild(findChild(page, "activityMoreMenu").contentItem, "activityExportButton"))
+        findChild(page, "activityFilterProxyModel").finishExport(true)
         const result = findChild(page, "activityExportResultPopup")
         tryCompare(result, "opened", true)
         compare(findChild(result.contentItem, "activityExportResultTitle").text, "Export complete")

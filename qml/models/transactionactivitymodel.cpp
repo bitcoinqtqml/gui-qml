@@ -73,6 +73,12 @@ TransactionActivityModel::TransactionActivityModel(WalletQmlModel* wallet_model)
     if (m_read_task) m_timer.start(1000);
 }
 
+execution::Executor* TransactionActivityModel::exportExecutor() const
+{
+    const auto session = m_wallet_model->walletSession();
+    return session ? &session->pool() : nullptr;
+}
+
 int TransactionActivityModel::rowCount(const QModelIndex& parent) const
 {
     return parent.isValid() ? 0 : m_rows.size();

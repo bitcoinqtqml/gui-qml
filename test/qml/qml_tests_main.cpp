@@ -4699,6 +4699,7 @@ class MockActivityFilterProxyModel : public QSortFilterProxyModel
 {
     Q_OBJECT
     Q_PROPERTY(QString lastExportPath MEMBER lastExportPath)
+    Q_PROPERTY(bool exportPending MEMBER exportPending NOTIFY exportPendingChanged)
     Q_PROPERTY(QString searchText READ searchText WRITE setSearchText NOTIFY searchTextChanged)
     Q_PROPERTY(DateFilter dateFilter READ dateFilter WRITE setDateFilter NOTIFY dateFilterChanged)
     Q_PROPERTY(TypeFilter typeFilter READ typeFilter WRITE setTypeFilter NOTIFY typeFilterChanged)
@@ -4983,10 +4984,20 @@ public:
     int count() const { return rowCount(); }
 
     QString lastExportPath;
-    Q_INVOKABLE bool exportCsv(const QString& path)
+    bool exportPending{false};
+    Q_INVOKABLE void exportCsv(const QString& path)
     {
+        if (exportPending) return;
         lastExportPath = path;
-        return true;
+        exportPending = true;
+        Q_EMIT exportPendingChanged();
+    }
+
+    Q_INVOKABLE void finishExport(bool success)
+    {
+        exportPending = false;
+        Q_EMIT exportPendingChanged();
+        Q_EMIT exportFinished(success);
     }
 
     bool matchesTypes(const QModelIndex& row) const
@@ -5039,6 +5050,8 @@ protected:
     }
 
 Q_SIGNALS:
+    void exportPendingChanged();
+    void exportFinished(bool success);
     void searchTextChanged();
     void dateFilterChanged();
     void typeFilterChanged();
