@@ -6,6 +6,7 @@
 #define BITCOIN_QML_MODELS_ACTIVITYFILTERPROXYMODEL_H
 
 #include <consensus/amount.h>
+#include <qml/asynctask.h>
 
 #include <QByteArray>
 #include <QDate>
@@ -21,6 +22,7 @@
 class ActivityFilterProxyModel : public QSortFilterProxyModel
 {
     Q_OBJECT
+    Q_PROPERTY(bool exportPending READ exportPending NOTIFY exportPendingChanged)
     Q_PROPERTY(QString searchText READ searchText WRITE setSearchText NOTIFY searchTextChanged)
     Q_PROPERTY(DateFilter dateFilter READ dateFilter WRITE setDateFilter NOTIFY dateFilterChanged)
     Q_PROPERTY(TypeFilter typeFilter READ typeFilter WRITE setTypeFilter NOTIFY typeFilterChanged)
@@ -68,6 +70,7 @@ public:
     enum SectionRole { SectionKeyRole = Qt::UserRole + 200, SectionLabelRole, DateTimeLabelRole };
 
     explicit ActivityFilterProxyModel(QObject* parent = nullptr);
+    explicit ActivityFilterProxyModel(execution::Executor& executor, QObject* parent = nullptr);
 
     QHash<int, QByteArray> roleNames() const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
@@ -116,9 +119,12 @@ public:
     GroupBy groupBy() const { return m_group_by; }
     void setGroupBy(GroupBy group_by);
 
-    Q_INVOKABLE bool exportCsv(const QString& path) const;
+    bool exportPending() const { return m_export_task && m_export_task->busy(); }
+    Q_INVOKABLE void exportCsv(const QString& path);
 
 Q_SIGNALS:
+    void exportPendingChanged();
+    void exportFinished(bool success);
     void searchTextChanged();
     void dateFilterChanged();
     void typeFilterChanged();
@@ -144,7 +150,11 @@ private:
     void updateAvailableMaxAmount();
     void invalidatePendingBalance();
     void refreshDateLabels();
-    QString exportTypeLabelForIndex(const QModelIndex& proxy_index) const;
+    struct CsvRow;
+    void initExportTask(execution::Executor& executor);
+    static QString exportTypeLabel(const CsvRow& row);
+    static bool writeCsv(const QString& path, int display_unit, const QList<CsvRow>& rows);
+    std::optional<execution::AsyncTask> m_export_task;
     void scheduleMidnightRefresh();
     bool dateMatches(qint64 timestamp) const;
 

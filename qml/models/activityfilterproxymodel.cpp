@@ -13,12 +13,14 @@
 #include <qml/datelocale.h>
 
 #include <algorithm>
+#include <utility>
 
 #include <QCoreApplication>
 #include <QDate>
 #include <QDateTime>
 #include <QEvent>
-#include <QFile>
+#include <QPointer>
+#include <QSaveFile>
 #include <QStringList>
 #include <QTextStream>
 
@@ -49,16 +51,6 @@ void WriteCsvRow(QTextStream& stream, const QStringList& values)
         WriteCsvValue(stream, values.at(i));
     }
     stream << '\n';
-}
-
-QmlBitcoinUnits::Unit ExportDisplayUnit(int display_unit)
-{
-    return QmlBitcoinUnits::fromDisplayUnit(display_unit);
-}
-
-QString ExportDisplayUnitLabel(int display_unit)
-{
-    return QmlBitcoinUnits::label(ExportDisplayUnit(display_unit));
 }
 
 // Step forward past any skipped local civil day (e.g. Pacific/Apia 2011-12-30)
@@ -103,6 +95,17 @@ ActivityFilterProxyModel::ActivityFilterProxyModel(QObject* parent)
     connect(&LocaleFormat::instance(), &LocaleFormat::localeChanged, this, [this] {
         refreshDateLabels();
     });
+}
+
+ActivityFilterProxyModel::ActivityFilterProxyModel(execution::Executor& executor, QObject* parent)
+    : ActivityFilterProxyModel(parent)
+{
+    initExportTask(executor);
+}
+
+void ActivityFilterProxyModel::initExportTask(execution::Executor& executor)
+{
+    m_export_task.emplace(executor, execution::SingleFlightPolicy::RejectIfBusy, [this] { Q_EMIT exportPendingChanged(); });
 }
 
 QHash<int, QByteArray> ActivityFilterProxyModel::roleNames() const
@@ -518,25 +521,6 @@ bool ActivityFilterProxyModel::lessThan(const QModelIndex& left_index, const QMo
     return left_timestamp < right_timestamp;
 }
 
-QString ActivityFilterProxyModel::exportTypeLabelForIndex(const QModelIndex& proxy_index) const
-{
-    if (proxy_index.data(TransactionActivityModel::IsPendingRequestRole).toBool()) {
-        return tr("Payment request");
-    }
-
-    switch (static_cast<TransactionActivityModel::ActivityType>(proxy_index.data(TransactionActivityModel::ActivityTypeRole).toInt())) {
-    case TransactionActivityModel::Send: return tr("Sent");
-    case TransactionActivityModel::Receive: return tr("Received");
-    case TransactionActivityModel::Multiple: return tr("Multiple actions");
-    case TransactionActivityModel::Consolidation: return tr("Consolidation");
-    case TransactionActivityModel::Split: return tr("Split");
-    case TransactionActivityModel::InternalTransfer: return tr("Sent to yourself");
-    case TransactionActivityModel::Mined: return tr("Mined");
-    case TransactionActivityModel::Other: return tr("Other");
-    }
-    return tr("Other");
-}
-
 QDate ActivityFilterProxyModel::currentDate() const
 {
     return QDate::currentDate();
@@ -626,16 +610,100 @@ bool ActivityFilterProxyModel::dateMatches(qint64 timestamp) const
     return row_time >= start_of_range && row_time < end_of_range;
 }
 
-bool ActivityFilterProxyModel::exportCsv(const QString& path) const
+struct ActivityFilterProxyModel::CsvRow {
+    qint64 timestamp;
+    Transaction::Status status;
+    TransactionActivityModel::ActivityType type;
+    bool status_known;
+    bool replaced;
+    bool pending_request;
+    CAmount amount;
+    QString label;
+    QString address;
+    QString txid;
+    QVariantList actions;
+};
+
+QString ActivityFilterProxyModel::exportTypeLabel(const CsvRow& row)
+{
+    if (row.pending_request) {
+        return tr("Payment request");
+    }
+
+    switch (row.type) {
+    case TransactionActivityModel::Send: return tr("Sent");
+    case TransactionActivityModel::Receive: return tr("Received");
+    case TransactionActivityModel::Multiple: return tr("Multiple actions");
+    case TransactionActivityModel::Consolidation: return tr("Consolidation");
+    case TransactionActivityModel::Split: return tr("Split");
+    case TransactionActivityModel::InternalTransfer: return tr("Sent to yourself");
+    case TransactionActivityModel::Mined: return tr("Mined");
+    case TransactionActivityModel::Other: return tr("Other");
+    }
+    return tr("Other");
+}
+
+void ActivityFilterProxyModel::exportCsv(const QString& path)
+{
+    if (exportPending()) return;
+    // QML creates the proxy. Its activity source uses the application pool,
+    // so an independent file write never occupies the wallet strand.
+    if (!m_export_task) {
+        if (auto* model = qobject_cast<TransactionActivityModel*>(sourceModel())) {
+            if (auto* executor = model->exportExecutor()) initExportTask(*executor);
+        }
+    }
+    if (!sourceModel() || !m_export_task) {
+        Q_EMIT exportFinished(false);
+        return;
+    }
+
+    // Capture only values in proxy order. No model indexes or wallet access
+    // cross the thread boundary, even if the wallet closes during the save.
+    using Model = TransactionActivityModel;
+    QList<CsvRow> rows;
+    rows.reserve(rowCount());
+    for (int i = 0, count = rowCount(); i < count; ++i) {
+        const auto item = index(i, 0);
+        const bool known = item.data(Model::StatusKnownRole).toBool();
+        const bool replaced = !item.data(Model::ReplacedByTxidRole).toString().isEmpty()
+            && (!known || item.data(Model::DepthRole).toInt() <= 0);
+        rows.append(CsvRow{
+            .timestamp = item.data(Model::TimestampRole).toLongLong(),
+            .status = static_cast<Transaction::Status>(item.data(Model::StatusRole).toInt()),
+            .type = static_cast<Model::ActivityType>(item.data(Model::ActivityTypeRole).toInt()),
+            .status_known = known,
+            .replaced = replaced,
+            .pending_request = item.data(Model::IsPendingRequestRole).toBool(),
+            .amount = replaced ? 0 : item.data(Model::NetAmountSatRole).toLongLong(),
+            .label = item.data(Model::LabelRole).toString(),
+            .address = item.data(Model::AddressRole).toString(),
+            .txid = item.data(Model::TxidRole).toString(),
+            .actions = item.data(Model::ActionsRole).toList(),
+        });
+    }
+
+    const auto finish = [this, source = QPointer<QAbstractItemModel>(sourceModel())](bool success) {
+        if (source && source == sourceModel()) Q_EMIT exportFinished(success);
+    };
+    if (!m_export_task->run(
+            [path, unit = m_display_unit, rows = std::move(rows)] { return writeCsv(path, unit, rows); },
+            finish, [finish](std::exception_ptr) { finish(false); })) {
+        finish(false);
+    }
+}
+
+bool ActivityFilterProxyModel::writeCsv(const QString& path, int display_unit, const QList<CsvRow>& rows)
 {
     const QString filename = FilePaths::LocalFilePath(path);
     if (filename.isEmpty()) return false;
 
-    QFile file(filename);
+    QSaveFile file(filename);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
         return false;
     }
 
+    const auto unit = QmlBitcoinUnits::fromDisplayUnit(display_unit);
     QTextStream stream(&file);
     QStringList header{
         tr("Confirmed"),
@@ -643,28 +711,22 @@ bool ActivityFilterProxyModel::exportCsv(const QString& path) const
         tr("Type"),
         tr("Label"),
         tr("Address"),
-        tr("Amount") + QStringLiteral(" (%1)").arg(ExportDisplayUnitLabel(m_display_unit)),
+        tr("Amount") + QStringLiteral(" (%1)").arg(QmlBitcoinUnits::label(unit)),
         tr("ID"),
     };
     header << tr("Record") << tr("Action ID") << tr("Status")
-                        << tr("Action amount") + QStringLiteral(" (%1)").arg(ExportDisplayUnitLabel(m_display_unit));
+                        << tr("Action amount") + QStringLiteral(" (%1)").arg(QmlBitcoinUnits::label(unit));
     WriteCsvRow(stream, header);
 
-    for (int row = 0; row < rowCount(); ++row) {
-        const QModelIndex proxy_index = index(row, 0);
-        const qint64 timestamp = proxy_index.data(TransactionActivityModel::TimestampRole).toLongLong();
-        const auto status = static_cast<Transaction::Status>(proxy_index.data(TransactionActivityModel::StatusRole).toInt());
+    for (const auto& row : rows) {
+        const auto status = row.status;
         const bool confirmed = status == Transaction::Confirming || status == Transaction::Confirmed;
-        const bool replaced = !proxy_index.data(TransactionActivityModel::ReplacedByTxidRole).toString().isEmpty()
-            && (!proxy_index.data(TransactionActivityModel::StatusKnownRole).toBool()
-                || proxy_index.data(TransactionActivityModel::DepthRole).toInt() <= 0);
-        const CAmount amount = replaced ? 0 : proxy_index.data(TransactionActivityModel::NetAmountSatRole).toLongLong();
-        const bool pending_request = proxy_index.data(TransactionActivityModel::IsPendingRequestRole).toBool();
+        const bool pending_request = row.pending_request;
 
         QString status_label;
         if (pending_request) status_label = tr("Awaiting payment");
-        else if (replaced) status_label = tr("Replaced");
-        else if (!proxy_index.data(TransactionActivityModel::StatusKnownRole).toBool()) status_label = tr("Unknown");
+        else if (row.replaced) status_label = tr("Replaced");
+        else if (!row.status_known) status_label = tr("Unknown");
         else {
             switch (status) {
             case Transaction::Confirmed: status_label = tr("Confirmed"); break;
@@ -679,19 +741,19 @@ bool ActivityFilterProxyModel::exportCsv(const QString& path) const
 
         QStringList values{
             confirmed ? QStringLiteral("true") : QStringLiteral("false"),
-            QDateTime::fromSecsSinceEpoch(timestamp).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")),
-            exportTypeLabelForIndex(proxy_index),
-            GuardedCsvText(proxy_index.data(TransactionActivityModel::LabelRole).toString()),
-            GuardedCsvText(proxy_index.data(TransactionActivityModel::AddressRole).toString()),
-            QmlBitcoinUnits::format(ExportDisplayUnit(m_display_unit), amount, false, QmlBitcoinUnits::SeparatorStyle::NEVER),
-            pending_request ? QString{} : proxy_index.data(TransactionActivityModel::TxidRole).toString(),
+            QDateTime::fromSecsSinceEpoch(row.timestamp).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")),
+            exportTypeLabel(row),
+            GuardedCsvText(row.label),
+            GuardedCsvText(row.address),
+            QmlBitcoinUnits::format(unit, row.amount, false, QmlBitcoinUnits::SeparatorStyle::NEVER),
+            pending_request ? QString{} : row.txid,
         };
         values << (pending_request ? tr("Payment request") : tr("Transaction")) << QString{} << status_label << QString{};
         WriteCsvRow(stream, values);
 
         // Keep the wallet impact (including fees) only on the parent. Action
         // amounts describe individual movements and are not wallet balance deltas.
-        const auto actions = proxy_index.data(TransactionActivityModel::ActionsRole).toList();
+        const auto& actions = row.actions;
         if (pending_request || actions.size() <= 1) continue;
         for (const auto& value : actions) {
             const auto action = value.toMap();
@@ -704,13 +766,13 @@ bool ActivityFilterProxyModel::exportCsv(const QString& path) const
                 GuardedCsvText(action.value("label").toString()),
                 GuardedCsvText(action.value("address").toString()),
                 QString{}, values[6], tr("Action"), GuardedCsvText(action.value("actionId").toString()), status_label,
-                QmlBitcoinUnits::format(ExportDisplayUnit(m_display_unit),
+                QmlBitcoinUnits::format(unit,
                     direction == TransactionActivityModel::SendAction ? -action_amount : action_amount,
                     false, QmlBitcoinUnits::SeparatorStyle::NEVER),
             });
         }
     }
 
-    file.close();
-    return file.error() == QFile::NoError;
+    stream.flush();
+    return stream.status() == QTextStream::Ok && file.commit();
 }

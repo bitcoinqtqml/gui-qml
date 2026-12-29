@@ -9,6 +9,7 @@
 #include <qml/models/activityfilterproxymodel.h>
 #include <qml/models/transactionactivitymodel.h>
 #include <qml/models/transaction.h>
+#include <test/mocks/manualexecutor.h>
 
 #include <QAbstractListModel>
 #include <QDateTime>
@@ -209,6 +210,8 @@ private Q_SLOTS:
     void languageChangeReformatsDateLabels();
     void dateLabelsFollowLanguageChange();
     void exportsCurrentFilteredRowsToCsv();
+    void acceptedExportSurvivesSourceChangeAndProxyDestruction();
+    void exportRejectsClosedExecutor();
     void exportsCsvUsingDisplayUnit();
     void exportsCsvEscapesSignedRowsAndHandlesFailures();
     void exportsCsvNeutralizesFormulaInjection();
@@ -440,14 +443,31 @@ void ActivityFilterProxyModelTests::exportsCurrentFilteredRowsToCsv()
         MakeRow("Bob", Transaction::SendToAddress, timestamp - 1, "txid-bob", "bc1qbob"),
     });
 
-    ActivityFilterProxyModel proxy;
+    ManualExecutor executor;
+    ActivityFilterProxyModel proxy{executor};
+    QSignalSpy finished(&proxy, &ActivityFilterProxyModel::exportFinished);
     proxy.setSourceModel(&source);
     proxy.setTypeFilter(ActivityFilterProxyModel::PaymentRequest);
 
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
     const QString path = temp_dir.filePath("activity.csv");
-    QVERIFY(proxy.exportCsv(path));
+    proxy.exportCsv(path);
+    QVERIFY(proxy.exportPending());
+    QVERIFY(!QFile::exists(path));
+    proxy.setTypeFilter(ActivityFilterProxyModel::TypeAll);
+    proxy.setDisplayUnit(3);
+    source.setRows({});
+    proxy.exportCsv(temp_dir.filePath("second.csv"));
+    QVERIFY(executor.step());
+    QVERIFY(!executor.step());
+    QVERIFY(proxy.exportPending());
+    QVERIFY(finished.isEmpty());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QVERIFY(!proxy.exportPending());
+    QVERIFY(!QFile::exists(temp_dir.filePath("second.csv")));
+    QCOMPARE(finished.size(), 1);
+    QVERIFY(finished.takeFirst().first().toBool());
 
     QFile file(path);
     QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
@@ -461,6 +481,55 @@ void ActivityFilterProxyModelTests::exportsCurrentFilteredRowsToCsv()
     QVERIFY(!csv.contains("txid-bob"));
 }
 
+void ActivityFilterProxyModelTests::acceptedExportSurvivesSourceChangeAndProxyDestruction()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    ManualExecutor executor;
+    TestActivityModel source;
+    source.setRows({MakeRow("Alice", Transaction::SendToAddress, 100)});
+    TestActivityModel other;
+    const QString path = dir.filePath("activity.csv");
+    {
+        ActivityFilterProxyModel proxy{executor};
+        proxy.setSourceModel(&source);
+        QSignalSpy finished(&proxy, &ActivityFilterProxyModel::exportFinished);
+        proxy.exportCsv(path);
+        proxy.setSourceModel(&other);
+        QVERIFY(executor.step());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        QVERIFY(!proxy.exportPending());
+        QVERIFY(finished.isEmpty());
+        QVERIFY(QFile::exists(path));
+
+        proxy.setSourceModel(&source);
+        source.setRows({MakeRow("Bob", Transaction::SendToAddress, 200)});
+        proxy.exportCsv(path);
+        QVERIFY(proxy.exportPending());
+    }
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto csv = file.readAll();
+    QVERIFY(csv.contains("Bob"));
+    QVERIFY(!csv.contains("Alice"));
+}
+
+void ActivityFilterProxyModelTests::exportRejectsClosedExecutor()
+{
+    ManualExecutor executor;
+    executor.close();
+    TestActivityModel source;
+    ActivityFilterProxyModel proxy{executor};
+    proxy.setSourceModel(&source);
+    QSignalSpy finished(&proxy, &ActivityFilterProxyModel::exportFinished);
+    proxy.exportCsv("rejected.csv");
+    QVERIFY(!proxy.exportPending());
+    QCOMPARE(finished.size(), 1);
+    QVERIFY(!finished.first().first().toBool());
+}
+
 void ActivityFilterProxyModelTests::exportsCsvUsingDisplayUnit()
 {
     const qint64 timestamp = TimestampForLocalDate(QDate::currentDate());
@@ -470,14 +539,20 @@ void ActivityFilterProxyModelTests::exportsCsvUsingDisplayUnit()
     TestActivityModel source;
     source.setRows({row});
 
-    ActivityFilterProxyModel proxy;
+    ManualExecutor executor;
+    ActivityFilterProxyModel proxy{executor};
+    QSignalSpy finished(&proxy, &ActivityFilterProxyModel::exportFinished);
     proxy.setSourceModel(&source);
     proxy.setDisplayUnit(3);
 
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
     const QString path = temp_dir.filePath("activity.csv");
-    QVERIFY(proxy.exportCsv(path));
+    proxy.exportCsv(path);
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(finished.size(), 1);
+    QVERIFY(finished.takeFirst().first().toBool());
 
     QFile file(path);
     QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
@@ -499,13 +574,19 @@ void ActivityFilterProxyModelTests::exportsCsvEscapesSignedRowsAndHandlesFailure
         MakeRow("Carol", Transaction::RecvWithAddress, timestamp - 1, "txid-carol", "bc1qcarol"),
     });
 
-    ActivityFilterProxyModel proxy;
+    ManualExecutor executor;
+    ActivityFilterProxyModel proxy{executor};
+    QSignalSpy finished(&proxy, &ActivityFilterProxyModel::exportFinished);
     proxy.setSourceModel(&source);
 
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
     const QString path = temp_dir.filePath("activity #1%20.csv");
-    QVERIFY(proxy.exportCsv(QUrl::fromLocalFile(path).toString()));
+    proxy.exportCsv(QUrl::fromLocalFile(path).toString());
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(finished.size(), 1);
+    QVERIFY(finished.takeFirst().first().toBool());
 
     QFile file(path);
     QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
@@ -517,7 +598,12 @@ void ActivityFilterProxyModelTests::exportsCsvEscapesSignedRowsAndHandlesFailure
     QVERIFY(csv.contains("\"txid-bob\""));
     QVERIFY(csv.contains("\"true\""));
 
-    QVERIFY(!proxy.exportCsv(temp_dir.filePath("missing/activity.csv")));
+    proxy.exportCsv(temp_dir.filePath("missing/activity.csv"));
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QVERIFY(!proxy.exportPending());
+    QCOMPARE(finished.size(), 1);
+    QVERIFY(!finished.first().first().toBool());
 }
 
 void ActivityFilterProxyModelTests::filtersByCustomDateRange()
@@ -703,13 +789,19 @@ void ActivityFilterProxyModelTests::exportsCsvNeutralizesFormulaInjection()
     TestActivityModel source;
     source.setRows({hostile, negative, linefeed});
 
-    ActivityFilterProxyModel proxy;
+    ManualExecutor executor;
+    ActivityFilterProxyModel proxy{executor};
+    QSignalSpy finished(&proxy, &ActivityFilterProxyModel::exportFinished);
     proxy.setSourceModel(&source);
 
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
     const QString path = temp_dir.filePath("activity.csv");
-    QVERIFY(proxy.exportCsv(QUrl::fromLocalFile(path).toString()));
+    proxy.exportCsv(QUrl::fromLocalFile(path).toString());
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(finished.size(), 1);
+    QVERIFY(finished.takeFirst().first().toBool());
 
     QFile file(path);
     QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));

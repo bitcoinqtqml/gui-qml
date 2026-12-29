@@ -244,6 +244,13 @@ public:
     }
 };
 
+bool ExportCsv(ActivityProxy& proxy, const QString& path)
+{
+    QSignalSpy finished(&proxy, &ActivityProxy::exportFinished);
+    proxy.exportCsv(path);
+    return QTest::qWaitFor([&] { return !finished.isEmpty(); }, 5000) && finished.first().first().toBool();
+}
+
 void Wait(Model* model)
 {
     QVERIFY2(QTest::qWaitFor([&] { return !model->loading(); }, 5000), "activity worker did not finish");
@@ -922,7 +929,7 @@ void TransactionActivityModelTests::filtersWholeTransactionsAndExportsParentImpa
     QCOMPARE(proxy.rowCount(), 1);
     QTemporaryDir dir;
     const auto path = dir.filePath("activity.csv");
-    QVERIFY(proxy.exportCsv(path));
+    QVERIFY(ExportCsv(proxy, path));
     QFile file(path);
     QVERIFY(file.open(QIODevice::ReadOnly));
     const auto csv = file.readAll();
@@ -951,7 +958,7 @@ void TransactionActivityModelTests::exportsBatchActionsWithoutDuplicatingFees()
     proxy.setSearchText("Alice"); // Export every action of the matching transaction.
     QTemporaryDir dir;
     const auto path = dir.filePath("batch.csv");
-    QVERIFY(proxy.exportCsv(path));
+    QVERIFY(ExportCsv(proxy, path));
     QFile file(path);
     QVERIFY(file.open(QIODevice::ReadOnly));
     const auto csv = file.readAll();
@@ -1118,7 +1125,7 @@ void TransactionActivityModelTests::movesReplacedBatchToHistoryAndKeepsReplaceme
     QTemporaryDir dir;
     const auto path = dir.filePath("replaced.csv");
     proxy.setDisplayUnit(3);
-    QVERIFY(proxy.exportCsv(path));
+    QVERIFY(ExportCsv(proxy, path));
     QFile file(path);
     QVERIFY(file.open(QIODevice::ReadOnly));
     const auto csv = file.readAll();
@@ -1141,7 +1148,7 @@ void TransactionActivityModelTests::movesReplacedBatchToHistoryAndKeepsReplaceme
     f.state->statuses[original.tx->GetHash()].depth_in_main_chain = 6;
     source->refreshStatuses();
     Wait(source);
-    QVERIFY(proxy.exportCsv(path));
+    QVERIFY(ExportCsv(proxy, path));
     QVERIFY(file.open(QIODevice::ReadOnly));
     const auto confirmed_csv = file.readAll();
     const QByteArray confirmed_parent = "\"-101000\",\"" + Id(original).toUtf8() + "\",\"Transaction\",\"\",\"Confirmed\"";

@@ -18,7 +18,10 @@
 
 #include <optional>
 
-namespace execution { class AsyncTask; }
+namespace execution {
+class AsyncTask;
+class Executor;
+} // namespace execution
 class WalletQmlModel;
 
 /** One row per wallet transaction or unpaid request. Actions belong to their
@@ -97,6 +100,7 @@ public:
     };
 
     explicit TransactionActivityModel(WalletQmlModel* wallet_model);
+    execution::Executor* exportExecutor() const;
     ~TransactionActivityModel() override;
     bool loading() const { return m_loading; }
     QString loadError() const { return m_load_error; }

@@ -38,6 +38,7 @@ Page {
     onWalletChanged: if (ready) {
         activityRowMenu.close()
         activityRequestMenu.close()
+        exportResultPopup.close()
         clearFilters()
         activityFilterProxy.searchText = ""
         searchField.text = ""
@@ -93,12 +94,6 @@ Page {
         return FilePaths.fileUrlInFolder(root.exportFolder, "activity-" + stamp + ".csv")
     }
 
-    function exportActivity(path) {
-        const ok = activityFilterProxy.exportCsv(path)
-        exportSucceeded = ok
-        exportResultPopup.open()
-    }
-
     // A filter popup aligns to its button's trailing edge, but a wide popup
     // on a button near the leading edge (the date preset menu, sized for the
     // calendar) would spill past the page. Clamp x so the popup stays
@@ -144,6 +139,10 @@ Page {
     ActivityFilterProxyModel {
         id: activityFilterProxy
         objectName: "activityFilterProxyModel"
+        onExportFinished: function(success) {
+            root.exportSucceeded = success
+            exportResultPopup.open()
+        }
         sourceModel: root.wallet ? root.wallet.transactionActivityModel : null
         displayUnit: ApplicationModels.optionsModel.displayUnit
         groupBy: root.activeGrouping === "day" ? ActivityFilterProxyModel.Day : ActivityFilterProxyModel.Month
@@ -176,7 +175,7 @@ Page {
         onAccepted: {
             const folder = FilePaths.folderUrlOfFile(exportDialog.selectedFile)
             if (folder.toString().length > 0) root.exportFolder = folder
-            root.exportActivity(exportDialog.selectedFile.toString())
+            activityFilterProxy.exportCsv(exportDialog.selectedFile.toString())
         }
     }
     TextField {
@@ -664,13 +663,14 @@ Page {
         ContextMenuDivider {}
         ContextMenuButton {
             objectName: "activityExportButton"
+            enabled: !activityFilterProxy.exportPending
             text: qsTr("Export CSV…")
             iconSource: "qrc:/icons/export"
             onTriggered: {
                 if (automationExportPathField.text.length > 0) {
                     const path = automationExportPathField.text
                     automationExportPathField.text = ""
-                    root.exportActivity(path)
+                    activityFilterProxy.exportCsv(path)
                 } else {
                     exportDialog.currentFile = root.defaultExportFileUrl()
                     exportDialog.open()
