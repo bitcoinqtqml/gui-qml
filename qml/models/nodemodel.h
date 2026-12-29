@@ -158,6 +158,10 @@ Q_SIGNALS:
     void remainingSyncTimeChanged();
     void requestedInitialize();
     void requestedShutdown();
+    // Emitted from beginShutdown() after C++ shutdown coordinators close
+    // admission (e.g. OptionsQmlModel::beginShutdown), so views transition to
+    // the shutdown screen without committing unconfirmed drafts on focus loss.
+    void shutdownStarted();
     void fatalExitRequested(int exit_code);
     void verificationProgressChanged();
     void initialSyncCompleteChanged();

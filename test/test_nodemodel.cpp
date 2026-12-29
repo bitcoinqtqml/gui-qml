@@ -376,6 +376,7 @@ void NodeModelTests::banPeerReturnsFalseWithoutDisconnectWhenBackendFails()
     MempoolState mempool;
     ConfigureNodeModelDefaults(node);
     ConfigureMempoolGetters(node, mempool);
+    std::atomic<bool> received_expected_ban{false};
 
     TestNodeSession ts{node};
 
@@ -384,18 +385,20 @@ void NodeModelTests::banPeerReturnsFalseWithoutDisconnectWhenBackendFails()
     WaitForInitialMempoolRefresh(mempool);
 
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
-    std::atomic<bool> received_expected_ban{false};
     node.ban_fn = [&](const CNetAddr& value, int64_t duration) {
-        received_expected_ban.store(value.ToStringAddr() == "127.0.0.1" && duration == 3600);
+        received_expected_ban.store(value.ToStringAddr() == "127.0.0.1" && duration == 3600, std::memory_order_release);
         return false;
     };
     node.ExpectExactly(node.calls.ban, 1);
     node.ExpectNoCalls(node.calls.disconnectByAddress);
 
     QVERIFY(model.banPeer(QStringLiteral("127.0.0.1"), 3600));
-    QTRY_COMPARE_WITH_TIMEOUT(node.calls.ban.load(), 1, ASYNC_TIMEOUT_MS);
+    QTRY_VERIFY_WITH_TIMEOUT(received_expected_ban.load(std::memory_order_acquire), ASYNC_TIMEOUT_MS);
     DrainNodeModel(model);
-    QVERIFY(received_expected_ban.load());
+    ts.session.close();
+    ts.pool.stopAndJoin();
+    QCOMPARE(node.calls.ban.load(), 1);
+    QCOMPARE(node.calls.disconnectByAddress.load(), 0);
 }
 
 void NodeModelTests::banPeerDisconnectsAddressAfterSuccessfulBan()
@@ -404,6 +407,8 @@ void NodeModelTests::banPeerDisconnectsAddressAfterSuccessfulBan()
     MempoolState mempool;
     ConfigureNodeModelDefaults(node);
     ConfigureMempoolGetters(node, mempool);
+    std::atomic<bool> received_expected_ban{false};
+    std::atomic<bool> received_expected_disconnect{false};
 
     TestNodeSession ts{node};
 
@@ -412,24 +417,25 @@ void NodeModelTests::banPeerDisconnectsAddressAfterSuccessfulBan()
     WaitForInitialMempoolRefresh(mempool);
 
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
-    std::atomic<bool> received_expected_ban{false};
-    std::atomic<bool> received_expected_disconnect{false};
     node.ban_fn = [&](const CNetAddr& value, int64_t duration) {
-        received_expected_ban.store(value.ToStringAddr() == "127.0.0.1" && duration == 3600);
+        received_expected_ban.store(value.ToStringAddr() == "127.0.0.1" && duration == 3600, std::memory_order_release);
         return true;
     };
     node.disconnect_by_address_fn = [&](const CNetAddr& value) {
-        received_expected_disconnect.store(value.ToStringAddr() == "127.0.0.1");
+        received_expected_disconnect.store(value.ToStringAddr() == "127.0.0.1", std::memory_order_release);
         return true;
     };
     node.ExpectExactly(node.calls.ban, 1);
     node.ExpectExactly(node.calls.disconnectByAddress, 1);
 
     QVERIFY(model.banPeer(QStringLiteral("127.0.0.1"), 3600));
-    QTRY_COMPARE_WITH_TIMEOUT(node.calls.disconnectByAddress.load(), 1, ASYNC_TIMEOUT_MS);
+    QTRY_VERIFY_WITH_TIMEOUT(received_expected_disconnect.load(std::memory_order_acquire), ASYNC_TIMEOUT_MS);
     DrainNodeModel(model);
-    QVERIFY(received_expected_ban.load());
-    QVERIFY(received_expected_disconnect.load());
+    ts.session.close();
+    ts.pool.stopAndJoin();
+    QVERIFY(received_expected_ban.load(std::memory_order_acquire));
+    QCOMPARE(node.calls.ban.load(), 1);
+    QCOMPARE(node.calls.disconnectByAddress.load(), 1);
 }
 
 void NodeModelTests::networkActionReadyFollowsInitializationAndShutdown_data()
@@ -489,10 +495,16 @@ void NodeModelTests::requestShutdownEmitsOnlyOnce()
     WaitForInitialMempoolRefresh(mempool);
 
     QSignalSpy shutdown_spy{&model, &NodeModel::requestedShutdown};
+    QSignalSpy started_spy{&model, &NodeModel::shutdownStarted};
     model.requestShutdown();
     model.requestShutdown();
 
     QCOMPARE(shutdown_spy.count(), 1);
+    QCOMPARE(started_spy.count(), 0);
+
+    model.beginShutdown();
+    model.beginShutdown();
+    QCOMPARE(started_spy.count(), 1);
 }
 
 void NodeModelTests::initializationFailureRequestsShutdownWhenCoreWasInterrupted()

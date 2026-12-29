@@ -3932,7 +3932,11 @@ public:
     }
 
     Q_INVOKABLE void startNodeInitializionThread() {}
-    Q_INVOKABLE void requestShutdown() { Q_EMIT requestedShutdown(); }
+    Q_INVOKABLE void requestShutdown()
+    {
+        Q_EMIT requestedShutdown();
+        Q_EMIT shutdownStarted();
+    }
     Q_INVOKABLE void answerRuntimeDialog(unsigned int button)
     {
         m_last_runtime_dialog_answer = button;
@@ -4037,6 +4041,7 @@ Q_SIGNALS:
     void networkActionPendingChanged();
     void networkActionErrorChanged();
     void requestedShutdown();
+    void shutdownStarted();
     void pauseChanged();
     void numPeersChanged();
     void numInboundPeersChanged();
