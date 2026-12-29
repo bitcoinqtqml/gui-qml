@@ -20,13 +20,12 @@ SettingsPage {
     property bool onboarding: false
     property var coreSettingsModel: settingsModel.coreSettings
     readonly property var pruneSetting: coreSettingsModel.entry("prune")
-    property string pruneTargetText: String(pruneSetting.value)
     property string pruneTargetError: ""
 
     signal pruneTargetCommitted(int target)
 
     function resetPruneTarget() {
-        pruneTargetText = String(pruneSetting.value)
+        pruneTargetRow.reset()
         pruneTargetError = ""
     }
 
@@ -64,7 +63,8 @@ SettingsPage {
             enabled: root.pruneSetting.enabled && root.pruneSetting.canEdit
             fieldObjectName: "pruneTargetInput"
             fieldWidth: 80
-            text: root.pruneTargetText
+            tracksValue: true
+            value: String(root.pruneSetting.value)
             validator: IntegerInputValidator {
                 id: pruneTargetValidator
                 bottom: 1
@@ -73,15 +73,12 @@ SettingsPage {
             errorText: root.pruneTargetError
             supportingText: root.pruneTargetError.length === 0 ? root.pruneSetting.infoText : ""
             showDivider: false
-            onTextEdited: function(text) {
-                root.pruneTargetText = text
-                root.pruneTargetError = ""
-            }
+            onTextEdited: root.pruneTargetError = ""
             onEditingFinished: {
                 root.pruneTargetError = root.settingsModel.commitPruneSizeGB(
                     pruneTargetRow.text, pruneTargetValidator.locale)
                 if (root.pruneTargetError.length === 0) {
-                    root.pruneTargetText = String(root.pruneSetting.value)
+                    pruneTargetRow.reset()
                     root.pruneTargetCommitted(root.pruneSetting.value)
                 }
             }

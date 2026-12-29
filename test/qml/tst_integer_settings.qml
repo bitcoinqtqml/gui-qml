@@ -157,4 +157,47 @@ TestCase {
         compare(input.text, spec.text)
         verify(page[spec.error].length > 0)
     }
+
+    function test_reverts_when_model_rolls_back_after_commit_data() {
+        return [
+            { tag: "prune", component: storage, field: "pruneTargetInput", property: "pruneSizeGB", edited: 10 },
+            { tag: "mempool", component: mempool, field: "mempoolSizeLimitInput", property: "maxMempoolSizeMB", edited: 400 },
+            { tag: "dbcache", component: developer, field: "developerDbcacheField", property: "dbcacheSizeMiB", edited: 600 },
+            { tag: "script-threads", component: developer, field: "developerScriptThreadsField", property: "scriptThreads", edited: 2 }
+        ]
+    }
+
+    function test_reverts_when_model_rolls_back_after_commit(data) {
+        const initial = optionsModel[data.property]
+        const page = createTemporaryObject(data.component, testCase)
+        verify(page !== null)
+        const input = findChild(page, data.field)
+        verify(input !== null)
+        compare(input.text, String(initial))
+
+        input.validator.locale = "en_US"
+        input.forceActiveFocus()
+        input.selectAll()
+        keyClick(Qt.Key_Backspace)
+        const editedText = String(data.edited)
+        for (let i = 0; i < editedText.length; ++i) keyClick(editedText.charAt(i))
+        compare(input.text, editedText)
+
+        // Commit optimistically updates the model and restores value tracking.
+        keyClick(Qt.Key_Return)
+        compare(optionsModel[data.property], data.edited)
+        compare(input.text, editedText)
+
+        // Simulate a failed async save rolling the authoritative model value back.
+        optionsModel[data.property] = initial
+        compare(input.text, String(initial))
+
+        // An unconfirmed edit stays untouched if the model updates underneath it.
+        input.forceActiveFocus()
+        input.selectAll()
+        keyClick(Qt.Key_Backspace)
+        for (let i = 0; i < editedText.length; ++i) keyClick(editedText.charAt(i))
+        optionsModel[data.property] = data.edited + 1
+        compare(input.text, editedText)
+    }
 }
