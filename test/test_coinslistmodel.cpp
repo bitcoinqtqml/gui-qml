@@ -247,14 +247,21 @@ private Q_SLOTS:
         QCOMPARE(coins->totalSelectedSatoshi(), 1000);
         QCOMPARE(selected_spy.count(), 0);
 
-        // Locking an unselected coin does not change selection; wait for the
-        // follow-up update() to finish before mutating source->coins.
+        // Locking and unlocking an unselected coin do not change selection; wait for
+        // the follow-up update() to finish before mutating source->coins.
         const QString third_id = coins->data(coins->index(1), CoinsListModel::CoinIdRole).toString();
         QVERIFY(third_id != second_id);
         count_spy.clear();
         QVERIFY(coins->setCoinsLocked({third_id}, true));
         QTRY_COMPARE(count_spy.count(), 2);
         QCOMPARE(coins->lockedCoinsCount(), 1);
+        QCOMPARE(selected_spy.count(), 0);
+        QCOMPARE(coins->selectedCoinsCount(), 1);
+
+        count_spy.clear();
+        QVERIFY(coins->setCoinsLocked({third_id}, false));
+        QTRY_COMPARE(count_spy.count(), 2);
+        QCOMPARE(coins->lockedCoinsCount(), 0);
         QCOMPARE(selected_spy.count(), 0);
         QCOMPARE(coins->selectedCoinsCount(), 1);
 
@@ -279,6 +286,20 @@ private Q_SLOTS:
         QTRY_COMPARE(count_spy.count(), 2);
         QCOMPARE(coins->selectedCoinsCount(), 0);
         QCOMPARE(selected_spy.count(), 1);
+
+        // Refreshing an empty wallet with no selection must not emit selectedCoinsCountChanged.
+        selected_spy.clear();
+        count_spy.clear();
+        source->coins.clear();
+        coins->update();
+        QTRY_COMPARE(count_spy.count(), 1);
+        QCOMPARE(coins->coinCount(), 0);
+        QCOMPARE(selected_spy.count(), 0);
+
+        count_spy.clear();
+        coins->update();
+        QTRY_COMPARE(count_spy.count(), 1);
+        QCOMPARE(selected_spy.count(), 0);
     }
 };
 BITCOINQML_REGISTER_QT_TEST(CoinsListModelTests)

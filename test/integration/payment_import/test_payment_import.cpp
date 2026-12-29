@@ -205,6 +205,28 @@ private Q_SLOTS:
             kind == "file-url" ? QStringLiteral("file") : QStringLiteral("drag and drop")));
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
     }
+
+    void backgroundCoinRefreshDoesNotCancelFileImport()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QFile file{directory.filePath(QStringLiteral("background-refresh.txt"))};
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const auto uri = ("bitcoin:" + m_address + "?amount=0.05&label=refresh-safe").toUtf8();
+        QCOMPARE(file.write(uri), uri.size());
+        file.close();
+        auto* page = qmltest::FindVisible(m_app, "walletSendPage");
+        QVERIFY(page);
+        QSignalSpy coin_count_spy{m_wallet->coinsListModel(), &CoinsListModel::coinCountChanged};
+        QSignalSpy selected_spy{m_wallet->coinsListModel(), &CoinsListModel::selectedCoinsCountChanged};
+        QVERIFY(QMetaObject::invokeMethod(page, "applyPaymentRequestFromFile", Q_ARG(QVariant, file.fileName())));
+        m_wallet->coinsListModel()->update();
+        QTRY_VERIFY(coin_count_spy.count() >= 1);
+        auto* recipient = m_wallet->sendRecipientList()->currentRecipient();
+        QTRY_COMPARE(recipient->amount()->satoshi(), 5'000'000);
+        QCOMPARE(recipient->paymentRequestLabel(), QStringLiteral("refresh-safe"));
+        QCOMPARE(selected_spy.count(), 0);
+    }
 };
 
 std::unique_ptr<QObject> CreatePaymentImportTests(BitcoinQmlApplication& app, WalletMode)

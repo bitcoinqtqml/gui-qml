@@ -844,7 +844,7 @@ PageStack {
 
         // Apply a pre-parsed URI result to the current recipient form fields.
         function applyParsedPaymentRequest(result, source) {
-            if (root.fileImport.pending) root.fileImport.cancel()
+            if (root.fileImport && root.fileImport.pending) root.fileImport.cancel()
             if (!result.success) {
                 paymentRequestStatus = result.error
                 paymentRequestIsError = true
@@ -880,7 +880,7 @@ PageStack {
 
         // Parse a URI from a file path and apply to form.
         function applyPaymentRequestFromFile(path) {
-            if (root.visible && root.paymentFormFree) root.fileImport.load(path)
+            if (root.visible && root.paymentFormFree && root.fileImport) root.fileImport.load(path)
         }
 
         Connections {
@@ -976,7 +976,7 @@ PageStack {
         Connections {
             target: root.recipient
             function onLabelChanged() {
-                root.fileImport.cancel()
+                if (root.fileImport) root.fileImport.cancel()
                 if (!sendPage.m_applyingUri) sendPage.checkClipboard()
             }
         }

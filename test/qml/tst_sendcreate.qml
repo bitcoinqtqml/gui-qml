@@ -126,15 +126,58 @@ TestCase {
     function test_file_import_cannot_overwrite_newer_input() {
         const page = makeVisibleSendPage()
         const sendPage = findChild(page, "walletSendPage")
-        sendPage.applyPaymentRequestFromFile("first.txt")
+        const staleResult = BitcoinUri.parseBitcoinUri("bitcoin:bcrt1qstale?amount=0.09&label=stale")
+
+        // Unrelated coin list growth refreshes fee estimates without cancelling a pending file read.
+        const feeCallsBeforeCoinRefresh = testWalletModel.scheduleFeeEstimatesCalls
+        const draftRevisionBeforeCoinRefresh = page.draftRevision
+        sendPage.applyPaymentRequestFromFile("survives-coin-refresh.txt")
+        verify(page.fileImport.pending)
+        testCoinsListModel.prependCoinForTest()
+        verify(testWalletModel.scheduleFeeEstimatesCalls > feeCallsBeforeCoinRefresh)
+        compare(page.draftRevision, draftRevisionBeforeCoinRefresh)
+        verify(page.fileImport.pending)
+        page.fileImport.complete(BitcoinUri.parseBitcoinUri("bitcoin:bcrt1qrefreshed?amount=0.02"))
+        compare(page.recipient.address.address, "bcrt1qrefreshed")
+        compare(page.recipient.amount.satoshi, 2000000)
+
+        // Genuine draft edits cancel the pending read and prevent stale results from overwriting them.
+        sendPage.applyPaymentRequestFromFile("note-edit.txt")
         verify(page.fileImport.pending)
         page.recipient.label = "private note"
         verify(!page.fileImport.pending)
+        page.fileImport.complete(staleResult)
+        compare(page.recipient.address.address, "bcrt1qrefreshed")
+        compare(page.recipient.label, "private note")
+
+        sendPage.applyPaymentRequestFromFile("address-edit.txt")
+        verify(page.fileImport.pending)
+        page.recipient.address.setAddress("bcrt1qtyped", 0)
+        verify(!page.fileImport.pending)
+        page.fileImport.complete(staleResult)
+        compare(page.recipient.address.address, "bcrt1qtyped")
+
+        sendPage.applyPaymentRequestFromFile("amount-edit.txt")
+        verify(page.fileImport.pending)
+        page.recipient.amount.satoshi = 50000
+        testRecipientsModel.totalAmountSatoshi = 50000
+        verify(!page.fileImport.pending)
+        page.fileImport.complete(staleResult)
+        compare(page.recipient.amount.satoshi, 50000)
+
+        sendPage.applyPaymentRequestFromFile("coin-selection-edit.txt")
+        verify(page.fileImport.pending)
+        testCoinsListModel.toggleCoinSelection(0)
+        verify(!page.fileImport.pending)
+        page.fileImport.complete(staleResult)
+        compare(page.recipient.address.address, "bcrt1qtyped")
+        compare(page.recipient.amount.satoshi, 50000)
 
         sendPage.applyPaymentRequestFromFile("second.txt")
         verify(page.fileImport.pending)
         sendPage.applyPaymentRequestFromText("bitcoin:bcrt1qnewer", "drag and drop")
         verify(!page.fileImport.pending)
+        page.fileImport.complete(staleResult)
         compare(page.recipient.address.address, "bcrt1qnewer")
 
         sendPage.applyPaymentRequestFromFile("third.txt")
