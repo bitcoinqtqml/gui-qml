@@ -92,7 +92,7 @@ QHash<int, QByteArray> TransactionActivityModel::roleNames() const
         {IsPendingRequestRole, "isPendingRequest"}, {RequestIdRole, "requestId"},
         {NetAmountSatRole, "netAmountSat"},
         {IdRole, "activityId"}, {ActivityTypeRole, "activityType"},
-        {ActionsRole, "actions"}, {ActionCountRole, "actionCount"},
+        {ActionsRole, "actions"}, {PreviewActionsRole, "previewActions"}, {ActionCountRole, "actionCount"},
         {WalletDebitSatRole, "walletDebitSat"}, {WalletCreditSatRole, "walletCreditSat"},
         {FeeSatRole, "feeSat"}, {FeeKnownRole, "feeKnown"},
         {StatusKnownRole, "statusKnown"}, {IsPendingRole, "isPending"},
@@ -516,6 +516,7 @@ void TransactionActivityModel::rebuildRows()
         const bool inactive = replaced || (record.status_known &&
             (record.status == Transaction::Conflicted || record.status == Transaction::Abandoned || record.status == Transaction::NotAccepted));
         QVariantList actions;
+        QVariantList preview_actions;
         QVariantList requests;
         QSet<QString> request_ids;
         QStringList search{tx.txid};
@@ -546,14 +547,18 @@ void TransactionActivityModel::rebuildRows()
             for (const auto& input : action.inputs) {
                 inputs.append(QVariantMap{{"txid", QString::fromStdString(input.hash.ToString())}, {"outputIndex", input.n}});
             }
-            actions.append(QVariantMap{
+            QVariantMap action_map{
                 {"actionId", action.id}, {"direction", static_cast<int>(action.direction)},
                 {"source", static_cast<int>(action.source)}, {"outputIndex", action.output_index},
                 {"inputs", inputs}, {"address", action.address}, {"label", label},
                 {"amountKnown", true}, {"amountSat", qint64(action.amount)},
                 {"amount", formatAmount(action.amount, receive)},
                 {"paymentRequests", matches}, {"hasPaymentRequest", !matches.isEmpty()},
-            });
+            };
+            if (preview_actions.size() < kMaxInlineActions) {
+                preview_actions.append(action_map);
+            }
+            actions.append(action_map);
             search << action.address << label << record.labels.at(i);
         }
         const bool single = actions.size() == 1;
@@ -582,7 +587,7 @@ void TransactionActivityModel::rebuildRows()
             {IsPendingRequestRole, false}, {RequestIdRole, QString{}},
             {WalletDebitSatRole, qint64(tx.wallet_debit)}, {WalletCreditSatRole, qint64(tx.wallet_credit)},
             {FeeKnownRole, tx.fee.has_value()}, {FeeSatRole, tx.fee ? QVariant{qint64(*tx.fee)} : QVariant{}},
-            {ActionsRole, actions}, {ActionCountRole, actions.size()},
+            {ActionsRole, actions}, {PreviewActionsRole, preview_actions}, {ActionCountRole, actions.size()},
             {PaymentRequestsRole, requests}, {HasPaymentRequestRole, !requests.isEmpty()},
             {SearchTextRole, search.join(QLatin1Char('\n'))},
         });
@@ -608,7 +613,7 @@ void TransactionActivityModel::rebuildRows()
                 {CanBumpRole, false}, {CanRebroadcastRole, false}, {FeeKnownRole, false},
                 {BlocksToMaturityRole, 0},
                 {ReplacesTxidRole, QString{}}, {ReplacedByTxidRole, QString{}},
-                {ActionsRole, QVariantList{}}, {ActionCountRole, 0},
+                {ActionsRole, QVariantList{}}, {PreviewActionsRole, QVariantList{}}, {ActionCountRole, 0},
                 {PaymentRequestsRole, QVariantList{match}}, {HasPaymentRequestRole, true},
                 {SearchTextRole, QStringList{address, label, request.value("label").toString(), request.value("message").toString()}.join(QLatin1Char('\n'))},
             });

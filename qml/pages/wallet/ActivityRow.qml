@@ -28,13 +28,17 @@ Item {
     required property string replacedByTxid
     required property bool hasPaymentRequest
     required property var actions
+    property int actionCount: actions ? actions.length : 0
 
     property bool firstInSection: true
     property bool lastInSection: true
     property bool isCompact: false
     readonly property bool compact: width < 560
-    readonly property bool hasChildren: actions.length > 1
+    readonly property int previewActionCount: actions ? actions.length : 0
+    readonly property int totalActionCount: Math.max(actionCount, previewActionCount)
+    readonly property bool hasChildren: totalActionCount > 1
     readonly property bool showChildren: hasChildren && !isCompact
+    readonly property int hiddenActionCount: showChildren ? Math.max(0, totalActionCount - previewActionCount) : 0
     // Group headings are presentation only; they never become a stored note
     // or the label passed to transaction details.
     readonly property string displayLabel: {
@@ -72,7 +76,7 @@ Item {
             else if (depth < 6) parts.push(depth === 1 ? qsTr("1 confirmation") : qsTr("%1 confirmations").arg(depth))
             if (status === Transaction.Immature) parts.push(qsTr("Matures in %1 blocks").arg(blocksToMaturity))
         }
-        if (isCompact && hasChildren) parts.push(qsTr("%1 recipients").arg(actions.length))
+        if (isCompact && hasChildren) parts.push(qsTr("%1 recipients").arg(totalActionCount))
         return parts.join(" · ")
     }
 
@@ -117,7 +121,7 @@ Item {
         Accessible.role: Accessible.ListItem
         Accessible.name: root.hasLabel ? root.displayLabel : root.address || qsTr("Transaction")
         Accessible.description: [!root.hasAmount ? "" : ApplicationModels.optionsModel.hideAmounts ? qsTr("Hidden amount") : root.amount, root.address, root.metadata,
-            root.hasChildren ? qsTr("%1 actions").arg(root.actions.length) : ""].filter(function(value) { return value.length > 0 }).join(". ")
+            root.hasChildren ? qsTr("%1 actions").arg(root.totalActionCount) : ""].filter(function(value) { return value.length > 0 }).join(". ")
         onClicked: root.activated(root.txid, root.requestId, root.isPendingRequest)
         HoverHandler {
             id: rowHover
@@ -245,7 +249,7 @@ Item {
         anchors.top: parentContent.bottom
         width: parent.width
         Repeater {
-            model: root.showChildren ? root.actions : []
+            model: root.showChildren && root.actions ? root.actions : []
             delegate: Item {
                 id: childRow
                 required property var modelData
@@ -362,6 +366,40 @@ Item {
                         Layout.preferredWidth: 24 + root.rowGap - childLayout.spacing
                         Layout.preferredHeight: 1
                     }
+                }
+            }
+        }
+        Item {
+            id: hiddenActionsRow
+            objectName: "activityHiddenActionsSummary"
+            visible: root.hiddenActionCount > 0
+            width: childrenColumn.width
+            height: visible ? hiddenActionsLayout.implicitHeight + 8 : 0
+            RowLayout {
+                id: hiddenActionsLayout
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: root.rowPadding + 34
+                anchors.rightMargin: root.rowPadding
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 8
+                Item {
+                    Layout.preferredWidth: 16
+                    Layout.preferredHeight: 16
+                }
+                CoreText {
+                    id: hiddenActionsText
+                    objectName: "activityHiddenActionsText"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: root.hiddenActionCount === 1
+                        ? qsTr("+1 more action · Open details to view all")
+                        : qsTr("+%1 more actions · Open details to view all").arg(root.hiddenActionCount)
+                    textStyle: Theme.text.caption
+                    color: Theme.color.neutral7
+                    horizontalAlignment: Text.AlignLeft
+                    wrap: false
+                    elide: Text.ElideRight
                 }
             }
         }

@@ -1561,4 +1561,113 @@ TestCase {
         compare(findChild(reopened, "activityFilterProxyModel").groupBy, ActivityFilterProxyModel.Day)
         chooseGrouping(reopened, "activityGroupMonth")
     }
+
+    function test_large_batch_caps_inline_actions_and_opens_details() {
+        const makeBatchActions = function(prefix, count) {
+            const list = []
+            for (let i = 0; i < count; ++i) {
+                list.push(action(prefix + "_" + i, "Recipient " + i, "0.00010000 BTC", TransactionActivityModel.SendAction))
+            }
+            return list
+        }
+        testTransactionActivityModel.setRows([
+            row({activityId: "tx:large6", txid: "large6", label: "", address: "", amount: "0.00060000 BTC",
+                netAmountSat: -60000, activityType: TransactionActivityModel.Multiple, type: Transaction.Other,
+                timestamp: new Date(2026, 8, 15, 12, 0).getTime() / 1000,
+                actions: makeBatchActions("large6", 6)}),
+            row({activityId: "tx:four", txid: "four", label: "", address: "", amount: "0.00040000 BTC",
+                netAmountSat: -40000, activityType: TransactionActivityModel.Multiple, type: Transaction.Other,
+                timestamp: new Date(2026, 8, 15, 11, 0).getTime() / 1000,
+                actions: makeBatchActions("four", 4)}),
+            row({activityId: "tx:three", txid: "three", label: "", address: "", amount: "0.00030000 BTC",
+                netAmountSat: -30000, activityType: TransactionActivityModel.Multiple, type: Transaction.Other,
+                timestamp: new Date(2026, 8, 15, 10, 0).getTime() / 1000,
+                actions: makeBatchActions("three", 3)})
+        ])
+        const page = createPage()
+        try {
+            const large6 = findRow(page, "large6")
+            verify(findChild(large6, "activityAction_large6_0") !== null)
+            verify(findChild(large6, "activityAction_large6_1") !== null)
+            verify(findChild(large6, "activityAction_large6_2") !== null)
+            compare(findChild(large6, "activityAction_large6_3"), null)
+            const summary6 = findChild(large6, "activityHiddenActionsSummary")
+            verify(summary6 !== null && summary6.visible && summary6.height > 0)
+            compare(findChild(large6, "activityHiddenActionsText").text, "+3 more actions · Open details to view all")
+            verify(findChild(large6, "activityRowOpenButton").Accessible.description.indexOf("6 actions") >= 0)
+
+            const four = findRow(page, "four")
+            verify(findChild(four, "activityAction_four_2") !== null)
+            compare(findChild(four, "activityAction_four_3"), null)
+            const summary4 = findChild(four, "activityHiddenActionsSummary")
+            verify(summary4 !== null && summary4.visible)
+            compare(findChild(four, "activityHiddenActionsText").text, "+1 more action · Open details to view all")
+
+            const three = findRow(page, "three")
+            verify(findChild(three, "activityAction_three_2") !== null)
+            const summary3 = findChild(three, "activityHiddenActionsSummary")
+            verify(summary3 !== null && !summary3.visible && summary3.height === 0)
+
+            // Compact density hides inline children and still shows the full total count.
+            chooseGrouping(page, "activityDisplayCompact")
+            waitForRendering(page)
+            const compactLarge6 = findRow(page, "large6")
+            verify(!findChild(compactLarge6, "activityHiddenActionsSummary").visible)
+            verify(findChild(compactLarge6, "activityRowMetadata").text.indexOf("6 recipients") >= 0)
+            chooseGrouping(page, "activityDisplayComfortable")
+            waitForRendering(page)
+
+            // Clicking the summary row opens the transaction detail page.
+            const reopenedLarge6 = findRow(page, "large6")
+            const summaryTarget = findChild(reopenedLarge6, "activityHiddenActionsSummary")
+            mouseClick(summaryTarget)
+            tryCompare(page, "depth", 2)
+        } finally {
+            if (page.depth > 1) page.pop()
+            chooseGrouping(page, "activityDisplayComfortable")
+        }
+    }
+
+    function test_pooled_large_batch_delegates_keep_action_items_bounded() {
+        const rowsList = []
+        for (let t = 0; t < 40; ++t) {
+            const batchActions = []
+            for (let i = 0; i < 50; ++i) {
+                batchActions.push(action("tx" + t + "_a" + i, "Addr " + i, "0.00010000 BTC", TransactionActivityModel.SendAction))
+            }
+            rowsList.push(row({
+                activityId: "tx:pool_" + t,
+                txid: "pool_" + t,
+                label: "",
+                address: "",
+                amount: "0.00500000 BTC",
+                netAmountSat: -500000,
+                activityType: TransactionActivityModel.Multiple,
+                type: Transaction.Other,
+                timestamp: new Date(2026, 8, 15, 12, 0).getTime() / 1000 - t * 60,
+                actions: batchActions
+            }))
+        }
+        testTransactionActivityModel.setRows(rowsList)
+        const page = createPage()
+        const list = findChild(page, "activityListView")
+        // Scroll through the list to exercise ListView delegate pooling and reuse.
+        list.positionViewAtIndex(35, ListView.End)
+        settleActivityList(page)
+        list.positionViewAtBeginning()
+        settleActivityList(page)
+
+        // Count all instantiated activityAction_* items across visible + pooled delegates.
+        let actionItems = 0
+        const walk = function(obj) {
+            if (!obj) return
+            if (obj.objectName && obj.objectName.indexOf("activityAction_") === 0) ++actionItems
+            const kids = obj.children || []
+            for (let i = 0; i < kids.length; ++i) walk(kids[i])
+        }
+        walk(list.contentItem)
+        // 40 txs x 50 actions = 2,000 total actions; capped at 3 per visible/cached
+        // row and cleared on ListView.onPooled, so instantiated items stay tiny.
+        verify(actionItems > 0 && actionItems <= 45, "Expected bounded action items, got " + actionItems)
+    }
 }
