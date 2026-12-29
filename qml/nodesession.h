@@ -34,8 +34,8 @@ class Handler;
 // GUI-thread QObject gateway for interfaces::Node calls from QML models.
 // Worker tasks capture a private std::shared_ptr<State> so releasing the last
 // worker reference never destroys this QObject. The session owns the fixed
-// domain strands (normal, console, wallet lifecycle, signer, and the temporary
-// stop strand) and exposes them as Executor& so only NodeSession closes them.
+// domain strands (normal, console, wallet lifecycle and signer) and exposes
+// them as Executor& so only NodeSession closes them.
 class NodeSession final : public QObject
 {
     Q_OBJECT
@@ -81,9 +81,6 @@ public:
     // Schedule work on PreferencesStore's FIFO strand while tracking completion
     // in this session's close barrier. Rejects new submissions once closing.
     bool postOnPreferences(PreferencesStore& preferences, std::function<void(interfaces::Node&)> work);
-
-    // Run the console stop RPC independently of blocked queries.
-    bool requestRpcStop();
 
     // True iff `executor` is one of this session's owned domain executors.
     bool ownsExecutor(const execution::Executor& executor) const noexcept;
@@ -177,7 +174,6 @@ private:
         execution::Strand console_strand;
         execution::Strand wallet_lifecycle_strand;
         execution::Strand signer_strand;
-        execution::Strand stop_strand;
 
         std::atomic_bool closing{false};
         std::atomic_bool wallet_lifecycle_closing{false};

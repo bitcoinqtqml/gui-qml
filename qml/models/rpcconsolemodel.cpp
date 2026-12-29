@@ -9,11 +9,15 @@
 #include <univalue.h>
 
 #include <algorithm>
+#include <atomic>
+#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <QDateTime>
+#include <QScopeGuard>
 #include <QString>
 #include <QStringList>
 
@@ -374,6 +378,15 @@ RpcExecutionResult ExecuteAndFormatRpc(interfaces::Node& node,
     }
 }
 
+using ParsedCall = RpcCommandExecutor::ParsedCall;
+
+bool IsStandaloneStop(const std::optional<ParsedCall>& call)
+{
+    // Core's method names are case sensitive, and `stop 1000` keeps its
+    // ordinary meaning as an RPC call with an argument.
+    return call && call->method == "stop" && call->args.empty();
+}
+
 } // anonymous namespace
 
 // ---------------------------------------------------------------------------
@@ -384,6 +397,8 @@ RpcConsoleModel::RpcConsoleModel(NodeSession& session, QObject* parent)
     : QObject(parent),
       m_session(session),
       m_command_task(session.consoleExecutor(), execution::SingleFlightPolicy::RejectIfBusy),
+      // A scan blocks the console strand, so its abort runs on the normal node strand.
+      m_abort_task(session.normalExecutor(), execution::SingleFlightPolicy::RejectIfBusy),
       m_commands_list_task(session.consoleExecutor(), execution::SingleFlightPolicy::Coalesce),
       m_output_model(&session.pool())
 {
@@ -392,6 +407,7 @@ RpcConsoleModel::RpcConsoleModel(NodeSession& session, QObject* parent)
 RpcConsoleModel::~RpcConsoleModel()
 {
     m_command_task.stop();
+    m_abort_task.stop();
     m_commands_list_task.stop();
 }
 
@@ -399,6 +415,24 @@ void RpcConsoleModel::appendFormattedRow(const QString& time, int category, cons
                                          const QString& command, const QString& wallet_name)
 {
     m_output_model.appendLines(time, EscapeToLines(rawText), category, command, wallet_name);
+}
+
+void RpcConsoleModel::appendHistory(const QString& filtered_cmd, const QString& wallet_name)
+{
+    if (m_history.isEmpty() || m_history.last().command != filtered_cmd || m_history.last().wallet_name != wallet_name) {
+        m_history.append(HistoryEntry{filtered_cmd, wallet_name});
+        if (m_history.size() > HISTORY_MAX) {
+            m_history.removeFirst();
+        }
+    }
+    m_history_idx = -1;
+    m_pending_text.clear();
+}
+
+void RpcConsoleModel::updateExecuting()
+{
+    // Another ordinary command waits until both the scan and its abort return.
+    setExecuting(m_command_running || m_abort_running);
 }
 
 bool RpcConsoleModel::submitCommand(const QString& command, const QString& wallet_name)
@@ -422,11 +456,42 @@ bool RpcConsoleModel::submitCommand(const QString& command, const QString& walle
         return true;
     }
     const QString filtered_cmd = QString::fromStdString(filtered).trimmed();
+    const auto call = RpcCommandExecutor::ParseStandaloneCall(trimmed_command.toStdString());
 
-    // Allow stop even while a normal command is blocked.
-    if (trimmed_command == QLatin1String("stop")) return m_session.requestRpcStop();
+    // Standalone stop requests the same coordinated shutdown as Quit, even
+    // while another command runs. It leaves no output or history.
+    if (IsStandaloneStop(call)) {
+        Q_EMIT quitRequested();
+        return true;
+    }
 
-    if (m_executing) return false;
+    if (m_executing) {
+        // While a scan runs, accept only its matching standalone abort.
+        if (!call || !m_command_running || m_abort_running || !m_active_scan) return false;
+        const auto aborted_kind = [&] {
+            const auto& method = call->method;
+            const auto& args = call->args;
+            if (method == "abortrescan" && args.empty()) return ScanKind::WalletRescan;
+            if (method == "scantxoutset" && args.size() == 1 && args[0] == "abort") return ScanKind::UtxoScan;
+            if (method == "scanblocks" && args.size() == 1 && args[0] == "abort") return ScanKind::BlockFilterScan;
+            return ScanKind::None;
+        }();
+        if (aborted_kind == ScanKind::None || aborted_kind != m_active_scan->kind) return false;
+        if (aborted_kind == ScanKind::WalletRescan) {
+            // Core finds the wallet by endpoint and has no request ID, so the
+            // abort must name the same wallet the rescan runs in.
+            if (m_active_scan->wallet_name.isEmpty()) {
+                setRecallWarning(tr("The running rescan has no selected wallet, so it can't be stopped from here."));
+                return false;
+            }
+            if (wallet_name != m_active_scan->wallet_name) {
+                setRecallWarning(tr("The running rescan is in \"%1\". Select that wallet to stop it.")
+                                     .arg(m_active_scan->wallet_name));
+                return false;
+            }
+        }
+        return submitAbort(aborted_kind, trimmed_command, filtered_cmd, wallet_name, time);
+    }
 
     if (m_pending_wallet_confirmation.has_value()
         && m_pending_wallet_confirmation->command == filtered_cmd
@@ -451,14 +516,7 @@ bool RpcConsoleModel::submitCommand(const QString& command, const QString& walle
     m_pending_wallet_confirmation.reset();
     m_pending_draft_wallet_confirmation.reset();
 
-    if (m_history.isEmpty() || m_history.last().command != filtered_cmd || m_history.last().wallet_name != wallet_name) {
-        m_history.append(HistoryEntry{filtered_cmd, wallet_name});
-        if (m_history.size() > HISTORY_MAX) {
-            m_history.removeFirst();
-        }
-    }
-    m_history_idx = -1;
-    m_pending_text.clear();
+    appendHistory(filtered_cmd, wallet_name);
 
     if (m_last_wallet_name != wallet_name) {
         if (!wallet_name.isEmpty()) {
@@ -471,26 +529,94 @@ bool RpcConsoleModel::submitCommand(const QString& command, const QString& walle
     }
 
     appendFormattedRow(time, CMD_REQUEST, filtered_cmd, filtered_cmd, wallet_name);
-    setExecuting(true);
+
+    // Only standalone calls are abortable. Nested expressions, importdescriptors
+    // and restorewallet keep the ordinary path.
+    const ScanKind started_kind = [&] {
+        if (!call) return ScanKind::None;
+        const auto& method = call->method;
+        const auto& args = call->args;
+        if (method == "rescanblockchain") return ScanKind::WalletRescan;
+        if (method == "scantxoutset" && !args.empty() && args[0] == "start") return ScanKind::UtxoScan;
+        if (method == "scanblocks" && !args.empty() && args[0] == "start") return ScanKind::BlockFilterScan;
+        return ScanKind::None;
+    }();
+    auto running = std::make_shared<std::atomic_bool>(false);
+    if (started_kind != ScanKind::None) {
+        m_active_scan = ActiveScan{started_kind, wallet_name, running};
+    } else {
+        m_active_scan.reset();
+    }
+    m_command_running = true;
+    updateExecuting();
 
     const QString key_color_hex = m_key_color.name();
+    const auto finish = [this] {
+        m_command_running = false;
+        m_active_scan.reset();
+        updateExecuting();
+    };
     const bool accepted = m_session.run(m_command_task,
-        [trimmed_command, wallet_name, key_color_hex](interfaces::Node& node) {
+        [trimmed_command, wallet_name, key_color_hex, running](interfaces::Node& node) {
+            running->store(true, std::memory_order_release);
+            const auto done = qScopeGuard([running] { running->store(false, std::memory_order_release); });
             return ExecuteAndFormatRpc(node, trimmed_command, wallet_name, key_color_hex);
+        },
+        [this, finish](RpcExecutionResult res) {
+            if (m_stopping) return;
+            const QString reply_time = QDateTime::currentDateTime().toString(QStringLiteral("hh:mm:ss"));
+            // The scan's own reply, including any partial result, stays separate
+            // from the abort reply.
+            m_output_model.appendLines(reply_time, res.lines, res.category);
+            finish();
+        },
+        [this, finish](std::exception_ptr) {
+            if (!m_stopping) finish();
+        });
+    if (!accepted) {
+        finish();
+        return false;
+    }
+    return true;
+}
+
+bool RpcConsoleModel::submitAbort(ScanKind kind, const QString& command, const QString& filtered_cmd,
+                                  const QString& wallet_name, const QString& time)
+{
+    // A wallet abort goes to the rescan's pinned wallet; scan aborts are node-wide.
+    const QString endpoint = kind == ScanKind::WalletRescan ? m_active_scan->wallet_name : QString{};
+    const auto running = m_active_scan->running;
+    const QString key_color_hex = m_key_color.name();
+    const bool accepted = m_session.run(m_abort_task,
+        [command, endpoint, running, key_color_hex](interfaces::Node& node) {
+            // The abort may have queued behind other node work. Recheck that the
+            // original call is still running before asking Core to abort.
+            if (!running->load(std::memory_order_acquire)) {
+                return RpcExecutionResult{RpcConsoleModel::CMD_ERROR,
+                                          EscapeToLines(RpcConsoleModel::tr("The scan already finished."))};
+            }
+            return ExecuteAndFormatRpc(node, command, endpoint, key_color_hex);
         },
         [this](RpcExecutionResult res) {
             if (m_stopping) return;
             const QString reply_time = QDateTime::currentDateTime().toString(QStringLiteral("hh:mm:ss"));
             m_output_model.appendLines(reply_time, res.lines, res.category);
-            setExecuting(false);
+            // If the scan continues, another abort may be tried.
+            m_abort_running = false;
+            updateExecuting();
         },
         [this](std::exception_ptr) {
-            if (!m_stopping) setExecuting(false);
+            if (m_stopping) return;
+            m_abort_running = false;
+            updateExecuting();
         });
-    if (!accepted) {
-        setExecuting(false);
-        return false;
-    }
+    if (!accepted) return false;
+
+    m_abort_running = true;
+    setRecallWarning(QString{});
+    appendHistory(filtered_cmd, wallet_name);
+    appendFormattedRow(time, CMD_REQUEST, filtered_cmd, filtered_cmd, wallet_name);
+    updateExecuting();
     return true;
 }
 
@@ -596,5 +722,6 @@ void RpcConsoleModel::beginShutdown()
     if (m_stopping) return;
     m_stopping = true;
     m_command_task.stop();
+    m_abort_task.stop();
     m_commands_list_task.stop();
 }

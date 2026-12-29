@@ -1066,6 +1066,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                      &rpc_console_model, &RpcConsoleModel::beginShutdown);
     QObject::connect(&node_model, &NodeModel::nodeInitialized,
                      &rpc_console_model, &RpcConsoleModel::onNodeInitialized);
+    QObject::connect(&rpc_console_model, &RpcConsoleModel::quitRequested,
+                     &node_model, &NodeModel::requestShutdown);
     engine->rootContext()->setContextProperty("rpcConsoleModel", &rpc_console_model);
 
 #ifdef ENABLE_WALLET

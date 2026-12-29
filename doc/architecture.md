@@ -9,8 +9,8 @@ idle OS threads.
 | Domain | Owner | Work |
 | --- | --- | --- |
 | Node lifecycle | `QmlInitExecutor` | `appInitMain()`, block clock subscription, `startShutdown()`, and `appShutdown()` |
-| Normal node | `NodeSession` | Status, peers, bans, traffic sampling, dust fee, and Core node notification handlers |
-| Console RPC | `NodeSession` | Console RPC execution and command listing |
+| Normal node | `NodeSession` | Status, peers, bans, traffic sampling, dust fee, console scan aborts, and Core node notification handlers |
+| Console RPC | `NodeSession` | Console RPC execution, long scans, and command listing |
 | Wallet lifecycle | `NodeSession` | Wallet loader handler lifecycle, directory listing, load/create/restore/migrate |
 | Signer discovery | `NodeSession` | Hardware signer enumeration without delaying normal node queries |
 | Preferences | `PreferencesStore` | Serialized settings reads and writes (including `RuntimeNodeSettings` node calls tracked by `NodeSession`) |
@@ -37,6 +37,30 @@ strand) so normal wallet UI queries remain responsive and multiple wallets can
 recover concurrently. `WalletSession::close()` aborts an active recovery rescan
 and waits for it to finish before scheduling `wallet->remove()` and releasing
 the `interfaces::Wallet` handle on the wallet strand.
+
+### Console Scan Aborts and Quit
+
+The in-process console calls Core synchronously, so a scan occupies the console
+RPC strand until it returns. While a standalone scan runs, the console accepts
+only its matching standalone abort and runs it on the normal node strand:
+
+| Active command | Accepted abort | Target |
+| --- | --- | --- |
+| `rescanblockchain` | `abortrescan` | The rescan's wallet endpoint |
+| `scantxoutset start` | `scantxoutset abort` | Node-wide UTXO scan |
+| `scanblocks start` | `scanblocks abort` | Node-wide block filter scan |
+
+Both the standard and parenthesized syntax are accepted. Nested expressions,
+`importdescriptors` and `restorewallet` keep the ordinary path. A wallet abort is
+declined if the rescan ran without a selected wallet or the selection changed.
+The abort rechecks that the scan is still running before it calls Core, its
+reply is shown separately from the scan result, and another ordinary command
+waits until both calls return.
+
+Standalone `stop` and `stop()` emit `RpcConsoleModel::quitRequested()`, which
+requests the same coordinated shutdown as Quit, even while another command runs.
+They leave no output or history. Calls with arguments, such as `stop 1000`, and
+other spellings keep the ordinary RPC path.
 
 ### Shutdown Sequence
 

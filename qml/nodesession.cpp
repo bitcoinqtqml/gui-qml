@@ -7,7 +7,6 @@
 #include <interfaces/handler.h>
 #include <qml/guithread.h>
 #include <qml/models/preferencesstore.h>
-#include <univalue.h>
 
 #include <QMetaObject>
 #include <QScopeGuard>
@@ -21,7 +20,6 @@ NodeSession::State::State(execution::Executor& pool_in, interfaces::Node& node_i
       console_strand(pool_in),
       wallet_lifecycle_strand(pool_in),
       signer_strand(pool_in),
-      stop_strand(pool_in),
       receiver(owner)
 {
 }
@@ -235,14 +233,13 @@ void NodeSession::State::close(std::function<void()> on_closed)
         console_strand.close();
         wallet_lifecycle_strand.close();
         signer_strand.close();
-        stop_strand.close();
     }
 
     if (!has_receiver && !on_closed) return;
 
     auto self = shared_from_this();
     auto callback = std::make_shared<std::function<void()>>(std::move(on_closed));
-    auto remaining = std::make_shared<std::atomic<int>>(6);
+    auto remaining = std::make_shared<std::atomic<int>>(5);
     auto step_drained = [self, remaining, callback] {
         if (remaining->fetch_sub(1, std::memory_order_acq_rel) != 1) return;
         guithread::PostToGui([self, callback] {
@@ -270,7 +267,6 @@ void NodeSession::State::close(std::function<void()> on_closed)
     console_strand.whenDrained(step_drained);
     wallet_lifecycle_strand.whenDrained(step_drained);
     signer_strand.whenDrained(step_drained);
-    stop_strand.whenDrained(step_drained);
 
     bool external_idle{false};
     {
@@ -363,19 +359,6 @@ bool NodeSession::postOnPreferences(PreferencesStore& preferences, std::function
         }
     }
     return posted;
-}
-
-bool NodeSession::requestRpcStop()
-{
-    if (m_state->closing.load(std::memory_order_acquire)) return false;
-    auto state = m_state;
-    return state->stop_strand.post([state] {
-        try {
-            state->m_node.executeRpc("stop", UniValue{UniValue::VARR}, "");
-        } catch (...) {
-            // Preserve the console's best-effort behavior during shutdown.
-        }
-    });
 }
 
 bool NodeSession::ownsExecutor(const execution::Executor& executor) const noexcept
