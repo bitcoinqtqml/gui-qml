@@ -4,6 +4,7 @@
 
 #include <qml/strand.h>
 
+#include <atomic>
 #include <deque>
 #include <mutex>
 #include <utility>
@@ -23,7 +24,52 @@ struct ActiveStrandScope {
 } // namespace
 
 struct Strand::State : std::enable_shared_from_this<Strand::State> {
+    struct Runner {
+        std::shared_ptr<State> state;
+        std::atomic_bool ran{false};
+
+        explicit Runner(std::shared_ptr<State> s) : state(std::move(s)) {}
+        ~Runner()
+        {
+            if (!ran.load(std::memory_order_acquire) && state) {
+                state->abandon();
+            }
+        }
+
+        void operator()()
+        {
+            if (!ran.exchange(true, std::memory_order_acq_rel) && state) {
+                state->run();
+            }
+        }
+    };
+
     explicit State(Executor& exec) : executor(exec) {}
+
+    bool postRunner()
+    {
+        auto runner = std::make_shared<Runner>(shared_from_this());
+        if (executor.post([runner] { (*runner)(); })) {
+            return true;
+        }
+        // Submission failed synchronously; disarm before runner is destroyed
+        // while the caller may still hold mutex.
+        runner->ran.store(true, std::memory_order_release);
+        return false;
+    }
+
+    void abandon()
+    {
+        std::deque<std::function<void()>> dropped_tasks;
+        std::vector<std::function<void()>> dropped_listeners;
+        {
+            std::lock_guard lock{mutex};
+            scheduled = false;
+            closed = true;
+            dropped_tasks.swap(tasks);
+            dropped_listeners.swap(listeners);
+        }
+    }
 
     bool post(std::function<void()>&& task)
     {
@@ -34,7 +80,7 @@ struct Strand::State : std::enable_shared_from_this<Strand::State> {
             if (closed) return false;
             // The executor schedules asynchronously. Keep other posters from
             // seeing a runner until its submission has actually succeeded.
-            if (scheduled || executor.post([self = shared_from_this()] { self->run(); })) {
+            if (scheduled || postRunner()) {
                 scheduled = true;
                 tasks.push_back(std::move(task));
                 return true;
@@ -85,7 +131,7 @@ struct Strand::State : std::enable_shared_from_this<Strand::State> {
             // Yield back to the underlying executor for fair interleaving.
             // If the executor rejected because it is stopping, finish already-
             // accepted work on this thread rather than dropping it.
-            if (executor.post([self = shared_from_this()] { self->run(); })) {
+            if (postRunner()) {
                 return;
             }
         }

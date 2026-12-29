@@ -7,7 +7,10 @@
 #include <test/mocks/testsession.h>
 
 #include <chainparams.h>
+#include <interfaces/handler.h>
+#include <interfaces/wallet.h>
 #include <node/interface_ui.h>
+#include <qml/initexecutor.h>
 #include <qml/models/banlistmodel.h>
 #include <qml/models/blockclockmodel.h>
 #include <qml/models/blockclockhistory.h>
@@ -16,6 +19,9 @@
 #include <qml/models/nodemodel.h>
 #include <qml/models/peerlistmodel.h>
 #include <qml/models/rpcconsolemodel.h>
+#include <qml/models/walletlistmodel.h>
+#include <qml/shutdowncoordinator.h>
+#include <scheduler.h>
 #include <test/mocks/fakeurlopener.h>
 #include <test/mocks/mocknode.h>
 #include <util/translation.h>
@@ -40,7 +46,7 @@ private Q_SLOTS:
     {
         QTest::addColumn<int>("producer");
         QTest::addColumn<bool>("destroy_owner_before_join_completion");
-        for (int producer = 0; producer < 4; ++producer) {
+        for (int producer = 0; producer < 5; ++producer) {
             for (bool destroy_owner_before_join_completion : {false, true}) {
                 const QByteArray name = QByteArray::number(producer) + (destroy_owner_before_join_completion ? "-deleted" : "-drained");
                 QTest::newRow(name.constData()) << producer << destroy_owner_before_join_completion;
@@ -85,12 +91,29 @@ private Q_SLOTS:
             stop = [instance] { instance->stop(); };
             break;
         }
+        case 4: {
+            auto* instance = new WalletListModel(ts.session, ts.preferences);
+            model.reset(instance);
+            stop = [instance] { instance->beginShutdown(); };
+            break;
+        }
         }
         QVERIFY(model);
         QCOMPARE(model->findChild<QThread*>(), nullptr);
-        QSignalSpy drained(model.get(), producer == 0 ? SIGNAL(workDrained()) : SIGNAL(drained()));
+        const bool is_debug_log = (producer == 3);
+        if (is_debug_log) {
+            stop();
+            if (destroy_owner_before_join_completion) {
+                model.reset();
+            }
+            ts.pool.stopAndJoin();
+            QCoreApplication::processEvents();
+            return;
+        }
+        QSignalSpy drained(&ts.session, &NodeSession::closed);
         QVERIFY(drained.isValid());
         stop();
+        ts.session.close();
         if (destroy_owner_before_join_completion) {
             model.reset();
             ts.pool.stopAndJoin();
@@ -133,12 +156,12 @@ private Q_SLOTS:
         QTRY_VERIFY(node.calls.getNodesStats.load() >= 1);
         QTRY_COMPARE(node.calls.getBanned.load(), 1);
         QVERIFY(peers.findChild<QTimer*>()->isActive());
-        QSignalSpy drained(&model, &NodeModel::workDrained);
+        QSignalSpy closed{&ts.session, &NodeSession::closed};
         model.beginShutdown();
         peers.beginShutdown();
         bans.beginShutdown();
-        QTRY_COMPARE(drained.size(), 1);
-        QVERIFY(testutil::DrainNodeStrand(ts.session));
+        ts.session.close();
+        QTRY_COMPARE(closed.size(), 1);
         const int mempool_queries = node.calls.getMempoolSize.load();
         const int peer_queries = node.calls.getNodesStats.load();
         const int ban_queries = node.calls.getBanned.load();
@@ -204,24 +227,28 @@ private Q_SLOTS:
         std::atomic<bool> gui_call{false};
         MockNode node;
         QThread* const gui_thread = QThread::currentThread();
+        std::atomic<bool> registered{false};
         node.handle_notify_alert_changed_fn = [&](interfaces::Node::NotifyAlertChangedFn) {
+            registered.store(true, std::memory_order_release);
             return std::make_unique<Handler>(entered, release, gui_call, gui_thread);
         };
         TestNodeSession ts{node};
         NodeModel model(ts.session);
         const auto unblock = qScopeGuard([&] { release.release(); });
-        QSignalSpy drained(&model, &NodeModel::workDrained);
+        QTRY_VERIFY(registered.load(std::memory_order_acquire));
+        QSignalSpy closed(&ts.session, &NodeSession::closed);
         model.beginShutdown();
+        ts.session.close();
         QTRY_VERIFY(entered.available() > 0);
         bool heartbeat{false};
         QTimer::singleShot(0, &model, [&] { heartbeat = true; });
         QTRY_VERIFY(heartbeat);
-        QCOMPARE(drained.size(), 0);
+        QCOMPARE(closed.size(), 0);
         QVERIFY(!gui_call.load());
         QVERIFY(model.nodeInformationRows().isEmpty());
         QVERIFY(!model.disconnectPeer(1));
         release.release();
-        QTRY_COMPARE(drained.size(), 1);
+        QTRY_COMPARE(closed.size(), 1);
     }
 
 
@@ -252,8 +279,81 @@ private Q_SLOTS:
         QVERIFY(!model.runtimeDialogVisible());
         QVERIFY(!question_cb(Untranslated("Late question"), "Late question", CClientUIInterface::BTN_OK));
         QVERIFY(!model.runtimeDialogVisible());
+        QSignalSpy closed(&ts.session, &NodeSession::closed);
         model.beginShutdown();
-        QTRY_VERIFY(model.isDrained());
+        ts.session.close();
+        QTRY_COMPARE(closed.size(), 1);
+    }
+
+    void walletListScanDelaysCoreShutdown()
+    {
+        struct BlockingWalletLoader final : interfaces::WalletLoader {
+            QSemaphore entered;
+            QSemaphore release;
+            void registerRpcs() override {}
+            bool verify() override { return true; }
+            bool load() override { return true; }
+            void start(CScheduler&) override {}
+            void stop() override {}
+            void setMockTime(int64_t) override {}
+            void schedulerMockForward(std::chrono::seconds) override {}
+            util::Result<std::unique_ptr<interfaces::Wallet>> createWallet(const std::string&, const SecureString&, uint64_t, std::vector<bilingual_str>&) override
+            {
+                return util::Error{Untranslated("Unexpected createWallet call")};
+            }
+            util::Result<std::unique_ptr<interfaces::Wallet>> loadWallet(const std::string&, std::vector<bilingual_str>&) override
+            {
+                return util::Error{Untranslated("Unexpected loadWallet call")};
+            }
+            std::string getWalletDir() override { return {}; }
+            util::Result<std::unique_ptr<interfaces::Wallet>> restoreWallet(const fs::path&, const std::string&, std::vector<bilingual_str>&, bool) override
+            {
+                return util::Error{Untranslated("Unexpected restoreWallet call")};
+            }
+            util::Result<interfaces::WalletMigrationResult> migrateWallet(const std::string&, const SecureString&, bool) override
+            {
+                return util::Error{Untranslated("Unexpected migrateWallet call")};
+            }
+            bool isEncrypted(const std::string&) override { return false; }
+            std::vector<std::pair<std::string, std::string>> listWalletDir() override
+            {
+                entered.release();
+                release.acquire();
+                return {{"alpha", "sqlite"}};
+            }
+            std::vector<std::unique_ptr<interfaces::Wallet>> getWallets() override { return {}; }
+            std::unique_ptr<interfaces::Handler> handleLoadWallet(LoadWalletFn) override
+            {
+                return interfaces::MakeCleanupHandler([] {});
+            }
+        };
+
+        SelectParams(ChainType::REGTEST);
+        BlockingWalletLoader loader;
+        const auto unblock = qScopeGuard([&] { loader.release.release(); });
+        MockNode node;
+        node.wallet_loader_fn = [&loader]() -> interfaces::WalletLoader& { return loader; };
+        TestNodeSession ts{node};
+        QmlInitExecutor init_executor{ts.session, node};
+        QmlShutdownCoordinator coordinator{init_executor};
+        WalletListModel wallet_list{ts.session, ts.preferences};
+        QObject::connect(&coordinator, &QmlShutdownCoordinator::shutdownStarted,
+                         &wallet_list, &WalletListModel::beginShutdown);
+        QSignalSpy finished{&coordinator, &QmlShutdownCoordinator::finished};
+
+        wallet_list.listWalletDir();
+        QTRY_VERIFY_WITH_TIMEOUT(loader.entered.available() > 0, 5000);
+
+        coordinator.requestShutdown();
+        bool heartbeat{false};
+        QTimer::singleShot(0, &wallet_list, [&] { heartbeat = true; });
+        QTRY_VERIFY(heartbeat);
+        QCOMPARE(finished.count(), 0);
+        QCOMPARE(node.calls.appShutdown.load(), 0);
+
+        loader.release.release();
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QCOMPARE(node.calls.appShutdown.load(), 1);
     }
 };
 

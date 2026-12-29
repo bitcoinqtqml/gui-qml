@@ -635,6 +635,9 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     noui_connect();
     Q_INIT_RESOURCE(bitcoin_qml);
     qRegisterMetaType<interfaces::BlockAndHeaderTipInfo>("interfaces::BlockAndHeaderTipInfo");
+    qRegisterMetaType<NodeSession::NotificationBatch>("NodeSession::NotificationBatch");
+    qRegisterMetaType<Txid>("Txid");
+    qRegisterMetaType<ChangeType>("ChangeType");
 
     QGuiApplication::styleHints()->setTabFocusBehavior(Qt::TabFocusAllControls);
     // Qt gets a synthetic argument list so it never parses the process command line:
@@ -926,7 +929,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     NodeModel node_model{node_session, backend_ready};
     node_model.addStartupWarnings(startup_warnings);
     auto block_clock_history{std::make_shared<BlockClockHistory>()};
-    QmlInitExecutor init_executor{node_session, [history = block_clock_history, node = node.get(), chain = chain.get()] {
+    QmlInitExecutor init_executor{node_session, *node, [history = block_clock_history, node = node.get(), chain = chain.get()] {
         return SubscribeBlockClockHistory(*node, *chain, history);
     }};
     QmlShutdownCoordinator shutdown_coordinator{init_executor};
@@ -953,6 +956,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     }
 #endif
     QObject::connect(&node_model, &NodeModel::requestedInitialize, &init_executor, &QmlInitExecutor::initialize);
+    QObject::connect(&init_executor, &QmlInitExecutor::backendShutdownRequested,
+                     &node_model, &NodeModel::requestShutdown);
     QObject::connect(&node_model, &NodeModel::requestedShutdown,
                      &shutdown_coordinator, &QmlShutdownCoordinator::requestShutdown);
     QObject::connect(&node_model, &NodeModel::fatalExitRequested, &app, [](int exit_code) {
@@ -960,6 +965,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     });
     QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted, &node_model, [&] {
         shutdown_requested = true;
+        init_executor.stopShutdownPolling();
         payment_uri_server.stopAccepting();
         // Stop settings persistence before disabling windows so focus loss on
         // an edited field during quit does not commit an unconfirmed draft.
@@ -968,9 +974,10 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             if (auto* quick_window = qobject_cast<QQuickWindow*>(window)) quick_window->contentItem()->setEnabled(false);
         }
         node_model.requestShutdown();
+        node_model.beginShutdown();
     });
-    shutdown_coordinator.addParticipant(&node_model, &NodeModel::workDrained, [&] { node_model.beginShutdown(); });
-    shutdown_coordinator.addParticipant(&debug_log_model, &DebugLogModel::drained, [&] { debug_log_model.stop(); });
+    QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted,
+                     &debug_log_model, &DebugLogModel::stop);
 #ifdef ENABLE_WALLET
     if (wallet_manager) {
         shutdown_coordinator.addParticipant(wallet_manager.get(), &WalletManager::walletsDrained,
@@ -998,8 +1005,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     NetworkTrafficTower network_traffic_tower{node_session};
     QObject::connect(&node_model, &NodeModel::chainStateReady,
                      &network_traffic_tower, &NetworkTrafficTower::startSampling);
-    shutdown_coordinator.addParticipant(&network_traffic_tower, &NetworkTrafficTower::drained,
-                                        [&] { network_traffic_tower.beginShutdown(); });
+    QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted,
+                     &network_traffic_tower, &NetworkTrafficTower::beginShutdown);
     NetworkStatusModel network_status_model;
 #ifdef __ANDROID__
     AndroidNotifier android_notifier{node_model};
@@ -1056,16 +1063,20 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     engine->rootContext()->setContextProperty("paymentUriHandler", &payment_uri_handler);
 
     RpcConsoleModel rpc_console_model{node_session};
-    shutdown_coordinator.addParticipant(&rpc_console_model, &RpcConsoleModel::drained,
-                                        [&] { rpc_console_model.beginShutdown(); });
+    QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted,
+                     &rpc_console_model, &RpcConsoleModel::beginShutdown);
     QObject::connect(&node_model, &NodeModel::nodeInitialized,
                      &rpc_console_model, &RpcConsoleModel::onNodeInitialized);
+    QObject::connect(&rpc_console_model, &RpcConsoleModel::quitRequested,
+                     &node_model, &NodeModel::requestShutdown);
     engine->rootContext()->setContextProperty("rpcConsoleModel", &rpc_console_model);
 
 #ifdef ENABLE_WALLET
     std::unique_ptr<WalletListModel> wallet_list_model;
     if (wallet_enabled) {
         wallet_list_model = std::make_unique<WalletListModel>(node_session, preferences_store, nullptr);
+        QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted,
+                         wallet_list_model.get(), &WalletListModel::beginShutdown);
         QObject::connect(wallet_manager.get(), &WalletManager::walletLoadStateChanged,
                          wallet_list_model.get(), &WalletListModel::setWalletLoadState);
         QObject::connect(wallet_manager.get(), &WalletManager::walletImportInProgressChanged,
@@ -1105,12 +1116,12 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         QObject::connect(&options_model, &OptionsQmlModel::displayUnitChanged,
                          wallet_list_model.get(), &WalletListModel::setDisplayUnit);
     }
-    // Runs the signer command on its own worker, so it must stop before Core does.
+    // Runs the signer command on NodeSession's signer executor, drained before Core shutdown.
     std::unique_ptr<ExternalSignerModel> external_signer_model;
     if (wallet_manager) {
         external_signer_model = std::make_unique<ExternalSignerModel>(node_session, gArgs, options_model);
-        shutdown_coordinator.addBeforeInterruptParticipant(external_signer_model.get(), &ExternalSignerModel::shutdownFinished,
-                                            [&] { external_signer_model->beginShutdown(); });
+        QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted,
+                         external_signer_model.get(), &ExternalSignerModel::beginShutdown);
         wallet_manager->setExternalSignerModel(external_signer_model.get());
         engine->rootContext()->setContextProperty("externalSignerModel", external_signer_model.get());
     }
@@ -1258,7 +1269,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 
     qInfo() << "Graphics API in use:" << QmlUtil::GraphicsApi(main_window);
 
-    node_model.startShutdownPolling();
+    init_executor.startShutdownPolling();
     m_node = node.get();
     m_node_model = &node_model;
     m_engine = engine.get();

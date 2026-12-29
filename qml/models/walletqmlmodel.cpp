@@ -1040,6 +1040,7 @@ void WalletQmlModel::beginShutdown(bool remove_wallet)
         });
     };
     if (m_session) {
+        disconnect(m_session.get(), nullptr, this, nullptr);
         auto session = m_session;
         session->close(remove_wallet, std::move(finish));
     } else {
@@ -1833,7 +1834,7 @@ bool WalletQmlModel::commitPaymentRequestInternal(std::optional<SecureString> pa
     }
 
     const bool is_update = !m_current_payment_request->id().isEmpty();
-    if (is_update && (receiveRequestReconciliationPending() || m_receive_request_notifications_pending->load() > 0)) {
+    if (is_update && (receiveRequestReconciliationPending() || hasPendingTransactionNotifications())) {
         clear_pass();
         return false;
     }
@@ -2180,7 +2181,7 @@ bool WalletQmlModel::updatePaymentRequest(const QString& request_id, qint64 amou
                                           const QString& label, const QString& message, const QString& note)
 {
     if (!available() || !m_session || !m_receive_requests || !MoneyRange(amount)) return false;
-    if (receiveRequestReconciliationPending() || m_receive_request_notifications_pending->load() > 0) return false;
+    if (receiveRequestReconciliationPending() || hasPendingTransactionNotifications()) return false;
     const auto existing = m_receive_requests->entryById(request_id);
     if (!existing || existing->id <= 0 || existing->id > std::numeric_limits<unsigned int>::max()) return false;
 
@@ -2332,20 +2333,25 @@ void WalletQmlModel::refreshReceiveRequestPayments()
     Q_EMIT receiveRequestReconciliationPendingChanged();
 }
 
+bool WalletQmlModel::hasPendingTransactionNotifications() const
+{
+    return m_pending_tx_reconciliations > 0 || (m_session && m_session->pendingTransactionEventCount() > 0);
+}
+
 void WalletQmlModel::setTransactionNotifications(std::optional<int> display_unit, bool include_wallet)
 {
     if (m_notification_unit == display_unit && m_include_notification_wallet == include_wallet) return;
     m_notification_unit = display_unit;
     m_include_notification_wallet = include_wallet;
-    m_notification_generation->fetch_add(1);
+    ++m_notification_generation;
+    m_notification_min_seq = m_session ? m_session->latestTransactionEventSeq() : 0;
 }
 
 void WalletQmlModel::handleReceiveTransactionUpdate(
-    const Txid& id, ChangeType change, std::shared_ptr<std::atomic<int>> pending,
+    const Txid& id, ChangeType change,
     std::optional<quint64> notification_generation)
 {
     if (m_stopping || !m_session || !m_receive_requests) {
-        pending->fetch_sub(1);
         return;
     }
 
@@ -2358,7 +2364,6 @@ void WalletQmlModel::handleReceiveTransactionUpdate(
         updateReceivedPaymentRequestAmounts();
         Q_EMIT transactionChanged(QString::fromStdString(id.ToString()), change);
         refreshBalance();
-        pending->fetch_sub(1);
         return;
     }
 
@@ -2372,7 +2377,7 @@ void WalletQmlModel::handleReceiveTransactionUpdate(
         }
     }
 
-    const auto notification_unit = notification_generation == m_notification_generation->load() ? m_notification_unit : std::nullopt;
+    const auto notification_unit = notification_generation == m_notification_generation ? m_notification_unit : std::nullopt;
     const QString notification_wallet = notification_unit && m_include_notification_wallet ? displayName() : QString{};
     struct TxUpdateResult {
         TransactionNotification notification;
@@ -2383,9 +2388,10 @@ void WalletQmlModel::handleReceiveTransactionUpdate(
         bool receiving_address_paid{false};
     };
 
+    ++m_pending_tx_reconciliations;
     const QPointer<WalletQmlModel> guard{this};
     const bool posted = m_session->post(
-        [guard, pending, id, change, notification_generation, notification_unit, notification_wallet,
+        [guard, id, change, notification_generation, notification_unit, notification_wallet,
          request_addresses, active_receiving_address,
          txids_by_address, unpaid_entries = std::move(unpaid_entries)](interfaces::Wallet& wallet) mutable {
             TxUpdateResult out;
@@ -2434,49 +2440,49 @@ void WalletQmlModel::handleReceiveTransactionUpdate(
                 }
             } catch (...) {
             }
-            guithread::PostToGui([guard, pending, id, change, notification_generation, out = std::move(out)]() mutable {
-                if (guard && !guard->m_stopping) {
-                    guard->removeReceiveRequestPayment(id);
-                    for (const Txid& rel_id : out.inactive_related) {
-                        guard->removeReceiveRequestPayment(rel_id);
-                    }
-                    if (out.receiving_address_paid && guard->m_receiving_address) {
-                        guard->m_receiving_address->setPaymentReceived(true);
-                    }
-                    for (const auto& entry : out.newly_paid_entries) {
-                        const QString req_id = QString::number(entry.id);
-                        if (guard->m_receive_requests) guard->m_receive_requests->prependOrReplace(entry);
-                        for (auto* held : {guard->m_current_payment_request, guard->m_detail_payment_request}) {
-                            if (!held || held->id() != req_id) continue;
-                            held->setPaymentReceived(true);
-                            held->amount()->setSatoshi(entry.recipient.amount);
-                            held->setLabel(QString::fromStdString(entry.recipient.label));
-                            held->setMessage(QString::fromStdString(entry.recipient.message));
-                        }
-                    }
-                    if (!out.received.empty()) {
-                        if (out.unconfirmed) guard->m_receive_request_unconfirmed_txids.insert(id);
-                        ++guard->m_receive_payment_revision;
-                        for (const auto& [address, amount] : out.received) {
-                            guard->m_receive_request_totals[address] += amount;
-                            guard->m_receive_request_txids_by_address[address].insert(id);
-                        }
-                        guard->m_receive_request_payments.emplace(id, std::move(out.received));
-                        guard->updateReceivePaymentPollTimer();
-                    }
-                    guard->updateReceivedPaymentRequestAmounts();
-                    Q_EMIT guard->transactionChanged(QString::fromStdString(id.ToString()), change);
-                    guard->refreshBalance();
-                    if (!out.notification.title.isEmpty() && guard && !guard->m_stopping && guard->available() &&
-                        notification_generation == guard->m_notification_generation->load()) {
-                        Q_EMIT guard->transactionNotification(out.notification.title, out.notification.body);
+            guithread::PostToGui([guard, id, change, notification_generation, out = std::move(out)]() mutable {
+                if (!guard) return;
+                --guard->m_pending_tx_reconciliations;
+                if (guard->m_stopping) return;
+                guard->removeReceiveRequestPayment(id);
+                for (const Txid& rel_id : out.inactive_related) {
+                    guard->removeReceiveRequestPayment(rel_id);
+                }
+                if (out.receiving_address_paid && guard->m_receiving_address) {
+                    guard->m_receiving_address->setPaymentReceived(true);
+                }
+                for (const auto& entry : out.newly_paid_entries) {
+                    const QString req_id = QString::number(entry.id);
+                    if (guard->m_receive_requests) guard->m_receive_requests->prependOrReplace(entry);
+                    for (auto* held : {guard->m_current_payment_request, guard->m_detail_payment_request}) {
+                        if (!held || held->id() != req_id) continue;
+                        held->setPaymentReceived(true);
+                        held->amount()->setSatoshi(entry.recipient.amount);
+                        held->setLabel(QString::fromStdString(entry.recipient.label));
+                        held->setMessage(QString::fromStdString(entry.recipient.message));
                     }
                 }
-                pending->fetch_sub(1);
+                if (!out.received.empty()) {
+                    if (out.unconfirmed) guard->m_receive_request_unconfirmed_txids.insert(id);
+                    ++guard->m_receive_payment_revision;
+                    for (const auto& [address, amount] : out.received) {
+                        guard->m_receive_request_totals[address] += amount;
+                        guard->m_receive_request_txids_by_address[address].insert(id);
+                    }
+                    guard->m_receive_request_payments.emplace(id, std::move(out.received));
+                    guard->updateReceivePaymentPollTimer();
+                }
+                guard->updateReceivedPaymentRequestAmounts();
+                Q_EMIT guard->transactionChanged(QString::fromStdString(id.ToString()), change);
+                guard->refreshBalance();
+                if (!out.notification.title.isEmpty() && guard && !guard->m_stopping && guard->available() &&
+                    notification_generation == guard->m_notification_generation) {
+                    Q_EMIT guard->transactionNotification(out.notification.title, out.notification.body);
+                }
             });
         });
     if (!posted) {
-        pending->fetch_sub(1);
+        --m_pending_tx_reconciliations;
     }
 }
 
@@ -2511,7 +2517,7 @@ void WalletQmlModel::updateReceivePaymentPollTimer()
 void WalletQmlModel::pollUnconfirmedReceiveRequestPayments()
 {
     if (m_stopping || !m_session || m_receive_payment_poll_pending || receiveRequestReconciliationPending() ||
-        m_receive_request_notifications_pending->load() > 0) return;
+        hasPendingTransactionNotifications()) return;
     const auto txids = m_receive_request_unconfirmed_txids;
     const auto revision = m_receive_payment_revision;
     const QPointer<WalletQmlModel> guard{this};
@@ -2540,7 +2546,7 @@ void WalletQmlModel::pollUnconfirmedReceiveRequestPayments()
             guard->m_receive_payment_poll_pending = false;
             if (failed || guard->m_stopping) return;
             if (revision != guard->m_receive_payment_revision || guard->receiveRequestReconciliationPending() ||
-                guard->m_receive_request_notifications_pending->load() > 0) return;
+                guard->hasPendingTransactionNotifications()) return;
             for (const Txid& txid : check.inactive) guard->removeReceiveRequestPayment(txid);
             for (const Txid& txid : check.confirmed) guard->m_receive_request_unconfirmed_txids.erase(txid);
             guard->updateReceivePaymentPollTimer();
@@ -4232,73 +4238,49 @@ void WalletQmlModel::setDisplayUnit(int unit)
 void WalletQmlModel::subscribeToWalletSignals()
 {
     if (m_stopping || !m_session) return;
+    connect(m_session.get(), &WalletSession::statusChanged, this, [this] {
+        if (m_stopping) return;
+        refreshSecurityState();
+        refreshBalance();
+    });
+    connect(m_session.get(), &WalletSession::addressBookChanged, this, [this] {
+        if (!m_stopping) Q_EMIT addressListChanged();
+    });
     const QPointer<WalletQmlModel> guard{this};
-    const auto pending = m_receive_request_notifications_pending;
-    m_session->registerHandler([guard](interfaces::Wallet& wallet) {
-        return wallet.handleStatusChanged([guard] {
-            guithread::PostToGui([guard] {
-                if (!guard || guard->m_stopping) return;
-                guard->refreshSecurityState();
-                guard->refreshBalance();
-            });
-        });
-    });
-    m_session->registerHandler([guard](interfaces::Wallet& wallet) {
-        return wallet.handleAddressBookChanged([guard](const CTxDestination&, const std::string&, bool, wallet::AddressPurpose, ChangeType) {
-            guithread::PostToGui([guard] {
-                if (guard && !guard->m_stopping) Q_EMIT guard->addressListChanged();
-            });
-        });
-    });
-    m_session->registerHandler([guard, session = std::weak_ptr<WalletSession>{m_session}](interfaces::Wallet& wallet) {
-        return wallet.handleCanGetAddressesChanged([guard, session] {
-            if (auto locked = session.lock()) {
-                locked->post([guard](interfaces::Wallet& w) {
-                    auto types = WalletSession::SupportedReceiveAddressTypes(w);
-                    guithread::PostToGui([guard, types = std::move(types)]() mutable {
-                        if (guard && !guard->m_stopping) {
-                            guard->setSupportedReceiveAddressTypes(std::move(types));
-                        }
-                    });
-                });
-            }
-        });
-    });
-    // Sample rescan state at the callback, before a queued delivery can
-    // observe the end of the scan. Payment reconciliation still sees every event.
-    const auto scanning = std::make_shared<std::atomic_bool>(false);
-    m_session->registerHandler([scanning](interfaces::Wallet& wallet) {
-        return wallet.handleShowProgress([scanning](const std::string&, int progress) {
-            scanning->store(progress < 100);
-        });
-    });
-    m_session->registerHandler([guard, pending, scanning, generation = m_notification_generation](interfaces::Wallet& wallet) {
-        return wallet.handleTransactionChanged([guard, pending, scanning, generation](const Txid& id, ChangeType change) {
-            pending->fetch_add(1);
-            std::optional<quint64> notification_generation;
-            if (change == CT_NEW && !scanning->load()) notification_generation = generation->load();
-            guithread::PostToGui([guard, pending, id, change, notification_generation] {
+    connect(m_session.get(), &WalletSession::canGetAddressesChanged, this, [this, guard] {
+        if (m_stopping || !m_session) return;
+        m_session->post([guard](interfaces::Wallet& w) {
+            auto types = WalletSession::SupportedReceiveAddressTypes(w);
+            guithread::PostToGui([guard, types = std::move(types)]() mutable {
                 if (guard && !guard->m_stopping) {
-                    guard->handleReceiveTransactionUpdate(id, change, pending, notification_generation);
-                } else {
-                    pending->fetch_sub(1);
+                    guard->setSupportedReceiveAddressTypes(std::move(types));
                 }
             });
         });
     });
-    m_session->registerHandler([guard, unload_requested = m_unload_requested](interfaces::Wallet& wallet) {
-        return wallet.handleUnload([guard, unload_requested] {
-            unload_requested->store(true);
-            guithread::PostToGui([guard] {
-                if (guard && !guard->m_stopping) {
-                    guard->clearPendingRebroadcasts();
-                    guard->clearRebroadcastFeedback();
-                    Q_EMIT guard->availableChanged();
-                    Q_EMIT guard->walletUnloaded();
+    connect(m_session.get(), &WalletSession::transactionChanged, this,
+            [this](const Txid& id, ChangeType change, bool during_scan, quint64 event_seq) {
+                if (m_stopping) return;
+                std::optional<quint64> notification_generation;
+                if (change == CT_NEW && !during_scan && event_seq > m_notification_min_seq) {
+                    notification_generation = m_notification_generation;
                 }
+                handleReceiveTransactionUpdate(id, change, notification_generation);
             });
+    auto handle_unload = [this] {
+        if (m_stopping) return;
+        m_unload_requested->store(true);
+        clearPendingRebroadcasts();
+        clearRebroadcastFeedback();
+        Q_EMIT availableChanged();
+        Q_EMIT walletUnloaded();
+    };
+    connect(m_session.get(), &WalletSession::unloaded, this, handle_unload);
+    if (m_session->isUnloaded()) {
+        guithread::PostToGui([guard, handle_unload] {
+            if (guard && !guard->m_stopping) handle_unload();
         });
-    });
+    }
 }
 
 void WalletQmlModel::refreshSecurityState()

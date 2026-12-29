@@ -28,14 +28,13 @@
 
 #include <QAbstractListModel>
 #include <QHash>
-#include <QMutex>
 #include <QObject>
 #include <QPointer>
 #include <QSet>
 #include <QVariantMap>
 
 struct LoadedWallet;
-struct WalletLoadNotifications;
+struct WalletLoadState;
 struct ProtectedWalletPaths;
 
 class ExternalSignerModel;
@@ -235,14 +234,21 @@ private:
     };
 
     void handleLoadWallet(LoadedWallet loaded);
-    void consumeWalletNotifications();
     WalletQmlModel* addOrSelectWalletModel(LoadedWallet loaded, bool select = true);
     void registerWalletModel(WalletQmlModel* wallet_model);
     void resumeInterruptedImport(WalletQmlModel* wallet_model);
     void startHistoryRecoveryRescan(WalletQmlModel* wallet_model, const QString& name, const std::string& path, int64_t start);
     void removeWalletModel(WalletQmlModel* wallet_model, bool remove = false);
     void retireWallet(WalletQmlModel* wallet_model, bool remove);
+    void retireSession(WalletSession::Pending session, bool remove_wallet = false);
     void checkShutdownFinished();
+    static bool startCommandWalletHandoff(
+        NodeSession* node_session,
+        PreferencesStore* preferences,
+        const std::shared_ptr<WalletLoadState>& load_state,
+        const std::shared_ptr<std::atomic<WalletManager*>>& target,
+        std::unique_ptr<interfaces::Wallet> wallet,
+        std::function<void(WalletManager&, LoadedWallet, bool ready)> on_gui_complete);
     using WalletSetupFn = std::function<QString(interfaces::Wallet& wallet)>;
     void createWalletAsync(const QString& name,
                            SecureString passphrase,
@@ -256,7 +262,7 @@ private:
                                LoadedWallet loaded,
                                const QString& error,
                                const QString& warnings);
-    void discardWalletSession(std::shared_ptr<WalletSession> session,
+    void discardWalletSession(WalletSession::Pending session,
                               const QString& wallet_name,
                               const std::string& path);
     void startWalletImport(const QString& path);
@@ -278,7 +284,7 @@ private:
     void setWalletLoadInProgress(bool in_progress);
     void setImportingWalletName(const QString& wallet_name);
     void failWalletImport(const QString& error, bool shutdown_requested = false);
-    bool walletWorkerBusy() const { return m_wallet_load_in_progress || walletImportInProgress(); }
+    bool walletWorkerBusy() const { return m_wallet_load_in_progress || walletImportInProgress() || m_wallet_migration_in_progress; }
     void setWalletLoadError(const QString& error);
     void setWalletImportError(const QString& error);
     void setWalletLoadWarnings(const QString& warnings);
@@ -298,29 +304,25 @@ private:
     bool m_notifications_drained{false};
     bool m_preferences_draining{false};
     bool m_preferences_drained{false};
-    bool m_import_rescans_drained{false};
     bool m_shutdown_complete{false};
     QString m_wallet_dir;
     QStringList m_known_wallet_names;
     QSet<WalletQmlModel*> m_retiring_wallets;
     QSet<QString> m_retiring_wallet_names;
+    int m_retiring_sessions{0};
     NodeSession& m_session;
     PreferencesStore& m_preferences;
-    std::shared_ptr<execution::Strand> m_lifecycle_strand;
-    execution::Strand m_import_rescan_strand;
     std::shared_ptr<std::atomic<WalletManager*>> m_drain_target;
     std::shared_ptr<std::atomic<int>> m_inflight_preferences_ops;
     execution::AsyncTask m_command_task;
-    execution::AsyncTask m_signer_task;
     execution::AsyncTask m_history_start_task;
     QHash<QString, QString> m_display_names;
     WalletQmlModel* m_empty_wallet;
     WalletQmlModel* m_selected_wallet;
-    mutable QMutex m_wallets_mutex;
     std::vector<WalletQmlModel*> m_wallets;
+    std::vector<LoadedWallet> m_deferred_loaded_wallets;
     OpenWalletsModel m_open_wallets_model;
-    std::unique_ptr<interfaces::Handler> m_handler_load_wallet;
-    std::shared_ptr<WalletLoadNotifications> m_load_notifications;
+    std::shared_ptr<WalletLoadState> m_load_state;
     std::shared_ptr<ProtectedWalletPaths> m_protected_wallet_paths;
     std::shared_ptr<backup::FileGuard> m_backup_file_guard{std::make_shared<backup::FileGuard>()};
     bool m_is_wallet_loaded{false};
@@ -341,18 +343,10 @@ private:
     QPointer<ExternalSignerModel> m_external_signer;
     const UrlOpener& m_url_opener;
     ResumeImportFn m_resume_import_fn;
-    //! Rescans that finish a view-only import a crash interrupted, by wallet name.
-    std::map<QString, std::shared_ptr<RescanControl>> m_import_rescans;
     QSet<QString> m_pending_import_lookups;
     std::shared_ptr<RescanControl> m_import_control;
     int m_import_progress{-1};
     qint64 m_import_history_start{-1};
-
-    // Suppress the global wallet-loaded notification while a multi-step create
-    // flow (watch-only) finishes setup. The worker result publishes the wallet
-    // through addOrSelectWalletModel() after setup completes.
-    QString m_deferred_wallet_name;
-
 };
 
 #endif // BITCOIN_QML_WALLETMANAGER_H

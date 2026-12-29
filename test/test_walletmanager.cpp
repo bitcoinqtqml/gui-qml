@@ -500,6 +500,14 @@ private Q_SLOTS:
     void openWalletsModelTracksOpenUnloadAndCloseIncrementally();
     void backupFileGuardProtectsWalletsFolderAndLoadedWallets();
     void backupFileGuardProtectsWalletFolderEndingInASpace();
+    void loadWalletCallbackDefersHeavyPreparationOffCoreCallback();
+    void shutdownWaitsForDelayedInitializationGuiCallbackAndCleansUp();
+    void acceptedLoadCompletingAfterClosureRetiresWithoutPublishing();
+    void earlyUnloadBeforeAdoptionRetiresWalletWithoutPublishing();
+    void migrationRollbackWithoutShutdownUnblocksViaEarlyUnload();
+    void duplicateWalletLoadRetiresDuplicateOffGuiAndDrains();
+    void lateNotificationAfterFailedWatchOnlyCreateNeverPublishes();
+    void watchOnlyCreateCompletingDuringShutdownRetiresSessionBeforeDrain();
 };
 
 void WalletManagerTests::initTestCase()
@@ -1246,6 +1254,8 @@ void WalletManagerTests::reopenedWalletRecoversWhileItsCancelledJobWaits()
 
     QSemaphore first_started;
     QSemaphore first_release;
+    QSemaphore second_started;
+    std::atomic_bool second_aborted{false};
     std::atomic<int> second_scans{0};
     const auto release_first{qScopeGuard([&] { first_release.release(); })};
     DrainingWalletManager controller(node, [&](const std::string& name, int64_t, RescanControl& control, const std::function<void(int)>&) {
@@ -1254,24 +1264,36 @@ void WalletManagerTests::reopenedWalletRecoversWhileItsCancelledJobWaits()
             first_release.tryAcquire(1, 10000);
             return ImportRescanResult{ImportRescanResult::Status::Done};
         }
+        const int run = ++second_scans;
+        if (run == 1) {
+            if (!control.attach([&] { second_aborted.store(true); })) return ImportRescanResult{};
+            second_started.release();
+            while (!second_aborted.load()) QThread::msleep(5);
+            control.detach();
+            return ImportRescanResult{};
+        }
         if (!control.attach([] {})) return ImportRescanResult{};
         control.detach();
-        ++second_scans;
         return ImportRescanResult{ImportRescanResult::Status::Done};
     });
     controller.initialize();
     QTRY_VERIFY_WITH_TIMEOUT(first_started.available() > 0, 5000);
+    // With WalletSession-owned pool rescans, second_wallet starts concurrently
+    // without blocking behind first_wallet.
+    QTRY_VERIFY_WITH_TIMEOUT(second_started.available() > 0, 5000);
 
     QPointer<QObject> closed;
     for (QObject* wallet : controller.openWallets()) {
         if (wallet->property("name").toString() == "second_wallet") closed = wallet;
     }
     QVERIFY(closed);
-    // Ensure second_wallet's initial recovery job is queued before closing.
     QTRY_COMPARE_WITH_TIMEOUT(closed->property("historyRecovery").toString(), QStringLiteral("running"), 5000);
-    // The second job waits behind the first, so closing only cancels it.
+    // Closing aborts and drains second_wallet's rescan before removing its handle.
     controller.closeWallet("second_wallet");
+    QTRY_COMPARE_WITH_TIMEOUT(second_state.remove_calls.load(), 1, 5000);
+    QVERIFY(second_aborted.load());
     QTRY_VERIFY_WITH_TIMEOUT(!closed, 5000);
+
     loader.captured_load_wallet_fn(std::make_unique<FakeWallet>("second_wallet", &second_state));
     QTRY_VERIFY_WITH_TIMEOUT(controller.isWalletOpen("second_wallet"), 5000);
     const auto second_recovery = [&] {
@@ -1280,12 +1302,10 @@ void WalletManagerTests::reopenedWalletRecoversWhileItsCancelledJobWaits()
         }
         return QStringLiteral("closed");
     };
-    QTRY_COMPARE_WITH_TIMEOUT(second_recovery(), QStringLiteral("running"), 5000);
-
-    first_release.release();
-    QTRY_COMPARE_WITH_TIMEOUT(second_scans.load(), 1, 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(second_scans.load(), 2, 5000);
     QTRY_COMPARE_WITH_TIMEOUT(second_recovery(), QString{}, 5000);
     QVERIFY(!PendingImportTime("second_wallet").isValid());
+    first_release.release();
 }
 
 void WalletManagerTests::cancelledImportDiscardsItsWallet()
@@ -3106,6 +3126,473 @@ void WalletManagerTests::backupFileGuardProtectsWalletFolderEndingInASpace()
     QTRY_COMPARE(finished.count(), 2);
     QVERIFY(!finished.at(1).at(3).toString().contains(QStringLiteral("wallets folder")));
 #endif
+}
+
+void WalletManagerTests::loadWalletCallbackDefersHeavyPreparationOffCoreCallback()
+{
+    FakeWallet::State state;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    ConfigureExpectedManagerInitialization(node, loader);
+
+    ManualExecutor manager_executor;
+    ManualExecutor preferences_executor;
+    NodeSession node_session{manager_executor, node};
+    PreferencesStore preferences{preferences_executor};
+    FakeUrlOpener url_opener;
+    WalletManager manager{node_session, preferences, url_opener};
+    manager.initialize();
+    manager_executor.drain();
+    preferences_executor.drain();
+    QCoreApplication::processEvents();
+    QVERIFY(manager.initialized());
+    QVERIFY(loader.captured_load_wallet_fn);
+    QCOMPARE(preferences_executor.pending(), size_t{0});
+
+    std::atomic_bool heavy_called{false};
+    struct RecordingWallet : FakeWallet {
+        std::atomic_bool& heavy;
+        RecordingWallet(State* state, std::atomic_bool& heavy)
+            : FakeWallet("deferred_wallet", state), heavy(heavy) {}
+        bool isCrypted() override { heavy = true; return false; }
+        bool isLocked() override { heavy = true; return false; }
+        CAmount getBalance() override { heavy = true; return 0; }
+        CAmount getAvailableBalance(const wallet::CCoinControl&) override { heavy = true; return 0; }
+        bool canGetAddresses() override { heavy = true; return true; }
+        bool taprootEnabled() override { heavy = true; return true; }
+        OutputType getDefaultAddressType() override { heavy = true; return OutputType::BECH32; }
+        wallet::CWallet* wallet() override { heavy = true; return nullptr; }
+    };
+
+    loader.captured_load_wallet_fn(std::make_unique<RecordingWallet>(&state, heavy_called));
+    QVERIFY(!heavy_called.load());
+    QCOMPARE(preferences_executor.pending(), size_t{0});
+    QVERIFY(state.hasUnload());
+    QVERIFY(!manager.isWalletOpen("deferred_wallet"));
+
+    manager_executor.drain();
+    QCOMPARE(preferences_executor.pending(), size_t{1});
+    QCoreApplication::processEvents();
+    preferences_executor.drain();
+    QCoreApplication::processEvents();
+    QVERIFY(heavy_called.load());
+    QVERIFY(manager.isWalletOpen("deferred_wallet"));
+
+    QSignalSpy drained{&manager, &WalletManager::walletsDrained};
+    manager.beginShutdown();
+    for (int i = 0; i < 4 && drained.empty(); ++i) {
+        manager_executor.drain();
+        preferences_executor.drain();
+        QCoreApplication::processEvents();
+    }
+    QCOMPARE(drained.size(), 1);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+void WalletManagerTests::shutdownWaitsForDelayedInitializationGuiCallbackAndCleansUp()
+{
+    struct InitHandlerLoader : FakeWalletLoader {
+        std::atomic_bool disconnected{false};
+        std::unique_ptr<interfaces::Handler> handleLoadWallet(LoadWalletFn fn) override
+        {
+            ++handle_load_wallet_calls;
+            captured_load_wallet_fn = std::move(fn);
+            return interfaces::MakeCleanupHandler([this] { disconnected = true; });
+        }
+    };
+    struct Probe { std::atomic_bool destroyed{false}; };
+    const auto probe = std::make_shared<Probe>();
+    struct TrackedWallet : FakeWallet {
+        std::shared_ptr<Probe> probe;
+        TrackedWallet(State* state, std::shared_ptr<Probe> probe)
+            : FakeWallet("init_wallet", state), probe(std::move(probe)) {}
+        ~TrackedWallet() override { probe->destroyed = true; }
+    };
+
+    FakeWallet::State state;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    InitHandlerLoader loader;
+    loader.get_wallets_fn = [&] {
+        std::vector<std::unique_ptr<interfaces::Wallet>> wallets;
+        wallets.push_back(std::make_unique<TrackedWallet>(&state, probe));
+        return wallets;
+    };
+    ConfigureExpectedManagerInitialization(node, loader);
+
+    ManualExecutor manager_executor;
+    ManualExecutor preferences_executor;
+    NodeSession node_session{manager_executor, node};
+    PreferencesStore preferences{preferences_executor};
+    FakeUrlOpener url_opener;
+    WalletManager manager{node_session, preferences, url_opener};
+
+    manager.initialize();
+    manager_executor.drain();
+    // Intentionally do not process GUI events yet so initialize()'s PostToGui is delayed.
+    QVERIFY(!manager.initialized());
+
+    QSignalSpy drained{&manager, &WalletManager::walletsDrained};
+    manager.beginShutdown();
+    manager_executor.drain();
+    QVERIFY(drained.empty());
+    QVERIFY(loader.disconnected.load());
+    QVERIFY(probe->destroyed.load());
+
+    QCoreApplication::processEvents();
+    manager_executor.drain();
+    QCoreApplication::processEvents();
+    QVERIFY(drained.empty());
+
+    preferences_executor.drain();
+    QCoreApplication::processEvents();
+    preferences_executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(drained.size(), 1);
+    QVERIFY(!manager.initialized());
+    QVERIFY(manager.openWallets().isEmpty());
+    QVERIFY(!manager.isWalletOpen("init_wallet"));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+void WalletManagerTests::acceptedLoadCompletingAfterClosureRetiresWithoutPublishing()
+{
+    FakeWallet::State state;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    ConfigureExpectedManagerInitialization(node, loader);
+    loader.wallet_dir_entries = {{"late-load", "sqlite"}};
+
+    struct Probe {
+        QSemaphore load_entered, load_release, dtor_entered, dtor_release;
+        std::atomic_bool destroyed{false}, off_gui{false};
+    };
+    const auto probe = std::make_shared<Probe>();
+    const auto gui_thread = QThread::currentThread();
+    struct BlockingDtorWallet : FakeWallet {
+        std::shared_ptr<Probe> probe;
+        QThread* gui;
+        BlockingDtorWallet(State* state, std::shared_ptr<Probe> probe, QThread* gui)
+            : FakeWallet("late-load", state), probe(std::move(probe)), gui(gui) {}
+        ~BlockingDtorWallet() override
+        {
+            probe->off_gui = QThread::currentThread() != gui;
+            probe->dtor_entered.release();
+            probe->dtor_release.acquire();
+            probe->destroyed = true;
+        }
+    };
+    const auto unblock = qScopeGuard([probe] {
+        probe->load_release.release();
+        probe->dtor_release.release();
+    });
+    loader.load_wallet_fn = [&, probe, gui_thread](const std::string&, std::vector<bilingual_str>&) -> util::Result<std::unique_ptr<interfaces::Wallet>> {
+        probe->load_entered.release();
+        probe->load_release.acquire();
+        return std::unique_ptr<interfaces::Wallet>{std::make_unique<BlockingDtorWallet>(&state, probe, gui_thread)};
+    };
+
+    DrainingWalletManager manager(node);
+    manager.initialize();
+    QSignalSpy loaded_spy{&manager, &WalletManager::walletLoadSucceeded};
+    QSignalSpy drained{&manager, &WalletManager::walletsDrained};
+
+    manager.setSelectedWallet("late-load", "sqlite");
+    QTRY_VERIFY_WITH_TIMEOUT(probe->load_entered.available() > 0, 5000);
+
+    manager.beginShutdown();
+    probe->load_release.release();
+    QTRY_VERIFY_WITH_TIMEOUT(probe->dtor_entered.available() > 0, 5000);
+
+    bool heartbeat{false};
+    QTimer::singleShot(0, &manager, [&] { heartbeat = true; });
+    QTRY_VERIFY(heartbeat);
+    QVERIFY(drained.empty());
+
+    probe->dtor_release.release();
+    QTRY_COMPARE_WITH_TIMEOUT(drained.size(), 1, 5000);
+    QVERIFY(probe->destroyed.load());
+    QVERIFY(probe->off_gui.load());
+    QVERIFY(!manager.isWalletOpen("late-load"));
+    QCOMPARE(loaded_spy.count(), 0);
+}
+
+void WalletManagerTests::earlyUnloadBeforeAdoptionRetiresWalletWithoutPublishing()
+{
+    FakeWallet::State state;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    ConfigureExpectedManagerInitialization(node, loader);
+
+    struct Probe {
+        QSemaphore prep_entered, prep_release;
+        std::atomic_bool destroyed{false}, off_gui{false};
+    };
+    const auto probe = std::make_shared<Probe>();
+    const auto gui_thread = QThread::currentThread();
+    const auto unblock = qScopeGuard([probe] { probe->prep_release.release(); });
+    struct EarlyUnloadWallet : FakeWallet {
+        std::shared_ptr<Probe> probe;
+        QThread* gui;
+        EarlyUnloadWallet(State* state, std::shared_ptr<Probe> probe, QThread* gui)
+            : FakeWallet("early-unload", state), probe(std::move(probe)), gui(gui) {}
+        CAmount getBalance() override
+        {
+            probe->prep_entered.release();
+            probe->prep_release.acquire();
+            return 0;
+        }
+        ~EarlyUnloadWallet() override
+        {
+            probe->off_gui = QThread::currentThread() != gui;
+            probe->destroyed = true;
+        }
+    };
+
+    DrainingWalletManager manager(node);
+    manager.initialize();
+    QSignalSpy open_wallets_spy{&manager, &WalletManager::openWalletsChanged};
+
+    QVERIFY(loader.captured_load_wallet_fn);
+    loader.captured_load_wallet_fn(std::make_unique<EarlyUnloadWallet>(&state, probe, gui_thread));
+    QTRY_VERIFY_WITH_TIMEOUT(probe->prep_entered.available() > 0, 5000);
+    QVERIFY(state.hasUnload());
+
+    state.notifyUnload();
+    probe->prep_release.release();
+    QTRY_VERIFY_WITH_TIMEOUT(probe->destroyed.load(), 5000);
+    QVERIFY(probe->off_gui.load());
+
+    QSignalSpy drained{&manager, &WalletManager::walletsDrained};
+    manager.beginShutdown();
+    QTRY_COMPARE_WITH_TIMEOUT(drained.size(), 1, 5000);
+    QVERIFY(!manager.isWalletOpen("early-unload"));
+    QVERIFY(manager.openWallets().isEmpty());
+    QCOMPARE(open_wallets_spy.count(), 0);
+}
+
+void WalletManagerTests::migrationRollbackWithoutShutdownUnblocksViaEarlyUnload()
+{
+    FakeWallet::State state;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    ConfigureExpectedManagerInitialization(node, loader);
+    loader.wallet_dir_entries = {{"legacy_wallet", "bdb"}};
+
+    struct Probe {
+        QSemaphore rollback_unblocked;
+        std::atomic_bool destroyed{false}, off_gui{false}, unblocked{false};
+    };
+    const auto probe = std::make_shared<Probe>();
+    const auto gui_thread = QThread::currentThread();
+    struct RollbackWallet : FakeWallet {
+        std::shared_ptr<Probe> probe;
+        QThread* gui;
+        RollbackWallet(State* state, std::shared_ptr<Probe> probe, QThread* gui)
+            : FakeWallet("legacy_wallet_watchonly", state), probe(std::move(probe)), gui(gui) {}
+        ~RollbackWallet() override
+        {
+            probe->off_gui = QThread::currentThread() != gui;
+            probe->destroyed = true;
+            probe->rollback_unblocked.release();
+        }
+    };
+    loader.migrate_wallet_fn = [&, probe, gui_thread](const std::string&, const SecureString&, bool) -> util::Result<interfaces::WalletMigrationResult> {
+        loader.captured_load_wallet_fn(std::make_unique<RollbackWallet>(&state, probe, gui_thread));
+        state.notifyUnload();
+        probe->unblocked = probe->rollback_unblocked.tryAcquire(1, 5000);
+        return util::Error{Untranslated("Migration rolled back")};
+    };
+
+    DrainingWalletManager manager(node);
+    manager.initialize();
+    QSignalSpy migration_failed{&manager, &WalletManager::walletMigrationFailed};
+
+    manager.migrateWallet("legacy_wallet", "");
+    QTRY_COMPARE_WITH_TIMEOUT(migration_failed.count(), 1, 5000);
+    QVERIFY(probe->unblocked.load());
+    QVERIFY(probe->destroyed.load());
+    QVERIFY(probe->off_gui.load());
+    QVERIFY(!manager.isWalletOpen("legacy_wallet_watchonly"));
+}
+
+void WalletManagerTests::duplicateWalletLoadRetiresDuplicateOffGuiAndDrains()
+{
+    FakeWallet::State alpha_state;
+    FakeWallet::State duplicate_state;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    loader.get_wallets_fn = [&] {
+        std::vector<std::unique_ptr<interfaces::Wallet>> wallets;
+        wallets.push_back(std::make_unique<FakeWallet>("alpha_wallet", &alpha_state));
+        return wallets;
+    };
+    ConfigureExpectedManagerInitialization(node, loader);
+
+    struct Probe {
+        QSemaphore dtor_entered, dtor_release;
+        std::atomic_bool destroyed{false}, off_gui{false};
+    };
+    const auto probe = std::make_shared<Probe>();
+    const auto gui_thread = QThread::currentThread();
+    const auto unblock = qScopeGuard([probe] { probe->dtor_release.release(); });
+    struct DuplicateWallet : FakeWallet {
+        std::shared_ptr<Probe> probe;
+        QThread* gui;
+        DuplicateWallet(State* state, std::shared_ptr<Probe> probe, QThread* gui)
+            : FakeWallet("alpha_wallet", state), probe(std::move(probe)), gui(gui) {}
+        ~DuplicateWallet() override
+        {
+            probe->off_gui = QThread::currentThread() != gui;
+            probe->dtor_entered.release();
+            probe->dtor_release.acquire();
+            probe->destroyed = true;
+        }
+    };
+
+    DrainingWalletManager manager(node);
+    manager.initialize();
+    QCOMPARE(manager.openWallets().size(), 1);
+
+    loader.captured_load_wallet_fn(std::make_unique<DuplicateWallet>(&duplicate_state, probe, gui_thread));
+    QTRY_VERIFY_WITH_TIMEOUT(probe->dtor_entered.available() > 0, 5000);
+    QCOMPARE(manager.openWallets().size(), 1);
+
+    QSignalSpy drained{&manager, &WalletManager::walletsDrained};
+    manager.beginShutdown();
+    bool heartbeat{false};
+    QTimer::singleShot(0, &manager, [&] { heartbeat = true; });
+    QTRY_VERIFY(heartbeat);
+    QVERIFY(drained.empty());
+
+    probe->dtor_release.release();
+    QTRY_COMPARE_WITH_TIMEOUT(drained.size(), 1, 5000);
+    QVERIFY(probe->destroyed.load());
+    QVERIFY(probe->off_gui.load());
+}
+
+void WalletManagerTests::lateNotificationAfterFailedWatchOnlyCreateNeverPublishes()
+{
+    FakeWallet::State returned_state;
+    FakeWallet::State notified_state;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    ConfigureExpectedManagerInitialization(node, loader);
+
+    struct Probe { std::atomic_bool destroyed{false}, off_gui{false}; };
+    const auto notified_probe = std::make_shared<Probe>();
+    const auto gui_thread = QThread::currentThread();
+    struct NotifiedWallet : FakeWallet {
+        std::shared_ptr<Probe> probe;
+        QThread* gui;
+        NotifiedWallet(const std::string& name, State* state, std::shared_ptr<Probe> probe, QThread* gui)
+            : FakeWallet(name, state), probe(std::move(probe)), gui(gui) {}
+        ~NotifiedWallet() override
+        {
+            probe->off_gui = QThread::currentThread() != gui;
+            probe->destroyed = true;
+        }
+    };
+
+    loader.create_wallet_fn = [&, notified_probe, gui_thread](const std::string& name,
+                                                              const SecureString&,
+                                                              uint64_t,
+                                                              std::vector<bilingual_str>&) {
+        loader.captured_load_wallet_fn(std::make_unique<NotifiedWallet>(name, &notified_state, notified_probe, gui_thread));
+        return util::Result<std::unique_ptr<interfaces::Wallet>>{
+            std::make_unique<FakeWallet>(name, &returned_state)};
+    };
+
+    DrainingWalletManager manager(node);
+    manager.initialize();
+    QSignalSpy create_spy{&manager, &WalletManager::walletCreateSucceeded};
+    QSignalSpy error_spy{&manager, &WalletManager::walletLoadErrorChanged};
+
+    manager.createWatchOnlyWallet("watch_only", VALID_XPUB, 0, "bech32");
+    QTRY_COMPARE_WITH_TIMEOUT(error_spy.count(), 1, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!manager.walletLoadInProgress(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(notified_probe->destroyed.load(), 5000);
+    QVERIFY(notified_probe->off_gui.load());
+    QCOMPARE(returned_state.remove_calls.load(), 1);
+    QVERIFY(!manager.isWalletLoaded());
+    QVERIFY(!manager.isWalletOpen("watch_only"));
+    QCOMPARE(create_spy.count(), 0);
+}
+
+void WalletManagerTests::watchOnlyCreateCompletingDuringShutdownRetiresSessionBeforeDrain()
+{
+    FakeWallet::State state;
+    state.import_succeeds = true;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    ConfigureExpectedManagerInitialization(node, loader);
+
+    struct Probe {
+        QSemaphore import_entered, import_release, dtor_entered, dtor_release;
+        std::atomic_bool destroyed{false}, off_gui{false};
+    };
+    const auto probe = std::make_shared<Probe>();
+    const auto gui_thread = QThread::currentThread();
+    const auto unblock = qScopeGuard([probe] {
+        probe->import_release.release();
+        probe->dtor_release.release();
+    });
+    state.on_import = [probe] {
+        probe->import_entered.release();
+        probe->import_release.acquire();
+    };
+    struct BlockingDtorWallet : FakeWallet {
+        std::shared_ptr<Probe> probe;
+        QThread* gui;
+        BlockingDtorWallet(const std::string& name, State* state, std::shared_ptr<Probe> probe, QThread* gui)
+            : FakeWallet(name, state), probe(std::move(probe)), gui(gui) {}
+        ~BlockingDtorWallet() override
+        {
+            probe->off_gui = QThread::currentThread() != gui;
+            probe->dtor_entered.release();
+            probe->dtor_release.acquire();
+            probe->destroyed = true;
+        }
+    };
+
+    loader.create_wallet_fn = [&, probe, gui_thread](const std::string& name,
+                                                     const SecureString&,
+                                                     uint64_t,
+                                                     std::vector<bilingual_str>&) {
+        return util::Result<std::unique_ptr<interfaces::Wallet>>{
+            std::make_unique<BlockingDtorWallet>(name, &state, probe, gui_thread)};
+    };
+
+    DrainingWalletManager manager(node);
+    manager.initialize();
+    QSignalSpy create_spy{&manager, &WalletManager::walletCreateSucceeded};
+    QSignalSpy drained{&manager, &WalletManager::walletsDrained};
+
+    manager.createWatchOnlyWallet("watch_only", VALID_XPUB, 0, "bech32");
+    QTRY_VERIFY_WITH_TIMEOUT(probe->import_entered.available() > 0, 5000);
+
+    manager.beginShutdown();
+    probe->import_release.release();
+    QTRY_VERIFY_WITH_TIMEOUT(probe->dtor_entered.available() > 0, 5000);
+
+    bool heartbeat{false};
+    QTimer::singleShot(0, &manager, [&] { heartbeat = true; });
+    QTRY_VERIFY(heartbeat);
+    QVERIFY(drained.empty());
+
+    probe->dtor_release.release();
+    QTRY_COMPARE_WITH_TIMEOUT(drained.size(), 1, 5000);
+    QVERIFY(probe->destroyed.load());
+    QVERIFY(probe->off_gui.load());
+    QVERIFY(!manager.isWalletOpen("watch_only"));
+    QCOMPARE(create_spy.count(), 0);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

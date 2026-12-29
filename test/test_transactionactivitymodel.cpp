@@ -29,7 +29,7 @@
 
 namespace {
 using Model = TransactionActivityModel;
-using Proxy = ActivityFilterProxyModel;
+using ActivityProxy = ActivityFilterProxyModel;
 
 struct Output { CAmount amount; bool mine; bool change{false}; unsigned char key{1}; };
 
@@ -540,10 +540,11 @@ void TransactionActivityModelTests::deletingWalletDoesNotWaitForActivityReads()
     Q_EMIT f.wallet->walletUnloaded();
     QVERIFY(!model->loading());
     // A synchronous join here would deadlock: release happens after deletion.
+    // The WalletSession QObject is destroyed immediately on the GUI thread while
+    // its private State keeps the wallet handle alive until the read finishes.
     f.wallet.reset();
-    QVERIFY(!lifetime.expired());
+    QVERIFY(lifetime.expired());
     gate->release.release();
-    QTRY_VERIFY(lifetime.expired());
     QCOMPARE(changes.count(), 0);
 }
 
@@ -622,11 +623,11 @@ void TransactionActivityModelTests::confirmationUpdatesAreBatchedAndPreserveAmou
     Fixture f;
     for (int i = 0; i < 2000; ++i) f.state->put(MakeTx({{100'000, true}}, {{99'000 - i, false}}), 6);
     auto* source = f.model();
-    Proxy proxy;
+    ActivityProxy proxy;
     proxy.setSourceModel(source);
     QSignalSpy changes(source, &Model::dataChanged);
-    QSignalSpy pending(&proxy, &Proxy::pendingBalanceChanged);
-    QSignalSpy maximum(&proxy, &Proxy::availableMaxAmountChanged);
+    QSignalSpy pending(&proxy, &ActivityProxy::pendingBalanceChanged);
+    QSignalSpy maximum(&proxy, &ActivityProxy::availableMaxAmountChanged);
     const auto before = proxy.availableMaxAmount();
     for (auto& [id, status] : f.state->statuses) ++status.depth_in_main_chain;
     source->refreshStatuses();
@@ -861,7 +862,7 @@ void TransactionActivityModelTests::filtersWholeTransactionsAndExportsParentImpa
     const auto mixed = MakeTx({{100'000, true}, {50'000, false}}, {{120'000, false}, {29'000, true, true, 2}}, Time(8, 12, 22));
     f.state->put(mixed);
     f.state->labels[Address(mixed, 1).toStdString()] = "Savings";
-    Proxy proxy;
+    ActivityProxy proxy;
     proxy.setSourceModel(f.model());
     QAbstractItemModelTester tester(&proxy, QAbstractItemModelTester::FailureReportingMode::QtTest);
     proxy.setSearchText("savings");
@@ -873,12 +874,12 @@ void TransactionActivityModelTests::filtersWholeTransactionsAndExportsParentImpa
     QCOMPARE(actions[0].toMap().value("source").toInt(), int(Model::WalletInputs));
     QCOMPARE(actions[0].toMap().value("inputs").toList().size(), 1);
     QCOMPARE(actions[1].toMap().value("amount").toString(), QString("+0.00029000 BTC"));
-    for (auto type : {Proxy::Sent, Proxy::Received, Proxy::Multiple}) {
+    for (auto type : {ActivityProxy::Sent, ActivityProxy::Received, ActivityProxy::Multiple}) {
         proxy.setTypeFilter(type);
         QCOMPARE(proxy.rowCount(), 1);
         QCOMPARE(proxy.index(0, 0).data(Model::ActionsRole).toList(), actions);
     }
-    proxy.setTypeFilters({Proxy::Sent, Proxy::Received, Proxy::Multiple});
+    proxy.setTypeFilters({ActivityProxy::Sent, ActivityProxy::Received, ActivityProxy::Multiple});
     QCOMPARE(proxy.rowCount(), 1); // Matching several selected types never duplicates a parent.
     QCOMPARE(proxy.index(0, 0).data(Model::ActionsRole).toList(), actions);
     QVERIFY(proxy.setAmountRange(71'000, 71'000));
@@ -905,7 +906,7 @@ void TransactionActivityModelTests::filtersWholeTransactionsAndExportsParentImpa
     QVERIFY(csv.contains(Address(mixed, 1).toUtf8()));
     QVERIFY(csv.contains("Multiple actions"));
     QVERIFY(csv.contains("-0.00071000"));
-    proxy.setTypeFilter(Proxy::Mined);
+    proxy.setTypeFilter(ActivityProxy::Mined);
     QCOMPARE(proxy.rowCount(), 0);
 }
 
@@ -916,7 +917,7 @@ void TransactionActivityModelTests::exportsBatchActionsWithoutDuplicatingFees()
     f.state->put(batch);
     f.state->labels[Address(batch, 0).toStdString()] = "=Bob";
     f.state->labels[Address(batch, 1).toStdString()] = "Alice, savings";
-    Proxy proxy;
+    ActivityProxy proxy;
     proxy.setSourceModel(f.model());
     proxy.setDisplayUnit(3);
     proxy.setSearchText("Alice"); // Export every action of the matching transaction.
@@ -953,27 +954,27 @@ void TransactionActivityModelTests::groupsPendingMonthsAndDaysAndCountsParents()
     f.state->put(august);
     f.state->put(september, 0);
     f.request(Request(1, "unpaid-address"));
-    Proxy proxy;
+    ActivityProxy proxy;
     proxy.setSourceModel(f.model());
     QCOMPARE(proxy.count(), 4);
     QCOMPARE(proxy.transactionCount(), 3);
     QCOMPARE(proxy.requestCount(), 1);
-    QCOMPARE(proxy.index(0, 0).data(Proxy::SectionKeyRole).toString(), QString("pending"));
-    QCOMPARE(proxy.index(1, 0).data(Proxy::SectionKeyRole).toString(), QString("pending"));
-    QCOMPARE(proxy.index(2, 0).data(Proxy::SectionKeyRole).toString(), QString("pending"));
+    QCOMPARE(proxy.index(0, 0).data(ActivityProxy::SectionKeyRole).toString(), QString("pending"));
+    QCOMPARE(proxy.index(1, 0).data(ActivityProxy::SectionKeyRole).toString(), QString("pending"));
+    QCOMPARE(proxy.index(2, 0).data(ActivityProxy::SectionKeyRole).toString(), QString("pending"));
     QCOMPARE(proxy.index(0, 0).data(Model::TxidRole).toString(), Id(september));
-    QCOMPARE(proxy.index(3, 0).data(Proxy::SectionKeyRole).toString(), QString("2026-08"));
-    proxy.setGroupBy(Proxy::Day);
-    QCOMPARE(Find(proxy, Id(august)).data(Proxy::SectionKeyRole).toString(), QString("2026-08-13"));
-    QCOMPARE(Find(proxy, Id(august)).data(Proxy::DateTimeLabelRole).toString(), QLocale().toString(QDateTime::fromSecsSinceEpoch(august.time), QLocale().timeFormat(QLocale::ShortFormat)));
-    QCOMPARE(Find(proxy, Id(incoming)).data(Proxy::SectionKeyRole).toString(), QString("pending"));
-    QVERIFY(Find(proxy, Id(incoming)).data(Proxy::DateTimeLabelRole).toString().contains("12"));
+    QCOMPARE(proxy.index(3, 0).data(ActivityProxy::SectionKeyRole).toString(), QString("2026-08"));
+    proxy.setGroupBy(ActivityProxy::Day);
+    QCOMPARE(Find(proxy, Id(august)).data(ActivityProxy::SectionKeyRole).toString(), QString("2026-08-13"));
+    QCOMPARE(Find(proxy, Id(august)).data(ActivityProxy::DateTimeLabelRole).toString(), QLocale().toString(QDateTime::fromSecsSinceEpoch(august.time), QLocale().timeFormat(QLocale::ShortFormat)));
+    QCOMPARE(Find(proxy, Id(incoming)).data(ActivityProxy::SectionKeyRole).toString(), QString("pending"));
+    QVERIFY(Find(proxy, Id(incoming)).data(ActivityProxy::DateTimeLabelRole).toString().contains("12"));
     f.state->statuses[incoming.tx->GetHash()].depth_in_main_chain = 1;
     f.model()->refreshStatuses();
     Wait(f.model());
-    QCOMPARE(Find(proxy, Id(incoming)).data(Proxy::SectionKeyRole).toString(), QString("2026-08-12"));
+    QCOMPARE(Find(proxy, Id(incoming)).data(ActivityProxy::SectionKeyRole).toString(), QString("2026-08-12"));
     QCOMPARE(proxy.index(0, 0).data(Model::TxidRole).toString(), Id(september));
-    proxy.setTypeFilter(Proxy::Sent);
+    proxy.setTypeFilter(ActivityProxy::Sent);
     QCOMPARE(proxy.transactionCount(), 2);
     QCOMPARE(proxy.requestCount(), 0);
     QCOMPARE(proxy.count(), 2); // The batch's two children count as one.
@@ -992,7 +993,7 @@ void TransactionActivityModelTests::groupsTransactionsInPendingUntilFirstConfirm
     };
     for (const auto& tx : transactions) f.state->put(tx, 0);
     auto* source = f.model();
-    Proxy proxy;
+    ActivityProxy proxy;
     proxy.setSourceModel(source);
     QCOMPARE(proxy.transactionCount(), int(transactions.size()));
 
@@ -1003,7 +1004,7 @@ void TransactionActivityModelTests::groupsTransactionsInPendingUntilFirstConfirm
         for (const auto& tx : transactions) {
             const auto row = Find(proxy, Id(tx));
             QCOMPARE(row.data(Model::IsPendingRole).toBool(), depth == 0);
-            QCOMPARE(row.data(Proxy::SectionKeyRole).toString(), depth == 0 ? QString("pending") : QString("2026-09"));
+            QCOMPARE(row.data(ActivityProxy::SectionKeyRole).toString(), depth == 0 ? QString("pending") : QString("2026-09"));
         }
     }
 }
@@ -1020,20 +1021,20 @@ void TransactionActivityModelTests::totalsPendingWalletImpactWithoutRequests()
     f.state->put(confirmed, 1);
     f.request(Request(1, "unpaid-address", "Invoice", 1'000'000));
     auto* source = f.model();
-    Proxy proxy;
+    ActivityProxy proxy;
     proxy.setSourceModel(source);
-    QSignalSpy changed(&proxy, &Proxy::pendingBalanceChanged);
+    QSignalSpy changed(&proxy, &ActivityProxy::pendingBalanceChanged);
     QCOMPARE(proxy.pendingBalanceSat(), -52'000); // Includes the batch fee, once.
     proxy.setDisplayUnit(3);
     QCOMPARE(proxy.pendingBalance(), QLocale().toString(qint64{-52'000}) + " sats");
     QVERIFY(!changed.empty());
 
-    proxy.setTypeFilter(Proxy::Received);
+    proxy.setTypeFilter(ActivityProxy::Received);
     QCOMPARE(proxy.pendingBalanceSat(), 49'000);
     QCOMPARE(proxy.pendingBalance(), QLocale().positiveSign() + QLocale().toString(qint64{49'000}) + " sats");
-    proxy.setTypeFilter(Proxy::PaymentRequest);
+    proxy.setTypeFilter(ActivityProxy::PaymentRequest);
     QCOMPARE(proxy.pendingBalanceSat(), 0);
-    proxy.setTypeFilter(Proxy::TypeAll);
+    proxy.setTypeFilter(ActivityProxy::TypeAll);
     QCOMPARE(proxy.pendingBalanceSat(), -52'000);
 
     changed.clear();
@@ -1065,9 +1066,9 @@ void TransactionActivityModelTests::movesReplacedBatchToHistoryAndKeepsReplaceme
         {{60'000, false}, {40'000, false, false, 2}, {18'000, true, true, 3}}, Time(9, 15, 13));
     f.state->put(original, 0);
     auto* source = f.model();
-    Proxy proxy;
+    ActivityProxy proxy;
     proxy.setSourceModel(source);
-    QCOMPARE(Find(proxy, Id(original)).data(Proxy::SectionKeyRole).toString(), QString("pending"));
+    QCOMPARE(Find(proxy, Id(original)).data(ActivityProxy::SectionKeyRole).toString(), QString("pending"));
 
     original.replaced_by_txid = Txid::FromHex(Id(replacement).toStdString());
     replacement.replaces_txid = Txid::FromHex(Id(original).toStdString());
@@ -1078,13 +1079,13 @@ void TransactionActivityModelTests::movesReplacedBatchToHistoryAndKeepsReplaceme
     QTRY_COMPARE(proxy.transactionCount(), 2);
     QVERIFY(Find(proxy, Id(original)).data(Model::IsInactiveRole).toBool());
     QVERIFY(!Find(proxy, Id(original)).data(Model::IsPendingRole).toBool());
-    QCOMPARE(Find(proxy, Id(original)).data(Proxy::SectionKeyRole).toString(), QString("2026-09"));
-    QCOMPARE(Find(proxy, Id(replacement)).data(Proxy::SectionKeyRole).toString(), QString("pending"));
+    QCOMPARE(Find(proxy, Id(original)).data(ActivityProxy::SectionKeyRole).toString(), QString("2026-09"));
+    QCOMPARE(Find(proxy, Id(replacement)).data(ActivityProxy::SectionKeyRole).toString(), QString("pending"));
     QCOMPARE(proxy.index(0, 0).data(Model::TxidRole).toString(), Id(replacement));
     QCOMPARE(Find(proxy, Id(replacement)).data(Model::ActionCountRole).toInt(), 2);
-    proxy.setGroupBy(Proxy::Day);
-    QCOMPARE(Find(proxy, Id(original)).data(Proxy::SectionKeyRole).toString(), QString("2026-09-15"));
-    QCOMPARE(Find(proxy, Id(replacement)).data(Proxy::SectionKeyRole).toString(), QString("pending"));
+    proxy.setGroupBy(ActivityProxy::Day);
+    QCOMPARE(Find(proxy, Id(original)).data(ActivityProxy::SectionKeyRole).toString(), QString("2026-09-15"));
+    QCOMPARE(Find(proxy, Id(replacement)).data(ActivityProxy::SectionKeyRole).toString(), QString("pending"));
 
     QTemporaryDir dir;
     const auto path = dir.filePath("replaced.csv");
@@ -1106,7 +1107,7 @@ void TransactionActivityModelTests::movesReplacedBatchToHistoryAndKeepsReplaceme
     f.state->statuses[replacement.tx->GetHash()].depth_in_main_chain = 1;
     source->refreshStatuses();
     Wait(source);
-    QCOMPARE(Find(proxy, Id(replacement)).data(Proxy::SectionKeyRole).toString(), QString("2026-09-15"));
+    QCOMPARE(Find(proxy, Id(replacement)).data(ActivityProxy::SectionKeyRole).toString(), QString("2026-09-15"));
 
     // An original that confirms must not be zeroed by stale replacement metadata.
     f.state->statuses[original.tx->GetHash()].depth_in_main_chain = 6;
@@ -1139,9 +1140,9 @@ void TransactionActivityModelTests::associatesRequestsPerOutputAndUpdatesLive()
     QVERIFY(actions[1].toMap().value("paymentRequests").toList().isEmpty());
     QCOMPARE(actions[0].toMap().value("label").toString(), QString("Rent"));
     QCOMPARE(source->transactionDetails(Id(tx)).value("paymentRequests").toList().size(), 1);
-    Proxy proxy;
+    ActivityProxy proxy;
     proxy.setSourceModel(source);
-    proxy.setTypeFilter(Proxy::PaymentRequest);
+    proxy.setTypeFilter(ActivityProxy::PaymentRequest);
     QCOMPARE(proxy.rowCount(), 1); // Paid request is represented by its transaction.
     request.recipient.noteSelf = "September rent";
     f.request(request);
@@ -1167,7 +1168,7 @@ void TransactionActivityModelTests::usesPrivateRequestNotesWithoutChangingStored
     request.recipient.noteSelf = "Private September rent";
     f.request(request);
     QCOMPARE(source->index(0).data(Model::LabelRole).toString(), QString("Private September rent"));
-    Proxy proxy;
+    ActivityProxy proxy;
     proxy.setSourceModel(source);
     proxy.setSearchText("Private September");
     QCOMPARE(proxy.rowCount(), 1);
@@ -1277,9 +1278,9 @@ void TransactionActivityModelTests::sharesAddressAssociationsWithoutDuplicatingP
     f.wallet->receiveRequests()->setEntries({Request(3, "another-address", "New request", 100)});
     QCOMPARE(source->requestCount(), 1);
     QVERIFY(!Find(*source, Id(tx)).data(Model::HasPaymentRequestRole).toBool());
-    Proxy proxy;
+    ActivityProxy proxy;
     proxy.setSourceModel(source);
-    proxy.setTypeFilter(Proxy::PaymentRequest);
+    proxy.setTypeFilter(ActivityProxy::PaymentRequest);
     proxy.setMinAmount(101);
     QCOMPARE(proxy.rowCount(), 0);
     proxy.setMinAmount(100);
@@ -1407,13 +1408,13 @@ void TransactionActivityModelTests::recognizesSelfSendToPaymentRequest()
     QCOMPARE(actions[0].toMap().value("amountSat").toLongLong(), 60'000);
     QCOMPARE(actions[0].toMap().value("direction").toInt(), int(Model::InternalAction));
     QVERIFY(actions[0].toMap().value("hasPaymentRequest").toBool());
-    Proxy proxy;
+    ActivityProxy proxy;
     proxy.setSourceModel(model);
-    proxy.setTypeFilter(Proxy::Split);
+    proxy.setTypeFilter(ActivityProxy::Split);
     QCOMPARE(proxy.rowCount(), 0);
-    proxy.setTypeFilter(Proxy::Consolidation);
+    proxy.setTypeFilter(ActivityProxy::Consolidation);
     QCOMPARE(proxy.rowCount(), 0);
-    proxy.setTypeFilter(Proxy::SentToSelf);
+    proxy.setTypeFilter(ActivityProxy::SentToSelf);
     QCOMPARE(proxy.rowCount(), 1);
 }
 
@@ -1427,24 +1428,24 @@ void TransactionActivityModelTests::handlesInternalAndMinedTypes()
     mined.is_coinbase = true;
     for (const auto& tx : {consolidation, split, internal, mined}) f.state->put(tx);
     f.state->statuses[mined.tx->GetHash()].blocks_to_maturity = 94;
-    Proxy proxy;
+    ActivityProxy proxy;
     proxy.setSourceModel(f.model());
-    proxy.setTypeFilter(Proxy::SentToSelf);
+    proxy.setTypeFilter(ActivityProxy::SentToSelf);
     QCOMPARE(proxy.rowCount(), 3);
     QVERIFY(Find(proxy, Id(consolidation)).isValid());
     QVERIFY(Find(proxy, Id(split)).isValid());
     QVERIFY(Find(proxy, Id(internal)).isValid());
     QVERIFY(!Find(proxy, Id(mined)).isValid());
-    proxy.setTypeFilter(Proxy::Consolidation);
+    proxy.setTypeFilter(ActivityProxy::Consolidation);
     QCOMPARE(proxy.rowCount(), 1);
     QCOMPARE(proxy.index(0, 0).data(Model::NetAmountSatRole).toLongLong(), -1'000);
     QCOMPARE(proxy.index(0, 0).data(Model::ActionsRole).toList()[0].toMap().value("amountSat").toLongLong(), 99'000);
     QVERIFY(proxy.index(0, 0).data(Model::LabelRole).toString().isEmpty());
-    proxy.setTypeFilter(Proxy::Split);
+    proxy.setTypeFilter(ActivityProxy::Split);
     QCOMPARE(proxy.rowCount(), 1);
     QCOMPARE(proxy.index(0, 0).data(Model::ActionCountRole).toInt(), 2);
     QVERIFY(proxy.index(0, 0).data(Model::LabelRole).toString().isEmpty());
-    proxy.setTypeFilter(Proxy::Mined);
+    proxy.setTypeFilter(ActivityProxy::Mined);
     QCOMPARE(proxy.rowCount(), 1);
     QCOMPARE(proxy.index(0, 0).data(Model::StatusRole).toInt(), int(Transaction::Immature));
     QCOMPARE(proxy.index(0, 0).data(Model::BlocksToMaturityRole).toInt(), 94);
@@ -1484,7 +1485,7 @@ void TransactionActivityModelTests::evictedUnconfirmedPaymentBecomesInactiveAndR
     f.request(Request(1, Address(tx), "Invoice 1"));
 
     auto* source = f.model();
-    Proxy proxy;
+    ActivityProxy proxy;
     proxy.setSourceModel(source);
     QCOMPARE(source->requestCount(), 0);
     QCOMPARE(proxy.pendingBalanceSat(), qint64{49'000});

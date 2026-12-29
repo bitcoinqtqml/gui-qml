@@ -7,6 +7,7 @@
 #include <net_processing.h>
 #include <qml/initexecutor.h>
 #include <qml/shutdowncoordinator.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/mocknode.h>
 #include <util/translation.h>
 
@@ -72,6 +73,12 @@ private Q_SLOTS:
     void interruptionBypassesBlockedInitialization();
     void shutdownWaitsForInterruptionAndEveryParticipant();
     void portMappingDrainsBeforeSingleInterruption();
+    void shutdownPollingDetectsShutdownWithPausedWorkers();
+    void shutdownPollingStopsOnInterruptShutdownAndRunawayException();
+    void finalShutdownRunsAfterNodeSessionClosedAndRejectsNewWork();
+    void walletDisabledShutdownDrainsNodeSessionAndCallsAppShutdownOnce();
+    void nodeSessionRejectsUnownedExecutorAndDrainsAllDomainsBeforeClosed();
+    void nodeSessionDestroysOnGuiThreadWhileWorkerHoldsState();
 };
 
 void QmlInitExecutorApiTests::initTestCase()
@@ -101,7 +108,7 @@ void QmlInitExecutorApiTests::initializeEmitsResultAndRunsOffMainThread()
 
     TestNodeSession ts{node};
 
-    QmlInitExecutor executor{ts.session};
+    QmlInitExecutor executor{ts.session, node};
     QSignalSpy initialize_spy(&executor, &QmlInitExecutor::initializeResult);
     QSignalSpy runaway_spy(&executor, &QmlInitExecutor::runawayException);
 
@@ -138,7 +145,7 @@ void QmlInitExecutorApiTests::initializeEmitsUnsuccessfulResult()
     node.ExpectNoCalls(node.calls.isInitialBlockDownload);
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     TestNodeSession ts{node};
-    QmlInitExecutor executor{ts.session};
+    QmlInitExecutor executor{ts.session, node};
     QSignalSpy initialize_spy(&executor, &QmlInitExecutor::initializeResult);
     QSignalSpy runaway_spy(&executor, &QmlInitExecutor::runawayException);
     executor.initialize();
@@ -163,7 +170,7 @@ void QmlInitExecutorApiTests::fatalInitializationRejectsPendingAndLaterShutdown(
     node.ExpectNoCalls(node.calls.appShutdown);
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     TestNodeSession ts{node};
-    QmlInitExecutor executor{ts.session};
+    QmlInitExecutor executor{ts.session, node};
     const auto release_workers = qScopeGuard([&] { release_init.release(); release_interrupt.release(); });
     QmlShutdownCoordinator coordinator{executor};
     QSignalSpy runaway_spy(&executor, &QmlInitExecutor::runawayException);
@@ -215,7 +222,7 @@ void QmlInitExecutorApiTests::queuedShutdownAfterInitialization()
     node.ExpectExactly(node.calls.appShutdown, fatal ? 0 : 1);
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     TestNodeSession ts{node};
-    QmlInitExecutor executor{ts.session};
+    QmlInitExecutor executor{ts.session, node};
     const auto unblock = qScopeGuard([&] { release.release(); });
     QmlShutdownCoordinator coordinator{executor};
     QSignalSpy initialized{&executor, &QmlInitExecutor::initializeResult};
@@ -257,7 +264,7 @@ void QmlInitExecutorApiTests::initializeReportsShutdownRequest()
     node.shutdown_requested_fn = [&] { return shutdown_requested.load(); };
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     TestNodeSession ts{node};
-    QmlInitExecutor executor{ts.session};
+    QmlInitExecutor executor{ts.session, node};
     QSignalSpy initialize_spy(&executor, &QmlInitExecutor::initializeResult);
     executor.initialize();
 
@@ -282,7 +289,7 @@ void QmlInitExecutorApiTests::initializeEmitsRunawayExceptionOnFailure()
     node.ExpectNoCalls(node.calls.shutdownRequested);
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     TestNodeSession ts{node};
-    QmlInitExecutor executor{ts.session};
+    QmlInitExecutor executor{ts.session, node};
     QSignalSpy initialize_spy(&executor, &QmlInitExecutor::initializeResult);
     QSignalSpy runaway_spy(&executor, &QmlInitExecutor::runawayException);
 
@@ -312,7 +319,7 @@ void QmlInitExecutorApiTests::shutdownEmitsResultAndRunsOffMainThread()
 
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     TestNodeSession ts{node};
-    QmlInitExecutor executor{ts.session};
+    QmlInitExecutor executor{ts.session, node};
     QSignalSpy initialize_spy(&executor, &QmlInitExecutor::initializeResult);
     QSignalSpy shutdown_spy(&executor, &QmlInitExecutor::shutdownResult);
     QSignalSpy runaway_spy(&executor, &QmlInitExecutor::runawayException);
@@ -339,7 +346,7 @@ void QmlInitExecutorApiTests::shutdownEmitsRunawayExceptionOnFailure()
 
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     TestNodeSession ts{node};
-    QmlInitExecutor executor{ts.session};
+    QmlInitExecutor executor{ts.session, node};
     QSignalSpy initialize_spy(&executor, &QmlInitExecutor::initializeResult);
     QSignalSpy shutdown_spy(&executor, &QmlInitExecutor::shutdownResult);
     QSignalSpy runaway_spy(&executor, &QmlInitExecutor::runawayException);
@@ -375,7 +382,7 @@ void QmlInitExecutorApiTests::interruptionBypassesBlockedInitialization()
     node.app_shutdown_fn = [] {};
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     TestNodeSession ts{node};
-    QmlInitExecutor executor{ts.session};
+    QmlInitExecutor executor{ts.session, node};
     const auto unblock = qScopeGuard([&] { release.release(); });
     QSignalSpy initialized{&executor, &QmlInitExecutor::initializeResult};
     QSignalSpy interrupted{&executor, &QmlInitExecutor::interruptResult};
@@ -406,7 +413,7 @@ void QmlInitExecutorApiTests::shutdownWaitsForInterruptionAndEveryParticipant()
     node.app_shutdown_fn = [] {};
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     TestNodeSession ts{node};
-    QmlInitExecutor executor{ts.session};
+    QmlInitExecutor executor{ts.session, node};
     const auto unblock = qScopeGuard([&] { release_hook.release(); });
     QmlShutdownCoordinator coordinator{executor};
     ShutdownParticipant first, second;
@@ -441,7 +448,7 @@ void QmlInitExecutorApiTests::portMappingDrainsBeforeSingleInterruption()
     node.app_shutdown_fn = [] {};
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     TestNodeSession ts{node};
-    QmlInitExecutor executor{ts.session};
+    QmlInitExecutor executor{ts.session, node};
     QmlShutdownCoordinator coordinator{executor};
     ShutdownParticipant settings;
     coordinator.addBeforeInterruptParticipant(&settings, &ShutdownParticipant::drained, [&] { settings.started = true; });
@@ -473,7 +480,7 @@ void QmlInitExecutorApiTests::destructorCleansUpOnWorker()
     {
         const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
         TestNodeSession ts{node};
-        QmlInitExecutor executor{ts.session, [&] {
+        QmlInitExecutor executor{ts.session, node, [&] {
             registration_thread = QThread::currentThread();
             return interfaces::MakeCleanupHandler([&] {
                 cleanup_thread = QThread::currentThread();
@@ -513,7 +520,7 @@ void QmlInitExecutorApiTests::initializeRegistersBeforeResultOnWorker()
     {
         const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
         TestNodeSession ts{node};
-        QmlInitExecutor executor{ts.session, [&] {
+        QmlInitExecutor executor{ts.session, node, [&] {
             registered_after_initialization = initialized.load();
             registration_thread = QThread::currentThread();
             ++registration_count;
@@ -549,7 +556,7 @@ void QmlInitExecutorApiTests::unsuccessfulInitializationDoesNotRegister()
     std::atomic_int registration_count{0};
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     TestNodeSession ts{node};
-    QmlInitExecutor executor{ts.session, [&] {
+    QmlInitExecutor executor{ts.session, node, [&] {
         ++registration_count;
         return std::unique_ptr<interfaces::Handler>{};
     }};
@@ -579,7 +586,7 @@ void QmlInitExecutorApiTests::cancelledInitializationDoesNotRegister()
     std::atomic_int registration_count{0};
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     TestNodeSession ts{node};
-    QmlInitExecutor executor{ts.session, [&] {
+    QmlInitExecutor executor{ts.session, node, [&] {
         ++registration_count;
         return std::unique_ptr<interfaces::Handler>{};
     }};
@@ -607,7 +614,7 @@ void QmlInitExecutorApiTests::registrationFailureCleansUpOnWorker()
     {
         const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
         TestNodeSession ts{node};
-        QmlInitExecutor executor{ts.session, [&]() -> std::unique_ptr<interfaces::Handler> {
+        QmlInitExecutor executor{ts.session, node, [&]() -> std::unique_ptr<interfaces::Handler> {
             registration_thread = QThread::currentThread();
             auto registration = interfaces::MakeCleanupHandler([&] {
                 cleanup_thread = QThread::currentThread();
@@ -650,7 +657,7 @@ void QmlInitExecutorApiTests::subscriptionRetirementDoesNotBlockGuiOrInterruptio
     node.app_shutdown_fn = [&] { shutdown_after_retirement = retired.load(); };
     const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
     TestNodeSession ts{node};
-    QmlInitExecutor executor{ts.session, [&] {
+    QmlInitExecutor executor{ts.session, node, [&] {
         return interfaces::MakeCleanupHandler([&] {
             retired_off_gui = QThread::currentThread() != gui_thread;
             entered.release();
@@ -701,7 +708,7 @@ void QmlInitExecutorApiTests::subscriptionCleanupPrecedesShutdown()
     {
         const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
         TestNodeSession ts{node};
-        QmlInitExecutor executor{ts.session, [&] {
+        QmlInitExecutor executor{ts.session, node, [&] {
             registration_thread = QThread::currentThread();
             return interfaces::MakeCleanupHandler([&] {
                 cleanup_thread = QThread::currentThread();
@@ -747,7 +754,7 @@ void QmlInitExecutorApiTests::subscriptionCleanupPrecedesShutdownFailure()
     {
         const auto drain_retired = qScopeGuard([] { DrainRetiredExecutors(); });
         TestNodeSession ts{node};
-        QmlInitExecutor executor{ts.session, [&] {
+        QmlInitExecutor executor{ts.session, node, [&] {
             return interfaces::MakeCleanupHandler([&] {
                 cleanup_ran_off_main_thread = QThread::currentThread() != QCoreApplication::instance()->thread();
                 ++cleanup_count;
@@ -769,6 +776,200 @@ void QmlInitExecutorApiTests::subscriptionCleanupPrecedesShutdownFailure()
         QVERIFY(cleanup_ran_off_main_thread.load());
     }
     QTRY_COMPARE_WITH_TIMEOUT(cleanup_count.load(), 1, SIGNAL_TIMEOUT);
+}
+
+void QmlInitExecutorApiTests::shutdownPollingDetectsShutdownWithPausedWorkers()
+{
+    StrictMockNode node;
+    std::atomic_bool requested{false};
+    node.shutdown_requested_fn = [&] { return requested.load(); };
+    ManualExecutor manual_executor;
+    NodeSession session{manual_executor, node};
+    QmlInitExecutor executor{session, node};
+    QSignalSpy backend_shutdown{&executor, &QmlInitExecutor::backendShutdownRequested};
+
+    executor.startShutdownPolling();
+    requested.store(true);
+    // Zero worker tasks run, yet the temporary GUI timer detects shutdown.
+    QTRY_COMPARE_WITH_TIMEOUT(backend_shutdown.count(), 1, SIGNAL_TIMEOUT);
+    QCOMPARE(manual_executor.pending(), size_t{0});
+    const int calls_at_detection = node.calls.shutdownRequested.load();
+    QTest::qWait(300);
+    QCOMPARE(node.calls.shutdownRequested.load(), calls_at_detection);
+}
+
+void QmlInitExecutorApiTests::shutdownPollingStopsOnInterruptShutdownAndRunawayException()
+{
+    for (int mode = 0; mode < 3; ++mode) {
+        StrictMockNode node;
+        std::atomic_bool requested{false};
+        node.shutdown_requested_fn = [&] { return requested.load(); };
+        node.start_shutdown_fn = [] {};
+        node.app_shutdown_fn = [] {};
+        node.app_init_main_fn = [mode](interfaces::BlockAndHeaderTipInfo*) -> bool {
+            if (mode == 2) throw std::runtime_error{"boom"};
+            return true;
+        };
+        TestNodeSession ts{node};
+        QmlInitExecutor executor{ts.session, node};
+        QSignalSpy backend_shutdown{&executor, &QmlInitExecutor::backendShutdownRequested};
+        QSignalSpy runaway{&executor, &QmlInitExecutor::runawayException};
+
+        executor.startShutdownPolling();
+        if (mode == 0) {
+            executor.interrupt();
+        } else if (mode == 1) {
+            executor.shutdown();
+        } else {
+            executor.initialize();
+            QTRY_COMPARE_WITH_TIMEOUT(runaway.count(), 1, SIGNAL_TIMEOUT);
+        }
+        const int calls_after_stop = node.calls.shutdownRequested.load();
+        requested.store(true);
+        QTest::qWait(300);
+        QCOMPARE(node.calls.shutdownRequested.load(), calls_after_stop);
+        QCOMPARE(backend_shutdown.count(), 0);
+    }
+}
+
+void QmlInitExecutorApiTests::finalShutdownRunsAfterNodeSessionClosedAndRejectsNewWork()
+{
+    StrictMockNode node;
+    node.is_initial_block_download_fn = [] { return false; };
+    node.shutdown_requested_fn = [] { return false; };
+    std::atomic_bool closed_before_app_shutdown{false};
+    std::atomic_bool session_closed{false};
+    node.app_init_main_fn = [](interfaces::BlockAndHeaderTipInfo*) { return true; };
+    node.app_shutdown_fn = [&] {
+        closed_before_app_shutdown.store(session_closed.load(), std::memory_order_release);
+    };
+    TestNodeSession ts{node};
+    QObject::connect(&ts.session, &NodeSession::closed, this, [&] { session_closed.store(true); });
+    QmlInitExecutor executor{ts.session, node};
+    QSignalSpy initialized{&executor, &QmlInitExecutor::initializeResult};
+    QSignalSpy finished{&executor, &QmlInitExecutor::shutdownResult};
+    executor.initialize();
+    QTRY_COMPARE_WITH_TIMEOUT(initialized.count(), 1, SIGNAL_TIMEOUT);
+
+    executor.shutdown();
+    QVERIFY(!ts.session.post([](interfaces::Node&) {}));
+    QVERIFY(!ts.session.postWalletLifecycle([](interfaces::Node&) {}));
+    QVERIFY(!ts.session.postOnPreferences(ts.preferences, [](interfaces::Node&) {}));
+    execution::AsyncTask task{ts.session.normalExecutor(), execution::SingleFlightPolicy::RejectIfBusy};
+    QVERIFY(!ts.session.run(task, [](interfaces::Node&) {}, [] {}));
+
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, SIGNAL_TIMEOUT);
+    QVERIFY(session_closed.load());
+    QVERIFY(closed_before_app_shutdown.load());
+    QCOMPARE(node.calls.appShutdown.load(), 1);
+}
+
+void QmlInitExecutorApiTests::walletDisabledShutdownDrainsNodeSessionAndCallsAppShutdownOnce()
+{
+    StrictMockNode node;
+    node.is_initial_block_download_fn = [] { return false; };
+    node.shutdown_requested_fn = [] { return false; };
+    node.app_init_main_fn = [](interfaces::BlockAndHeaderTipInfo*) { return true; };
+    node.start_shutdown_fn = [] {};
+    node.app_shutdown_fn = [] {};
+    TestNodeSession ts{node};
+    QmlInitExecutor executor{ts.session, node};
+    QmlShutdownCoordinator coordinator{executor};
+    QSignalSpy initialized{&executor, &QmlInitExecutor::initializeResult};
+    QSignalSpy session_closed{&ts.session, &NodeSession::closed};
+    QSignalSpy finished{&coordinator, &QmlShutdownCoordinator::finished};
+
+    executor.initialize();
+    QTRY_COMPARE_WITH_TIMEOUT(initialized.count(), 1, SIGNAL_TIMEOUT);
+
+    coordinator.requestShutdown();
+    coordinator.requestShutdown();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, SIGNAL_TIMEOUT);
+    QCOMPARE(session_closed.count(), 1);
+    QCOMPARE(node.calls.startShutdown.load(), 1);
+    QCOMPARE(node.calls.appShutdown.load(), 1);
+}
+
+void QmlInitExecutorApiTests::nodeSessionRejectsUnownedExecutorAndDrainsAllDomainsBeforeClosed()
+{
+    StrictMockNode node;
+    TestNodeSession ts{node};
+    execution::Strand foreign_strand{ts.pool};
+    execution::AsyncTask foreign_task{foreign_strand, execution::SingleFlightPolicy::RejectIfBusy};
+    QVERIFY(!ts.session.ownsExecutor(foreign_strand));
+    QVERIFY(!ts.session.run(foreign_task, [](interfaces::Node&) {}, [] {}));
+
+    QSemaphore entered_prefs, release_prefs;
+    QSemaphore entered_signer, release_signer;
+    const auto unblock = qScopeGuard([&] {
+        release_prefs.release();
+        release_signer.release();
+    });
+    std::atomic_bool prefs_done{false};
+    std::atomic_bool signer_done{false};
+
+    QVERIFY(ts.session.postOnPreferences(ts.preferences, [&](interfaces::Node&) {
+        entered_prefs.release();
+        release_prefs.acquire();
+        prefs_done.store(true);
+    }));
+    execution::AsyncTask signer_task{ts.session.signerExecutor(), execution::SingleFlightPolicy::RejectIfBusy};
+    QVERIFY(ts.session.run(signer_task, [&](interfaces::Node&) {
+        entered_signer.release();
+        release_signer.acquire();
+        signer_done.store(true);
+    }, [] {}));
+
+    QVERIFY(entered_prefs.tryAcquire(1, SIGNAL_TIMEOUT));
+    QVERIFY(entered_signer.tryAcquire(1, SIGNAL_TIMEOUT));
+
+    QSignalSpy closed{&ts.session, &NodeSession::closed};
+    ts.session.close();
+    QVERIFY(!ts.session.postOnPreferences(ts.preferences, [](interfaces::Node&) {}));
+    QTest::qWait(50);
+    QCOMPARE(closed.count(), 0);
+
+    release_prefs.release();
+    QTest::qWait(50);
+    QCOMPARE(closed.count(), 0);
+
+    release_signer.release();
+    QTRY_COMPARE_WITH_TIMEOUT(closed.count(), 1, SIGNAL_TIMEOUT);
+    QVERIFY(prefs_done.load());
+    QVERIFY(signer_done.load());
+}
+
+void QmlInitExecutorApiTests::nodeSessionDestroysOnGuiThreadWhileWorkerHoldsState()
+{
+    StrictMockNode node;
+    execution::ThreadPool pool{execution::ThreadPool::Config{.min_threads = 2}};
+    const auto gui_thread = QThread::currentThread();
+    std::atomic<QThread*> destroyed_thread{nullptr};
+    QSemaphore entered, release;
+    const auto unblock = qScopeGuard([&] { release.release(); });
+
+    struct TrackedChild : QObject {
+        std::atomic<QThread*>& out;
+        explicit TrackedChild(std::atomic<QThread*>& t, QObject* parent) : QObject(parent), out(t) {}
+        ~TrackedChild() override { out.store(QThread::currentThread(), std::memory_order_release); }
+    };
+
+    std::atomic_bool worker_finished{false};
+    auto session = std::make_unique<NodeSession>(pool, node);
+    new TrackedChild(destroyed_thread, session.get());
+    QVERIFY(session->post([&](interfaces::Node&) {
+        entered.release();
+        release.acquire();
+        worker_finished.store(true, std::memory_order_release);
+    }));
+    QVERIFY(entered.tryAcquire(1, SIGNAL_TIMEOUT));
+
+    session.reset();
+    QCOMPARE(destroyed_thread.load(), gui_thread);
+    QVERIFY(!worker_finished.load());
+
+    release.release();
+    QTRY_VERIFY_WITH_TIMEOUT(worker_finished.load(), SIGNAL_TIMEOUT);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

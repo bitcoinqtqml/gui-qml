@@ -2,17 +2,20 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <qml/asynctask.h>
 #include <qml/threadpool.h>
 #include <qml/walletsession.h>
 #include <test/mocks/mockwallet.h>
 #include <test/qt_test_registry.h>
 
 #include <QtTest/QtTest>
+#include <QSemaphore>
+#include <QSignalSpy>
 
 #include <atomic>
 #include <chrono>
-#include <future>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -55,11 +58,56 @@ public:
         m_removed.store(true, std::memory_order_release);
     }
 
+    std::unique_ptr<interfaces::Handler> handleStatusChanged(StatusChangedFn fn) override
+    {
+        std::lock_guard lock{m_mutex};
+        status_fn = std::move(fn);
+        if (m_disconnected_flag && m_destroyed_flag) {
+            return std::make_unique<TrackingHandler>(*m_disconnected_flag, *m_destroyed_flag);
+        }
+        return interfaces::MakeCleanupHandler([] {});
+    }
+
+    std::unique_ptr<interfaces::Handler> handleShowProgress(ShowProgressFn fn) override
+    {
+        std::lock_guard lock{m_mutex};
+        progress_fn = std::move(fn);
+        return interfaces::MakeCleanupHandler([] {});
+    }
+
+    std::unique_ptr<interfaces::Handler> handleTransactionChanged(TransactionChangedFn fn) override
+    {
+        std::lock_guard lock{m_mutex};
+        tx_fn = std::move(fn);
+        return interfaces::MakeCleanupHandler([] {});
+    }
+
+    std::unique_ptr<interfaces::Handler> handleUnload(UnloadFn fn) override
+    {
+        std::lock_guard lock{m_mutex};
+        unload_fn = std::move(fn);
+        return interfaces::MakeCleanupHandler([] {});
+    }
+
+    void trackStatusHandler(std::atomic<bool>& disconnected, std::atomic<bool>& destroyed)
+    {
+        m_disconnected_flag = &disconnected;
+        m_destroyed_flag = &destroyed;
+    }
+
+    std::mutex m_mutex;
+    StatusChangedFn status_fn;
+    ShowProgressFn progress_fn;
+    TransactionChangedFn tx_fn;
+    UnloadFn unload_fn;
+
 private:
     std::string m_name;
     std::atomic<bool>& m_destroyed;
     std::atomic<std::thread::id>& m_destroyed_thread;
     std::atomic<bool>& m_removed;
+    std::atomic<bool>* m_disconnected_flag{nullptr};
+    std::atomic<bool>* m_destroyed_flag{nullptr};
 };
 } // namespace
 
@@ -70,25 +118,27 @@ class WalletSessionTests : public QObject
 private Q_SLOTS:
     void serializesWorkAndCleansUpOffGuiOnClose()
     {
-        execution::ThreadPool pool{execution::ThreadPool::Config{.min_threads = 2}};
         const auto gui_thread = std::this_thread::get_id();
-
         std::atomic<bool> handler_disconnected{false};
         std::atomic<bool> wallet_destroyed{false};
         std::atomic<bool> wallet_removed{false};
         std::atomic<std::thread::id> destroyed_thread{};
+        std::vector<int> order;
+        execution::ThreadPool pool{execution::ThreadPool::Config{.min_threads = 2}};
 
         auto wallet = std::make_unique<LifecycleWallet>("test-wallet", wallet_destroyed, destroyed_thread, wallet_removed);
+        wallet->trackStatusHandler(handler_disconnected, wallet_destroyed);
+        auto* wallet_ptr = wallet.get();
         auto session = WalletSession::Create(pool, std::move(wallet));
         QVERIFY(session != nullptr);
         QCOMPARE(session->walletName(), QStringLiteral("test-wallet"));
         QVERIFY(!session->onStrand());
 
-        session->registerHandler([&](interfaces::Wallet&) {
-            return std::make_unique<TrackingHandler>(handler_disconnected, wallet_destroyed);
-        });
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            std::lock_guard lock{wallet_ptr->m_mutex};
+            return static_cast<bool>(wallet_ptr->status_fn);
+        }(), 2000);
 
-        std::vector<int> order;
         for (int i = 1; i <= 5; ++i) {
             QVERIFY(session->post([&, i](interfaces::Wallet&) {
                 QVERIFY(session->onStrand());
@@ -109,6 +159,170 @@ private Q_SLOTS:
         QVERIFY(wallet_removed.load());
         QVERIFY(wallet_destroyed.load());
         QVERIFY(destroyed_thread.load() != gui_thread);
+    }
+
+    void guiObjectDestroysOnGuiThreadWhileWorkerReleasesWallet()
+    {
+        const auto gui_thread = std::this_thread::get_id();
+        std::atomic<bool> wallet_destroyed{false};
+        std::atomic<bool> wallet_removed{false};
+        std::atomic<std::thread::id> wallet_destroyed_thread{};
+        std::atomic<std::thread::id> session_destroyed_thread{};
+        QSemaphore entered, release;
+        execution::ThreadPool pool{execution::ThreadPool::Config{.min_threads = 2}};
+        const auto unblock = qScopeGuard([&] { release.release(); });
+
+        struct TrackedSessionDestroy : QObject {
+            std::atomic<std::thread::id>& out;
+            explicit TrackedSessionDestroy(std::atomic<std::thread::id>& t) : out(t) {}
+            ~TrackedSessionDestroy() override { out.store(std::this_thread::get_id(), std::memory_order_release); }
+        };
+
+        auto wallet = std::make_unique<LifecycleWallet>("gui-destroy", wallet_destroyed, wallet_destroyed_thread, wallet_removed);
+        auto session = WalletSession::Create(pool, std::move(wallet));
+        // Attach a child QObject to verify QObject destruction happens on GUI thread.
+        auto* child = new TrackedSessionDestroy(session_destroyed_thread);
+        child->setParent(session.get());
+
+        QVERIFY(session->post([&](interfaces::Wallet&) {
+            entered.release();
+            release.acquire();
+        }));
+        QVERIFY(entered.tryAcquire(1, 5000));
+
+        session.reset();
+        QCOMPARE(session_destroyed_thread.load(), gui_thread);
+        QVERIFY(!wallet_destroyed.load());
+
+        release.release();
+        QTRY_VERIFY_WITH_TIMEOUT(wallet_destroyed.load(), 5000);
+        QVERIFY(wallet_destroyed_thread.load() != gui_thread);
+    }
+
+    void rejectsUnownedExecutorAndSubmissionsAfterClose()
+    {
+        std::atomic<bool> wallet_destroyed{false};
+        std::atomic<bool> wallet_removed{false};
+        std::atomic<std::thread::id> destroyed_thread{};
+        execution::ThreadPool pool{execution::ThreadPool::Config{.min_threads = 2}};
+        execution::Strand foreign_strand{pool};
+        auto session = WalletSession::Create(
+            pool,
+            std::make_unique<LifecycleWallet>("reject-test", wallet_destroyed, destroyed_thread, wallet_removed));
+
+        execution::AsyncTask foreign_task{foreign_strand, execution::SingleFlightPolicy::RejectIfBusy};
+        QVERIFY(!session->ownsExecutor(foreign_strand));
+        QVERIFY(!session->run(foreign_task, [](interfaces::Wallet&) {}, [] {}));
+
+        execution::AsyncTask owned_task{session->strand(), execution::SingleFlightPolicy::RejectIfBusy};
+        QVERIFY(session->ownsExecutor(session->strand()));
+        bool closed{false};
+        session->close(/*remove_wallet=*/false, [&] { closed = true; });
+        QVERIFY(!session->post([](interfaces::Wallet&) {}));
+        QVERIFY(!session->run(owned_task, [](interfaces::Wallet&) {}, [] {}));
+        QVERIFY(!session->runBackground([](interfaces::Wallet&) {}));
+        QTRY_VERIFY_WITH_TIMEOUT(closed, 5000);
+    }
+
+    void backgroundRescanAbortsAndDrainsBeforeWalletRemoval()
+    {
+        std::atomic<bool> wallet_destroyed{false};
+        std::atomic<bool> wallet_removed{false};
+        std::atomic<std::thread::id> destroyed_thread{};
+        QSemaphore started, allow_exit;
+        std::atomic_bool aborted{false};
+        std::atomic_bool bg_finished{false};
+        std::atomic_bool removed_after_bg{false};
+        std::atomic_bool strand_query_ran_during_bg{false};
+        execution::ThreadPool pool{execution::ThreadPool::Config{.min_threads = 2}};
+        auto session = WalletSession::Create(
+            pool,
+            std::make_unique<LifecycleWallet>("bg-rescan", wallet_destroyed, destroyed_thread, wallet_removed));
+
+        const auto unblock = qScopeGuard([&] { allow_exit.release(); });
+        QVERIFY(session->runBackground(
+            [&](interfaces::Wallet&) {
+                started.release();
+                allow_exit.acquire();
+                bg_finished.store(true, std::memory_order_release);
+            },
+            [&] { aborted.store(true, std::memory_order_release); }));
+
+        QVERIFY(started.tryAcquire(1, 5000));
+        QVERIFY(session->backgroundActive());
+
+        // Normal wallet strand work remains responsive while background rescan runs.
+        QVERIFY(session->post([&](interfaces::Wallet&) {
+            strand_query_ran_during_bg.store(true, std::memory_order_release);
+        }));
+        QTRY_VERIFY_WITH_TIMEOUT(strand_query_ran_during_bg.load(), 5000);
+
+        bool closed{false};
+        session->close(/*remove_wallet=*/true, [&] {
+            removed_after_bg.store(bg_finished.load() && wallet_removed.load(), std::memory_order_release);
+            closed = true;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(aborted.load(), 5000);
+        QVERIFY(!wallet_removed.load());
+        QVERIFY(!wallet_destroyed.load());
+
+        allow_exit.release();
+        QTRY_VERIFY_WITH_TIMEOUT(closed, 5000);
+        QVERIFY(removed_after_bg.load());
+        QVERIFY(!session->backgroundActive());
+    }
+
+    void emitsTypedSignalsAndCapturesScanState()
+    {
+        std::atomic<bool> wallet_destroyed{false};
+        std::atomic<bool> wallet_removed{false};
+        std::atomic<std::thread::id> destroyed_thread{};
+        execution::ThreadPool pool{execution::ThreadPool::Config{.min_threads = 2}};
+        auto wallet = std::make_unique<LifecycleWallet>("signals", wallet_destroyed, destroyed_thread, wallet_removed);
+        auto* wallet_ptr = wallet.get();
+        auto session = WalletSession::Create(pool, std::move(wallet));
+
+        QTRY_VERIFY_WITH_TIMEOUT([&] {
+            std::lock_guard lock{wallet_ptr->m_mutex};
+            return wallet_ptr->progress_fn && wallet_ptr->tx_fn && wallet_ptr->status_fn;
+        }(), 5000);
+
+        QSignalSpy status_spy{session.get(), &WalletSession::statusChanged};
+        QSignalSpy tx_spy{session.get(), &WalletSession::transactionChanged};
+        wallet_ptr->status_fn();
+        wallet_ptr->progress_fn("Rescan", 10);
+        wallet_ptr->tx_fn(Txid{}, CT_NEW);
+        wallet_ptr->progress_fn("Rescan", 100);
+        wallet_ptr->tx_fn(Txid{}, CT_NEW);
+
+        QTRY_COMPARE_WITH_TIMEOUT(status_spy.count(), 1, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(tx_spy.count(), 2, 5000);
+        QCOMPARE(tx_spy.at(0).at(2).toBool(), true);
+        QCOMPARE(tx_spy.at(1).at(2).toBool(), false);
+        QVERIFY(tx_spy.at(1).at(3).toULongLong() > tx_spy.at(0).at(3).toULongLong());
+
+        session.reset();
+        pool.stopAndJoin();
+        QVERIFY(wallet_destroyed.load());
+    }
+
+    void pendingStateRetiresWithoutCreatingQObject()
+    {
+        std::atomic<bool> wallet_destroyed{false};
+        std::atomic<bool> wallet_removed{false};
+        std::atomic<std::thread::id> destroyed_thread{};
+        execution::ThreadPool pool{execution::ThreadPool::Config{.min_threads = 2}};
+        auto wallet = std::make_unique<LifecycleWallet>("pending-unload", wallet_destroyed, destroyed_thread, wallet_removed);
+        auto* wallet_ptr = wallet.get();
+        auto pending = WalletSession::CreatePending(pool, std::move(wallet));
+        QVERIFY(static_cast<bool>(pending));
+        QVERIFY(!pending.isClosing());
+        QVERIFY(!pending.isUnloaded());
+
+        wallet_ptr->unload_fn();
+        QVERIFY(pending.isUnloaded());
+        QTRY_VERIFY_WITH_TIMEOUT(wallet_destroyed.load(), 5000);
+        QVERIFY(destroyed_thread.load() != std::this_thread::get_id());
     }
 };
 

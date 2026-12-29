@@ -12,6 +12,8 @@
 #include <functional>
 #include <optional>
 
+class PreferencesStore;
+
 // Runtime only. Onboarding previews isolated arguments and applies its
 // touched settings once, before a node exists.
 class RuntimeNodeSettings
@@ -45,8 +47,8 @@ public:
                                 std::function<QString()> validate = {});
     static Command SaveProxies(std::optional<Proxy> proxy, std::optional<Proxy> onion);
 
-    RuntimeNodeSettings(NodeSession& session, ArgsManager& args, execution::Strand& strand)
-        : m_session(session), m_args(args), m_strand(strand) {}
+    RuntimeNodeSettings(NodeSession& session, ArgsManager& args, PreferencesStore& preferences)
+        : m_session(session), m_args(args), m_preferences(preferences) {}
 
     // Run and read back on the same FIFO as GUI preferences. Completion
     // runs on the worker, including after a failed write or read.
@@ -60,7 +62,7 @@ public:
 private:
     NodeSession& m_session;
     ArgsManager& m_args;
-    execution::Strand& m_strand;
+    PreferencesStore& m_preferences;
 };
 
 #endif // BITCOIN_QML_MODELS_RUNTIMENODESETTINGS_H

@@ -5,7 +5,6 @@
 #ifndef BITCOIN_QML_MODELS_NODEMODEL_H
 #define BITCOIN_QML_MODELS_NODEMODEL_H
 
-#include <interfaces/handler.h>
 #include <interfaces/node.h>
 #include <clientversion.h>
 #include <qml/asynctask.h>
@@ -17,7 +16,6 @@
 #include <functional>
 #include <future>
 #include <memory>
-#include <vector>
 
 #include <QObject>
 #include <QElapsedTimer>
@@ -28,10 +26,6 @@
 
 inline constexpr char DEFAULT_PROXY_HOST[]{"127.0.0.1"};
 inline constexpr uint16_t DEFAULT_PROXY_PORT{9050};
-
-QT_BEGIN_NAMESPACE
-class QTimerEvent;
-QT_END_NAMESPACE
 
 /** Model for Bitcoin network client. */
 class NodeModel : public QObject
@@ -77,11 +71,10 @@ class NodeModel : public QObject
 
 public:
     // Pass false while appInitMain can still install backend services.
-    // NodeSession must outlive workDrained(); shutdown never waits for its queries on GUI.
+    // NodeSession owns the normal node executor and drains it before appShutdown().
     explicit NodeModel(NodeSession& session, bool backend_ready = true);
     ~NodeModel() override;
     void beginShutdown();
-    bool isDrained() const { return m_drained; }
     bool networkActionReady() const { return m_backend_queries_ready && !m_shutdown_requested && !m_workers_stopping; }
     bool networkActionPending() const { return m_network_action_pending; }
     QString networkActionError() const { return m_network_action_error; }
@@ -136,9 +129,6 @@ public:
     Q_INVOKABLE void startNodeInitializionThread();
     Q_INVOKABLE void requestShutdown();
 
-    void startShutdownPolling();
-    void stopShutdownPolling();
-
     Q_INVOKABLE bool validateProxyAddress(QString addr_port);
     Q_INVOKABLE QString defaultProxyAddress();
     Q_INVOKABLE bool disconnectPeer(int nodeId);
@@ -155,7 +145,6 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void handleRunawayException(const QString& message);
 
 Q_SIGNALS:
-    void workDrained();
     void nodeInformationChanged();
     void networkActionReadyChanged();
     void networkActionPendingChanged();
@@ -188,28 +177,19 @@ Q_SIGNALS:
     void nodeInitialized();
     void bannedListChanged();
 
-protected:
-    void timerEvent(QTimerEvent* event) override;
-
 private:
-    struct Notifications;
     struct StatusSnapshot;
     NodeSession& m_session;
-    execution::Strand m_strand;
     std::shared_ptr<std::atomic<NodeModel*>> m_drain_target;
-    std::shared_ptr<Notifications> m_notifications;
-    std::shared_ptr<std::vector<std::unique_ptr<interfaces::Handler>>> m_handlers;
     execution::AsyncTask m_status_task;
     execution::AsyncTask m_mempool_task;
     execution::AsyncTask m_network_action_task;
     execution::AsyncTask m_peer_action_task;
-    execution::AsyncTask m_shutdown_poll_task;
     bool m_status_ready{false};
     bool m_network_known{false};
     bool m_network_action_pending{false};
     bool m_network_desired_pause{false};
     QString m_network_action_error;
-    bool m_drained{false};
     bool m_seen_block_tip{false};
     bool m_seen_header_tip{false};
     qint64 m_block_tip_time{0};
@@ -220,8 +200,7 @@ private:
     int m_cached_header_height{0};
     int64_t m_cached_header_time{0};
     QString m_cached_local_addresses;
-    void detachNotifications();
-    void publishNotifications();
+    void applyNotifications(const NodeSession::NotificationBatch& batch);
     void refreshStatus();
     void submitNetworkAction();
 
@@ -297,13 +276,10 @@ private:
     std::shared_ptr<RuntimeDialogRequest> m_runtime_dialog_active;
     std::deque<std::shared_ptr<RuntimeDialogRequest>> m_runtime_dialog_queue;
 
-    int m_shutdown_polling_timer_id{0};
-
     SyncProgressTracker m_sync_progress_tracker;
     QElapsedTimer m_sync_progress_clock;
     QTimer m_mempool_info_timer;
 
-    void registerCoreHandlers();
     void recordStartupErrorMessage(const QString& message);
     void recordStartupWarningMessage(const QString& message);
     void showStartupWarnings();

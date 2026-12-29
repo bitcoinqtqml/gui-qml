@@ -39,6 +39,7 @@ public:
 
     explicit WalletListModel(NodeSession& session, PreferencesStore& preferences, QObject* parent = nullptr);
     ~WalletListModel() override;
+    void beginShutdown();
 
     enum Roles {
         NameRole = Qt::UserRole + 1,
@@ -91,7 +92,6 @@ private:
 
     NodeSession& m_session;
     PreferencesStore& m_preferences;
-    execution::Strand m_strand;
     std::shared_ptr<std::atomic<WalletListModel*>> m_alive;
     execution::AsyncTask m_list_task;
     int m_display_unit{0};
@@ -102,6 +102,7 @@ private:
     QString m_importing_wallet;
     std::optional<QPair<QString, QString>> m_load_error;
     bool m_wallet_dir_loaded{false};
+    bool m_stopping{false};
 };
 
 #endif // BITCOIN_QML_MODELS_WALLETLISTMODEL_H

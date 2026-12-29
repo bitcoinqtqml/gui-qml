@@ -193,10 +193,9 @@ struct NetworkTrafficTower::SamplerState {
 
 NetworkTrafficTower::NetworkTrafficTower(NodeSession& session, int sample_interval_ms)
     : m_session(session),
-      m_strand(session.pool()),
       m_state(std::make_shared<SamplerState>()),
       m_drain_target(std::make_shared<std::atomic<NetworkTrafficTower*>>(this)),
-      m_sample_task(m_strand, execution::SingleFlightPolicy::Coalesce)
+      m_sample_task(session.normalExecutor(), execution::SingleFlightPolicy::Coalesce)
 {
     m_timer.setInterval(std::max(1, sample_interval_ms));
     connect(&m_timer, &QTimer::timeout, this, &NetworkTrafficTower::scheduleSample);
@@ -207,7 +206,6 @@ NetworkTrafficTower::~NetworkTrafficTower()
     m_drain_target->store(nullptr, std::memory_order_release);
     m_timer.stop();
     m_sample_task.stop();
-    m_strand.close();
 }
 
 void NetworkTrafficTower::startSampling()
@@ -224,14 +222,6 @@ void NetworkTrafficTower::beginShutdown()
     m_stopping = true;
     m_timer.stop();
     m_sample_task.stop();
-    m_strand.close();
-    m_strand.whenDrained([target = m_drain_target] {
-        guithread::PostToGui([target] {
-            if (auto* self = target->load(std::memory_order_acquire)) {
-                Q_EMIT self->drained();
-            }
-        });
-    });
 }
 
 void NetworkTrafficTower::scheduleSample()
@@ -282,7 +272,7 @@ void NetworkTrafficTower::setActive(bool active)
     Q_EMIT activeChanged();
 
     const quint64 generation = m_activation_generation;
-    m_strand.post([state = m_state, target = m_drain_target, active, generation] {
+    m_session.normalExecutor().post([state = m_state, target = m_drain_target, active, generation] {
         state->active = active;
         state->generation = generation;
         if (!active) {
@@ -303,7 +293,7 @@ void NetworkTrafficTower::setActive(bool active)
 void NetworkTrafficTower::updateFilterWindowSize(int new_size)
 {
     if (m_stopping) return;
-    m_strand.post([state = m_state, target = m_drain_target, new_size] {
+    m_session.normalExecutor().post([state = m_state, target = m_drain_target, new_size] {
         const int clamped_size{std::clamp(new_size, 1, MAX_SAMPLES)};
         if (state->filter_window_size == clamped_size) return;
         state->filter_window_size = clamped_size;

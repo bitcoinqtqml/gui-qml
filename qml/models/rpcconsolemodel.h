@@ -134,10 +134,11 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void onNodeInitialized();
 
 Q_SIGNALS:
-    void drained();
     void executingChanged();
     void availableCommandsChanged();
     void recallWarningChanged();
+    //! Standalone `stop` or `stop()` asks for the same coordinated shutdown as Quit.
+    void quitRequested();
 
 private:
     struct HistoryEntry {
@@ -151,15 +152,34 @@ private:
         std::optional<QString> warned_target_wallet;
     };
 
+    //! Long console scans that a matching command can abort while they run.
+    enum class ScanKind {
+        None,
+        WalletRescan,    //!< rescanblockchain, aborted by abortrescan
+        UtxoScan,        //!< scantxoutset start, aborted by scantxoutset abort
+        BlockFilterScan, //!< scanblocks start, aborted by scanblocks abort
+    };
+
+    struct ActiveScan {
+        ScanKind kind{ScanKind::None};
+        //! Wallet endpoint the scan runs against; a wallet abort must target it.
+        QString wallet_name;
+        //! True only while the scan's RPC call is executing on the worker.
+        std::shared_ptr<std::atomic_bool> running;
+    };
+
     void appendFormattedRow(const QString& time, int category, const QString& rawText,
                             const QString& command = {}, const QString& wallet_name = {});
+    void appendHistory(const QString& filtered_cmd, const QString& wallet_name);
+    bool submitAbort(ScanKind kind, const QString& command, const QString& filtered_cmd,
+                     const QString& wallet_name, const QString& time);
+    void updateExecuting();
     void setExecuting(bool executing);
     void setRecallWarning(const QString& warning);
 
     NodeSession& m_session;
-    execution::Strand m_strand;
-    std::shared_ptr<std::atomic<RpcConsoleModel*>> m_drain_target;
     execution::AsyncTask m_command_task;
+    execution::AsyncTask m_abort_task;
     execution::AsyncTask m_commands_list_task;
     RpcOutputListModel m_output_model;
     QStringList m_available_commands;
@@ -170,6 +190,9 @@ private:
     std::optional<PendingWalletConfirmation> m_pending_wallet_confirmation;
     QString m_recall_warning;
     QString m_last_wallet_name;
+    std::optional<ActiveScan> m_active_scan;
+    bool m_command_running{false};
+    bool m_abort_running{false};
     bool m_executing{false};
     bool m_stopping{false};
     QColor m_key_color{QStringLiteral("#93C5FD")};

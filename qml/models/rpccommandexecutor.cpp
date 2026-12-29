@@ -51,7 +51,8 @@ bool RpcCommandExecutor::RPCParseCommandLine(interfaces::Node* node,
                                              const std::string& strCommand,
                                              const bool fExecute,
                                              std::string* const pstrFilteredOut,
-                                             const QString& wallet_name)
+                                             const QString& wallet_name,
+                                             std::vector<ParsedCall>* const calls_out)
 {
     std::vector<std::vector<std::string>> stack;
     stack.emplace_back();
@@ -114,6 +115,7 @@ bool RpcCommandExecutor::RPCParseCommandLine(interfaces::Node* node,
             switch (ch) {
             case '[':
                 curarg.clear();
+                if (calls_out && !calls_out->empty()) calls_out->back().subscripted = true;
                 state = STATE_COMMAND_EXECUTED_INNER;
                 break;
             default:
@@ -195,6 +197,13 @@ bool RpcCommandExecutor::RPCParseCommandLine(interfaces::Node* node,
                     state = STATE_EATING_SPACES_IN_BRACKETS;
                 }
                 if ((ch == ')' || ch == '\n') && stack.size() > 0) {
+                    if (calls_out && !stack.back().empty()) {
+                        calls_out->push_back(ParsedCall{
+                            stack.back()[0],
+                            std::vector<std::string>(stack.back().begin() + 1, stack.back().end()),
+                            stack.size(),
+                            false});
+                    }
                     if (fExecute) {
                         UniValue params = RPCConvertValues(
                             stack.back()[0],
@@ -290,4 +299,20 @@ bool RpcCommandExecutor::RPCParseCommandLine(interfaces::Node* node,
     default:
         return false;
     }
+}
+
+std::optional<RpcCommandExecutor::ParsedCall> RpcCommandExecutor::ParseStandaloneCall(const std::string& command)
+{
+    if (command.empty()) return std::nullopt;
+    std::vector<ParsedCall> calls;
+    std::string unused;
+    try {
+        if (!RPCParseCommandLine(nullptr, unused, command, /*fExecute=*/false, nullptr, {}, &calls)) {
+            return std::nullopt;
+        }
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+    if (calls.size() != 1 || calls.front().depth != 1 || calls.front().subscripted) return std::nullopt;
+    return std::move(calls.front());
 }

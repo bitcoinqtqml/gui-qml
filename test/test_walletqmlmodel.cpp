@@ -2592,17 +2592,17 @@ void WalletQmlModelTests::sendAmountExhaustsBalance_requiresFeeBuffer()
 
 void WalletQmlModelTests::sendAmountExhaustsBalance_usesCoinControlAvailableBalance()
 {
+    const COutPoint selected_outpoint{Txid::FromUint256(uint256::ONE), 1};
+    std::atomic<bool> create_transaction_called{false};
+    std::atomic<bool> selected_coin_control_valid{true};
+    std::atomic<bool> unselected_coin_control_valid{true};
+
     auto [wallet, model] = MakeWalletModel();
     QVERIFY(model);
     SetValidRecipient(*model);
 
-    const COutPoint selected_outpoint{Txid::FromUint256(uint256::ONE), 1};
-    std::atomic<bool> create_transaction_called{false};
-
     [[maybe_unused]] auto verify_wallet = wallet->VerifyOnExit();
     wallet->ExpectNoCalls(wallet->calls.getBalance);
-    std::atomic<bool> selected_coin_control_valid{true};
-    std::atomic<bool> unselected_coin_control_valid{true};
     wallet->get_available_balance_fn = [&](const wallet::CCoinControl& coin_control) {
         if (coin_control.HasSelected()) {
             if (!coin_control.IsSelected(selected_outpoint) || coin_control.m_allow_other_inputs) {

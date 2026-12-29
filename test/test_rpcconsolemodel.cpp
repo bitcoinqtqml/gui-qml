@@ -17,13 +17,17 @@
 #include <interfaces/handler.h>
 #include <interfaces/node.h>
 #include <interfaces/wallet.h>
+#include <qml/models/rpccommandexecutor.h>
 #include <qml/models/rpcconsolemodel.h>
+#include <test/mocks/testdrain.h>
 #include <test/mocks/stubnode.h>
 #include <univalue.h>
 #include <util/result.h>
 #include <util/translation.h>
 
 #include <QMutex>
+#include <QScopeGuard>
+#include <QTimer>
 #include <QSemaphore>
 #include <QSignalSpy>
 #include <QTextDocument>
@@ -106,32 +110,6 @@ private:
     QSemaphore m_gate{0};
 };
 
-// RpcTestStubNode whose long-running command blocks the worker thread until
-// "stop" is executed. "stop" records that it ran and releases the blocked
-// command, modelling shutdown aborting an in-flight RPC.
-class StopAbortNode : public RpcTestStubNode
-{
-public:
-    UniValue executeRpc(const std::string& method, const UniValue&, const std::string&) override
-    {
-        if (method == "stop") {
-            m_stop_executed = true;
-            m_gate.release();
-            return {};
-        }
-        entered.release();
-        m_timed_out = !m_gate.tryAcquire(1, 5000);
-        return {};
-    }
-    QSemaphore entered;
-    std::atomic_bool m_timed_out{false};
-    bool stopExecuted() const { return m_stop_executed; }
-
-private:
-    QSemaphore m_gate{0};
-    std::atomic<bool> m_stop_executed{false};
-};
-
 // RpcTestStubNode that records the URI executeRpc() is invoked with, so tests can
 // assert that a wallet name is translated into a /wallet/<name> endpoint.
 class UriCapturingNode : public RpcTestStubNode
@@ -153,6 +131,85 @@ private:
     QMutex m_mutex;
     QString m_last_uri;
 };
+
+// RpcTestStubNode that models long console scans. A scan blocks the console
+// strand until its matching abort releases it (or the test does), then returns
+// a partial result. Every call is recorded with its endpoint.
+class ScanNode : public RpcTestStubNode
+{
+public:
+    struct Call {
+        std::string method;
+        std::string first_param;
+        std::string uri;
+    };
+
+    UniValue executeRpc(const std::string& method, const UniValue& params, const std::string& uri) override
+    {
+        const std::string first = params.isArray() && !params.empty() && params[0].isStr() ? params[0].get_str() : std::string{};
+        {
+            QMutexLocker lock(&m_mutex);
+            m_calls.push_back(Call{method, first, uri});
+        }
+        const bool scan = method == "rescanblockchain" || method == "importdescriptors" ||
+                          ((method == "scantxoutset" || method == "scanblocks") && first == "start");
+        if (scan) {
+            scan_entered.release();
+            m_timed_out = !m_scan_gate.tryAcquire(1, 5000);
+            return UniValue{std::string{"partial-result"}};
+        }
+        const bool abort = method == "abortrescan" ||
+                           ((method == "scantxoutset" || method == "scanblocks") && first == "abort");
+        if (abort) {
+            const bool succeeds = abort_succeeds.load();
+            if (succeeds) m_scan_gate.release();
+            return UniValue{succeeds};
+        }
+        return {};
+    }
+
+    void release() { m_scan_gate.release(); }
+
+    std::vector<Call> calls()
+    {
+        QMutexLocker lock(&m_mutex);
+        return m_calls;
+    }
+
+    int count(const std::string& method, const std::string& first_param = {})
+    {
+        int n{0};
+        for (const auto& call : calls()) {
+            if (call.method == method && (first_param.empty() || call.first_param == first_param)) ++n;
+        }
+        return n;
+    }
+
+    QSemaphore scan_entered;
+    std::atomic_bool abort_succeeds{true};
+    std::atomic_bool m_timed_out{false};
+
+private:
+    QSemaphore m_scan_gate{0};
+    QMutex m_mutex;
+    std::vector<Call> m_calls;
+};
+
+static bool HasOutputRow(RpcOutputListModel* output, const QString& plain)
+{
+    for (int i = 0; i < output->rowCount(); ++i) {
+        if (output->plainTextAt(i) == plain) return true;
+    }
+    return false;
+}
+
+static int OutputRowIndex(RpcOutputListModel* output, const QString& plain)
+{
+    for (int i = 0; i < output->rowCount(); ++i) {
+        if (output->plainTextAt(i) == plain) return i;
+    }
+    return -1;
+}
 
 // submitCommand() now refuses a new command while one is in flight (matching Qt
 // Widgets), so the asynchronous worker round-trip must complete before the next
@@ -185,8 +242,18 @@ private Q_SLOTS:
     void historyTruncatesAtMax();
     void resetHistoryNavigationClearsState();
     void submitRefusedWhileExecuting();
-    void stopBypassesBlockedCommand();
-    void sessionDrainWaitsForStop();
+    void parseStandaloneCallAcceptsOnlyOneOutermostCall();
+    void standaloneStopRequestsQuitSilently_data();
+    void standaloneStopRequestsQuitSilently();
+    void stopRequestsQuitWhileCommandRuns();
+    void stopWithArgumentsOrOtherSpellingUsesRpc_data();
+    void stopWithArgumentsOrOtherSpellingUsesRpc();
+    void scanAbortRunsWhileScanBlocks_data();
+    void scanAbortRunsWhileScanBlocks();
+    void scanAbortDeclinedForWrongTargets();
+    void scanAbortCanBeRetriedWhileScanContinues();
+    void queuedAbortSkipsCoreAfterScanFinishes();
+    void blockedRpcDrainsBeforeSessionCloses();
     void walletNameScopesRpcToWalletUri();
     void outputRowsExposeCategoryAndRawTimestamp();
     void clearRemovesOutput();
@@ -330,51 +397,317 @@ void RpcConsoleModelTests::submitRefusedWhileExecuting()
     QCOMPARE(model.browseHistory(1, ""), QString("waitfornewblock")); // clamped: no 2nd entry
 }
 
-void RpcConsoleModelTests::stopBypassesBlockedCommand()
+void RpcConsoleModelTests::parseStandaloneCallAcceptsOnlyOneOutermostCall()
 {
-    StopAbortNode mock;
-    TestNodeSession ts{mock};
-    RpcConsoleModel model{ts.session};
+    const auto standard = RpcCommandExecutor::ParseStandaloneCall("scanblocks abort");
+    QVERIFY(standard);
+    QCOMPARE(standard->method, std::string{"scanblocks"});
+    QCOMPARE(standard->args, (std::vector<std::string>{"abort"}));
 
-    // A long-running command blocks the worker thread.
-    QVERIFY(model.submitCommand("waitfornewblock"));
-    QVERIFY(model.executing());
+    const auto parenthesized = RpcCommandExecutor::ParseStandaloneCall("scantxoutset(\"abort\")");
+    QVERIFY(parenthesized);
+    QCOMPARE(parenthesized->method, std::string{"scantxoutset"});
+    QCOMPARE(parenthesized->args, (std::vector<std::string>{"abort"}));
 
-    // Wait until the normal command has entered executeRpc before submitting stop.
-    QVERIFY(mock.entered.tryAcquire(1, 5000));
-    QVERIFY(model.submitCommand("stop"));
-    QTRY_VERIFY(mock.stopExecuted());
+    const auto stop = RpcCommandExecutor::ParseStandaloneCall("stop()");
+    QVERIFY(stop);
+    QCOMPARE(stop->method, std::string{"stop"});
+    QVERIFY(stop->args.empty());
 
-    QTRY_VERIFY(!model.executing());
-    QVERIFY(!mock.m_timed_out.load());
+    // An argument named like a method is not a call.
+    const auto help = RpcCommandExecutor::ParseStandaloneCall("help(stop)");
+    QVERIFY(help);
+    QCOMPARE(help->method, std::string{"help"});
+
+    QVERIFY(!RpcCommandExecutor::ParseStandaloneCall(""));
+    QVERIFY(!RpcCommandExecutor::ParseStandaloneCall("help(stop())"));
+    QVERIFY(!RpcCommandExecutor::ParseStandaloneCall("getblock(getblockhash(0))"));
+    QVERIFY(!RpcCommandExecutor::ParseStandaloneCall("scanblocks(abort)[0]"));
+    QVERIFY(!RpcCommandExecutor::ParseStandaloneCall("abortrescan \"unbalanced"));
 }
 
-void RpcConsoleModelTests::sessionDrainWaitsForStop()
+void RpcConsoleModelTests::standaloneStopRequestsQuitSilently_data()
 {
-    ManualExecutor pool;
-    struct StopNode final : RpcTestStubNode {
-        std::function<void()> on_stop;
-        UniValue executeRpc(const std::string& method, const UniValue& params, const std::string& uri) override
-        {
-            if (method == "stop" && params.isArray() && params.size() == 0 && uri.empty()) on_stop();
-            return {};
+    QTest::addColumn<QString>("command");
+    QTest::newRow("bare") << QStringLiteral("stop");
+    QTest::newRow("parenthesized") << QStringLiteral("stop()");
+    QTest::newRow("padded") << QStringLiteral("  stop  ");
+    QTest::newRow("spaced-parens") << QStringLiteral("stop( )");
+}
+
+void RpcConsoleModelTests::standaloneStopRequestsQuitSilently()
+{
+    QFETCH(QString, command);
+    ScanNode mock;
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
+    QSignalSpy quit{&model, &RpcConsoleModel::quitRequested};
+
+    QVERIFY(model.submitCommand(command));
+    QCOMPARE(quit.count(), 1);
+    QVERIFY(!model.executing());
+    // Silent: no output row and no history entry.
+    QCOMPARE(model.outputModel()->rowCount(), 0);
+    QCOMPARE(model.browseHistory(1, QStringLiteral("draft")), QStringLiteral("draft"));
+    QVERIFY(testutil::DrainExecutor(ts.session.consoleExecutor()));
+    QCOMPARE(mock.count("stop"), 0);
+}
+
+void RpcConsoleModelTests::stopRequestsQuitWhileCommandRuns()
+{
+    ScanNode mock;
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
+    QSignalSpy quit{&model, &RpcConsoleModel::quitRequested};
+
+    QVERIFY(model.submitCommand(QStringLiteral("rescanblockchain"), QStringLiteral("w1")));
+    QVERIFY(mock.scan_entered.tryAcquire(1, 5000));
+    const int rows = model.outputModel()->rowCount();
+
+    QVERIFY(model.submitCommand(QStringLiteral("stop")));
+    QCOMPARE(quit.count(), 1);
+    QCOMPARE(model.outputModel()->rowCount(), rows);
+    QVERIFY(model.executing());
+
+    mock.release();
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.count("stop"), 0);
+    QCOMPARE(model.browseHistory(1, {}), QStringLiteral("rescanblockchain"));
+    QCOMPARE(model.browseHistory(1, {}), QStringLiteral("rescanblockchain"));
+}
+
+void RpcConsoleModelTests::stopWithArgumentsOrOtherSpellingUsesRpc_data()
+{
+    QTest::addColumn<QString>("command");
+    QTest::addColumn<QString>("method");
+    QTest::newRow("argument") << QStringLiteral("stop 1000") << QStringLiteral("stop");
+    QTest::newRow("parenthesized-argument") << QStringLiteral("stop(1000)") << QStringLiteral("stop");
+    QTest::newRow("capitalized") << QStringLiteral("Stop") << QStringLiteral("Stop");
+    QTest::newRow("upper-parens") << QStringLiteral("STOP()") << QStringLiteral("STOP");
+}
+
+void RpcConsoleModelTests::stopWithArgumentsOrOtherSpellingUsesRpc()
+{
+    QFETCH(QString, command);
+    QFETCH(QString, method);
+    ScanNode mock;
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
+    QSignalSpy quit{&model, &RpcConsoleModel::quitRequested};
+
+    QVERIFY(model.submitCommand(command));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(quit.count(), 0);
+    QCOMPARE(mock.count(method.toStdString()), 1);
+    QCOMPARE(model.browseHistory(1, {}), command);
+}
+
+void RpcConsoleModelTests::scanAbortRunsWhileScanBlocks_data()
+{
+    QTest::addColumn<QString>("scan");
+    QTest::addColumn<QString>("abort");
+    QTest::addColumn<QString>("abort_method");
+    QTest::addColumn<QString>("abort_uri");
+    QTest::newRow("rescan") << QStringLiteral("rescanblockchain") << QStringLiteral("abortrescan")
+                            << QStringLiteral("abortrescan") << QStringLiteral("/wallet/w1");
+    QTest::newRow("rescan-parens") << QStringLiteral("rescanblockchain(100)") << QStringLiteral("abortrescan()")
+                                   << QStringLiteral("abortrescan") << QStringLiteral("/wallet/w1");
+    QTest::newRow("utxo") << QStringLiteral("scantxoutset start []") << QStringLiteral("scantxoutset abort")
+                          << QStringLiteral("scantxoutset") << QString{};
+    QTest::newRow("utxo-parens") << QStringLiteral("scantxoutset(start, [])") << QStringLiteral("scantxoutset(abort)")
+                                 << QStringLiteral("scantxoutset") << QString{};
+    QTest::newRow("blocks") << QStringLiteral("scanblocks start []") << QStringLiteral("scanblocks abort")
+                            << QStringLiteral("scanblocks") << QString{};
+    QTest::newRow("blocks-parens") << QStringLiteral("scanblocks(start,[])") << QStringLiteral("scanblocks(\"abort\")")
+                                   << QStringLiteral("scanblocks") << QString{};
+}
+
+void RpcConsoleModelTests::scanAbortRunsWhileScanBlocks()
+{
+    QFETCH(QString, scan);
+    QFETCH(QString, abort);
+    QFETCH(QString, abort_method);
+    QFETCH(QString, abort_uri);
+    ScanNode mock;
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
+    auto* output = model.outputModel();
+
+    QVERIFY(model.submitCommand(scan, QStringLiteral("w1")));
+    QVERIFY(mock.scan_entered.tryAcquire(1, 5000));
+    QVERIFY(model.executing());
+
+    // An ordinary command is still refused while the scan runs.
+    QVERIFY(!model.submitCommand(QStringLiteral("getblockcount"), QStringLiteral("w1")));
+
+    QVERIFY(model.submitCommand(abort, QStringLiteral("w1")));
+    QTRY_VERIFY(!model.executing());
+    QVERIFY(!mock.m_timed_out.load());
+
+    std::optional<ScanNode::Call> abort_call;
+    for (const auto& call : mock.calls()) {
+        if (call.method == abort_method.toStdString() && (call.method == "abortrescan" || call.first_param == "abort")) {
+            abort_call = call;
         }
-    } node;
-    NodeSession session{pool, node};
-    int closed{0};
-    bool ran{false};
-    node.on_stop = [&] {
-        ran = true;
-        // Finish all other work while the stop call is still on the stack.
-        pool.drain();
-        QCOMPARE(closed, 0);
-    };
-    QVERIFY(session.requestRpcStop());
-    session.close([&] { ++closed; });
-    QVERIFY(!session.requestRpcStop());
-    pool.drain();
-    QVERIFY(ran);
-    QCOMPARE(closed, 1);
+    }
+    QVERIFY(abort_call);
+    QCOMPARE(QString::fromStdString(abort_call->uri), abort_uri);
+
+    // The abort reply and the scan's partial result are separate rows.
+    const int abort_reply = OutputRowIndex(output, QStringLiteral("true"));
+    const int scan_reply = OutputRowIndex(output, QStringLiteral("partial-result"));
+    QVERIFY(abort_reply >= 0);
+    QVERIFY(scan_reply >= 0);
+    QVERIFY(abort_reply != scan_reply);
+    QVERIFY(HasOutputRow(output, abort));
+    QCOMPARE(model.browseHistory(1, {}), abort);
+    QCOMPARE(model.browseHistory(1, {}), scan);
+
+    // The node stays usable for ordinary commands.
+    QVERIFY(model.submitCommand(QStringLiteral("getblockcount"), QStringLiteral("w1")));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.count("getblockcount"), 1);
+}
+
+void RpcConsoleModelTests::scanAbortDeclinedForWrongTargets()
+{
+    {
+        // A wallet abort must name the rescan's wallet.
+        ScanNode mock;
+        TestNodeSession ts{mock};
+        RpcConsoleModel model{ts.session};
+        QVERIFY(model.submitCommand(QStringLiteral("rescanblockchain"), QStringLiteral("w1")));
+        QVERIFY(mock.scan_entered.tryAcquire(1, 5000));
+        QVERIFY(!model.submitCommand(QStringLiteral("abortrescan"), QStringLiteral("w2")));
+        QVERIFY(model.recallWarning().contains(QStringLiteral("\"w1\"")));
+        QVERIFY(!model.submitCommand(QStringLiteral("abortrescan"), QString{}));
+        QVERIFY(!model.submitCommand(QStringLiteral("abortrescan 1"), QStringLiteral("w1")));
+        QVERIFY(!model.submitCommand(QStringLiteral("scanblocks abort"), QStringLiteral("w1")));
+        QVERIFY(!model.submitCommand(QStringLiteral("echo(abortrescan())"), QStringLiteral("w1")));
+        mock.release();
+        QTRY_VERIFY(!model.executing());
+        QCOMPARE(mock.count("abortrescan"), 0);
+        QCOMPARE(mock.count("scanblocks"), 0);
+    }
+    {
+        // Without a selected wallet the rescan's target is ambiguous.
+        ScanNode mock;
+        TestNodeSession ts{mock};
+        RpcConsoleModel model{ts.session};
+        QVERIFY(model.submitCommand(QStringLiteral("rescanblockchain"), QString{}));
+        QVERIFY(mock.scan_entered.tryAcquire(1, 5000));
+        QVERIFY(!model.submitCommand(QStringLiteral("abortrescan"), QString{}));
+        QVERIFY(!model.recallWarning().isEmpty());
+        mock.release();
+        QTRY_VERIFY(!model.executing());
+        QCOMPARE(mock.count("abortrescan"), 0);
+    }
+    {
+        // Mismatched pairs and result queries are refused.
+        ScanNode mock;
+        TestNodeSession ts{mock};
+        RpcConsoleModel model{ts.session};
+        QVERIFY(model.submitCommand(QStringLiteral("scantxoutset start []")));
+        QVERIFY(mock.scan_entered.tryAcquire(1, 5000));
+        QVERIFY(!model.submitCommand(QStringLiteral("scanblocks abort")));
+        QVERIFY(!model.submitCommand(QStringLiteral("abortrescan"), QStringLiteral("w1")));
+        QVERIFY(!model.submitCommand(QStringLiteral("scantxoutset(abort)[0]")));
+        QVERIFY(!model.submitCommand(QStringLiteral("scantxoutset status")));
+        mock.release();
+        QTRY_VERIFY(!model.executing());
+        QCOMPARE(mock.count("scantxoutset", "abort"), 0);
+        QCOMPARE(mock.count("scanblocks"), 0);
+    }
+    {
+        // Rescans run by importdescriptors or inside nested expressions keep
+        // the ordinary path and cannot be aborted from the console.
+        for (const auto* command : {"importdescriptors []", "echo(rescanblockchain())"}) {
+            ScanNode mock;
+            TestNodeSession ts{mock};
+            RpcConsoleModel model{ts.session};
+            QVERIFY(model.submitCommand(QString::fromLatin1(command), QStringLiteral("w1")));
+            QVERIFY(mock.scan_entered.tryAcquire(1, 5000));
+            QVERIFY(!model.submitCommand(QStringLiteral("abortrescan"), QStringLiteral("w1")));
+            mock.release();
+            QTRY_VERIFY(!model.executing());
+            QCOMPARE(mock.count("abortrescan"), 0);
+        }
+    }
+}
+
+void RpcConsoleModelTests::scanAbortCanBeRetriedWhileScanContinues()
+{
+    ScanNode mock;
+    mock.abort_succeeds = false;
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
+    auto* output = model.outputModel();
+
+    QVERIFY(model.submitCommand(QStringLiteral("scanblocks start []")));
+    QVERIFY(mock.scan_entered.tryAcquire(1, 5000));
+    QVERIFY(model.submitCommand(QStringLiteral("scanblocks abort")));
+    // One abort at a time.
+    QVERIFY(!model.submitCommand(QStringLiteral("scanblocks abort")));
+    QTRY_VERIFY(HasOutputRow(output, QStringLiteral("false")));
+    QVERIFY(model.executing());
+
+    mock.abort_succeeds = true;
+    QVERIFY(model.submitCommand(QStringLiteral("scanblocks abort")));
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.count("scanblocks", "abort"), 2);
+    QVERIFY(HasOutputRow(output, QStringLiteral("partial-result")));
+}
+
+void RpcConsoleModelTests::queuedAbortSkipsCoreAfterScanFinishes()
+{
+    ScanNode mock;
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
+    auto* output = model.outputModel();
+
+    QVERIFY(model.submitCommand(QStringLiteral("scantxoutset start []")));
+    QVERIFY(mock.scan_entered.tryAcquire(1, 5000));
+
+    // Hold the normal node strand so the abort queues behind other node work.
+    QSemaphore entered, release;
+    const auto unblock = qScopeGuard([&] { release.release(); });
+    QVERIFY(ts.session.normalExecutor().post([&] {
+        entered.release();
+        release.tryAcquire(1, 5000);
+    }));
+    QVERIFY(entered.tryAcquire(1, 5000));
+    QVERIFY(model.submitCommand(QStringLiteral("scantxoutset abort")));
+
+    // The scan finishes on its own first; the reply arrives, but the console
+    // keeps waiting for the queued abort.
+    mock.release();
+    QTRY_VERIFY(HasOutputRow(output, QStringLiteral("partial-result")));
+    QVERIFY(model.executing());
+
+    release.release();
+    QTRY_VERIFY(!model.executing());
+    QCOMPARE(mock.count("scantxoutset", "abort"), 0);
+    QVERIFY(HasOutputRow(output, QStringLiteral("The scan already finished.")));
+}
+
+void RpcConsoleModelTests::blockedRpcDrainsBeforeSessionCloses()
+{
+    BlockingNode mock;
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
+    QSignalSpy closed{&ts.session, &NodeSession::closed};
+    const auto unblock = qScopeGuard([&] { mock.release(); });
+
+    QVERIFY(model.submitCommand(QStringLiteral("waitfornewblock")));
+    model.beginShutdown();
+    ts.session.close();
+    bool heartbeat{false};
+    QTimer::singleShot(0, &model, [&] { heartbeat = true; });
+    QTRY_VERIFY(heartbeat);
+    QCOMPARE(closed.count(), 0);
+
+    mock.release();
+    QTRY_COMPARE_WITH_TIMEOUT(closed.count(), 1, 5000);
 }
 
 void RpcConsoleModelTests::walletNameScopesRpcToWalletUri()

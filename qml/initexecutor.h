@@ -14,6 +14,7 @@
 #include <memory>
 
 #include <QObject>
+#include <QTimer>
 
 QT_BEGIN_NAMESPACE
 class QString;
@@ -30,8 +31,13 @@ class QmlInitExecutor : public QObject
 public:
     using SubscriptionFactory = std::function<std::unique_ptr<interfaces::Handler>()>;
 
-    explicit QmlInitExecutor(NodeSession& session, SubscriptionFactory subscribe = {});
+    explicit QmlInitExecutor(NodeSession& session, interfaces::Node& node, SubscriptionFactory subscribe = {});
     ~QmlInitExecutor() override;
+
+    // Temporary in-process backend exception: polls node.shutdownRequested()
+    // every 200 ms on the GUI thread. See doc/architecture.md.
+    void startShutdownPolling();
+    void stopShutdownPolling();
 
 public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void initialize();
@@ -41,22 +47,26 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
 Q_SIGNALS:
     void initializeResult(bool success, interfaces::BlockAndHeaderTipInfo tip_info,
                           bool initial_block_download, bool shutdown_requested);
+    void backendShutdownRequested();
     void interruptResult();
     void shutdownResult();
     void runawayException(const QString& message);
 
 private:
     void handleRunawayException(std::exception_ptr error);
+    void pollShutdownRequested();
     void shutdownAfterDrain();
     void finishShutdown();
 
     struct WorkerState;
     NodeSession& m_session;
+    interfaces::Node& m_node;
     std::shared_ptr<WorkerState> m_worker_state;
     execution::Strand m_lifecycle_strand;
     execution::AsyncTask m_init_task;
     execution::AsyncTask m_shutdown_task;
     execution::AsyncTask m_interrupt_task;
+    QTimer m_shutdown_poll_timer;
     bool m_initialize_requested{false};
     bool m_interrupt_requested{false};
     bool m_shutdown_requested{false};
