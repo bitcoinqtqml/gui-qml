@@ -56,7 +56,7 @@
 #include <qml/controls/linegraph.h>
 #include <qml/datelocale.h>
 #include <qml/filepaths.h>
-#include <qml/globalsettings.h>
+#include <qml/models/globalpreferences.h>
 #include <qml/localeformat.h>
 #include <qml/motionpreference.h>
 #include <qml/controllers/paymenturicontroller.h>
@@ -6075,8 +6075,8 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
         qmlRegisterSingletonType<FilePaths>("org.bitcoincore.qt", 1, 0, "FilePaths", [](QQmlEngine*, QJSEngine*) -> QObject* {
             return new FilePaths{QStringLiteral("/tmp/a#b%c")};
         });
-        qmlRegisterSingletonType<GlobalSettings>("org.bitcoincore.qt", 1, 0, "GlobalSettings", [](QQmlEngine*, QJSEngine*) -> QObject* {
-            return new GlobalSettings(QCoreApplication::applicationName());
+        qmlRegisterSingletonType<GlobalPreferences>("org.bitcoincore.qt", 1, 0, "GlobalPreferences", [](QQmlEngine*, QJSEngine*) -> QObject* {
+            return new GlobalPreferences;
         });
         qmlRegisterSingletonType<MotionPreference>("org.bitcoincore.qt", 1, 0, "MotionPreference", [](QQmlEngine*, QJSEngine*) -> QObject* {
             return new MotionPreference(QStringLiteral("off"));

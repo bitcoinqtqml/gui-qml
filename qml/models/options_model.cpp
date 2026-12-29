@@ -767,7 +767,7 @@ void OptionsQmlModel::finishCommand(const QString& error, std::exception_ptr fai
     if (--m_pending_commands == 0) setPending(false);
 }
 
-void OptionsQmlModel::emitPreferenceChanges(const ApplicationPreferences& previous)
+void OptionsQmlModel::emitPreferenceChanges(const NetworkPreferences& previous)
 {
     if (previous.display_unit != m_display.display_unit) Q_EMIT displayUnitChanged(m_display.display_unit);
     if (previous.transaction_urls != m_display.transaction_urls) Q_EMIT thirdPartyTransactionUrlsChanged();
@@ -778,7 +778,7 @@ void OptionsQmlModel::emitPreferenceChanges(const ApplicationPreferences& previo
     }
 }
 
-void OptionsQmlModel::persistPreference(ApplicationPreferences::Field field)
+void OptionsQmlModel::persistPreference(NetworkPreferences::Field field)
 {
     if (!m_ready || m_stopping || m_validation_pending) return;
     if (m_pending_commands++ == 0) setError({});
@@ -786,12 +786,12 @@ void OptionsQmlModel::persistPreference(ApplicationPreferences::Field field)
     const quint64 revision = ++m_preference_revision;
     setPending(true);
     const bool posted = m_preferences.post([alive = m_alive, requested = m_display, field, chain = m_chain, revision](QSettings& settings) {
-        std::optional<ApplicationPreferences> saved;
+        std::optional<NetworkPreferences> saved;
         QString error;
         std::exception_ptr failure;
         try {
             error = requested.save(settings, field);
-            saved = ApplicationPreferences::Read(settings, chain);
+            saved = NetworkPreferences::Read(settings, chain);
         } catch (...) {
             failure = std::current_exception();
         }
@@ -850,11 +850,11 @@ QString OptionsQmlModel::languageLabel(const QString& locale_tag) const
 
 void OptionsQmlModel::setDisplayUnit(int new_display_unit)
 {
-    new_display_unit = ApplicationPreferences::NormalizeDisplayUnit(new_display_unit);
+    new_display_unit = NetworkPreferences::NormalizeDisplayUnit(new_display_unit);
     if (!m_ready || m_stopping || m_validation_pending || new_display_unit == m_display.display_unit) return;
     m_display.display_unit = new_display_unit;
     Q_EMIT displayUnitChanged(m_display.display_unit);
-    persistPreference(ApplicationPreferences::Field::DisplayUnit);
+    persistPreference(NetworkPreferences::Field::DisplayUnit);
 }
 
 void OptionsQmlModel::setThirdPartyTransactionUrls(const QString& urls)
@@ -862,7 +862,7 @@ void OptionsQmlModel::setThirdPartyTransactionUrls(const QString& urls)
     if (!m_ready || m_stopping || m_validation_pending || urls == m_display.transaction_urls) return;
     m_display.transaction_urls = urls;
     Q_EMIT thirdPartyTransactionUrlsChanged();
-    persistPreference(ApplicationPreferences::Field::TransactionUrls);
+    persistPreference(NetworkPreferences::Field::TransactionUrls);
 }
 
 QVariantList OptionsQmlModel::thirdPartyTransactionLinks(const QString& txid) const
@@ -886,12 +886,12 @@ QVariantList OptionsQmlModel::thirdPartyTransactionLinks(const QString& txid) co
 
 void OptionsQmlModel::setMoneyFontChoice(const QString& choice)
 {
-    const QString normalized = ApplicationPreferences::NormalizeMoneyFont(choice);
+    const QString normalized = NetworkPreferences::NormalizeMoneyFont(choice);
     if (!m_ready || m_stopping || m_validation_pending || normalized == m_display.money_font) return;
     m_display.money_font = normalized;
     Q_EMIT moneyFontChoiceChanged();
     Q_EMIT moneyFontChanged();
-    persistPreference(ApplicationPreferences::Field::MoneyFont);
+    persistPreference(NetworkPreferences::Field::MoneyFont);
 }
 
 void OptionsQmlModel::setHideAmounts(bool hide)
@@ -899,7 +899,7 @@ void OptionsQmlModel::setHideAmounts(bool hide)
     if (!m_ready || m_stopping || m_validation_pending || hide == m_display.hide_amounts) return;
     m_display.hide_amounts = hide;
     Q_EMIT hideAmountsChanged();
-    persistPreference(ApplicationPreferences::Field::HideAmounts);
+    persistPreference(NetworkPreferences::Field::HideAmounts);
 }
 
 QFont OptionsQmlModel::moneyFont() const

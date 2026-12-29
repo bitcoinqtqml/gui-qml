@@ -2,8 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef BITCOIN_QML_MODELS_APPLICATIONPREFERENCES_H
-#define BITCOIN_QML_MODELS_APPLICATIONPREFERENCES_H
+#ifndef BITCOIN_QML_MODELS_NETWORKPREFERENCES_H
+#define BITCOIN_QML_MODELS_NETWORKPREFERENCES_H
 
 #include <QString>
 
@@ -11,7 +11,7 @@ class QSettings;
 
 // Chain-scoped GUI preferences. Read and save on the PreferencesStore
 // strand. A write changes only the field the user edited.
-struct ApplicationPreferences {
+struct NetworkPreferences {
     enum class Field { DisplayUnit, TransactionUrls, MoneyFont, HideAmounts };
 
     int display_unit{0};
@@ -23,7 +23,7 @@ struct ApplicationPreferences {
     static QString NormalizeMoneyFont(const QString& choice);
     bool useSystemFont() const;
 
-    static ApplicationPreferences Read(QSettings& settings, const QString& chain);
+    static NetworkPreferences Read(QSettings& settings, const QString& chain);
     QString save(QSettings& settings, Field field) const;
 
     // Language also has a Core override. The GUI key is the fallback.
@@ -31,4 +31,4 @@ struct ApplicationPreferences {
     static QString SaveLanguage(QSettings& settings, const QString& language);
 };
 
-#endif // BITCOIN_QML_MODELS_APPLICATIONPREFERENCES_H
+#endif // BITCOIN_QML_MODELS_NETWORKPREFERENCES_H

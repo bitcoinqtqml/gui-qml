@@ -18,7 +18,7 @@
 
 #include <qml/asynctask.h>
 #include <qml/core_settings.h>
-#include <qml/models/applicationpreferences.h>
+#include <qml/models/networkpreferences.h>
 #include <qml/models/core_settings_model.h>
 #include <qml/models/preferencesstore.h>
 #include <qml/models/runtimenodesettings.h>
@@ -253,8 +253,8 @@ private:
     bool runCommand(RuntimeNodeSettings::Command command, std::function<void(bool)> on_finished = {},
                     std::optional<QString> language = std::nullopt);
     void finishCommand(const QString& error, std::exception_ptr failure);
-    void emitPreferenceChanges(const ApplicationPreferences& previous);
-    void persistPreference(ApplicationPreferences::Field field);
+    void emitPreferenceChanges(const NetworkPreferences& previous);
+    void persistPreference(NetworkPreferences::Field field);
     void setPending(bool pending);
     void setError(const QString& error);
     bool m_ready{false};
@@ -301,7 +301,7 @@ private:
     QStringList m_available_languages;
     QHash<QString, int> m_translation_coverage;
     QString m_chain;
-    ApplicationPreferences m_display;
+    NetworkPreferences m_display;
     QVariantMap m_core_setting_statuses;
 
     common::SettingsValue currentCoreSettingValue(const QString& name) const;

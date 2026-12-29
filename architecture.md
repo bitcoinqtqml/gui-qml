@@ -191,15 +191,16 @@ handles:
   `interfaces::Wallet` on `strand()` before notifying the GUI thread.
 - **`PreferencesStore`** ([qml/models/preferencesstore.h](qml/models/preferencesstore.h),
   [qml/models/preferencesstore.cpp](qml/models/preferencesstore.cpp)):
-  dedicated FIFO `Strand` serializing all `QSettings` reads and writes off the
-  GUI thread. Focused settings and preference collaborators build on these
-  gateways rather than mixing persistence into top-level QML models:
-  [RuntimeNodeSettings](qml/models/runtimenodesettings.h) owns node-side
-  runtime setting snapshots and commands,
-  [ApplicationPreferences](qml/models/applicationpreferences.h) owns
-  display-preference persistence, and
-  [WalletPreferences](qml/models/walletpreferences.h) owns per-wallet UI
-  preferences.
+  each store serializes access to one settings identity on its own strand
+  using the application pool. [GlobalPreferences](qml/models/globalpreferences.h)
+  loads the shared palette, text scale and reduced motion before onboarding.
+  These survive network switches and per-chain resets.
+  [NetworkPreferences](qml/models/networkpreferences.h) owns the active
+  chain's display unit, money font, amount privacy, explorer URLs and GUI
+  language fallback. [WalletPreferences](qml/models/walletpreferences.h)
+  scopes wallet-specific keys within the chain store.
+  [RuntimeNodeSettings](qml/models/runtimenodesettings.h) coordinates Core
+  commands and readback on the chain preferences strand.
 
 Static ownership rules — prohibiting raw Core interface member fields outside
 gateways, direct `QSettings` outside `PreferencesStore` and startup helpers,

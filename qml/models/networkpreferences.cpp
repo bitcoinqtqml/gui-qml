@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <qml/models/applicationpreferences.h>
+#include <qml/models/networkpreferences.h>
 
 #include <qml/legacy_settings_migration.h>
 #include <qml/models/preferencesstore.h>
@@ -26,24 +26,24 @@ QString SaveGuiSetting(QSettings& settings, const QString& key, const QVariant& 
 }
 } // namespace
 
-int ApplicationPreferences::NormalizeDisplayUnit(int unit)
+int NetworkPreferences::NormalizeDisplayUnit(int unit)
 {
     return unit >= 0 && unit <= 3 ? unit : 0;
 }
 
-QString ApplicationPreferences::NormalizeMoneyFont(const QString& choice)
+QString NetworkPreferences::NormalizeMoneyFont(const QString& choice)
 {
     return choice == MONEY_FONT_BEST_SYSTEM ? QString{MONEY_FONT_BEST_SYSTEM} : QString{MONEY_FONT_EMBEDDED};
 }
 
-bool ApplicationPreferences::useSystemFont() const
+bool NetworkPreferences::useSystemFont() const
 {
     return money_font == MONEY_FONT_BEST_SYSTEM;
 }
 
-ApplicationPreferences ApplicationPreferences::Read(QSettings& settings, const QString& chain)
+NetworkPreferences NetworkPreferences::Read(QSettings& settings, const QString& chain)
 {
-    ApplicationPreferences result;
+    NetworkPreferences result;
     const int fallback = QmlLegacySettings::ReadLegacyGuiDisplayUnit(chain, 0);
     result.display_unit = NormalizeDisplayUnit(settings.value(SettingsKeys::DISPLAY_UNIT, fallback).toInt());
     result.transaction_urls = settings.value(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS).toString();
@@ -52,7 +52,7 @@ ApplicationPreferences ApplicationPreferences::Read(QSettings& settings, const Q
     return result;
 }
 
-QString ApplicationPreferences::save(QSettings& settings, Field field) const
+QString NetworkPreferences::save(QSettings& settings, Field field) const
 {
     switch (field) {
     case Field::DisplayUnit: return SaveGuiSetting(settings, SettingsKeys::DISPLAY_UNIT, display_unit);
@@ -63,12 +63,12 @@ QString ApplicationPreferences::save(QSettings& settings, Field field) const
     Q_UNREACHABLE();
 }
 
-QString ApplicationPreferences::ReadLanguage(QSettings& settings, const QString& chain)
+QString NetworkPreferences::ReadLanguage(QSettings& settings, const QString& chain)
 {
     return settings.value(SettingsKeys::LANGUAGE, QmlLegacySettings::ReadLegacyGuiLanguage(chain)).toString();
 }
 
-QString ApplicationPreferences::SaveLanguage(QSettings& settings, const QString& language)
+QString NetworkPreferences::SaveLanguage(QSettings& settings, const QString& language)
 {
     return SaveGuiSetting(settings, SettingsKeys::LANGUAGE, language);
 }

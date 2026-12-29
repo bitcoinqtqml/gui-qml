@@ -45,7 +45,6 @@ NODE_ALLOWED = {
 QSETTINGS_ALLOWED = {
     "qml/bitcoin.cpp",
     "qml/datadir.cpp",
-    "qml/globalsettings.h",
     "qml/guiargs.cpp",
     "qml/legacy_settings_migration.cpp",
     "qml/models/preferencesstore.h",

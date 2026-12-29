@@ -10,25 +10,28 @@
 
 #include <QSettings>
 #include <QString>
+#include <QStringList>
 #include <QVariant>
+#include <QVariantMap>
 
 #include <functional>
 #include <utility>
 
-// Sole owner of QSettings access across the application. Serializes every
-// QSettings read, write, remove, and sync onto one FIFO Strand so UI models
-// (OptionsQmlModel, DesktopWindowBehaviorModel, WalletListModel, WalletQmlModel)
-// never race on QSettings or block the GUI thread with disk I/O.
+// Each settings identity has one FIFO on the shared application pool.
+// Capture the identity before submitting work so network selection cannot
+// redirect a queued write to a different store.
 class PreferencesStore final
 {
 public:
     explicit PreferencesStore(execution::Executor& pool, QString application_name = {});
+    PreferencesStore(execution::Executor& pool, QString application_name, QString organization_name,
+                     QSettings::Format format, QSettings::Scope scope);
     ~PreferencesStore();
 
     PreferencesStore(const PreferencesStore&) = delete;
     PreferencesStore& operator=(const PreferencesStore&) = delete;
 
-    // Run a read or write transaction against the chain-scoped QSettings store
+    // Run a read or write transaction against this settings identity
     // on the serialized preferences strand.
     bool post(std::function<void(QSettings&)> work);
 
@@ -43,6 +46,14 @@ public:
             work(settings, args...);
         };
     }
+
+    // Read initial startup values before any QML engine runs, falling back to
+    // legacy_application only for keys missing from this store without writing.
+    QVariantMap readInitialValues(const QString& legacy_application, const QStringList& keys,
+                                  bool* needs_migration = nullptr) const;
+
+    // Called inside a store transaction. Only copy explicitly named keys.
+    static void MigrateMissing(QSettings& settings, const QString& legacy_application, const QStringList& keys);
 
     void close(std::function<void()> on_closed = {});
     execution::Strand& strand() noexcept { return m_strand; }
