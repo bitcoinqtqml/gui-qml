@@ -13,8 +13,15 @@
 
 #include <qml/models/debuglogmodel.h>
 #include <test/mocks/fakeurlopener.h>
+#include <test/mocks/manualexecutor.h>
 
 #include <util/fs.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
 
 namespace {
 QByteArray Record(const QByteArray& message)
@@ -78,6 +85,10 @@ private Q_SLOTS:
     void openMissingFileIsLeftToTheReader();
     void logAvailableTracksReadFailures();
     void fileLoggingOff_readsNothingAndSaysWhy();
+    void coalescedRefresh_runsSingleTrailingRead();
+    void coalescedRefresh_preservesFullReloadPriority();
+    void stopDuringMultiChunkRead_observesCancellationSkipsRemainingChunksAndDeliversNoResult();
+    void destroyDuringMultiChunkRead_cancelsWorkerSkipsRemainingChunksAndDoesNotCrash();
 
 private: // NOLINT(readability-redundant-access-specifiers)
     FakeUrlOpener m_url_opener;
@@ -833,6 +844,230 @@ void DebugLogModelTests::fileLoggingOff_readsNothingAndSaysWhy()
     QVERIFY(!model.openLogFile());
     QVERIFY(url_opener.openedUrls().isEmpty());
     QCOMPARE(model.openError(), QStringLiteral("Writing the debug log to a file is turned off."));
+}
+
+void DebugLogModelTests::coalescedRefresh_runsSingleTrailingRead()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString log_path = dir.filePath("debug.log");
+    QVERIFY(WriteBytes(log_path, Record("line 0")));
+
+    ManualExecutor executor;
+    DebugLogModel model(executor, fs::PathFromString(log_path.toStdString()), m_url_opener);
+    model.setActive(true);
+    QCOMPARE(executor.pending(), size_t{1});
+    QVERIFY(executor.step());
+    QCoreApplication::processEvents();
+    QCOMPARE(model.rowCount(), 1);
+    QCOMPARE(executor.pending(), size_t{0});
+
+    QSignalSpy refresh_spy(&model, &DebugLogModel::refreshFinished);
+
+    // Start one refresh and issue a burst of additional refreshes while it is in flight.
+    QVERIFY(WriteBytes(log_path, Record("line 1"), QIODevice::Append | QIODevice::WriteOnly));
+    model.refresh();
+    QCOMPARE(executor.pending(), size_t{1});
+
+    model.refresh();
+    model.refresh();
+    model.refresh();
+    QCOMPARE(executor.pending(), size_t{1});
+
+    // Complete the first read before appending the final line so the trailing
+    // read must actually run to pick it up.
+    QVERIFY(executor.step());
+    QVERIFY(WriteBytes(log_path, Record("line 2"), QIODevice::Append | QIODevice::WriteOnly));
+    QCoreApplication::processEvents();
+
+    // Burst folded into a single trailing read, and refreshFinished waits for it.
+    QCOMPARE(model.rowCount(), 2);
+    QCOMPARE(refresh_spy.count(), 0);
+    QCOMPARE(executor.pending(), size_t{1});
+
+    QVERIFY(executor.step());
+    QCoreApplication::processEvents();
+    QCOMPARE(executor.pending(), size_t{0});
+    QCOMPARE(model.rowCount(), 3);
+    QCOMPARE(ContentAt(model, 2), QStringLiteral("line 2"));
+    QCOMPARE(refresh_spy.count(), 1);
+}
+
+void DebugLogModelTests::coalescedRefresh_preservesFullReloadPriority()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString log_path = dir.filePath("debug.log");
+
+    // Exceed the 256-byte file anchor so editing the first record in place
+    // leaves both file size and tail anchor unchanged (invisible to a delta).
+    QByteArray initial;
+    for (int i = 0; i < 20; ++i) {
+        const QByteArray num = QByteArray::number(i).rightJustified(2, '0');
+        initial += Record("line " + num + " padding");
+    }
+    QVERIFY(initial.size() > 512);
+    QVERIFY(WriteBytes(log_path, initial));
+
+    ManualExecutor executor;
+    DebugLogModel model(executor, fs::PathFromString(log_path.toStdString()), m_url_opener);
+    model.setActive(true);
+    QVERIFY(executor.step());
+    QCoreApplication::processEvents();
+    QCOMPARE(model.rowCount(), 20);
+    QCOMPARE(ContentAt(model, 0), QStringLiteral("line 00 padding"));
+
+    // Start an incremental read, then request a full reload followed by incremental
+    // refreshes while it is in flight.
+    model.refresh(/*full_load=*/false);
+    QCOMPARE(executor.pending(), size_t{1});
+    model.refresh(/*full_load=*/true);
+    model.refresh(/*full_load=*/false);
+    model.refresh(/*full_load=*/false);
+    QCOMPARE(executor.pending(), size_t{1});
+
+    QVERIFY(executor.step());
+
+    // Rewrite line 00 in place with identical byte length and untouched tail anchor.
+    QByteArray rewritten = initial;
+    const QByteArray from{"line 00 padding"};
+    const QByteArray to{"EDIT 00 padding"};
+    QCOMPARE(from.size(), to.size());
+    const qsizetype pos = rewritten.indexOf(from);
+    QVERIFY(pos >= 0);
+    rewritten.replace(pos, from.size(), to);
+    QCOMPARE(rewritten.size(), initial.size());
+    QVERIFY(WriteBytes(log_path, rewritten));
+
+    QCoreApplication::processEvents();
+    QCOMPARE(executor.pending(), size_t{1});
+
+    // Trailing read must run as full_load=true and pick up the in-place edit.
+    QVERIFY(executor.step());
+    QCoreApplication::processEvents();
+    QCOMPARE(executor.pending(), size_t{0});
+    QCOMPARE(model.rowCount(), 20);
+    QCOMPARE(ContentAt(model, 0), QStringLiteral("EDIT 00 padding"));
+}
+
+void DebugLogModelTests::stopDuringMultiChunkRead_observesCancellationSkipsRemainingChunksAndDeliversNoResult()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString log_path = dir.filePath("debug.log");
+
+    // Write > 4 x 64 KiB chunks so ReadTail requires multiple chunk reads.
+    QByteArray payload;
+    for (int i = 0; i < 3200; ++i) {
+        payload += Record("chunked line " + QByteArray::number(i) + ' ' + QByteArray(60, 'x'));
+    }
+    QVERIFY(payload.size() > 4 * 64 * 1024);
+    QVERIFY(WriteBytes(log_path, payload));
+
+    struct ChunkGate {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool entered_first{false};
+        bool release{false};
+        std::atomic<int> chunks_read{0};
+        std::atomic<bool> observed_cancelled{false};
+    };
+    auto gate = std::make_shared<ChunkGate>();
+
+    execution::ThreadPool test_pool;
+    DebugLogModel model(test_pool, fs::PathFromString(log_path.toStdString()), m_url_opener);
+    model.setLoadLimit(4000);
+    model.m_on_chunk_read = [gate](const std::atomic_bool& cancelled) {
+        if (gate->chunks_read.fetch_add(1, std::memory_order_acq_rel) == 0) {
+            std::unique_lock<std::mutex> lock(gate->mutex);
+            gate->entered_first = true;
+            gate->cv.notify_all();
+            gate->cv.wait_for(lock, std::chrono::seconds(5), [&] { return gate->release; });
+            gate->observed_cancelled.store(cancelled.load(std::memory_order_acquire), std::memory_order_release);
+        }
+    };
+
+    QSignalSpy reset_spy(&model, &QAbstractItemModel::modelReset);
+    QSignalSpy refresh_spy(&model, &DebugLogModel::refreshFinished);
+
+    model.setActive(true);
+    {
+        std::unique_lock<std::mutex> lock(gate->mutex);
+        QVERIFY(gate->cv.wait_for(lock, std::chrono::seconds(5), [&] { return gate->entered_first; }));
+    }
+
+    model.stop();
+    {
+        std::lock_guard<std::mutex> lock(gate->mutex);
+        gate->release = true;
+    }
+    gate->cv.notify_all();
+
+    test_pool.stopAndJoin();
+    QCoreApplication::processEvents();
+
+    QVERIFY(gate->observed_cancelled.load(std::memory_order_acquire));
+    QCOMPARE(gate->chunks_read.load(std::memory_order_acquire), 1);
+    QCOMPARE(model.rowCount(), 0);
+    QCOMPARE(reset_spy.count(), 0);
+    QCOMPARE(refresh_spy.count(), 0);
+}
+
+void DebugLogModelTests::destroyDuringMultiChunkRead_cancelsWorkerSkipsRemainingChunksAndDoesNotCrash()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString log_path = dir.filePath("debug.log");
+
+    QByteArray payload;
+    for (int i = 0; i < 3200; ++i) {
+        payload += Record("destroy line " + QByteArray::number(i) + ' ' + QByteArray(60, 'y'));
+    }
+    QVERIFY(payload.size() > 4 * 64 * 1024);
+    QVERIFY(WriteBytes(log_path, payload));
+
+    struct ChunkGate {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool entered_first{false};
+        bool release{false};
+        std::atomic<int> chunks_read{0};
+        std::atomic<bool> observed_cancelled{false};
+    };
+    auto gate = std::make_shared<ChunkGate>();
+
+    execution::ThreadPool test_pool;
+    auto model = std::make_unique<DebugLogModel>(test_pool, fs::PathFromString(log_path.toStdString()), m_url_opener);
+    model->setLoadLimit(4000);
+    model->m_on_chunk_read = [gate](const std::atomic_bool& cancelled) {
+        if (gate->chunks_read.fetch_add(1, std::memory_order_acq_rel) == 0) {
+            std::unique_lock<std::mutex> lock(gate->mutex);
+            gate->entered_first = true;
+            gate->cv.notify_all();
+            gate->cv.wait_for(lock, std::chrono::seconds(5), [&] { return gate->release; });
+            gate->observed_cancelled.store(cancelled.load(std::memory_order_acquire), std::memory_order_release);
+        }
+    };
+
+    model->setActive(true);
+    {
+        std::unique_lock<std::mutex> lock(gate->mutex);
+        QVERIFY(gate->cv.wait_for(lock, std::chrono::seconds(5), [&] { return gate->entered_first; }));
+    }
+
+    // Destroy the model while the worker is blocked inside chunk 1.
+    model.reset();
+    {
+        std::lock_guard<std::mutex> lock(gate->mutex);
+        gate->release = true;
+    }
+    gate->cv.notify_all();
+
+    test_pool.stopAndJoin();
+    QCoreApplication::processEvents();
+
+    QVERIFY(gate->observed_cancelled.load(std::memory_order_acquire));
+    QCOMPARE(gate->chunks_read.load(std::memory_order_acquire), 1);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

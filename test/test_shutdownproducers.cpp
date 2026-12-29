@@ -101,13 +101,19 @@ private Q_SLOTS:
         QVERIFY(model);
         QCOMPARE(model->findChild<QThread*>(), nullptr);
         const bool is_debug_log = (producer == 3);
-        QSignalSpy drained(is_debug_log ? model.get() : static_cast<QObject*>(&ts.session),
-                           is_debug_log ? SIGNAL(drained()) : SIGNAL(closed()));
+        if (is_debug_log) {
+            stop();
+            if (destroy_owner_before_join_completion) {
+                model.reset();
+            }
+            ts.pool.stopAndJoin();
+            QCoreApplication::processEvents();
+            return;
+        }
+        QSignalSpy drained(&ts.session, &NodeSession::closed);
         QVERIFY(drained.isValid());
         stop();
-        if (!is_debug_log) {
-            ts.session.close();
-        }
+        ts.session.close();
         if (destroy_owner_before_join_completion) {
             model.reset();
             ts.pool.stopAndJoin();

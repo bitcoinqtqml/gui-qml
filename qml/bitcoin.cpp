@@ -976,7 +976,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         node_model.requestShutdown();
         node_model.beginShutdown();
     });
-    shutdown_coordinator.addParticipant(&debug_log_model, &DebugLogModel::drained, [&] { debug_log_model.stop(); });
+    QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted,
+                     &debug_log_model, &DebugLogModel::stop);
 #ifdef ENABLE_WALLET
     if (wallet_manager) {
         shutdown_coordinator.addParticipant(wallet_manager.get(), &WalletManager::walletsDrained,

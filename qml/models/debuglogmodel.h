@@ -6,7 +6,6 @@
 #define BITCOIN_QML_MODELS_DEBUGLOGMODEL_H
 
 #include <qml/asynctask.h>
-#include <qml/strand.h>
 #include <util/fs.h>
 
 #include <QAbstractListModel>
@@ -17,7 +16,7 @@
 #include <QTimer>
 
 #include <atomic>
-#include <memory>
+#include <functional>
 
 class UrlOpener;
 
@@ -34,7 +33,7 @@ class UrlOpener;
 //!
 //! File watching: the model only watches the log while active and coalesces
 //! rapid writes with a 500 ms debounce timer before calling refresh(). Reads
-//! themselves run on a dedicated worker thread so a busy, noisy node cannot
+//! themselves run on the shared thread pool so a busy, noisy node cannot
 //! stall the UI on every debug-log burst.
 class DebugLogModel : public QAbstractListModel
 {
@@ -125,7 +124,6 @@ public:
     void stop();
 
 Q_SIGNALS:
-    void drained();
     void hasMoreLinesChanged();
     void activeChanged();
     void loadLimitChanged();
@@ -176,8 +174,11 @@ private:
         QByteArray file_anchor;
     };
 
+    friend class DebugLogModelTests;
+    using ChunkReadHook = std::function<void(const std::atomic_bool&)>;
+
     //! File-reading worker. Pure function — no QObject / signal access —
-    //! so it can safely run on the dedicated worker thread.
+    //! so it can safely run on the shared thread pool.
     static ReadResult ReadAndFilter(const fs::path& log_path,
                                     int load_limit,
                                     bool full_load,
@@ -185,12 +186,14 @@ private:
                                     const QByteArray& previous_partial,
                                     bool previous_discarding_oversized_line,
                                     const QByteArray& previous_anchor,
-                                    const std::atomic_bool& cancelled);
+                                    const std::atomic_bool& cancelled,
+                                    const ChunkReadHook& on_chunk_read = {});
 
     //! Read a bounded tail snapshot by scanning backward in fixed-size blocks.
     static ReadResult ReadTail(const fs::path& log_path,
                                int load_limit,
-                               const std::atomic_bool& cancelled);
+                               const std::atomic_bool& cancelled,
+                               const ChunkReadHook& on_chunk_read = {});
 
     //! Parse complete newline-terminated records, returning newest first.
     static QList<LogLine> ParseCompleteLines(const QByteArray& bytes,
@@ -252,22 +255,20 @@ private:
     QByteArray m_file_anchor;
 
     execution::Executor& m_executor;
-    execution::Strand m_strand;
-    std::shared_ptr<std::atomic<DebugLogModel*>> m_drain_target;
     execution::AsyncTask m_read_task;
+    ChunkReadHook m_on_chunk_read;
 
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;
 
     //! Single-read-in-flight guard so concurrent refresh() calls fold into
-    //! one trailing read instead of piling up on the worker strand.
+    //! one trailing read instead of piling up on the thread pool.
     bool m_read_in_flight{false};
     bool m_refresh_pending{false};
     bool m_pending_full_load{false};
     bool m_active{false};
     bool m_stopping{false};
     quint64 m_activation_generation{0};
-    std::atomic_bool m_read_cancelled{false};
 };
 
 #endif // BITCOIN_QML_MODELS_DEBUGLOGMODEL_H

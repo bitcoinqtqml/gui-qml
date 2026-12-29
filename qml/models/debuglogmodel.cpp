@@ -71,9 +71,7 @@ DebugLogModel::DebugLogModel(execution::Executor& executor, const fs::path& log_
     , m_log_to_file(log_to_file)
     , m_url_opener(url_opener)
     , m_executor(executor)
-    , m_strand(executor)
-    , m_drain_target(std::make_shared<std::atomic<DebugLogModel*>>(this))
-    , m_read_task(m_strand, execution::SingleFlightPolicy::RejectIfBusy)
+    , m_read_task(m_executor, execution::SingleFlightPolicy::Coalesce)
 {
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(500);
@@ -91,7 +89,6 @@ DebugLogModel::DebugLogModel(execution::Executor& executor, const fs::path& log_
 
 DebugLogModel::~DebugLogModel()
 {
-    m_drain_target->store(nullptr, std::memory_order_release);
     stop();
     if (!m_all_lines.isEmpty()) {
         execution::DropOffGui(m_executor, std::move(m_all_lines));
@@ -233,6 +230,7 @@ void DebugLogModel::refresh(bool full_load)
     const bool previous_discarding_oversized_line = m_discarding_oversized_line;
     const QByteArray previous_anchor = m_file_anchor;
     const quint64 activation_generation = m_activation_generation;
+    const ChunkReadHook on_chunk_read = m_on_chunk_read;
 
     const bool queued = m_read_task.run(
         [path,
@@ -241,7 +239,8 @@ void DebugLogModel::refresh(bool full_load)
          previous_file_size,
          previous_partial,
          previous_discarding_oversized_line,
-         previous_anchor](const std::atomic_bool& cancel) -> ReadResult {
+         previous_anchor,
+         on_chunk_read](const std::atomic_bool& cancel) -> ReadResult {
             if (cancel.load(std::memory_order_acquire)) return {};
             return ReadAndFilter(path,
                                  load_limit,
@@ -250,10 +249,11 @@ void DebugLogModel::refresh(bool full_load)
                                  previous_partial,
                                  previous_discarding_oversized_line,
                                  previous_anchor,
-                                 cancel);
+                                 cancel,
+                                 on_chunk_read);
         },
         [this, full_load, activation_generation](ReadResult result) {
-            if (m_stopping || m_read_cancelled.load(std::memory_order_relaxed)) return;
+            if (m_stopping) return;
             if (!m_active || activation_generation != m_activation_generation) {
                 m_read_in_flight = false;
                 if (m_active && m_refresh_pending) {
@@ -323,7 +323,6 @@ void DebugLogModel::stop()
     if (m_stopping) return;
 
     m_stopping = true;
-    m_read_cancelled.store(true, std::memory_order_relaxed);
     m_debounce.stop();
 
     const auto watched_files = m_watcher.files();
@@ -339,14 +338,6 @@ void DebugLogModel::stop()
     m_pending_full_load = false;
     m_read_in_flight = false;
     m_read_task.stop();
-    m_strand.close();
-    m_strand.whenDrained([target = m_drain_target] {
-        guithread::PostToGui([target] {
-            if (auto* self = target->load(std::memory_order_acquire)) {
-                Q_EMIT self->drained();
-            }
-        });
-    });
 }
 
 // ── Private ──────────────────────────────────────────────────────────────────
@@ -358,11 +349,12 @@ DebugLogModel::ReadResult DebugLogModel::ReadAndFilter(const fs::path& log_path,
                                                       const QByteArray& previous_partial,
                                                       bool previous_discarding_oversized_line,
                                                       const QByteArray& previous_anchor,
-                                                      const std::atomic_bool& cancelled)
+                                                      const std::atomic_bool& cancelled,
+                                                      const ChunkReadHook& on_chunk_read)
 {
     if (cancelled.load(std::memory_order_relaxed)) return {};
     if (full_load || previous_file_size < 0) {
-        return ReadTail(log_path, load_limit, cancelled);
+        return ReadTail(log_path, load_limit, cancelled, on_chunk_read);
     }
 
     const QString path_str = QString::fromStdString(log_path.utf8string());
@@ -390,7 +382,7 @@ DebugLogModel::ReadResult DebugLogModel::ReadAndFilter(const fs::path& log_path,
     }
     if (!continuity_valid) {
         file.close();
-        result = ReadTail(log_path, load_limit, cancelled);
+        result = ReadTail(log_path, load_limit, cancelled, on_chunk_read);
         result.continuity_lost = result.file_opened;
         return result;
     }
@@ -399,7 +391,7 @@ DebugLogModel::ReadResult DebugLogModel::ReadAndFilter(const fs::path& log_path,
     if (appended_size > MAX_DELTA_BYTES
         || previous_partial.size() > MAX_DELTA_BYTES - appended_size) {
         file.close();
-        return ReadTail(log_path, load_limit, cancelled);
+        return ReadTail(log_path, load_limit, cancelled, on_chunk_read);
     }
 
     if (cancelled.load(std::memory_order_relaxed)
@@ -409,7 +401,7 @@ DebugLogModel::ReadResult DebugLogModel::ReadAndFilter(const fs::path& log_path,
     const QByteArray appended = file.read(appended_size);
     if (appended.size() != appended_size) {
         file.close();
-        result = ReadTail(log_path, load_limit, cancelled);
+        result = ReadTail(log_path, load_limit, cancelled, on_chunk_read);
         result.continuity_lost = result.file_opened;
         return result;
     }
@@ -461,7 +453,8 @@ DebugLogModel::ReadResult DebugLogModel::ReadAndFilter(const fs::path& log_path,
 
 DebugLogModel::ReadResult DebugLogModel::ReadTail(const fs::path& log_path,
                                                  int load_limit,
-                                                 const std::atomic_bool& cancelled)
+                                                 const std::atomic_bool& cancelled,
+                                                 const ChunkReadHook& on_chunk_read)
 {
     ReadResult result;
     if (cancelled.load(std::memory_order_relaxed)) return result;
@@ -492,6 +485,7 @@ DebugLogModel::ReadResult DebugLogModel::ReadTail(const fs::path& log_path,
         if (!file.seek(start)) return {};
         const QByteArray chunk = file.read(cursor - start);
         if (chunk.size() != cursor - start) return {};
+        if (cancelled.load(std::memory_order_relaxed)) return {};
         const qsizetype last_newline = chunk.lastIndexOf('\n');
         if (last_newline >= 0) {
             complete_end = start + last_newline + 1;
@@ -529,6 +523,8 @@ DebugLogModel::ReadResult DebugLogModel::ReadTail(const fs::path& log_path,
         if (!file.seek(start)) return {};
         const QByteArray chunk = file.read(cursor - start);
         if (chunk.size() != cursor - start) return {};
+        if (on_chunk_read) on_chunk_read(cancelled);
+        if (cancelled.load(std::memory_order_relaxed)) return {};
 
         QByteArray data;
         if (discarding_oversized_line) {
@@ -574,6 +570,7 @@ DebugLogModel::ReadResult DebugLogModel::ReadTail(const fs::path& log_path,
             segment_offset,
             target - newest_first.size(),
             cancelled);
+        if (cancelled.load(std::memory_order_relaxed)) return {};
         newest_first.append(std::move(parsed));
         cursor = start;
     }

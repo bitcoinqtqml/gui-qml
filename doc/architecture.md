@@ -62,17 +62,26 @@ requests the same coordinated shutdown as Quit, even while another command runs.
 They leave no output or history. Calls with arguments, such as `stop 1000`, and
 other spellings keep the ordinary RPC path.
 
+### Debug Log Reads
+
+`DebugLogModel` does not touch Core interfaces; it copies its file path and
+offset inputs by value and runs its `AsyncTask` directly on the shared
+`ThreadPool` with `SingleFlightPolicy::Coalesce` (no dedicated strand). Rapid
+refreshes fold into at most one trailing read, preserving full-reload requests.
+On shutdown (`DebugLogModel::stop()`), the file watcher, debounce timer, and
+`AsyncTask` stop immediately, setting the task's cooperative cancellation flag
+checked between chunks.
+
 ### Shutdown Sequence
 
 1. `QmlShutdownCoordinator` stops submissions: `QmlInitExecutor` stops its
-   shutdown poll timer, models stop their timers and `AsyncTask`s, and
-   before-interrupt participants (`OptionsQmlModel`) flush pending settings and
-   port mapping changes.
+   shutdown poll timer, models (including `DebugLogModel`) stop their timers,
+   watchers, and `AsyncTask`s, and before-interrupt participants
+   (`OptionsQmlModel`) flush pending settings and port mapping changes.
 2. `QmlInitExecutor::interrupt()` runs `node.startShutdown()` on the pool.
 3. After interruption, `WalletManager` closes `NodeSession`'s wallet lifecycle
    domain, disconnects the loader handler off-GUI, drains pending handoffs and
-   open `WalletSession`s, and drains wallet preferences. `DebugLogModel` stops
-   its reader.
+   open `WalletSession`s, and drains wallet preferences.
 4. `QmlInitExecutor::shutdown()` calls `NodeSession::close()`, disconnecting
    remaining handlers off-GUI, closing all session-owned strands, and waiting
    for tracked `PreferencesStore` node operations to finish.
