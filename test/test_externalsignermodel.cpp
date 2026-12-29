@@ -4,6 +4,7 @@
 
 #include <QtTest/QtTest>
 
+#include <QScopeGuard>
 #include <QSemaphore>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -15,6 +16,7 @@
 #include <qml/core_settings.h>
 #include <qml/models/externalsignermodel.h>
 #include <qml/models/options_model.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/mocknode.h>
 #include <test/mocks/testsession.h>
 #include <util/translation.h>
@@ -326,22 +328,28 @@ void ExternalSignerModelTests::checkWhileOneRunsIsIgnored()
 {
     SignerFixture fixture{"hwi"};
     QVERIFY(fixture.ready());
-    QSemaphore release;
-    std::atomic<int> runs{0};
+    ManualExecutor executor;
+    NodeSession session{executor, fixture.node};
+    int runs{0};
     fixture.node.list_external_signers_fn = [&] {
         ++runs;
-        release.acquire();
         return Signers{};
     };
-    ExternalSignerModel model(fixture.node_session.session, fixture.args, *fixture.options);
+    ExternalSignerModel model(session, fixture.args, *fixture.options);
+    const auto drain = qScopeGuard([&] {
+        model.beginShutdown();
+        executor.drainWithGui();
+    });
     QSignalSpy finished(&model, &ExternalSignerModel::checkFinished);
     model.check();
     model.check();
-    QVERIFY(QTest::qWaitFor([&] { return runs.load() == 1; }, 5000));
+    QVERIFY(executor.step());
+    QCOMPARE(runs, 1);
+    QVERIFY(model.checking());
     model.check();
-    release.release();
-    QVERIFY(WaitForCheck(model));
-    QCOMPARE(runs.load(), 1);
+    executor.drainWithGui();
+    QVERIFY(!model.checking());
+    QCOMPARE(runs, 1);
     QCOMPARE(finished.count(), 1);
     QCOMPARE(model.status(), ExternalSignerModel::Status::NoDevice);
 }
@@ -353,23 +361,25 @@ void ExternalSignerModelTests::editWhileACheckRunsIsRefused()
 {
     SignerFixture fixture{"hwi"};
     QVERIFY(fixture.ready());
-    QSemaphore release;
-    fixture.node.list_external_signers_fn = [&] {
-        release.acquire();
+    ManualExecutor executor;
+    NodeSession session{executor, fixture.node};
+    fixture.node.list_external_signers_fn = [] {
         return MakeSigners({"Trezor T"});
     };
-    ExternalSignerModel model(fixture.node_session.session, fixture.args, *fixture.options);
+    ExternalSignerModel model(session, fixture.args, *fixture.options);
+    const auto drain = qScopeGuard([&] {
+        model.beginShutdown();
+        executor.drainWithGui();
+    });
     QSignalSpy draft_changed(&model, &ExternalSignerModel::draftPathChanged);
     model.check();
     model.setDraftPath(QStringLiteral("hwi2"));
-    const QString draft_during_check{model.draftPath()};
-    // Let the check finish before comparing, so a failure doesn't leave it
-    // waiting.
-    release.release();
-    QCOMPARE(draft_during_check, QString{"hwi"});
+    QVERIFY(model.checking());
+    QCOMPARE(model.draftPath(), QString{"hwi"});
     // The signal puts a typed field back on the path being checked.
     QCOMPARE(draft_changed.count(), 1);
-    QVERIFY(WaitForCheck(model));
+    executor.drainWithGui();
+    QVERIFY(!model.checking());
     QCOMPARE(model.status(), ExternalSignerModel::Status::Ready);
     QCOMPARE(model.deviceName(), QString{"Trezor T"});
     QCOMPARE(fixture.options->externalSignerPath(), QString{"hwi"});

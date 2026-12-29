@@ -7,6 +7,9 @@
 
 #include <qml/executor.h>
 
+#include <QCoreApplication>
+#include <QEvent>
+
 #include <cstddef>
 #include <deque>
 #include <functional>
@@ -40,6 +43,15 @@ public:
         size_t count{0};
         while (step()) ++count;
         return count;
+    }
+
+    // Deliver queued replies between batches so they can schedule follow-up work.
+    void drainWithGui()
+    {
+        do {
+            drain();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        } while (pending());
     }
 
 private:

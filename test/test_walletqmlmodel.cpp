@@ -279,26 +279,32 @@ void AddActiveDescriptor(wallet::CWallet& wallet, const std::string& descriptor,
     return true;
 }
 
+std::unique_ptr<MockWallet> MakeReviewWallet(wallet::CWallet* raw_wallet = nullptr)
+{
+    auto wallet = std::make_unique<ReviewMockWallet>(raw_wallet);
+
+    wallet->get_wallet_txs_fn = [] { return std::set<interfaces::WalletTx>{}; };
+    wallet->list_coins_fn = [] { return interfaces::Wallet::CoinsList{}; };
+    wallet->get_balance_fn = [] { return 10 * COIN; };
+    wallet->get_available_balance_fn = [](const wallet::CCoinControl&) { return 10 * COIN; };
+    wallet->get_required_fee_fn = [](unsigned int) { return 1000; };
+    wallet->get_default_address_type_fn = [] { return OutputType::BECH32; };
+    wallet->handle_transaction_changed_fn = [](interfaces::Wallet::TransactionChangedFn) {
+        return std::unique_ptr<interfaces::Handler>{};
+    };
+    wallet->get_new_destination_fn = [](OutputType, const std::string&) {
+        return DecodeDestination(VALID_MAINNET_ADDRESS.toStdString());
+    };
+    return wallet;
+}
+
 WalletModelHarness<MockWallet> MakeWalletModel(
     interfaces::Node* node = nullptr,
     wallet::CWallet* raw_wallet = nullptr,
     std::function<void(MockWallet&)> configure = {})
 {
-    auto wallet = std::make_unique<ReviewMockWallet>(raw_wallet);
+    auto wallet = MakeReviewWallet(raw_wallet);
     MockWallet* const wallet_view{wallet.get()};
-
-    wallet_view->get_wallet_txs_fn = [] { return std::set<interfaces::WalletTx>{}; };
-    wallet_view->list_coins_fn = [] { return interfaces::Wallet::CoinsList{}; };
-    wallet_view->get_balance_fn = [] { return 10 * COIN; };
-    wallet_view->get_available_balance_fn = [](const wallet::CCoinControl&) { return 10 * COIN; };
-    wallet_view->get_required_fee_fn = [](unsigned int) { return 1000; };
-    wallet_view->get_default_address_type_fn = [] { return OutputType::BECH32; };
-    wallet_view->handle_transaction_changed_fn = [](interfaces::Wallet::TransactionChangedFn) {
-        return std::unique_ptr<interfaces::Handler>{};
-    };
-    wallet_view->get_new_destination_fn = [](OutputType, const std::string&) {
-        return DecodeDestination(VALID_MAINNET_ADDRESS.toStdString());
-    };
     if (configure) configure(*wallet_view);
 
     auto test_session = std::make_unique<TestWalletSession>(std::move(wallet), node);
@@ -1945,26 +1951,30 @@ void WalletQmlModelTests::receiveAddressTypeQueuedWrites()
 {
     QFETCH(QString, initial_type);
     ReceiveAddressSettings fixture;
-    QSemaphore gate;
-    auto [wallet, model] = MakePasswordWalletModel(&fixture.node, {}, &fixture.args);
-    QVERIFY(model);
-    auto [other_wallet, other_model] = MakePasswordWalletModel(&fixture.node, [](FakePasswordWallet& w) {
-        w.wallet_name = OTHER_WALLET_NAME;
-    }, &fixture.args);
-    QVERIFY(other_model);
-    model->setDefaultReceiveAddressType(initial_type);
-    QVERIFY(DrainWalletPreferences(model));
+    ManualExecutor executor;
+    ManualExecutor other_executor;
+    NodeSession node{executor, fixture.node};
+    PreferencesStore preferences{executor};
+    PreferencesStore other_preferences{other_executor};
+    auto session = WalletSession::Create(executor, std::make_unique<FakePasswordWallet>(), &node);
+    WalletQmlModel model{session, WalletPreferences{session->walletName(), preferences, &fixture.args}};
+    auto other_wallet = std::make_unique<FakePasswordWallet>();
+    other_wallet->wallet_name = OTHER_WALLET_NAME;
+    auto other_session = WalletSession::Create(other_executor, std::move(other_wallet), &node);
+    WalletQmlModel other_model{other_session, WalletPreferences{other_session->walletName(), other_preferences, &fixture.args}};
+    other_executor.drainWithGui();
+    executor.drainWithGui();
+    model.setDefaultReceiveAddressType(initial_type);
+    executor.drainWithGui();
 
-    QVERIFY(model.test_session->preferences.strand().post([&] { gate.acquire(); }));
-    const auto release = qScopeGuard([&] { gate.release(); });
-    model->setDefaultReceiveAddressType("bech32");
-    model->setDefaultReceiveAddressType("bech32m");
-    other_model->setDefaultReceiveAddressType("legacy");
-    QVERIFY(DrainWalletPreferences(other_model));
-    QCOMPARE(model->defaultReceiveAddressType(), QString("bech32m"));
-    QCOMPARE(other_model->defaultReceiveAddressType(), QString("legacy"));
-    gate.release();
-    QVERIFY(DrainWalletPreferences(model));
+    model.setDefaultReceiveAddressType("bech32");
+    model.setDefaultReceiveAddressType("bech32m");
+    other_model.setDefaultReceiveAddressType("legacy");
+    other_executor.drainWithGui();
+    QVERIFY(executor.pending() > 0);
+    QCOMPARE(model.defaultReceiveAddressType(), QString("bech32m"));
+    QCOMPARE(other_model.defaultReceiveAddressType(), QString("legacy"));
+    executor.drainWithGui();
     common::SettingsValue saved;
     QString error;
     QVERIFY2(fixture.readSavedPreferences(saved, error), qPrintable(error));
@@ -2148,14 +2158,14 @@ void WalletQmlModelTests::estimatedFeeForTarget_returnsEmptyWhenUnavailable()
 
 void WalletQmlModelTests::scheduleFeeEstimates_populatesFormattedEstimates()
 {
-    auto [wallet, model] = MakeWalletModel();
-    QVERIFY(model);
-    SetValidRecipient(*model);
+    ManualExecutor executor;
+    auto backend = MakeReviewWallet();
+    auto* wallet = backend.get();
+    WalletQmlModel model{WalletSession::Create(executor, std::move(backend))};
+    executor.drainWithGui();
+    SetValidRecipient(model);
 
-    QSemaphore release_first_call;
-    std::atomic<bool> first_call_started{false};
-    std::atomic<bool> first_call_blocked{false};
-    ThreadSafeCallLog<FeeEstimateCall> calls;
+    std::vector<FeeEstimateCall> calls;
 
     [[maybe_unused]] auto verify_wallet = wallet->VerifyOnExit();
     wallet->ExpectNoCalls(wallet->calls.getNewDestination);
@@ -2164,7 +2174,7 @@ void WalletQmlModelTests::scheduleFeeEstimates_populatesFormattedEstimates()
                                         bool sign,
                                         int& change_pos,
                                         CAmount& fee) -> util::Result<CTransactionRef> {
-        calls.Append({
+        calls.push_back({
             coin_control.m_confirm_target.value_or(0),
             sign,
             coin_control.HasSelected() || !coin_control.ListSelected().empty(),
@@ -2173,32 +2183,26 @@ void WalletQmlModelTests::scheduleFeeEstimates_populatesFormattedEstimates()
         });
         change_pos = -1;
         fee = TestFeeWeight(coin_control.m_confirm_target.value_or(0)) * 100;
-        if (!first_call_blocked.exchange(true)) {
-            first_call_started = true;
-            release_first_call.acquire();
-        }
         return util::Result<CTransactionRef>{MakeTransactionRef(CMutableTransaction{})};
     };
 
-    model->scheduleFeeEstimates();
+    model.scheduleFeeEstimates();
 
-    QTRY_VERIFY_WITH_TIMEOUT(first_call_started.load(), FEE_ESTIMATE_TIMEOUT_MS);
-    QTRY_VERIFY_WITH_TIMEOUT(model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
-    QCOMPARE(model->estimatedFeeForTarget(6), QString());
+    QTRY_VERIFY_WITH_TIMEOUT(executor.pending() > 0, FEE_ESTIMATE_TIMEOUT_MS);
+    QVERIFY(model.feeEstimatePending());
+    QCOMPARE(model.estimatedFeeForTarget(6), QString());
 
-    release_first_call.release();
-
-    QTRY_VERIFY_WITH_TIMEOUT(calls.Size() == 3, FEE_ESTIMATE_TIMEOUT_MS);
-    CompareFeeEstimateCalls(calls.Snapshot(), {
-                                                  {2, false, false, std::nullopt, 1},
-                                                  {6, false, false, std::nullopt, 1},
-                                                  {10, false, false, std::nullopt, 1},
-                                              });
-    QTRY_VERIFY_WITH_TIMEOUT(!model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
-    QCOMPARE(model->estimatedFeeForTarget(2), QStringLiteral("0.00000100 BTC"));
-    QCOMPARE(model->estimatedFeeForTarget(6), QStringLiteral("0.00000200 BTC"));
-    QCOMPARE(model->estimatedFeeForTarget(10), QStringLiteral("0.00000600 BTC"));
-    QCOMPARE(model->estimatedFee(), QStringLiteral("0.00000200 BTC"));
+    executor.drainWithGui();
+    CompareFeeEstimateCalls(calls, {
+                                       {2, false, false, std::nullopt, 1},
+                                       {6, false, false, std::nullopt, 1},
+                                       {10, false, false, std::nullopt, 1},
+                                   });
+    QVERIFY(!model.feeEstimatePending());
+    QCOMPARE(model.estimatedFeeForTarget(2), QStringLiteral("0.00000100 BTC"));
+    QCOMPARE(model.estimatedFeeForTarget(6), QStringLiteral("0.00000200 BTC"));
+    QCOMPARE(model.estimatedFeeForTarget(10), QStringLiteral("0.00000600 BTC"));
+    QCOMPARE(model.estimatedFee(), QStringLiteral("0.00000200 BTC"));
 }
 
 void WalletQmlModelTests::scheduleFeeEstimates_reportsUnavailableNetworkEstimates()
@@ -2986,20 +2990,17 @@ void WalletQmlModelTests::scheduleFeeEstimates_debouncesRapidRestarts()
 
 void WalletQmlModelTests::scheduleFeeEstimates_invalidatesStalePreviewState()
 {
-    auto [wallet, model] = MakeWalletModel(nullptr, nullptr, [](MockWallet& w) {
-        w.get_available_balance_fn = [](const wallet::CCoinControl&) { return CAmount{50'000}; };
-    });
-    QVERIFY(model);
-    SetValidRecipient(*model);
+    ManualExecutor executor;
+    auto backend = MakeReviewWallet();
+    auto* wallet = backend.get();
+    wallet->get_available_balance_fn = [](const wallet::CCoinControl&) { return CAmount{50'000}; };
+    WalletQmlModel model{WalletSession::Create(executor, std::move(backend))};
+    executor.drainWithGui();
+    SetValidRecipient(model);
 
-    auto* recipient = model->sendRecipientList()->currentRecipient();
+    auto* recipient = model.sendRecipientList()->currentRecipient();
     QVERIFY(recipient != nullptr);
     recipient->amount()->setSatoshi(49'000);
-
-    std::atomic<bool> stale_request_started{false};
-    std::atomic<bool> fresh_request_started{false};
-    QSemaphore release_stale_request;
-    QSemaphore release_fresh_request;
 
     wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>& recipients,
                                         const wallet::CCoinControl& coin_control,
@@ -3010,13 +3011,6 @@ void WalletQmlModelTests::scheduleFeeEstimates_invalidatesStalePreviewState()
             return total + recipient.nAmount;
         });
 
-        if (total_amount == 49'000 && !stale_request_started.exchange(true)) {
-            release_stale_request.acquire();
-        }
-        if (total_amount == 49'900 && !fresh_request_started.exchange(true)) {
-            release_fresh_request.acquire();
-        }
-
         change_pos = -1;
         fee = total_amount == 49'900
             ? TestFeeWeight(coin_control.m_confirm_target.value_or(0)) * 100
@@ -3024,28 +3018,29 @@ void WalletQmlModelTests::scheduleFeeEstimates_invalidatesStalePreviewState()
         return util::Result<CTransactionRef>{MakeTransactionRef(CMutableTransaction{})};
     };
 
-    model->scheduleFeeEstimates();
-    QTRY_VERIFY_WITH_TIMEOUT(stale_request_started.load(), FEE_ESTIMATE_TIMEOUT_MS);
-    const auto release_stale_on_exit{interfaces::MakeCleanupHandler([&] { release_stale_request.release(); })};
-    QVERIFY(model->feeEstimatePending());
-    QCOMPARE(model->estimatedFeeForTarget(6), QString());
+    model.scheduleFeeEstimates();
+    // Let the debounce timer submit the old request, then hold its GUI reply.
+    QTRY_VERIFY_WITH_TIMEOUT(executor.pending() > 0, FEE_ESTIMATE_TIMEOUT_MS);
+    executor.drain();
+    QCOMPARE(wallet->calls.createTransaction.load(), 3);
+    QVERIFY(model.feeEstimatePending());
+    QCOMPARE(model.estimatedFeeForTarget(6), QString());
 
     recipient->amount()->setSatoshi(49'900);
-    model->scheduleFeeEstimates();
-    QCOMPARE(model->estimatedFeeForTarget(6), QString());
-    QVERIFY(model->feeEstimatePending());
+    model.scheduleFeeEstimates();
+    QCOMPARE(model.estimatedFeeForTarget(6), QString());
+    QVERIFY(model.feeEstimatePending());
 
-    release_stale_request.release();
-    QTRY_VERIFY_WITH_TIMEOUT(fresh_request_started.load(), FEE_ESTIMATE_TIMEOUT_MS);
-    const auto release_fresh_on_exit{interfaces::MakeCleanupHandler([&] { release_fresh_request.release(); })};
-    QCOMPARE(model->estimatedFeeForTarget(6), QString());
-    QVERIFY(model->feeEstimatePending());
-    QVERIFY(!model->sendAmountExhaustsBalance());
+    QCoreApplication::sendPostedEvents();
+    QTRY_VERIFY_WITH_TIMEOUT(executor.pending() > 0, FEE_ESTIMATE_TIMEOUT_MS);
+    QCOMPARE(model.estimatedFeeForTarget(6), QString());
+    QVERIFY(model.feeEstimatePending());
+    QVERIFY(!model.sendAmountExhaustsBalance());
 
-    release_fresh_request.release();
-    QTRY_COMPARE_WITH_TIMEOUT(model->estimatedFeeForTarget(6), QStringLiteral("0.00000200 BTC"), FEE_ESTIMATE_TIMEOUT_MS);
-    QTRY_VERIFY_WITH_TIMEOUT(!model->feeEstimatePending(), FEE_ESTIMATE_TIMEOUT_MS);
-    QVERIFY(model->sendAmountExhaustsBalance());
+    executor.drainWithGui();
+    QCOMPARE(model.estimatedFeeForTarget(6), QStringLiteral("0.00000200 BTC"));
+    QVERIFY(!model.feeEstimatePending());
+    QVERIFY(model.sendAmountExhaustsBalance());
     QVERIFY(wallet->calls.createTransaction.load() >= 6);
 }
 
@@ -3458,10 +3453,14 @@ void WalletQmlModelTests::cancelledPaymentWithoutNotificationClearsReceivedAmoun
 void WalletQmlModelTests::reconciliationBatchesActivityRebuilds()
 {
     constexpr int REQUEST_COUNT{500};
-    auto [wallet, model] = MakePasswordWalletModel();
-    QVERIFY(model);
-    auto* activity = model->transactionActivityModel();
-    QTRY_VERIFY(!activity->loading());
+    ManualExecutor executor;
+    auto backend = std::make_unique<FakePasswordWallet>();
+    auto* wallet = backend.get();
+    WalletQmlModel model{WalletSession::Create(executor, std::move(backend))};
+    executor.drainWithGui();
+    auto* activity = model.transactionActivityModel();
+    executor.drainWithGui();
+    QVERIFY(!activity->loading());
     for (int i = 1; i <= REQUEST_COUNT; ++i) {
         QmlRecentRequestEntry entry;
         entry.id = i;
@@ -3472,25 +3471,19 @@ void WalletQmlModelTests::reconciliationBatchesActivityRebuilds()
     CMutableTransaction incoming;
     incoming.vout.emplace_back(100, GetScriptForDestination(DecodeDestination(VALID_MAINNET_ADDRESS.toStdString())));
     const auto payment = MakeIncomingPayment(incoming, {true});
-    QSemaphore scan_gate;
-    std::atomic<bool> scan_started{false};
-    const auto drain_before_fixture_destruction = qScopeGuard([&] {
-        scan_gate.release();
-        model.reset();
-    });
-    wallet->setWalletTxsFn([&] {
-        scan_started = true;
-        scan_gate.tryAcquire(1, 10'000);
-        return std::set<interfaces::WalletTx>{payment};
-    });
-    model->reloadReceiveRequests();
-    QTRY_VERIFY(scan_started.load());
+    wallet->setWalletTxsFn([payment] { return std::set<interfaces::WalletTx>{payment}; });
+    model.reloadReceiveRequests();
+    // Publish the saved entries, leaving their payment scan queued.
+    executor.drain();
+    QCoreApplication::sendPostedEvents();
+    QVERIFY(model.receiveRequestReconciliationPending());
+    QVERIFY(executor.pending() > 0);
     QCOMPARE(activity->requestCount(), REQUEST_COUNT);
     QVERIFY(activity->paymentRequestUri(QStringLiteral("1")).isEmpty());
     QSignalSpy rebuilt{activity, &TransactionActivityModel::transactionDetailsChanged};
-    scan_gate.release();
-    QTRY_VERIFY(!model->receiveRequestReconciliationPending());
-    QTRY_VERIFY(model->receiveRequests()->entryById(QStringLiteral("1"))->payment_received);
+    executor.drainWithGui();
+    QVERIFY(!model.receiveRequestReconciliationPending());
+    QVERIFY(model.receiveRequests()->entryById(QStringLiteral("1"))->payment_received);
     QTRY_COMPARE(rebuilt.size(), 1);
     QCOMPARE(activity->requestCount(), REQUEST_COUNT);
     QVERIFY(activity->index(0).data(TransactionActivityModel::PaymentRequestsRole)
