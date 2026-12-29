@@ -329,6 +329,7 @@ private Q_SLOTS:
     void rebroadcastEligibilityHidesReplacedOriginalWhileReplacementIsActive();
     void unchangedInactiveTransactionPollsDoNotRebuildRows();
     void feeBumpEligibilityRefreshesDuringUnchangedPolls();
+    void previewActionsCapInlineRowsWhilePreservingFullActionsAndSearch();
 };
 
 void TransactionActivityModelTests::formatsDisplayAmountsForLocale()
@@ -1770,6 +1771,42 @@ void TransactionActivityModelTests::feeBumpEligibilityRefreshesDuringUnchangedPo
     QCOMPARE(details_changed.count(), 1);
     QCOMPARE(data_changed.count(), 0);
     QCOMPARE(model_reset.count(), 0);
+}
+
+void TransactionActivityModelTests::previewActionsCapInlineRowsWhilePreservingFullActionsAndSearch()
+{
+    Fixture f;
+    std::vector<Output> large_outputs;
+    large_outputs.reserve(10);
+    for (int i = 0; i < 10; ++i) {
+        large_outputs.push_back(Output{10'000 + i * 1'000, false, false, static_cast<unsigned char>(100 + i)});
+    }
+    const auto large_batch = MakeTx({{500'000, true}}, large_outputs, Time(10, 0));
+    const auto small_batch = MakeTx({{100'000, true}}, {{30'000, false, false, 200}, {40'000, false, false, 201}}, Time(9, 0));
+
+    f.state->put(large_batch, 2);
+    f.state->put(small_batch, 2);
+    f.state->labels[Address(large_batch, 9).toStdString()] = "Tenth recipient";
+
+    auto* source = f.model();
+    const auto large_row = Find(*source, Id(large_batch));
+    QVERIFY(large_row.isValid());
+
+    const auto full_actions = large_row.data(Model::ActionsRole).toList();
+    const auto preview_actions = large_row.data(Model::PreviewActionsRole).toList();
+    QCOMPARE(full_actions.size(), 10);
+    QCOMPARE(large_row.data(Model::ActionCountRole).toInt(), 10);
+    QCOMPARE(preview_actions.size(), Model::kMaxInlineActions);
+    for (int i = 0; i < Model::kMaxInlineActions; ++i) {
+        QCOMPARE(preview_actions.at(i), full_actions.at(i));
+    }
+    // Hidden actions remain searchable and visible to filtering/CSV export.
+    QVERIFY(large_row.data(Model::SearchTextRole).toString().contains(QStringLiteral("Tenth recipient")));
+
+    const auto small_row = Find(*source, Id(small_batch));
+    QVERIFY(small_row.isValid());
+    QCOMPARE(small_row.data(Model::ActionCountRole).toInt(), 2);
+    QCOMPARE(small_row.data(Model::PreviewActionsRole).toList(), small_row.data(Model::ActionsRole).toList());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

@@ -56,6 +56,10 @@ public:
     Q_ENUM(ActionDirection)
     enum ActionSource { Output = int(TransactionAction::Source::Output), WalletInputs = int(TransactionAction::Source::WalletInputs) };
     Q_ENUM(ActionSource)
+
+    //! Maximum number of child actions shown inline in an ActivityRow before
+    //! collapsing the remainder behind a summary line linking to details.
+    static constexpr int kMaxInlineActions = 3;
     enum Role {
         AddressRole = Qt::UserRole + 1,
         AmountRole,
@@ -74,6 +78,7 @@ public:
         IdRole = Qt::UserRole + 100,
         ActivityTypeRole,
         ActionsRole,
+        PreviewActionsRole,
         ActionCountRole,
         WalletDebitSatRole,
         WalletCreditSatRole,

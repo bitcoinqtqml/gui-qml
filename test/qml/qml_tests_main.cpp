@@ -4619,13 +4619,25 @@ public:
         const QList<QByteArray> names{
             "activityId", "activityType", "txid", "requestId", "label", "address", "amount", "netAmountSat", "timestamp",
             "status", "depth", "blocksToMaturity", "statusKnown", "isInactive", "isPending", "isPendingRequest",
-            "replacedByTxid", "hasPaymentRequest", "actions", "type", "paymentRequests", "canBump", "canRebroadcast"};
+            "replacedByTxid", "hasPaymentRequest", "actions", "previewActions", "actionCount", "type", "paymentRequests",
+            "canBump", "canRebroadcast"};
         for (int i = 0; i < names.size(); ++i) roles.insert(Qt::UserRole + 500 + i, names[i]);
         return roles;
     }
     QVariant data(const QModelIndex& index, int role) const override
     {
-        return index.isValid() && index.row() < m_rows.size() ? m_rows[index.row()].toMap().value(QString::fromUtf8(roleNames().value(role))) : QVariant{};
+        if (!index.isValid() || index.row() >= m_rows.size()) return {};
+        const QVariantMap row = m_rows[index.row()].toMap();
+        const QString key = QString::fromUtf8(roleNames().value(role));
+        if (row.contains(key)) return row.value(key);
+        if (key == QLatin1String("previewActions")) {
+            const QVariantList actions = row.value(QStringLiteral("actions")).toList();
+            return actions.size() <= 3 ? actions : actions.first(3);
+        }
+        if (key == QLatin1String("actionCount")) {
+            return row.value(QStringLiteral("actions")).toList().size();
+        }
+        return {};
     }
     Q_INVOKABLE void setRows(const QVariantList& rows)
     {

@@ -452,6 +452,9 @@ Page {
                 delegate: Item {
                     id: activityDelegate
                     required property var model
+                    property bool pooled: false
+                    ListView.onPooled: pooled = true
+                    ListView.onReused: pooled = false
                     width: listView.width
                     height: activityRow.implicitHeight
                     ActivityRow {
@@ -476,7 +479,8 @@ Page {
                         isPendingRequest: activityDelegate.model.isPendingRequest
                         replacedByTxid: activityDelegate.model.replacedByTxid
                         hasPaymentRequest: activityDelegate.model.hasPaymentRequest
-                        actions: activityDelegate.model.actions
+                        actions: activityDelegate.pooled ? [] : activityDelegate.model.previewActions
+                        actionCount: activityDelegate.pooled ? 0 : activityDelegate.model.actionCount
                         firstInSection: activityDelegate.ListView.section !== activityDelegate.ListView.previousSection
                         lastInSection: activityDelegate.ListView.section !== activityDelegate.ListView.nextSection
                         onContextMenuRequested: function(x, y) {
