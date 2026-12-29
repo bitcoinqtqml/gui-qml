@@ -6,64 +6,11 @@
 
 #include <qml/urlopener.h>
 
-#include <logging.h>
-
 #include <algorithm>
 #include <utility>
 
-#include <QDateTime>
-#include <QFile>
 #include <QFileInfo>
-#include <QRegularExpression>
-#include <QSet>
-#include <QStringList>
 #include <QTimer>
-
-static const QRegularExpression TIMESTAMP_RX(
-    QStringLiteral(R"(^(?:\[\*\]\s*)?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?Z\s*(.*)$)"));
-static const QRegularExpression BRACKET_PREFIX_RX(
-    QStringLiteral(R"(^\[([^\]]+)\]\s*)"));
-static const QRegularExpression LEGACY_LEVEL_RX(
-    QStringLiteral(R"(^(ERROR|WARNING):\s*(.*)$)"),
-    QRegularExpression::CaseInsensitiveOption);
-
-namespace {
-constexpr qint64 TAIL_READ_BLOCK_SIZE{64 * 1024};
-constexpr qint64 FILE_ANCHOR_SIZE{256};
-constexpr qint64 MAX_DELTA_BYTES{8 * 1024 * 1024};
-
-QByteArray ReadAnchor(QFile& file, qint64 file_size)
-{
-    const qint64 anchor_size = std::min(file_size, FILE_ANCHOR_SIZE);
-    if (anchor_size <= 0 || !file.seek(file_size - anchor_size)) return {};
-    return file.read(anchor_size);
-}
-
-bool IsLogLevel(const QString& value)
-{
-    static const QSet<QString> levels{
-        QStringLiteral("trace"),
-        QStringLiteral("debug"),
-        QStringLiteral("info"),
-        QStringLiteral("warning"),
-        QStringLiteral("error"),
-    };
-    return levels.contains(value);
-}
-
-bool IsLogCategory(const QString& value)
-{
-    static const QSet<QString> categories = [] {
-        QSet<QString> result{QStringLiteral("all")};
-        for (const LogCategory& category : LogInstance().LogCategoriesList()) {
-            result.insert(QString::fromStdString(category.category));
-        }
-        return result;
-    }();
-    return categories.contains(value);
-}
-
-} // namespace
 
 DebugLogModel::DebugLogModel(execution::Executor& executor, const fs::path& log_path, const UrlOpener& url_opener, bool log_to_file, QObject* parent)
     : QAbstractListModel(parent)
@@ -71,6 +18,7 @@ DebugLogModel::DebugLogModel(execution::Executor& executor, const fs::path& log_
     , m_log_to_file(log_to_file)
     , m_url_opener(url_opener)
     , m_executor(executor)
+    , m_reader(std::make_shared<DebugLogReader>(log_path))
     , m_read_task(m_executor, execution::SingleFlightPolicy::Coalesce)
 {
     m_debounce.setSingleShot(true);
@@ -140,7 +88,6 @@ void DebugLogModel::setLoadLimit(int limit)
     if (m_all_lines.size() > m_load_limit) {
         QList<LogLine> retained = m_all_lines.last(m_load_limit);
         applyLines(std::move(retained), /*force_reset=*/false);
-        m_loaded_limit = std::min(m_loaded_limit, m_load_limit);
         const bool has_more = m_load_limit < kMaxLoadLimit;
         if (m_has_more_lines != has_more) {
             m_has_more_lines = has_more;
@@ -148,11 +95,7 @@ void DebugLogModel::setLoadLimit(int limit)
         }
     }
 
-    if (m_load_limit > previous_limit) {
-        if (m_active) {
-            refresh(/*full_load=*/true);
-        }
-    }
+    if (m_load_limit > previous_limit) refresh(/*full_load=*/true);
 }
 
 void DebugLogModel::setActive(bool active)
@@ -160,28 +103,21 @@ void DebugLogModel::setActive(bool active)
     if (m_active == active || m_stopping) return;
 
     m_active = active;
-    ++m_activation_generation;
     Q_EMIT activeChanged();
 
     if (m_active) {
         watchLogPath();
-        // Retained rows can paint immediately on reactivation. Catch up from
-        // the saved file offset unless the retained tail is too narrow.
-        refresh(/*full_load=*/m_loaded_limit < m_load_limit);
+        refresh();
         return;
     }
 
-    m_debounce.stop();
-    const auto watched_files = m_watcher.files();
-    if (!watched_files.isEmpty()) {
-        m_watcher.removePaths(watched_files);
+    // A completed read may have advanced the cursor before its GUI callback.
+    // Rebuild the tail on reactivation if we discard that result.
+    if (m_read_task.busy()) {
+        ++m_tail_revision;
+        m_read_task.cancel();
     }
-    const auto watched_directories = m_watcher.directories();
-    if (!watched_directories.isEmpty()) {
-        m_watcher.removePaths(watched_directories);
-    }
-    m_refresh_pending = false;
-    m_pending_full_load = false;
+    stopWatching();
 }
 
 void DebugLogModel::setFilter(const QString& filter)
@@ -204,74 +140,15 @@ void DebugLogModel::setWarningsAndErrorsOnly(bool warnings_and_errors_only)
 
 void DebugLogModel::refresh(bool full_load)
 {
-    if (!m_active || m_stopping) return;
-    // Nothing to read while the node writes no log file; a file at the path
-    // would only show stale lines from an earlier run.
-    if (!m_log_to_file) return;
+    // Keep a wider tail request across deactivation and coalesced notifications.
+    if (full_load) ++m_tail_revision;
+    if (!m_active || m_stopping || !m_log_to_file) return;
 
-    // Single-read-in-flight guard. If a read is already running, fold this
-    // request into a trailing re-run rather than piling another job onto the
-    // worker thread. A burst of watcher events on a noisy node therefore
-    // collapses to at most two reads: the one in flight, plus one trailer
-    // that sees the final file state.
-    if (m_read_in_flight) {
-        m_refresh_pending = true;
-        // Upgrade a pending partial refresh to a full load if any caller
-        // requested full; otherwise leave the flag alone.
-        if (full_load) m_pending_full_load = true;
-        return;
-    }
-    m_read_in_flight = true;
-
-    const fs::path path = m_log_path;
-    const int load_limit = m_load_limit;
-    const qint64 previous_file_size = m_file_size;
-    const QByteArray previous_partial = m_trailing_partial;
-    const bool previous_discarding_oversized_line = m_discarding_oversized_line;
-    const QByteArray previous_anchor = m_file_anchor;
-    const quint64 activation_generation = m_activation_generation;
-    const ChunkReadHook on_chunk_read = m_on_chunk_read;
-
-    const bool queued = m_read_task.run(
-        [path,
-         load_limit,
-         full_load,
-         previous_file_size,
-         previous_partial,
-         previous_discarding_oversized_line,
-         previous_anchor,
-         on_chunk_read](const std::atomic_bool& cancel) -> ReadResult {
-            if (cancel.load(std::memory_order_acquire)) return {};
-            return ReadAndFilter(path,
-                                 load_limit,
-                                 full_load,
-                                 previous_file_size,
-                                 previous_partial,
-                                 previous_discarding_oversized_line,
-                                 previous_anchor,
-                                 cancel,
-                                 on_chunk_read);
+    m_read_task.run(
+        [reader = m_reader, limit = m_load_limit, revision = m_tail_revision, on_chunk_read = m_on_chunk_read](const std::atomic_bool& cancelled) {
+            return reader->read(limit, revision, cancelled, on_chunk_read);
         },
-        [this, full_load, activation_generation](ReadResult result) {
-            if (m_stopping) return;
-            if (!m_active || activation_generation != m_activation_generation) {
-                m_read_in_flight = false;
-                if (m_active && m_refresh_pending) {
-                    m_refresh_pending = false;
-                    const bool do_full = m_pending_full_load;
-                    m_pending_full_load = false;
-                    refresh(do_full);
-                }
-                return;
-            }
-            onReadCompleted(result, full_load);
-        },
-        [this](std::exception_ptr) {
-            m_read_in_flight = false;
-        });
-    if (!queued) {
-        m_read_in_flight = false;
-    }
+        [this](const ReadResult& result) { onReadCompleted(result); });
 }
 
 void DebugLogModel::loadMore()
@@ -323,317 +200,14 @@ void DebugLogModel::stop()
     if (m_stopping) return;
 
     m_stopping = true;
-    m_debounce.stop();
-
-    const auto watched_files = m_watcher.files();
-    if (!watched_files.isEmpty()) {
-        m_watcher.removePaths(watched_files);
-    }
-    const auto watched_directories = m_watcher.directories();
-    if (!watched_directories.isEmpty()) {
-        m_watcher.removePaths(watched_directories);
-    }
-
-    m_refresh_pending = false;
-    m_pending_full_load = false;
-    m_read_in_flight = false;
+    stopWatching();
     m_read_task.stop();
 }
 
 // ── Private ──────────────────────────────────────────────────────────────────
 
-DebugLogModel::ReadResult DebugLogModel::ReadAndFilter(const fs::path& log_path,
-                                                      int load_limit,
-                                                      bool full_load,
-                                                      qint64 previous_file_size,
-                                                      const QByteArray& previous_partial,
-                                                      bool previous_discarding_oversized_line,
-                                                      const QByteArray& previous_anchor,
-                                                      const std::atomic_bool& cancelled,
-                                                      const ChunkReadHook& on_chunk_read)
+void DebugLogModel::onReadCompleted(const ReadResult& result)
 {
-    if (cancelled.load(std::memory_order_relaxed)) return {};
-    if (full_load || previous_file_size < 0) {
-        return ReadTail(log_path, load_limit, cancelled, on_chunk_read);
-    }
-
-    const QString path_str = QString::fromStdString(log_path.utf8string());
-    QFile file(path_str);
-    ReadResult result;
-    if (!file.open(QIODevice::ReadOnly)) {
-        result.error_message = fs::exists(log_path)
-            ? QObject::tr("Could not open debug log file: %1").arg(path_str)
-            : QObject::tr("Debug log file not found: %1").arg(path_str);
-        return result;
-    }
-    result.file_opened = true;
-
-    // Validate bytes at the old end-of-file before trusting the saved offset.
-    // This detects truncation and the common rotate-and-recreate case without
-    // relying on platform-specific inode APIs. On failure, rebuild from a
-    // bounded tail snapshot.
-    const qint64 snapshot_size = file.size();
-    bool continuity_valid = snapshot_size >= previous_file_size
-        && previous_partial.size() <= previous_file_size;
-    if (continuity_valid && previous_file_size > 0) {
-        continuity_valid = !previous_anchor.isEmpty()
-            && file.seek(previous_file_size - previous_anchor.size())
-            && file.read(previous_anchor.size()) == previous_anchor;
-    }
-    if (!continuity_valid) {
-        file.close();
-        result = ReadTail(log_path, load_limit, cancelled, on_chunk_read);
-        result.continuity_lost = result.file_opened;
-        return result;
-    }
-
-    const qint64 appended_size = snapshot_size - previous_file_size;
-    if (appended_size > MAX_DELTA_BYTES
-        || previous_partial.size() > MAX_DELTA_BYTES - appended_size) {
-        file.close();
-        return ReadTail(log_path, load_limit, cancelled, on_chunk_read);
-    }
-
-    if (cancelled.load(std::memory_order_relaxed)
-        || !file.seek(previous_file_size)) {
-        return {};
-    }
-    const QByteArray appended = file.read(appended_size);
-    if (appended.size() != appended_size) {
-        file.close();
-        result = ReadTail(log_path, load_limit, cancelled, on_chunk_read);
-        result.continuity_lost = result.file_opened;
-        return result;
-    }
-
-    QByteArray combined;
-    qint64 combined_offset{previous_file_size - previous_partial.size()};
-    if (previous_discarding_oversized_line) {
-        const qsizetype newline = appended.indexOf('\n');
-        if (newline < 0) {
-            result.full_snapshot = false;
-            result.file_size = snapshot_size;
-            result.file_anchor = ReadAnchor(file, snapshot_size);
-            result.discarding_oversized_line = true;
-            return result;
-        }
-        combined = appended.mid(newline + 1);
-        combined_offset = previous_file_size + newline + 1;
-    } else {
-        combined = previous_partial + appended;
-    }
-
-    const qsizetype last_newline = combined.lastIndexOf('\n');
-    result.full_snapshot = false;
-    result.file_size = snapshot_size;
-    result.file_anchor = ReadAnchor(file, snapshot_size);
-    if (last_newline < 0) {
-        if (combined.size() <= kMaxLogLineBytes) {
-            result.trailing_partial = combined;
-        } else {
-            result.discarding_oversized_line = true;
-        }
-        return result;
-    }
-
-    const qsizetype complete_size = last_newline + 1;
-    result.trailing_partial = combined.mid(complete_size);
-    if (result.trailing_partial.size() > kMaxLogLineBytes) {
-        result.trailing_partial.clear();
-        result.discarding_oversized_line = true;
-    }
-    result.lines = ParseCompleteLines(
-        combined.first(complete_size),
-        combined_offset,
-        std::min(load_limit, kMaxLoadLimit) + 1,
-        cancelled);
-    result.has_more_lines = result.lines.size() > load_limit;
-    return result;
-}
-
-DebugLogModel::ReadResult DebugLogModel::ReadTail(const fs::path& log_path,
-                                                 int load_limit,
-                                                 const std::atomic_bool& cancelled,
-                                                 const ChunkReadHook& on_chunk_read)
-{
-    ReadResult result;
-    if (cancelled.load(std::memory_order_relaxed)) return result;
-
-    const QString path_str = QString::fromStdString(log_path.utf8string());
-    QFile file(path_str);
-    if (!file.open(QIODevice::ReadOnly)) {
-        result.error_message = fs::exists(log_path)
-            ? QObject::tr("Could not open debug log file: %1").arg(path_str)
-            : QObject::tr("Debug log file not found: %1").arg(path_str);
-        return result;
-    }
-
-    result.file_opened = true;
-    result.full_snapshot = true;
-    result.snapshot_limit = std::min(load_limit, kMaxLoadLimit);
-    result.file_size = file.size();
-    result.file_anchor = ReadAnchor(file, result.file_size);
-
-    // Find the final newline without accumulating the unfinished suffix on
-    // every backward step. Bitcoin Core normally writes newline-terminated
-    // entries, but the viewer can observe an in-progress or interrupted write.
-    qint64 complete_end{-1};
-    qint64 cursor = result.file_size;
-    while (cursor > 0) {
-        if (cancelled.load(std::memory_order_relaxed)) return {};
-        const qint64 start = std::max(qint64{0}, cursor - TAIL_READ_BLOCK_SIZE);
-        if (!file.seek(start)) return {};
-        const QByteArray chunk = file.read(cursor - start);
-        if (chunk.size() != cursor - start) return {};
-        if (cancelled.load(std::memory_order_relaxed)) return {};
-        const qsizetype last_newline = chunk.lastIndexOf('\n');
-        if (last_newline >= 0) {
-            complete_end = start + last_newline + 1;
-            break;
-        }
-        cursor = start;
-    }
-
-    const qint64 partial_start = std::max(qint64{0}, complete_end);
-    const qint64 partial_size = result.file_size - partial_start;
-    if (partial_size > kMaxLogLineBytes) {
-        result.discarding_oversized_line = true;
-    } else if (partial_size > 0) {
-        if (!file.seek(partial_start)) return {};
-        result.trailing_partial = file.read(partial_size);
-        if (result.trailing_partial.size() != partial_size) return {};
-    }
-    if (complete_end < 0) {
-        return result;
-    }
-
-    const int target = std::min(load_limit, kMaxLoadLimit) + 1;
-    QList<LogLine> newest_first;
-    newest_first.reserve(target);
-    QByteArray carry;
-    bool discarding_oversized_line{false};
-    cursor = complete_end;
-
-    // Process complete lines from newest to oldest. At most one boundary-
-    // spanning line is carried. If it exceeds the viewer limit, discard its
-    // remaining prefix until the preceding newline restores framing.
-    while (cursor > 0 && newest_first.size() < target) {
-        if (cancelled.load(std::memory_order_relaxed)) return {};
-        const qint64 start = std::max(qint64{0}, cursor - TAIL_READ_BLOCK_SIZE);
-        if (!file.seek(start)) return {};
-        const QByteArray chunk = file.read(cursor - start);
-        if (chunk.size() != cursor - start) return {};
-        if (on_chunk_read) on_chunk_read(cancelled);
-        if (cancelled.load(std::memory_order_relaxed)) return {};
-
-        QByteArray data;
-        if (discarding_oversized_line) {
-            const qsizetype preceding_newline = chunk.lastIndexOf('\n');
-            if (preceding_newline < 0) {
-                cursor = start;
-                continue;
-            }
-            data = chunk.first(preceding_newline + 1);
-            discarding_oversized_line = false;
-        } else {
-            data = chunk + carry;
-        }
-
-        QByteArray complete_segment;
-        qint64 segment_offset{start};
-        if (start == 0) {
-            complete_segment = data;
-            carry.clear();
-        } else {
-            const qsizetype first_newline = data.indexOf('\n');
-            if (first_newline < 0) {
-                if (data.size() > kMaxLogLineBytes) {
-                    carry.clear();
-                    discarding_oversized_line = true;
-                } else {
-                    carry = data;
-                }
-                cursor = start;
-                continue;
-            }
-            complete_segment = data.mid(first_newline + 1);
-            segment_offset = start + first_newline + 1;
-            carry = data.first(first_newline + 1);
-            if (carry.size() > kMaxLogLineBytes) {
-                carry.clear();
-                discarding_oversized_line = true;
-            }
-        }
-
-        QList<LogLine> parsed = ParseCompleteLines(
-            complete_segment,
-            segment_offset,
-            target - newest_first.size(),
-            cancelled);
-        if (cancelled.load(std::memory_order_relaxed)) return {};
-        newest_first.append(std::move(parsed));
-        cursor = start;
-    }
-
-    result.has_more_lines = newest_first.size() > load_limit;
-    if (newest_first.size() > load_limit) newest_first.removeLast();
-    result.lines = std::move(newest_first);
-    return result;
-}
-
-QList<DebugLogModel::LogLine> DebugLogModel::ParseCompleteLines(
-    const QByteArray& bytes,
-    qint64 base_offset,
-    int max_filtered_lines,
-    const std::atomic_bool& cancelled)
-{
-    QList<LogLine> result;
-    result.reserve(std::min<int>(max_filtered_lines, 1024));
-    qsizetype scan_end = bytes.size();
-    while (scan_end > 0 && result.size() < max_filtered_lines) {
-        if (cancelled.load(std::memory_order_relaxed)) return {};
-        const qsizetype terminator = bytes.at(scan_end - 1) == '\n'
-            ? scan_end - 1
-            : scan_end;
-        const qsizetype previous_newline = terminator > 0
-            ? bytes.lastIndexOf('\n', terminator - 1)
-            : -1;
-        const qsizetype start = previous_newline + 1;
-        const qsizetype line_size = terminator - start;
-        if (line_size <= kMaxLogLineBytes) {
-            QByteArray raw = bytes.mid(start, line_size);
-            if (raw.endsWith('\r')) raw.chop(1);
-
-            LogLine entry;
-            entry.source_offset = base_offset + start;
-            QString raw_message;
-            const QString line = QString::fromUtf8(raw);
-            const QRegularExpressionMatch match = TIMESTAMP_RX.match(line);
-            if (match.hasMatch()) {
-                entry.timestamp = FormatTime(match.captured(1));
-                raw_message = match.captured(3);
-                if (line.startsWith(QLatin1String("[*]"))) {
-                    raw_message.prepend(QStringLiteral("[*] "));
-                }
-            } else {
-                raw_message = line;
-            }
-            PopulateParsedFields(entry, raw_message);
-            if (!entry.message.isEmpty() || !entry.timestamp.isEmpty()) {
-                result.append(std::move(entry));
-            }
-        }
-
-        if (previous_newline < 0) break;
-        scan_end = previous_newline + 1;
-    }
-    return result;
-}
-
-void DebugLogModel::onReadCompleted(const ReadResult& result,
-                                   bool full_load)
-{
-    Q_UNUSED(full_load);
     if (!m_active || m_stopping) return;
 
     // Propagate open-error state from the background read.
@@ -647,29 +221,14 @@ void DebugLogModel::onReadCompleted(const ReadResult& result,
             Q_EMIT openErrorChanged();
         }
         watchLogPath();
-        m_read_in_flight = false;
-        // Trailing refresh re-arm still honoured so a recovered file reloads.
-        if (m_refresh_pending) {
-            m_refresh_pending = false;
-            const bool do_full = m_pending_full_load;
-            m_pending_full_load = false;
-            refresh(do_full);
-        }
         return;
     }
     if (!m_open_error.isEmpty()) {
         m_open_error.clear();
         Q_EMIT openErrorChanged();
     }
-    // The watcher may have failed to register the path at construction time
-    // if the log file did not exist yet. Re-add after a successful read so
-    // auto-refresh works from here on.
+    // The file may have appeared since the watcher was registered.
     watchLogPath();
-
-    m_file_size = result.file_size;
-    m_trailing_partial = result.trailing_partial;
-    m_discarding_oversized_line = result.discarding_oversized_line;
-    m_file_anchor = result.file_anchor;
 
     int newly_completed{0};
     bool next_has_more{m_has_more_lines};
@@ -685,9 +244,6 @@ void DebugLogModel::onReadCompleted(const ReadResult& result,
             && m_load_limit < kMaxLoadLimit;
         force_reset = force_reset || m_all_lines.isEmpty();
         applyLines(std::move(next_lines), force_reset);
-        // A result captured before a rapid limit change only satisfies the
-        // smaller of its request and the current retained capacity.
-        m_loaded_limit = std::min(result.snapshot_limit, m_load_limit);
     } else {
         newly_completed = result.lines.size();
         const bool pruned = applyDelta(result.lines);
@@ -703,16 +259,19 @@ void DebugLogModel::onReadCompleted(const ReadResult& result,
         Q_EMIT newLinesAdded(std::min(newly_completed, m_load_limit));
     }
 
-    const bool needs_wider_tail = m_loaded_limit < m_load_limit;
-    const bool run_trailing_refresh = m_refresh_pending || needs_wider_tail;
-    const bool do_full = m_pending_full_load || needs_wider_tail;
-    m_refresh_pending = false;
-    m_pending_full_load = false;
-    m_read_in_flight = false;
-    if (!m_stopping && run_trailing_refresh) {
-        refresh(do_full);
-    } else {
-        Q_EMIT refreshFinished();
+    if (!m_read_task.busy()) Q_EMIT refreshFinished();
+}
+
+void DebugLogModel::stopWatching()
+{
+    m_debounce.stop();
+    const auto watched_files = m_watcher.files();
+    if (!watched_files.isEmpty()) {
+        m_watcher.removePaths(watched_files);
+    }
+    const auto watched_directories = m_watcher.directories();
+    if (!watched_directories.isEmpty()) {
+        m_watcher.removePaths(watched_directories);
     }
 }
 
@@ -739,21 +298,15 @@ void DebugLogModel::watchLogPath()
     const QString path = QString::fromStdString(m_log_path.utf8string());
     if (path.isEmpty()) return;
 
-    const QFileInfo info(path);
-    if (info.exists()) {
-        if (!m_watcher.files().contains(path)) m_watcher.addPath(path);
-        if (m_watcher.files().contains(path)) {
-            const auto watched_directories = m_watcher.directories();
-            if (!watched_directories.isEmpty()) {
-                m_watcher.removePaths(watched_directories);
-            }
-            return;
-        }
+    // Registration itself tells us if the file can be watched. Fall back
+    // to its parent until creation or rotation makes it available again.
+    if (m_watcher.files().contains(path) || m_watcher.addPath(path)) {
+        const auto directories = m_watcher.directories();
+        if (!directories.isEmpty()) m_watcher.removePaths(directories);
+        return;
     }
 
-    const auto watched_files = m_watcher.files();
-    if (!watched_files.isEmpty()) m_watcher.removePaths(watched_files);
-    const QString parent_path = info.absolutePath();
+    const QString parent_path = QFileInfo(path).absolutePath();
     if (!parent_path.isEmpty() && !m_watcher.directories().contains(parent_path)) {
         m_watcher.addPath(parent_path);
     }
@@ -929,65 +482,4 @@ void DebugLogModel::applyDisplayLines(QList<LogLine> lines, bool force_reset)
 void DebugLogModel::buildDisplayLines(bool force_reset)
 {
     applyDisplayLines(filteredLines(m_all_lines), force_reset);
-}
-
-void DebugLogModel::PopulateParsedFields(LogLine& entry, const QString& raw_message)
-{
-    QString remaining = raw_message.trimmed();
-    QStringList preserved_prefixes;
-    entry.is_error = false;
-    entry.is_warning = false;
-
-    while (true) {
-        const QRegularExpressionMatch prefix_match = BRACKET_PREFIX_RX.match(remaining);
-        if (!prefix_match.hasMatch()) break;
-
-        const QString original = QStringLiteral("[%1]").arg(prefix_match.captured(1));
-        const QString value = prefix_match.captured(1).trimmed().toLower();
-        bool recognised{false};
-
-        if (IsLogLevel(value)) {
-            entry.is_error = value == QLatin1String("error");
-            entry.is_warning = value == QLatin1String("warning");
-            recognised = true;
-        } else {
-            const qsizetype separator = value.indexOf(QLatin1Char(':'));
-            if (separator > 0 && value.indexOf(QLatin1Char(':'), separator + 1) < 0) {
-                const QString category = value.first(separator);
-                const QString level = value.sliced(separator + 1);
-                if (IsLogCategory(category) && IsLogLevel(level)) {
-                    entry.is_error = level == QLatin1String("error");
-                    entry.is_warning = level == QLatin1String("warning");
-                    recognised = true;
-                }
-            } else if (IsLogCategory(value)) {
-                recognised = true;
-            }
-        }
-
-        if (!recognised) preserved_prefixes.append(original);
-        remaining.remove(0, prefix_match.capturedLength());
-        remaining = remaining.trimmed();
-    }
-
-    const QRegularExpressionMatch legacy_match = LEGACY_LEVEL_RX.match(remaining);
-    if (legacy_match.hasMatch()) {
-        entry.is_error = legacy_match.captured(1).compare(QLatin1String("ERROR"), Qt::CaseInsensitive) == 0;
-        entry.is_warning = !entry.is_error;
-        remaining = legacy_match.captured(2).trimmed();
-    }
-
-    if (!preserved_prefixes.isEmpty()) {
-        remaining.prepend(preserved_prefixes.join(QLatin1Char(' ')) + QLatin1Char(' '));
-    }
-    entry.message = remaining.trimmed();
-}
-
-QString DebugLogModel::FormatTime(const QString& utc_seconds)
-{
-    const QDateTime utc_time = QDateTime::fromString(
-        utc_seconds + QLatin1Char('Z'), Qt::ISODate);
-    return utc_time.isValid()
-        ? utc_time.toLocalTime().toString(QStringLiteral("HH:mm:ss"))
-        : utc_seconds.right(8);
 }
