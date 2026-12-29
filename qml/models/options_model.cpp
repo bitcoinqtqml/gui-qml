@@ -105,13 +105,18 @@ OptionsQmlModel::OptionsQmlModel(NodeSession& session, PreferencesStore& prefere
       m_datadir_task{preferences.strand(), execution::SingleFlightPolicy::RejectIfBusy}
 {
     buildAvailableLanguages();
-    resetDirtySnapshots();
+    m_initial_core_values = m_core_settings.values();
     refreshCoreSettingStatuses();
-    m_core_settings.setBeforeChangeHandler([this](CoreSettingsModel::ChangeOrigin) {
-        m_core_change_dirty_snapshot = dirtySnapshot();
-    });
-    m_core_settings.setAfterChangeHandler([this](const QmlCoreSettings::Change& change, CoreSettingsModel::ChangeOrigin) {
-        if (!m_applying_snapshot) applyRuntimeCoreChange(change, m_core_change_dirty_snapshot);
+    m_core_settings.setAfterChangeHandler([this](const QmlCoreSettings::Change& change, CoreSettingsModel::ChangeOrigin origin) {
+        if (origin == CoreSettingsModel::ChangeOrigin::Preview || !QmlCoreSettings::ValuesChanged(change)) return;
+        const auto before = dirtySections(change.before);
+        if (!runCommand(RuntimeNodeSettings::SaveCore(change.setting_name, change.after))) {
+            m_core_settings.clearTouchedSettings();
+            m_core_settings.applyPreviewValuesPreservingTouched(change.before, m_core_settings.statuses());
+            return;
+        }
+        QmlCoreSettings::EmitCoreSettingSignals(*this, change);
+        emitDirtySignals(before);
     });
     runCommand({});
 }
@@ -162,39 +167,41 @@ void OptionsQmlModel::setPending(bool pending)
     Q_EMIT settingsPendingChanged();
 }
 
-void OptionsQmlModel::applySnapshot(RuntimeNodeSettings::Snapshot snapshot, std::optional<ApplicationPreferences> display)
+void OptionsQmlModel::applyResult(RuntimeNodeSettings::Result& result)
 {
     const bool initial = !m_ready;
-    const DirtySnapshot before = dirtySnapshot();
-    const bool dbcache_changed = m_dbcache_size_mib != snapshot.dbcache;
-    const bool mempool_changed = m_max_mempool_size_mb != snapshot.mempool;
-    const bool threads_changed = m_script_threads != snapshot.threads;
-    const bool signer_changed = m_external_signer_path != snapshot.signer;
-    const bool data_dir_changed = m_dataDir != snapshot.data_dir;
-    const bool default_data_dir_changed = m_default_data_dir != snapshot.default_data_dir;
-    const bool custom_data_dir_changed = m_custom_datadir_string != snapshot.custom_data_dir;
-    const bool language_changed = m_language != snapshot.language;
-    m_core_setting_statuses = std::move(snapshot.statuses);
-    m_applying_snapshot = true;
+    const auto before = dirtySections();
+    const bool dbcache_changed = m_dbcache_size_mib != result.dbcache;
+    const bool mempool_changed = m_max_mempool_size_mb != result.mempool;
+    const bool threads_changed = m_script_threads != result.threads;
+    const bool signer_changed = m_external_signer_path != result.signer;
+    const bool data_dir_changed = m_dataDir != result.data_dir;
+    const bool default_data_dir_changed = m_default_data_dir != result.default_data_dir;
+    const bool custom_data_dir_changed = m_custom_datadir_string != result.custom_data_dir;
+    const bool language_changed = m_language != result.language;
+    m_core_setting_statuses = std::move(result.statuses);
     m_core_settings.clearTouchedSettings();
-    const auto change = m_core_settings.applyPreviewValuesPreservingTouched(snapshot.core, {});
-    m_applying_snapshot = false;
-    m_dbcache_size_mib = snapshot.dbcache;
-    m_max_mempool_size_mb = snapshot.mempool;
-    m_script_threads = snapshot.threads;
-    m_external_signer_path = std::move(snapshot.signer);
-    m_dataDir = std::move(snapshot.data_dir);
-    m_default_data_dir = std::move(snapshot.default_data_dir);
-    m_custom_datadir_string = std::move(snapshot.custom_data_dir);
-    m_language = std::move(snapshot.language);
+    const auto change = m_core_settings.applyPreviewValuesPreservingTouched(result.core, {});
+    m_dbcache_size_mib = result.dbcache;
+    m_max_mempool_size_mb = result.mempool;
+    m_script_threads = result.threads;
+    m_external_signer_path = std::move(result.signer);
+    m_dataDir = std::move(result.data_dir);
+    m_default_data_dir = std::move(result.default_data_dir);
+    m_custom_datadir_string = std::move(result.custom_data_dir);
+    m_language = std::move(result.language);
     const bool languages_changed = listLanguage(m_language);
-    m_chain = std::move(snapshot.chain);
-    if (display) std::swap(m_display, *display);
+    m_chain = std::move(result.chain);
+    if (result.display) std::swap(m_display, *result.display);
     m_ready = true;
     if (initial) {
-        resetDirtySnapshots();
-        m_initial_core_values = snapshot.effective_core;
-        m_initial_max_mempool_size_mb = snapshot.effective_mempool;
+        // Restart warnings compare edits to the running node, including
+        // startup adjustments that can differ from saved overrides.
+        m_initial_dbcache_size_mib = m_dbcache_size_mib;
+        m_initial_script_threads = m_script_threads;
+        m_initial_external_signer_path = m_external_signer_path;
+        m_initial_core_values = result.effective_core;
+        m_initial_max_mempool_size_mb = result.effective_mempool;
     }
     QmlCoreSettings::EmitCoreSettingSignals(*this, change);
     if (dbcache_changed) Q_EMIT dbcacheSizeMiBChanged(m_dbcache_size_mib);
@@ -206,7 +213,7 @@ void OptionsQmlModel::applySnapshot(RuntimeNodeSettings::Snapshot snapshot, std:
     if (custom_data_dir_changed) Q_EMIT customDataDirStringChanged(m_custom_datadir_string);
     if (languages_changed) Q_EMIT availableLanguagesChanged();
     if (language_changed) Q_EMIT languageChanged();
-    if (display) emitPreferenceChanges(*display);
+    if (result.display) emitPreferenceChanges(*result.display);
     refreshCoreSettingStatuses();
     emitDirtySignals(before);
     if (initial) Q_EMIT settingsReadyChanged();
@@ -224,72 +231,48 @@ bool OptionsQmlModel::runCommand(RuntimeNodeSettings::Command command,
     const quint64 revision = ++m_command_revision;
     const bool initial = !m_ready;
     setPending(true);
-    // Both posts use the same FIFO. The second sees the completed Core
-    // operation, so a failed language override never updates the GUI key.
-    auto core = std::make_shared<RuntimeNodeSettings::Result>();
-    auto on_finished_cb = std::make_shared<std::function<void(bool)>>(std::move(on_finished));
-    const bool posted = m_runtime.post(std::move(command), [core](auto result) { *core = std::move(result); }) &&
-        m_preferences.post([alive = m_alive, core, language, initial,
-                            on_finished_cb, revision](QSettings& settings) mutable {
-            std::optional<ApplicationPreferences> display;
-            try {
-                if (core->snapshot) {
-                    auto& snapshot = *core->snapshot;
-                    if (initial) display = ApplicationPreferences::Read(settings, snapshot.chain);
-                    if (core->error.isEmpty() && language) core->error = ApplicationPreferences::SaveLanguage(settings, *language);
-                    if (snapshot.language.isEmpty() && snapshot.allow_language_fallback) {
-                        snapshot.language = ApplicationPreferences::ReadLanguage(settings, snapshot.chain);
-                    }
-                }
-            } catch (...) {
-                core->failure = std::current_exception();
-            }
-            guithread::PostToGui([alive, revision, core, display = std::move(display),
-                                  on_finished_cb = std::move(on_finished_cb)]() mutable {
-                auto* self = alive->load(std::memory_order_acquire);
-                if (!self) return;
-                if (!core->failure && core->snapshot && revision == self->m_command_revision) {
-                    self->applySnapshot(std::move(*core->snapshot), std::move(display));
-                }
-                self->finishCommand(core->error, core->failure);
-                if (*on_finished_cb) (*on_finished_cb)(!core->failure && core->error.isEmpty());
-            });
+    const bool posted = m_runtime.post(std::move(command), initial, std::move(language),
+        [alive = m_alive, revision, on_finished](RuntimeNodeSettings::Result result) {
+            auto* self = alive->load(std::memory_order_acquire);
+            if (!self) return;
+            if (!result.failure && revision == self->m_command_revision) self->applyResult(result);
+            self->finishCommand(result.error, result.failure);
+            if (on_finished) on_finished(!result.failure && result.error.isEmpty());
         });
     if (!posted) {
         if (--m_pending_commands == 0) setPending(false);
-        if (*on_finished_cb) (*on_finished_cb)(false);
+        if (on_finished) on_finished(false);
     }
     return posted;
 }
 
-bool OptionsQmlModel::connectionSettingsDirty() const
+OptionsQmlModel::Sections OptionsQmlModel::dirtySections(const QmlCoreSettings::Values& values) const
 {
-    const QmlCoreSettings::Values& values = m_core_settings.values();
-    return values.listen != m_initial_core_values.listen || values.server != m_initial_core_values.server;
+    const auto& initial = m_initial_core_values;
+    Sections dirty;
+    dirty.setFlag(Section::Connection, values.listen != initial.listen || values.server != initial.server);
+    dirty.setFlag(Section::Storage, values.prune != initial.prune ||
+        (values.prune && (values.prune_size_gb != initial.prune_size_gb || values.prune_target_mib != initial.prune_target_mib)));
+    dirty.setFlag(Section::Proxy, values.proxy_enabled != initial.proxy_enabled ||
+        (values.proxy_enabled && values.proxy_address != initial.proxy_address) ||
+        values.tor_enabled != initial.tor_enabled || (values.tor_enabled && values.tor_address != initial.tor_address));
+    dirty.setFlag(Section::Developer, m_dbcache_size_mib != m_initial_dbcache_size_mib || m_script_threads != m_initial_script_threads);
+    dirty.setFlag(Section::Mempool, m_max_mempool_size_mb != m_initial_max_mempool_size_mb);
+    dirty.setFlag(Section::Wallet, m_external_signer_path != m_initial_external_signer_path);
+    return dirty;
 }
 
-bool OptionsQmlModel::storageSettingsDirty() const
+void OptionsQmlModel::emitDirtySignals(Sections before)
 {
-    const QmlCoreSettings::Values& values = m_core_settings.values();
-    if (values.prune != m_initial_core_values.prune) return true;
-    return values.prune && (values.prune_size_gb != m_initial_core_values.prune_size_gb ||
-                            values.prune_target_mib != m_initial_core_values.prune_target_mib);
-}
-
-bool OptionsQmlModel::developerSettingsDirty() const
-{
-    return m_dbcache_size_mib != m_initial_dbcache_size_mib ||
-           m_script_threads != m_initial_script_threads;
-}
-
-bool OptionsQmlModel::restartRequired() const
-{
-    return connectionSettingsDirty() ||
-           storageSettingsDirty() ||
-           developerSettingsDirty() ||
-           mempoolSettingsDirty() ||
-           proxySettingsDirty() ||
-           walletSettingsDirty();
+    const auto after = dirtySections();
+    const auto changed = before ^ after;
+    if (changed.testFlag(Section::Connection)) Q_EMIT connectionSettingsDirtyChanged();
+    if (changed.testFlag(Section::Storage)) Q_EMIT storageSettingsDirtyChanged();
+    if (changed.testFlag(Section::Developer)) Q_EMIT developerSettingsDirtyChanged();
+    if (changed.testFlag(Section::Mempool)) Q_EMIT mempoolSettingsDirtyChanged();
+    if (changed.testFlag(Section::Proxy)) Q_EMIT proxySettingsDirtyChanged();
+    if (changed.testFlag(Section::Wallet)) Q_EMIT walletSettingsDirtyChanged();
+    if ((before == Sections{}) != (after == Sections{})) Q_EMIT restartRequiredChanged();
 }
 
 QVariantMap OptionsQmlModel::coreSettingStatuses() const
@@ -308,47 +291,6 @@ QVariantMap OptionsQmlModel::coreSettingStatuses() const
 QVariantMap OptionsQmlModel::coreSettingStatus(const QString& name) const
 {
     return coreSettingStatuses().value(name).toMap();
-}
-
-void OptionsQmlModel::resetDirtySnapshots()
-{
-    m_initial_core_values = m_core_settings.values();
-    m_initial_dbcache_size_mib = m_dbcache_size_mib;
-    m_initial_max_mempool_size_mb = m_max_mempool_size_mb;
-    m_initial_script_threads = m_script_threads;
-    m_initial_external_signer_path = m_external_signer_path;
-}
-
-OptionsQmlModel::DirtySnapshot OptionsQmlModel::dirtySnapshot() const
-{
-    DirtySnapshot snapshot;
-    snapshot.connection = connectionSettingsDirty();
-    snapshot.storage = storageSettingsDirty();
-    snapshot.developer = developerSettingsDirty();
-    snapshot.mempool = mempoolSettingsDirty();
-    snapshot.proxy = proxySettingsDirty();
-    snapshot.wallet = walletSettingsDirty();
-    snapshot.restart = restartRequired();
-    return snapshot;
-}
-
-void OptionsQmlModel::emitDirtySignals(const DirtySnapshot& before)
-{
-    if (connectionSettingsDirty() != before.connection) Q_EMIT connectionSettingsDirtyChanged();
-    if (storageSettingsDirty() != before.storage) Q_EMIT storageSettingsDirtyChanged();
-    if (developerSettingsDirty() != before.developer) Q_EMIT developerSettingsDirtyChanged();
-    if (mempoolSettingsDirty() != before.mempool) Q_EMIT mempoolSettingsDirtyChanged();
-    if (proxySettingsDirty() != before.proxy) Q_EMIT proxySettingsDirtyChanged();
-    if (walletSettingsDirty() != before.wallet) Q_EMIT walletSettingsDirtyChanged();
-    if (restartRequired() != before.restart) Q_EMIT restartRequiredChanged();
-}
-
-void OptionsQmlModel::applyRuntimeCoreChange(const QmlCoreSettings::Change& change, const DirtySnapshot& before)
-{
-    if (!change.accepted || !QmlCoreSettings::ValuesChanged(change)) return;
-    runCommand(RuntimeNodeSettings::SaveCore(change.setting_name, change.after));
-    QmlCoreSettings::EmitCoreSettingSignals(*this, change);
-    emitDirtySignals(before);
 }
 
 common::SettingsValue OptionsQmlModel::currentCoreSettingValue(const QString& name) const
@@ -371,8 +313,7 @@ bool OptionsQmlModel::canEditCoreSetting(const QString& name) const
 bool OptionsQmlModel::writeCoreSettingOverride(const QString& name, const common::SettingsValue& value)
 {
     if (!canEditCoreSetting(name)) return false;
-    runCommand(RuntimeNodeSettings::SaveOverride(name, value));
-    return true;
+    return runCommand(RuntimeNodeSettings::SaveOverride(name, value));
 }
 
 void OptionsQmlModel::refreshCoreSettingStatuses()
@@ -386,9 +327,13 @@ void OptionsQmlModel::setDbcacheSizeMiB(int new_dbcache_size_mib)
     if (!canEditCoreSetting(QStringLiteral("dbcache"))) return;
     if (new_dbcache_size_mib < minDbcacheSizeMiB() || new_dbcache_size_mib > maxDbcacheSizeMiB()) return;
     if (new_dbcache_size_mib != m_dbcache_size_mib) {
-        const DirtySnapshot before = dirtySnapshot();
+        const auto before = dirtySections();
+        const int previous = m_dbcache_size_mib;
         m_dbcache_size_mib = new_dbcache_size_mib;
-        writeCoreSettingOverride(QStringLiteral("dbcache"), currentCoreSettingValue(QStringLiteral("dbcache")));
+        if (!writeCoreSettingOverride(QStringLiteral("dbcache"), currentCoreSettingValue(QStringLiteral("dbcache")))) {
+            m_dbcache_size_mib = previous;
+            return;
+        }
         Q_EMIT dbcacheSizeMiBChanged(new_dbcache_size_mib);
         emitDirtySignals(before);
     }
@@ -413,9 +358,13 @@ void OptionsQmlModel::setMaxMempoolSizeMB(int new_max_mempool_size_mb)
     if (!canEditCoreSetting(QStringLiteral("maxmempool"))) return;
     if (new_max_mempool_size_mb < minMaxMempoolSizeMB() || new_max_mempool_size_mb > maxMaxMempoolSizeMB()) return;
     if (new_max_mempool_size_mb != m_max_mempool_size_mb) {
-        const DirtySnapshot before = dirtySnapshot();
+        const auto before = dirtySections();
+        const int previous = m_max_mempool_size_mb;
         m_max_mempool_size_mb = new_max_mempool_size_mb;
-        writeCoreSettingOverride(QStringLiteral("maxmempool"), currentCoreSettingValue(QStringLiteral("maxmempool")));
+        if (!writeCoreSettingOverride(QStringLiteral("maxmempool"), currentCoreSettingValue(QStringLiteral("maxmempool")))) {
+            m_max_mempool_size_mb = previous;
+            return;
+        }
         Q_EMIT maxMempoolSizeMBChanged(new_max_mempool_size_mb);
         emitDirtySignals(before);
     }
@@ -455,9 +404,13 @@ void OptionsQmlModel::setScriptThreads(int new_script_threads)
     if (!canEditCoreSetting(QStringLiteral("par"))) return;
     if (new_script_threads < minScriptThreads() || new_script_threads > maxScriptThreads()) return;
     if (new_script_threads != m_script_threads) {
-        const DirtySnapshot before = dirtySnapshot();
+        const auto before = dirtySections();
+        const int previous = m_script_threads;
         m_script_threads = new_script_threads;
-        writeCoreSettingOverride(QStringLiteral("par"), currentCoreSettingValue(QStringLiteral("par")));
+        if (!writeCoreSettingOverride(QStringLiteral("par"), currentCoreSettingValue(QStringLiteral("par")))) {
+            m_script_threads = previous;
+            return;
+        }
         Q_EMIT scriptThreadsChanged(new_script_threads);
         emitDirtySignals(before);
     }
@@ -568,14 +521,16 @@ void OptionsQmlModel::setExternalSignerPath(const QString& path)
     if (!canEditCoreSetting(QStringLiteral("signer"))) return;
     const QString normalized_path = NormalizeCommandPath(path);
     if (normalized_path == m_external_signer_path) return;
-    const auto before = dirtySnapshot();
+    const common::SettingsValue value = normalized_path.isEmpty()
+        ? common::SettingsValue{} : common::SettingsValue{normalized_path.toStdString()};
+    if (!runCommand(RuntimeNodeSettings::SaveOverride(QStringLiteral("signer"), value,
+        [normalized_path] { return SignerPathError(normalized_path); }))) {
+        return;
+    }
+    const auto before = dirtySections();
     m_external_signer_path = normalized_path;
     Q_EMIT externalSignerPathChanged(m_external_signer_path);
     emitDirtySignals(before);
-    const common::SettingsValue value = normalized_path.isEmpty()
-        ? common::SettingsValue{} : common::SettingsValue{normalized_path.toStdString()};
-    runCommand(RuntimeNodeSettings::SaveOverride(QStringLiteral("signer"), value,
-        [normalized_path] { return SignerPathError(normalized_path); }));
 }
 
 QString OptionsQmlModel::normalizeSignerPath(const QString& path)
@@ -856,10 +811,12 @@ void OptionsQmlModel::persistPreference(ApplicationPreferences::Field field)
 void OptionsQmlModel::setLanguage(const QString& new_language)
 {
     if (!canEditCoreSetting(QStringLiteral("lang")) || new_language == m_language) return;
+    if (!runCommand(RuntimeNodeSettings::SaveOverride(QStringLiteral("lang"), common::SettingsValue{new_language.toStdString()}),
+                    {}, new_language)) {
+        return;
+    }
     m_language = new_language;
     Q_EMIT languageChanged();
-    runCommand(RuntimeNodeSettings::SaveOverride(QStringLiteral("lang"), common::SettingsValue{new_language.toStdString()}),
-               {}, new_language);
 }
 
 QString OptionsQmlModel::languageSummary() const

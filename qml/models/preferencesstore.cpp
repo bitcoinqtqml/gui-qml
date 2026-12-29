@@ -24,11 +24,7 @@ PreferencesStore::~PreferencesStore()
 bool PreferencesStore::post(std::function<void(QSettings&)> work)
 {
     if (!work) return false;
-    return m_strand.post([format = m_format, scope = m_scope, org = m_organization_name, app = m_application_name,
-                          work = std::move(work)] {
-        QSettings settings{format, scope, org, app};
-        work(settings);
-    });
+    return m_strand.post(withSettings(std::move(work)));
 }
 
 void PreferencesStore::close(std::function<void()> on_closed)

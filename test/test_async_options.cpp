@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/options_model.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/testsession.h>
 #include <qml/models/settings_keys.h>
 #include <test/mocks/manualexecutor.h>
@@ -119,6 +120,79 @@ private Q_SLOTS:
         model.coreSettingStatus(QStringLiteral("unknown"));
         model.coreSettingStatuses();
         QCOMPARE(calls.load(), loaded_calls);
+    }
+
+    void restartSignalsFollowCurrentPropertiesAcrossQueuedEdits()
+    {
+        Fixture fixture;
+        ManualExecutor executor;
+        NodeSession session{executor, fixture.node};
+        PreferencesStore preferences{executor};
+        OptionsQmlModel model{session, preferences, fixture.args};
+        executor.drain();
+        QCoreApplication::processEvents();
+        QVERIFY(model.settingsReady());
+        QVERIFY(!model.restartRequired());
+        const bool listen = model.listen();
+        const int mempool = model.maxMempoolSizeMB();
+        QSignalSpy connection(&model, &OptionsQmlModel::connectionSettingsDirtyChanged);
+        QSignalSpy memory(&model, &OptionsQmlModel::mempoolSettingsDirtyChanged);
+        QSignalSpy restart(&model, &OptionsQmlModel::restartRequiredChanged);
+
+        model.setListen(!listen);
+        model.setMaxMempoolSizeMB(mempool + 1);
+        model.setListen(listen);
+        QVERIFY(model.settingsPending());
+        QVERIFY(!model.connectionSettingsDirty());
+        QVERIFY(model.mempoolSettingsDirty());
+        QVERIFY(model.restartRequired());
+        QCOMPARE(connection.size(), 2);
+        QCOMPARE(memory.size(), 1);
+        QCOMPARE(restart.size(), 1);
+
+        executor.drain();
+        QCoreApplication::processEvents();
+        QVERIFY(!model.settingsPending());
+        QVERIFY2(model.settingsError().isEmpty(), qPrintable(model.settingsError()));
+        QCOMPARE(model.maxMempoolSizeMB(), mempool + 1);
+        QCOMPARE(model.listen(), listen);
+        QCOMPARE(connection.size(), 2);
+        QCOMPARE(memory.size(), 1);
+        QCOMPARE(restart.size(), 1);
+
+        model.setMaxMempoolSizeMB(mempool);
+        QVERIFY(!model.restartRequired());
+        executor.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(memory.size(), 2);
+        QCOMPARE(restart.size(), 2);
+    }
+
+    void failedLanguageSavePreservesGuiFallback()
+    {
+        Fixture fixture;
+        QSettings settings;
+        settings.setValue(SettingsKeys::LANGUAGE, QStringLiteral("es"));
+        settings.sync();
+        ManualExecutor executor;
+        NodeSession session{executor, fixture.node};
+        PreferencesStore preferences{executor};
+        OptionsQmlModel model{session, preferences, fixture.args};
+        executor.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(model.language(), QStringLiteral("es"));
+
+        const QString blocked = fixture.directory.filePath("blocked-settings");
+        QVERIFY(QDir().mkpath(blocked));
+        fixture.args.ForceSetArg("-settings", blocked.toStdString());
+        model.setLanguage(QStringLiteral("fr"));
+        QCOMPARE(model.language(), QStringLiteral("fr"));
+        executor.drain();
+        QCoreApplication::processEvents();
+        QVERIFY(!model.settingsPending());
+        QVERIFY(!model.settingsError().isEmpty());
+        QCOMPARE(model.language(), QStringLiteral("es"));
+        QCOMPARE(settings.value(SettingsKeys::LANGUAGE).toString(), QStringLiteral("es"));
     }
 
     void failedWriteRestoresCacheAndPersistentState()
@@ -452,6 +526,59 @@ private Q_SLOTS:
         QVERIFY(!model.settingsPending());
         QCOMPARE(saved_spy.size(), 1);
         QCOMPARE(saved_spy.front().front().toBool(), false);
+    }
+
+    void failedSettingSubmissionDoesNotMutateDisplayedValues()
+    {
+        Fixture fixture;
+        ManualExecutor executor;
+        NodeSession session{executor, fixture.node};
+        PreferencesStore preferences{executor};
+        OptionsQmlModel model(session, preferences, fixture.args);
+        QVERIFY(executor.step());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        QVERIFY(model.settingsReady() && !model.settingsPending());
+
+        const int initial_dbcache = model.dbcacheSizeMiB();
+        const int initial_mempool = model.maxMempoolSizeMB();
+        const int initial_threads = model.scriptThreads();
+        const QString initial_signer = model.externalSignerPath();
+        const QString initial_language = model.language();
+        const bool initial_server = model.server();
+
+        // Closing PreferencesStore's strand rejects all subsequent saves.
+        preferences.close();
+
+        QSignalSpy dbcache_spy(&model, &OptionsQmlModel::dbcacheSizeMiBChanged);
+        QSignalSpy mempool_spy(&model, &OptionsQmlModel::maxMempoolSizeMBChanged);
+        QSignalSpy threads_spy(&model, &OptionsQmlModel::scriptThreadsChanged);
+        QSignalSpy signer_spy(&model, &OptionsQmlModel::externalSignerPathChanged);
+        QSignalSpy language_spy(&model, &OptionsQmlModel::languageChanged);
+        QSignalSpy server_spy(&model, &OptionsQmlModel::serverChanged);
+        QSignalSpy restart_spy(&model, &OptionsQmlModel::restartRequiredChanged);
+
+        model.setDbcacheSizeMiB(initial_dbcache + 100);
+        model.setMaxMempoolSizeMB(initial_mempool + 50);
+        model.setScriptThreads(initial_threads == model.minScriptThreads() ? initial_threads + 1 : initial_threads - 1);
+        model.setExternalSignerPath(QStringLiteral("/bin/signer"));
+        model.setLanguage(QStringLiteral("de"));
+        model.setServer(!initial_server);
+
+        QCOMPARE(model.dbcacheSizeMiB(), initial_dbcache);
+        QCOMPARE(model.maxMempoolSizeMB(), initial_mempool);
+        QCOMPARE(model.scriptThreads(), initial_threads);
+        QCOMPARE(model.externalSignerPath(), initial_signer);
+        QCOMPARE(model.language(), initial_language);
+        QCOMPARE(model.server(), initial_server);
+        QVERIFY(!model.restartRequired());
+        QVERIFY(!model.settingsPending());
+        QCOMPARE(dbcache_spy.size(), 0);
+        QCOMPARE(mempool_spy.size(), 0);
+        QCOMPARE(threads_spy.size(), 0);
+        QCOMPARE(signer_spy.size(), 0);
+        QCOMPARE(language_spy.size(), 0);
+        QCOMPARE(server_spy.size(), 0);
+        QCOMPARE(restart_spy.size(), 0);
     }
 };
 

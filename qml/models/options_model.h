@@ -31,6 +31,7 @@
 #include <optional>
 
 #include <QObject>
+#include <QFlags>
 #include <QFont>
 #include <QSet>
 #include <QString>
@@ -153,24 +154,13 @@ public:
     void setTorAddress(const QString& address);
     QString externalSignerPath() const { return m_external_signer_path; }
     void setExternalSignerPath(const QString& path);
-    bool proxySettingsDirty() const {
-        const QmlCoreSettings::Values& values = m_core_settings.values();
-        if (values.proxy_enabled != m_initial_core_values.proxy_enabled) return true;
-        if (values.proxy_enabled && values.proxy_address != m_initial_core_values.proxy_address) return true;
-        if (values.tor_enabled != m_initial_core_values.tor_enabled) return true;
-        if (values.tor_enabled && values.tor_address != m_initial_core_values.tor_address) return true;
-        return false;
-    }
-    bool walletSettingsDirty() const {
-        return m_external_signer_path != m_initial_external_signer_path;
-    }
-    bool connectionSettingsDirty() const;
-    bool storageSettingsDirty() const;
-    bool developerSettingsDirty() const;
-    bool mempoolSettingsDirty() const {
-        return m_max_mempool_size_mb != m_initial_max_mempool_size_mb;
-    }
-    bool restartRequired() const;
+    bool proxySettingsDirty() const { return dirtySections().testFlag(Section::Proxy); }
+    bool walletSettingsDirty() const { return dirtySections().testFlag(Section::Wallet); }
+    bool connectionSettingsDirty() const { return dirtySections().testFlag(Section::Connection); }
+    bool storageSettingsDirty() const { return dirtySections().testFlag(Section::Storage); }
+    bool developerSettingsDirty() const { return dirtySections().testFlag(Section::Developer); }
+    bool mempoolSettingsDirty() const { return dirtySections().testFlag(Section::Mempool); }
+    bool restartRequired() const { return dirtySections() != Sections{}; }
     QObject* coreSettings() { return &m_core_settings; }
     QVariantMap coreSettingStatuses() const;
     Q_INVOKABLE QVariantMap coreSettingStatus(const QString& name) const;
@@ -247,15 +237,11 @@ Q_SIGNALS:
     void hideAmountsChanged();
 
 private:
-    struct DirtySnapshot {
-        bool connection{false};
-        bool storage{false};
-        bool developer{false};
-        bool mempool{false};
-        bool proxy{false};
-        bool wallet{false};
-        bool restart{false};
-    };
+    enum class Section { Connection = 1, Storage = 2, Developer = 4, Mempool = 8, Proxy = 16, Wallet = 32 };
+    using Sections = QFlags<Section>;
+    Sections dirtySections(const QmlCoreSettings::Values& values) const;
+    Sections dirtySections() const { return dirtySections(m_core_settings.values()); }
+    void emitDirtySignals(Sections before);
 
     RuntimeNodeSettings m_runtime;
     PreferencesStore& m_preferences;
@@ -263,7 +249,7 @@ private:
     std::shared_ptr<std::atomic<OptionsQmlModel*>> m_alive;
     execution::AsyncTask m_signer_task;
     execution::AsyncTask m_datadir_task;
-    void applySnapshot(RuntimeNodeSettings::Snapshot snapshot, std::optional<ApplicationPreferences> display);
+    void applyResult(RuntimeNodeSettings::Result& result);
     bool runCommand(RuntimeNodeSettings::Command command, std::function<void(bool)> on_finished = {},
                     std::optional<QString> language = std::nullopt);
     void finishCommand(const QString& error, std::exception_ptr failure);
@@ -277,7 +263,6 @@ private:
     quint64 m_command_revision{0};
     quint64 m_preference_revision{0};
     bool m_stopping{false};
-    bool m_applying_snapshot{false};
     bool m_validation_pending{false};
     bool m_signer_validation_pending{false};
     bool m_signer_validation_in_flight{false};
@@ -317,17 +302,12 @@ private:
     QHash<QString, int> m_translation_coverage;
     QString m_chain;
     ApplicationPreferences m_display;
-    DirtySnapshot m_core_change_dirty_snapshot;
     QVariantMap m_core_setting_statuses;
 
     common::SettingsValue currentCoreSettingValue(const QString& name) const;
     bool canEditCoreSetting(const QString& name) const;
     bool writeCoreSettingOverride(const QString& name, const common::SettingsValue& value);
     void refreshCoreSettingStatuses();
-    void resetDirtySnapshots();
-    DirtySnapshot dirtySnapshot() const;
-    void emitDirtySignals(const DirtySnapshot& before);
-    void applyRuntimeCoreChange(const QmlCoreSettings::Change& change, const DirtySnapshot& before);
     void buildAvailableLanguages();
     bool listLanguage(const QString& locale_tag);
 };

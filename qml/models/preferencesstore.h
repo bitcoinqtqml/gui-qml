@@ -13,6 +13,7 @@
 #include <QVariant>
 
 #include <functional>
+#include <utility>
 
 // Sole owner of QSettings access across the application. Serializes every
 // QSettings read, write, remove, and sync onto one FIFO Strand so UI models
@@ -30,6 +31,18 @@ public:
     // Run a read or write transaction against the chain-scoped QSettings store
     // on the serialized preferences strand.
     bool post(std::function<void(QSettings&)> work);
+
+    // Bind the store identity by value for work submitted to strand() through
+    // another gateway (e.g. NodeSession::postOnPreferences). Only the worker opens it.
+    template <typename Work>
+    auto withSettings(Work work) const
+    {
+        return [format = m_format, scope = m_scope, org = m_organization_name, app = m_application_name,
+                work = std::move(work)](auto&... args) mutable {
+            QSettings settings{format, scope, org, app};
+            work(settings, args...);
+        };
+    }
 
     void close(std::function<void()> on_closed = {});
     execution::Strand& strand() noexcept { return m_strand; }
