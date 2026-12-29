@@ -76,11 +76,13 @@ checked between chunks.
 
 `BitcoinUriFileImport` runs file reads and URI parsing on the shared
 `ThreadPool` with `SingleFlightPolicy::CancelPrevious` so slow filesystems do
-not block the GUI thread. Draft edits, page changes, and teardown discard stale
+not block the GUI thread. `ReadPaymentFile()` rejects existing non-regular
+files (`!QFileInfo::isFile()`, such as directories, FIFOs, or device nodes)
+before opening them. Draft edits, page changes, and teardown discard stale
 results, but `ThreadPool::stopAndJoin()` waits for accepted pool tasks to
-return, so an OS file read that never returns (for example, opening a FIFO) can
-delay final process exit and keep the data directory locked until the read
-finishes.
+return, so an OS file read on a regular file that stalls (for example, an
+unresponsive network filesystem) can still delay final process exit and keep
+the data directory locked until the read finishes.
 
 ### Shutdown Sequence
 

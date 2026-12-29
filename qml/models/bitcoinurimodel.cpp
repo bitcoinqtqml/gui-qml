@@ -8,6 +8,7 @@
 #include <qml/models/bitcoinuri.h>
 
 #include <QFile>
+#include <QFileInfo>
 #include <QVariantMap>
 
 namespace {
@@ -38,7 +39,12 @@ BitcoinUriParseResult FileError(const QString& message)
 BitcoinUriParseResult ReadPaymentFile(const QString& path)
 {
     constexpr qint64 MAX_FILE_SIZE = 1024 * 1024; // 1 MiB
-    QFile file(FilePaths::LocalFilePath(path));
+    const QString local_path = FilePaths::LocalFilePath(path);
+    const QFileInfo info{local_path};
+    if (info.exists() && !info.isFile()) {
+        return FileError(BitcoinUriModel::tr("Cannot read payment request: not a regular file."));
+    }
+    QFile file(local_path);
     if (!file.open(QIODevice::ReadOnly)) {
         return FileError(BitcoinUriModel::tr("Cannot open file: %1").arg(file.errorString()));
     }
