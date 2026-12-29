@@ -75,7 +75,10 @@ private Q_SLOTS:
     void liveRefresh_discardsOversizedPartialUntilNewline();
     void liveRefresh_skipsOversizedCompleteLine();
     void loadMore_insertsOlderRowsAtTop();
-    void widerTailRequest_survivesRacesAndDeactivation();
+    void refreshBurst_continuesFromCompletedCursor();
+    void pendingFullRead_survivesRefreshBurst();
+    void reactivation_recoversUndeliveredDelta();
+    void stop_discardsQueuedRefresh();
     void filter_updatesIncrementallyAndWhileInactive();
     void rotation_fallsBackToFullSnapshot();
     void loadLimit_changesKeepRetainedCacheBounded();
@@ -544,51 +547,121 @@ void DebugLogModelTests::loadMore_insertsOlderRowsAtTop()
     QCOMPARE(reset_spy.count(), 0);
 }
 
-void DebugLogModelTests::widerTailRequest_survivesRacesAndDeactivation()
+void DebugLogModelTests::refreshBurst_continuesFromCompletedCursor()
 {
-    {
-        QTemporaryDir dir;
-        QVERIFY(dir.isValid());
-        const QString log_path = dir.filePath("debug.log");
-        QVERIFY(WriteBytes(log_path, NumberedRecords(0, 2500)));
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath("debug.log");
+    QVERIFY(WriteBytes(path, Record("one") + "partial"));
 
-        execution::ThreadPool test_pool;
+    ManualExecutor executor;
+    DebugLogModel model(executor, fs::PathFromString(path.toStdString()), m_url_opener);
+    QSignalSpy finished(&model, &DebugLogModel::refreshFinished);
+    QSignalSpy appended(&model, &DebugLogModel::newLinesAdded);
+    model.setActive(true);
+    QVERIFY(executor.step());
+    QCOMPARE(model.rowCount(), 0);
+    QVERIFY(WriteBytes(path, " line\n" + Record("three"), QIODevice::WriteOnly | QIODevice::Append));
+    for (int i = 0; i < 10; ++i) model.refresh();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(model.rowCount(), 1);
+    QCOMPARE(finished.count(), 0);
 
-        DebugLogModel model(test_pool, fs::PathFromString(log_path.toStdString()), m_url_opener);
-        model.setActive(true);
-        QTRY_COMPARE(model.rowCount(), 1000);
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(model.rowCount(), 3);
+    QCOMPARE(ContentAt(model, 1), QStringLiteral("partial line"));
+    QCOMPARE(ContentAt(model, 2), QStringLiteral("three"));
+    QCOMPARE(appended.count(), 1);
+    QCOMPARE(appended.first().first().toInt(), 2);
+    QCOMPARE(finished.count(), 1);
+    QVERIFY(!executor.step());
+}
 
-        // The second request is issued while the first full-tail read may be
-        // in flight. A stale 2,000-row result must trigger the pending 3,000
-        // capacity read rather than becoming the final snapshot.
-        model.loadMore();
-        model.loadMore();
-        QCOMPARE(model.loadLimit(), 3000);
-        QTRY_COMPARE(model.rowCount(), 2500);
-        QVERIFY(!model.hasMoreLines());
-        QCOMPARE(ContentAt(model, 0), QStringLiteral("line 0"));
-        QCOMPARE(ContentAt(model, 2499), QStringLiteral("line 2499"));
-    }
+void DebugLogModelTests::pendingFullRead_survivesRefreshBurst()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath("debug.log");
+    QVERIFY(WriteBytes(path, NumberedRecords(0, 2500)));
 
-    {
-        QTemporaryDir dir;
-        QVERIFY(dir.isValid());
-        const QString log_path = dir.filePath("debug.log");
-        QVERIFY(WriteBytes(log_path, NumberedRecords(0, 1200)));
+    ManualExecutor executor;
+    DebugLogModel model(executor, fs::PathFromString(path.toStdString()), m_url_opener);
+    model.setActive(true);
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(model.rowCount(), 1000);
 
-        execution::ThreadPool test_pool;
+    model.loadMore();
+    model.loadMore();
+    model.refresh(); // This ordinary refresh must retain the wider request.
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(model.rowCount(), 2000);
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(model.loadLimit(), 3000);
+    QCOMPARE(model.rowCount(), 2500);
+    QVERIFY(!model.hasMoreLines());
+    QCOMPARE(ContentAt(model, 0), QStringLiteral("line 0"));
+    QCOMPARE(ContentAt(model, 2499), QStringLiteral("line 2499"));
+    QVERIFY(!executor.step());
+}
 
-        DebugLogModel model(test_pool, fs::PathFromString(log_path.toStdString()), m_url_opener);
-        model.setActive(true);
-        QTRY_COMPARE(model.rowCount(), 1000);
+void DebugLogModelTests::reactivation_recoversUndeliveredDelta()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath("debug.log");
+    QVERIFY(WriteBytes(path, NumberedRecords(0, 1200)));
 
-        model.loadMore();
-        model.setActive(false);
-        model.setActive(true);
-        QTRY_COMPARE(model.rowCount(), 1200);
-        QCOMPARE(model.loadLimit(), 2000);
-        QCOMPARE(ContentAt(model, 0), QStringLiteral("line 0"));
-    }
+    ManualExecutor executor;
+    DebugLogModel model(executor, fs::PathFromString(path.toStdString()), m_url_opener);
+    model.setActive(true);
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(model.rowCount(), 1000);
+
+    QVERIFY(WriteBytes(path, Record("late"), QIODevice::WriteOnly | QIODevice::Append));
+    model.refresh();
+    QVERIFY(executor.step()); // Reader advanced, but the model has not received the delta.
+    model.setActive(false);
+    model.setActive(true);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(ContentAt(model, 999), QStringLiteral("line 1199"));
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(ContentAt(model, 999), QStringLiteral("late"));
+
+    model.loadMore();
+    model.setActive(false);
+    model.setActive(true);
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(model.rowCount(), 1201);
+    QCOMPARE(model.loadLimit(), 2000);
+    QCOMPARE(ContentAt(model, 0), QStringLiteral("line 0"));
+}
+
+void DebugLogModelTests::stop_discardsQueuedRefresh()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath("debug.log");
+    QVERIFY(WriteBytes(path, Record("one")));
+    ManualExecutor executor;
+    DebugLogModel model(executor, fs::PathFromString(path.toStdString()), m_url_opener);
+    QSignalSpy finished(&model, &DebugLogModel::refreshFinished);
+    model.setActive(true);
+    model.refresh();
+    model.stop();
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(finished.count(), 0);
+    QCOMPARE(model.rowCount(), 0);
+    QVERIFY(!executor.step());
 }
 
 void DebugLogModelTests::filter_updatesIncrementallyAndWhileInactive()

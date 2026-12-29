@@ -6,17 +6,16 @@
 #define BITCOIN_QML_MODELS_DEBUGLOGMODEL_H
 
 #include <qml/asynctask.h>
+#include <qml/models/debuglogreader.h>
 #include <util/fs.h>
 
 #include <QAbstractListModel>
-#include <QByteArray>
 #include <QFileSystemWatcher>
 #include <QList>
 #include <QString>
 #include <QTimer>
 
-#include <atomic>
-#include <functional>
+#include <memory>
 
 class UrlOpener;
 
@@ -33,8 +32,8 @@ class UrlOpener;
 //!
 //! File watching: the model only watches the log while active and coalesces
 //! rapid writes with a 500 ms debounce timer before calling refresh(). Reads
-//! themselves run on the shared thread pool so a busy, noisy node cannot
-//! stall the UI on every debug-log burst.
+//! run on the shared thread pool through a single-flight AsyncTask, and only
+//! the reader owns the file cursor.
 class DebugLogModel : public QAbstractListModel
 {
     Q_OBJECT
@@ -57,12 +56,8 @@ public:
     };
     Q_ENUM(Role)
 
-    //! Hard ceiling on loadLimit to protect against unbounded memory growth.
-    static constexpr int kMaxLoadLimit = 50'000;
-
-    //! Individual physical log lines larger than this are omitted from the
-    //! in-app viewer. The debug.log file itself is never modified.
-    static constexpr qsizetype kMaxLogLineBytes = 1024 * 1024;
+    static constexpr int kMaxLoadLimit = DebugLogReader::kMaxLoadLimit;
+    static constexpr qsizetype kMaxLogLineBytes = DebugLogReader::kMaxLogLineBytes;
 
     //! log_path is the file the node writes to. Pass log_to_file = false when
     //! the node writes no log file (-nodebuglogfile): the model then reads
@@ -136,86 +131,20 @@ Q_SIGNALS:
     void refreshFinished();
 
 private:
-    struct LogLine {
-        QString message;
-        QString timestamp;
-        qint64  source_offset{-1}; // byte offset in debug.log (stable across appends)
-        bool is_error{false};
-        bool is_warning{false};
-
-        bool operator==(const LogLine& o) const
-        {
-            return source_offset == o.source_offset
-                && message == o.message
-                && timestamp == o.timestamp
-                && is_error == o.is_error
-                && is_warning == o.is_warning;
-        }
-    };
-
-    //! Result of a file read performed off the GUI thread. The worker must
-    //! not touch any QObject state on the model — everything it discovers
-    //! (including open errors) is returned here for the main thread to apply.
-    struct ReadResult {
-        bool file_opened{false};
-        QString error_message;
-        //! A full snapshot is newest-first and contains at most loadLimit
-        //! entries. A delta contains only newly completed lines, newest-first.
-        QList<LogLine> lines;
-        bool full_snapshot{true};
-        bool continuity_lost{false};
-        bool has_more_lines{false};
-        int snapshot_limit{0};
-        qint64 file_size{-1};
-        QByteArray trailing_partial;
-        //! True after an unfinished line exceeds kMaxLogLineBytes. Subsequent
-        //! bytes are ignored until its terminating newline restores framing.
-        bool discarding_oversized_line{false};
-        QByteArray file_anchor;
-    };
-
     friend class DebugLogModelTests;
-    using ChunkReadHook = std::function<void(const std::atomic_bool&)>;
+    using LogLine = DebugLogReader::LogLine;
+    using ReadResult = DebugLogReader::ReadResult;
+    using ChunkReadHook = DebugLogReader::ChunkReadHook;
 
-    //! File-reading worker. Pure function — no QObject / signal access —
-    //! so it can safely run on the shared thread pool.
-    static ReadResult ReadAndFilter(const fs::path& log_path,
-                                    int load_limit,
-                                    bool full_load,
-                                    qint64 previous_file_size,
-                                    const QByteArray& previous_partial,
-                                    bool previous_discarding_oversized_line,
-                                    const QByteArray& previous_anchor,
-                                    const std::atomic_bool& cancelled,
-                                    const ChunkReadHook& on_chunk_read = {});
-
-    //! Read a bounded tail snapshot by scanning backward in fixed-size blocks.
-    static ReadResult ReadTail(const fs::path& log_path,
-                               int load_limit,
-                               const std::atomic_bool& cancelled,
-                               const ChunkReadHook& on_chunk_read = {});
-
-    //! Parse complete newline-terminated records, returning newest first.
-    static QList<LogLine> ParseCompleteLines(const QByteArray& bytes,
-                                             qint64 base_offset,
-                                             int max_filtered_lines,
-                                             const std::atomic_bool& cancelled);
-
-    //! Completion handler invoked on the GUI thread after ReadAndFilter
-    //! returns. Applies the result to m_all_lines and rebuilds the display.
-    void onReadCompleted(const ReadResult& result,
-                         bool full_load);
-
+    void onReadCompleted(const ReadResult& result);
     void connectFileWatcher();
+    void stopWatching();
     void watchLogPath();
     void buildDisplayLines(bool force_reset = false);
     void applyLines(QList<LogLine> lines, bool force_reset);
     bool applyDelta(QList<LogLine> lines);
     void applyDisplayLines(QList<LogLine> lines, bool force_reset);
     QList<LogLine> filteredLines(const QList<LogLine>& lines) const;
-
-    static void PopulateParsedFields(LogLine& entry, const QString& raw_message);
-    static QString FormatTime(const QString& utc_seconds);
 
     fs::path m_log_path;
     bool m_log_to_file{true};
@@ -230,9 +159,6 @@ private:
     bool m_warnings_and_errors_only{false};
     int  m_load_limit{1000};
     bool m_has_more_lines{false};
-    //! Tail capacity represented by m_all_lines. Kept separate from rowCount
-    //! so empty/short logs and interrupted loadMore requests are unambiguous.
-    int m_loaded_limit{0};
     QString m_open_error;
     //! Failure from openLogFile() (open the log in an external application),
     //! kept separate from m_open_error, which the background reader owns and
@@ -245,30 +171,17 @@ private:
 
     const UrlOpener& m_url_opener;
 
-    //! End-of-file state from the last successful worker read. Normal
-    //! refreshes validate the anchor, seek to file_size, and parse only bytes
-    //! appended since then. A bounded partial final line is carried across
-    //! reads; an oversized one is discarded through its terminating newline.
-    qint64 m_file_size{-1};
-    QByteArray m_trailing_partial;
-    bool m_discarding_oversized_line{false};
-    QByteArray m_file_anchor;
-
     execution::Executor& m_executor;
+    std::shared_ptr<DebugLogReader> m_reader;
     execution::AsyncTask m_read_task;
+    quint64 m_tail_revision{0};
     ChunkReadHook m_on_chunk_read;
 
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;
 
-    //! Single-read-in-flight guard so concurrent refresh() calls fold into
-    //! one trailing read instead of piling up on the thread pool.
-    bool m_read_in_flight{false};
-    bool m_refresh_pending{false};
-    bool m_pending_full_load{false};
     bool m_active{false};
     bool m_stopping{false};
-    quint64 m_activation_generation{0};
 };
 
 #endif // BITCOIN_QML_MODELS_DEBUGLOGMODEL_H
