@@ -1152,6 +1152,9 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void rebroadcastFeedbackQueuePreservesErrorsUntilDismissedAndClearsOnUnload();
     void sendDraftSweepsWalletNotifiesOnEffectiveChange();
     void transactionOperationTracksPrepareSendImportBroadcastAndShutdown();
+    void anyEditWhilePreparingIsNotReviewed_data();
+    void anyEditWhilePreparingIsNotReviewed();
+    void paymentSentOnASecondTryClearsItsForm();
     void prepareTransactionRejectsFormEditWhileInFlight();
     void sendTransactionClearsMatchingDraftInModelWithoutUi();
     void bumpTransactionOnLockedWalletRequiresPassword();
@@ -2873,7 +2876,7 @@ void WalletQmlModelTests::walletQmlModelTransaction_reassignAmounts_excludesChan
     recipient->address()->setAddress(VALID_MAINNET_ADDRESS, 0);
     recipient->amount()->setSatoshi(50'000);
 
-    WalletQmlModelTransaction transaction{&recipients};
+    WalletQmlModelTransaction transaction{PaymentDraft::Of(recipients), recipient->amount()->unit()};
     QSignalSpy amount_changed_spy{transaction.amountAmount(), &BitcoinAmount::amountChanged};
     QSignalSpy total_changed_spy{transaction.totalAmount(), &BitcoinAmount::amountChanged};
     QSignalSpy fee_changed_spy{transaction.feeAmount(), &BitcoinAmount::amountChanged};
@@ -4496,6 +4499,26 @@ void WalletQmlModelTests::sendTransactionClearsSelectedCoins()
     QVERIFY(PrepareTransactionWithPassphraseAndWait(*model, "secret"));
     QVERIFY(SendTransactionAndWait(*model));
     QVERIFY(model->listSelectedCoins().empty());
+}
+
+void WalletQmlModelTests::paymentSentOnASecondTryClearsItsForm()
+{
+    auto [wallet, model] = MakePasswordWalletModel();
+    QVERIFY(model);
+    SetPasswordRecipient(*model, 1'000);
+    QVERIFY(PrepareTransactionWithPassphraseAndWait(*model, "secret"));
+    const CTransactionRef tx{model->currentTransaction()->getWtx()};
+    interfaces::WalletTx details;
+    details.tx = tx;
+    wallet->setTransactionDetails(details);
+
+    wallet->setTransactionInMempool(tx->GetHash(), false);
+    QVERIFY(!SendTransactionAndWait(*model));
+    QCOMPARE(model->sendRecipientList()->totalAmountSatoshi(), 1'000);
+
+    wallet->setTransactionInMempool(tx->GetHash(), true);
+    QVERIFY(SendTransactionAndWait(*model));
+    QCOMPARE(model->sendRecipientList()->totalAmountSatoshi(), 0);
 }
 
 void WalletQmlModelTests::clearingRecipientsClearsSelectedCoins()
@@ -6888,6 +6911,63 @@ void WalletQmlModelTests::sendDraftSweepsWalletNotifiesOnEffectiveChange()
     QVERIFY(!model.sendDraftSweepsWallet());
     QCOMPARE(sweeps_spy.count(), 0);
 
+    model.beginShutdown();
+    executor.drainWithGui();
+}
+
+void WalletQmlModelTests::anyEditWhilePreparingIsNotReviewed_data()
+{
+    QTest::addColumn<QString>("edit");
+    for (const char* edit : {"nothing", "address", "note", "added", "custom"}) QTest::newRow(edit) << edit;
+}
+
+void WalletQmlModelTests::anyEditWhilePreparingIsNotReviewed()
+{
+    QFETCH(QString, edit);
+    ChainSelectionGuard chain_guard{ChainType::REGTEST};
+    ManualExecutor executor;
+    auto backend = MakeReviewWallet();
+    backend->get_available_balance_fn = [](const wallet::CCoinControl&) { return CAmount{100'000}; };
+    backend->create_transaction_fn = [](const std::vector<wallet::CRecipient>& recipients, const wallet::CCoinControl&, bool, int& change_pos,
+                                        CAmount& fee) -> util::Result<CTransactionRef> {
+        change_pos = -1;
+        fee = 250;
+        CMutableTransaction tx;
+        for (const auto& recipient : recipients) tx.vout.emplace_back(recipient.nAmount, GetScriptForDestination(recipient.dest));
+        return util::Result<CTransactionRef>{MakeTransactionRef(std::move(tx))};
+    };
+    const auto address = [](unsigned char seed) {
+        return QString::fromStdString(EncodeDestination(WitnessV0KeyHash{uint160{std::vector<unsigned char>(20, seed)}}));
+    };
+    WalletQmlModel model{WalletSession::Create(executor, std::move(backend))};
+    executor.drainWithGui();
+    auto* form = model.sendRecipientList();
+    SetValidRecipient(model, address(1));
+    form->currentRecipient()->amount()->setSatoshi(10'000);
+    form->currentRecipient()->setLabel(QStringLiteral("rent"));
+    form->add();
+    SetValidRecipient(model, address(2));
+    form->currentRecipient()->amount()->setSatoshi(20'000);
+
+    QSignalSpy prepared{&model, &WalletQmlModel::prepareTransactionFinished};
+    QVERIFY(model.prepareTransaction());
+    auto* second = form->currentRecipient();
+    if (edit == "address") second->setAddress(address(3));
+    if (edit == "note") second->setLabel(QStringLiteral("food"));
+    if (edit == "added") form->add();
+    if (edit == "custom") model.setCustomFeeEnabled(true);
+    executor.drainWithGui();
+
+    QCOMPARE(prepared.count(), 1);
+    QCOMPARE(prepared.at(0).at(0).toBool(), edit == "nothing");
+    QCOMPARE(model.currentTransaction() != nullptr, edit == "nothing");
+    QCOMPARE(model.transactionError().isEmpty(), edit == "nothing");
+    if (edit == "nothing") {
+        const auto reviewed = model.currentTransaction()->reviewedRecipients();
+        QCOMPARE(reviewed.size(), 2);
+        QCOMPARE(reviewed.at(0).toMap().value("label").toString(), QStringLiteral("rent"));
+        QCOMPARE(model.currentTransaction()->amountAmount()->satoshi(), CAmount{30'000});
+    }
     model.beginShutdown();
     executor.drainWithGui();
 }

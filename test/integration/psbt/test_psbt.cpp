@@ -153,6 +153,10 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "sendResultDoneButton"));
         QTRY_VERIFY(!review_popup->property("visible").toBool());
 
+        // The import filled the Send form. It must not offer the same payment again.
+        QCOMPARE(wallet->sendRecipientList()->totalAmountSatoshi(), 0);
+        QVERIFY(wallet->sendRecipientList()->currentRecipient()->address()->isEmpty());
+
         // Re-importing the already-broadcast PSBT must surface knownPsbtTxPopup.
         QVERIFY(import_path->setProperty("text", exported_path));
         QVERIFY(qmltest::Click(m_app, "sendOptionsButton"));

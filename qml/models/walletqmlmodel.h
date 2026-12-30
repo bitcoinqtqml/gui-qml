@@ -22,6 +22,7 @@
 #include <qml/models/walletqmlmodeltransaction.h>
 #include <qml/models/walletsecuritymodel.h>
 #include <qml/nodesession.h>
+#include <qml/paymentdraft.h>
 #include <qml/walletsession.h>
 
 #include <consensus/amount.h>
@@ -379,19 +380,6 @@ private:
                            const std::optional<SendFeePreview>& custom_estimate,
                            quint64 request_id);
     std::optional<CAmount> selectedFeeEstimate() const;
-    struct PreparedSendDraft {
-        std::vector<wallet::CRecipient> recipients;
-        int maximum_index{-1};
-        std::set<COutPoint> selected_coins;
-        bool custom_fee_enabled{false};
-        QString custom_fee_rate;
-        unsigned int target_blocks{0};
-        bool from_imported_psbt{false};
-    };
-
-    std::optional<PreparedSendDraft> captureSendDraft(bool from_imported_psbt = false) const;
-    bool matchesSendDraft(const PreparedSendDraft& draft) const;
-    void clearCompletedSendDraft();
     std::optional<SendFeePreview> selectedFeePreview() const;
     void notifyFeePreviewChanged();
     void setTransactionOperation(TransactionOperation operation);
@@ -399,6 +387,10 @@ private:
     unsigned int nextPaymentRequestId() const;
     void subscribeToWalletSignals();
     void refreshSecurityState();
+    //! The Send form as it is now.
+    PaymentDraft currentDraft() const;
+    //! The payment under review was sent. Its form must not offer it again.
+    void clearSentDraft(bool preserve_selected_coins = false);
     bool prepareTransactionInternal(std::optional<SecureString> passphrase);
     bool commitPaymentRequestInternal(std::optional<SecureString> passphrase, bool from_receiving);
     void refreshReceiveRequestPayments();
@@ -479,9 +471,10 @@ private:
     bool m_updating_maximum{false};
     std::unique_ptr<PartiallySignedTransaction> m_current_psbt;
     QVariantMap m_current_transaction_raw_flow;
-    std::optional<PreparedSendDraft> m_prepared_send_draft;
     CurrentTransactionSource m_current_transaction_source{CurrentTransactionSource::None};
     bool m_current_transaction_can_send{false};
+    //! What the form said when the payment under review was prepared or imported.
+    std::optional<PaymentDraft> m_reviewed_draft;
     bool m_current_transaction_sweeps_wallet{false};
     CTransactionRef m_broadcast_tx;
     QString m_current_transaction_review_message;
