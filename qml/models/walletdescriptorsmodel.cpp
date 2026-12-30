@@ -330,6 +330,26 @@ std::vector<WalletDescriptorExport> BuildInactiveExports(const wallet::CWallet& 
     return exports;
 }
 
+const WalletDescriptorExport* FindExportById(const std::vector<WalletDescriptorExport>& exports, const QString& address_type)
+{
+    for (const WalletDescriptorExport& entry : exports) {
+        if (entry.id == address_type) return &entry;
+    }
+    return nullptr;
+}
+
+bool HasExportWithId(const std::vector<WalletDescriptorExport>& exports, const QString& address_type)
+{
+    return FindExportById(exports, address_type) != nullptr;
+}
+
+bool ExportsEqual(const WalletDescriptorExport* left, const WalletDescriptorExport* right)
+{
+    if (left == nullptr && right == nullptr) return true;
+    if (left == nullptr || right == nullptr) return false;
+    return *left == *right;
+}
+
 bool ComputeAllCoverChange(const std::vector<WalletDescriptorExport>& active,
                            const std::vector<WalletDescriptorExport>& inactive)
 {
@@ -431,19 +451,41 @@ ImportSnapshot BuildImportSnapshot(const wallet::CWallet& raw_wallet)
 
 } // namespace
 
-WalletDescriptorExportItem::WalletDescriptorExportItem(QObject* parent)
+WalletDescriptorExportItem::WalletDescriptorExportItem(QString address_type,
+                                                       const WalletDescriptorsModel& model,
+                                                       QObject* parent)
     : QObject(parent)
+    , m_address_type(std::move(address_type))
+    , m_model(model)
 {
 }
 
-void WalletDescriptorExportItem::update(bool valid, WalletDescriptorExport data, bool has_previous_keys)
+const WalletDescriptorExport* WalletDescriptorExportItem::activeExport() const
 {
-    if (m_valid == valid && m_has_previous_keys == has_previous_keys && m_data == data) return;
-    m_valid = valid;
-    m_has_previous_keys = has_previous_keys;
-    m_data = std::move(data);
-    Q_EMIT changed();
+    return m_model.findActiveExport(m_address_type);
 }
+
+bool WalletDescriptorExportItem::valid() const { return activeExport() != nullptr; }
+bool WalletDescriptorExportItem::hasPreviousKeys() const { return m_model.hasPreviousKeysFor(m_address_type); }
+QString WalletDescriptorExportItem::id() const { const auto* row = activeExport(); return row ? row->id : QString{}; }
+QString WalletDescriptorExportItem::label() const { const auto* row = activeExport(); return row ? row->label : QString{}; }
+QString WalletDescriptorExportItem::description() const { const auto* row = activeExport(); return row ? row->description : QString{}; }
+QString WalletDescriptorExportItem::scriptName() const { const auto* row = activeExport(); return row ? row->script_name : QString{}; }
+QString WalletDescriptorExportItem::descriptor() const { const auto* row = activeExport(); return row ? row->descriptor : QString{}; }
+bool WalletDescriptorExportItem::hasDescriptorParts() const { const auto* row = activeExport(); return row && row->parts.isValid(); }
+QString WalletDescriptorExportItem::partsOpening() const { const auto* row = activeExport(); return row ? row->parts.opening : QString{}; }
+QString WalletDescriptorExportItem::partsOrigin() const { const auto* row = activeExport(); return row ? row->parts.origin : QString{}; }
+QString WalletDescriptorExportItem::partsKey() const { const auto* row = activeExport(); return row ? row->parts.key : QString{}; }
+QString WalletDescriptorExportItem::partsPath() const { const auto* row = activeExport(); return row ? row->parts.path : QString{}; }
+QString WalletDescriptorExportItem::partsClosing() const { const auto* row = activeExport(); return row ? row->parts.closing : QString{}; }
+QString WalletDescriptorExportItem::partsChecksum() const { const auto* row = activeExport(); return row ? row->parts.checksum : QString{}; }
+QString WalletDescriptorExportItem::receiveChain() const { const auto* row = activeExport(); return row ? row->receive_chain : QString{}; }
+QString WalletDescriptorExportItem::changeChain() const { const auto* row = activeExport(); return row ? row->change_chain : QString{}; }
+bool WalletDescriptorExportItem::coversChange() const { const auto* row = activeExport(); return row && row->covers_change; }
+QString WalletDescriptorExportItem::xpub() const { const auto* row = activeExport(); return row ? row->xpub : QString{}; }
+QString WalletDescriptorExportItem::extendedKey() const { const auto* row = activeExport(); return row ? row->extended_key : QString{}; }
+QString WalletDescriptorExportItem::fingerprint() const { const auto* row = activeExport(); return row ? row->fingerprint : QString{}; }
+QString WalletDescriptorExportItem::derivationPath() const { const auto* row = activeExport(); return row ? row->derivation_path : QString{}; }
 
 WalletDescriptorExportListModel::WalletDescriptorExportListModel(QObject* parent)
     : QAbstractListModel(parent)
@@ -580,6 +622,21 @@ WalletDescriptorsModel::~WalletDescriptorsModel()
     stop();
 }
 
+bool WalletDescriptorsModel::canShow() const
+{
+    return !m_active_exports.isEmpty() || !m_inactive_exports.isEmpty();
+}
+
+bool WalletDescriptorsModel::coversChange() const
+{
+    return ComputeAllCoverChange(m_active_exports.rows(), m_inactive_exports.rows());
+}
+
+QString WalletDescriptorsModel::sharedFingerprint() const
+{
+    return ComputeSharedFingerprint(m_active_exports.rows(), m_inactive_exports.rows());
+}
+
 void WalletDescriptorsModel::stop()
 {
     m_stopping = true;
@@ -622,13 +679,22 @@ void WalletDescriptorsModel::refresh()
         return out;
     }, [this](ExportsSnapshot out) {
         if (m_stopping || !out.changed) return;
+        std::vector<WalletDescriptorExportItem*> changed_items;
+        changed_items.reserve(static_cast<size_t>(m_active_items.size()));
+        for (auto it = m_active_items.cbegin(); it != m_active_items.cend(); ++it) {
+            const bool active_changed = !ExportsEqual(
+                FindExportById(m_active_exports.rows(), it.key()),
+                FindExportById(out.active, it.key()));
+            const bool previous_changed =
+                HasExportWithId(m_inactive_exports.rows(), it.key()) != HasExportWithId(out.inactive, it.key());
+            if (active_changed || previous_changed) {
+                changed_items.push_back(it.value());
+            }
+        }
         m_active_exports.sync(std::move(out.active));
         m_inactive_exports.sync(std::move(out.inactive));
-        m_can_show = !m_active_exports.isEmpty() || !m_inactive_exports.isEmpty();
-        m_covers_change = ComputeAllCoverChange(m_active_exports.rows(), m_inactive_exports.rows());
-        m_shared_fingerprint = ComputeSharedFingerprint(m_active_exports.rows(), m_inactive_exports.rows());
-        for (auto it = m_active_items.cbegin(); it != m_active_items.cend(); ++it) {
-            updateActiveItem(it.key(), it.value());
+        for (WalletDescriptorExportItem* item : changed_items) {
+            Q_EMIT item->changed();
         }
         Q_EMIT changed();
         if (m_import_data_requested) {
@@ -661,31 +727,18 @@ void WalletDescriptorsModel::refreshImportData()
 
 const WalletDescriptorExport* WalletDescriptorsModel::findActiveExport(const QString& address_type) const
 {
-    for (const WalletDescriptorExport& entry : m_active_exports.rows()) {
-        if (entry.id == address_type) return &entry;
-    }
-    return nullptr;
-}
-
-void WalletDescriptorsModel::updateActiveItem(const QString& address_type, WalletDescriptorExportItem* item) const
-{
-    const WalletDescriptorExport* found = findActiveExport(address_type);
-    item->update(found != nullptr, found ? *found : WalletDescriptorExport{}, hasPreviousKeysFor(address_type));
+    return FindExportById(m_active_exports.rows(), address_type);
 }
 
 WalletDescriptorExportItem* WalletDescriptorsModel::exportForAddressType(const QString& address_type)
 {
     if (auto* existing = m_active_items.value(address_type)) return existing;
-    auto* item = new WalletDescriptorExportItem(this);
+    auto* item = new WalletDescriptorExportItem(address_type, *this, this);
     m_active_items.insert(address_type, item);
-    updateActiveItem(address_type, item);
     return item;
 }
 
 bool WalletDescriptorsModel::hasPreviousKeysFor(const QString& address_type) const
 {
-    for (const WalletDescriptorExport& entry : m_inactive_exports.rows()) {
-        if (entry.id == address_type) return true;
-    }
-    return false;
+    return HasExportWithId(m_inactive_exports.rows(), address_type);
 }

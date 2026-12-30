@@ -52,6 +52,8 @@ struct WalletDescriptorExport {
     bool operator==(const WalletDescriptorExport&) const = default;
 };
 
+class WalletDescriptorsModel;
+
 class WalletDescriptorExportItem : public QObject
 {
     Q_OBJECT
@@ -78,39 +80,38 @@ class WalletDescriptorExportItem : public QObject
     Q_PROPERTY(QString derivationPath READ derivationPath NOTIFY changed)
 
 public:
-    explicit WalletDescriptorExportItem(QObject* parent = nullptr);
+    WalletDescriptorExportItem(QString address_type, const WalletDescriptorsModel& model, QObject* parent = nullptr);
 
-    bool valid() const { return m_valid; }
-    bool hasPreviousKeys() const { return m_has_previous_keys; }
-    QString id() const { return m_data.id; }
-    QString label() const { return m_data.label; }
-    QString description() const { return m_data.description; }
-    QString scriptName() const { return m_data.script_name; }
-    QString descriptor() const { return m_data.descriptor; }
-    bool hasDescriptorParts() const { return m_data.parts.isValid(); }
-    QString partsOpening() const { return m_data.parts.opening; }
-    QString partsOrigin() const { return m_data.parts.origin; }
-    QString partsKey() const { return m_data.parts.key; }
-    QString partsPath() const { return m_data.parts.path; }
-    QString partsClosing() const { return m_data.parts.closing; }
-    QString partsChecksum() const { return m_data.parts.checksum; }
-    QString receiveChain() const { return m_data.receive_chain; }
-    QString changeChain() const { return m_data.change_chain; }
-    bool coversChange() const { return m_data.covers_change; }
-    QString xpub() const { return m_data.xpub; }
-    QString extendedKey() const { return m_data.extended_key; }
-    QString fingerprint() const { return m_data.fingerprint; }
-    QString derivationPath() const { return m_data.derivation_path; }
-
-    void update(bool valid, WalletDescriptorExport data, bool has_previous_keys);
+    bool valid() const;
+    bool hasPreviousKeys() const;
+    QString id() const;
+    QString label() const;
+    QString description() const;
+    QString scriptName() const;
+    QString descriptor() const;
+    bool hasDescriptorParts() const;
+    QString partsOpening() const;
+    QString partsOrigin() const;
+    QString partsKey() const;
+    QString partsPath() const;
+    QString partsClosing() const;
+    QString partsChecksum() const;
+    QString receiveChain() const;
+    QString changeChain() const;
+    bool coversChange() const;
+    QString xpub() const;
+    QString extendedKey() const;
+    QString fingerprint() const;
+    QString derivationPath() const;
 
 Q_SIGNALS:
     void changed();
 
 private:
-    bool m_valid{false};
-    bool m_has_previous_keys{false};
-    WalletDescriptorExport m_data;
+    const WalletDescriptorExport* activeExport() const;
+
+    QString m_address_type;
+    const WalletDescriptorsModel& m_model;
 };
 
 class WalletDescriptorExportListModel : public QAbstractListModel
@@ -179,9 +180,9 @@ public:
                                     QObject* parent = nullptr);
     ~WalletDescriptorsModel() override;
 
-    bool canShow() const { return m_can_show; }
-    bool coversChange() const { return m_covers_change; }
-    QString sharedFingerprint() const { return m_shared_fingerprint; }
+    bool canShow() const;
+    bool coversChange() const;
+    QString sharedFingerprint() const;
     WalletDescriptorExportListModel* activeExports() { return &m_active_exports; }
     WalletDescriptorExportListModel* inactiveExports() { return &m_inactive_exports; }
     int omittedImportCount() const { return m_omitted_import_count; }
@@ -205,18 +206,16 @@ private:
         std::vector<std::pair<uint256, bool>> descriptor_state;
     };
 
+    friend class WalletDescriptorExportItem;
+
     void refreshImportData();
     const WalletDescriptorExport* findActiveExport(const QString& address_type) const;
-    void updateActiveItem(const QString& address_type, WalletDescriptorExportItem* item) const;
 
     std::shared_ptr<WalletSession> m_session;
     std::unique_ptr<execution::AsyncTask> m_refresh_task;
     std::unique_ptr<execution::AsyncTask> m_import_task;
     std::shared_ptr<StrandState> m_strand_state{std::make_shared<StrandState>()};
     bool m_stopping{false};
-    bool m_can_show{false};
-    bool m_covers_change{false};
-    QString m_shared_fingerprint;
     WalletDescriptorExportListModel m_active_exports;
     WalletDescriptorExportListModel m_inactive_exports;
     QHash<QString, WalletDescriptorExportItem*> m_active_items;
