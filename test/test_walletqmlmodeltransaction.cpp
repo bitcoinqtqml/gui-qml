@@ -11,6 +11,7 @@
 #include <qml/models/sendrecipient.h>
 #include <qml/models/sendrecipientslistmodel.h>
 #include <qml/models/walletqmlmodeltransaction.h>
+#include <qml/paymentdraft.h>
 
 #include <chainparams.h>
 #include <consensus/amount.h>
@@ -30,7 +31,27 @@ private Q_SLOTS:
     void txidTracksAssignedTransaction();
     void reviewedRecipientsStayBoundToPreparedOutputs();
     void isReviewedRecipientMatchesBech32CaseInsensitively();
+    void draftIgnoresTheAmountThatFollowsTheFee();
 };
+
+void WalletQmlModelTransactionTests::draftIgnoresTheAmountThatFollowsTheFee()
+{
+    SendRecipientsListModel form;
+    form.currentRecipient()->amount()->setSatoshi(1'000);
+    form.add();
+    const auto* maximum = form.currentRecipient();
+    maximum->amount()->setSatoshi(5'000);
+
+    const auto draft = PaymentDraft::Of(form, maximum);
+    QCOMPARE(draft.maximum_index, 1);
+    QCOMPARE(draft.total(), CAmount{1'000});
+    maximum->amount()->setSatoshi(4'900);
+    QVERIFY(draft == PaymentDraft::Of(form, maximum));
+    // Typing an amount turns it into a fixed payment.
+    QVERIFY(draft != PaymentDraft::Of(form));
+    form.recipients().at(0)->amount()->setSatoshi(1'001);
+    QVERIFY(draft != PaymentDraft::Of(form, maximum));
+}
 
 void WalletQmlModelTransactionTests::singleRecipientReviewAmountsInheritRecipientUnit()
 {
@@ -39,7 +60,7 @@ void WalletQmlModelTransactionTests::singleRecipientReviewAmountsInheritRecipien
     recipient->amount()->setUnit(BitcoinAmount::Unit::SAT);
     recipient->amount()->setSatoshi(1250);
 
-    WalletQmlModelTransaction transaction(&recipients);
+    WalletQmlModelTransaction transaction{PaymentDraft::Of(recipients), recipients.recipients().at(0)->amount()->unit()};
     transaction.setTransactionFee(50);
 
     QCOMPARE(transaction.feeAmount()->unit(), BitcoinAmount::Unit::SAT);
@@ -60,7 +81,7 @@ void WalletQmlModelTransactionTests::multipleRecipientReviewAmountsInheritShared
     second->amount()->setUnit(BitcoinAmount::Unit::SAT);
     second->amount()->setSatoshi(2000);
 
-    WalletQmlModelTransaction transaction(&recipients);
+    WalletQmlModelTransaction transaction{PaymentDraft::Of(recipients), recipients.recipients().at(0)->amount()->unit()};
     transaction.setTransactionFee(1000);
 
     QCOMPARE(first->amount()->unit(), BitcoinAmount::Unit::SAT);
@@ -95,7 +116,7 @@ void WalletQmlModelTransactionTests::reviewDisplayStringsUseLocale()
 
     SendRecipientsListModel recipients;
     recipients.currentRecipient()->amount()->setSatoshi(123'456'789);
-    WalletQmlModelTransaction transaction(&recipients);
+    WalletQmlModelTransaction transaction{PaymentDraft::Of(recipients), recipients.recipients().at(0)->amount()->unit()};
     transaction.setTransactionFee(1'000);
 
     QCOMPARE(transaction.amount(), QStringLiteral("1,23456789 BTC"));
@@ -120,7 +141,7 @@ void WalletQmlModelTransactionTests::removingRecipientUpdatesTotalOnce()
 void WalletQmlModelTransactionTests::txidTracksAssignedTransaction()
 {
     SendRecipientsListModel recipients;
-    WalletQmlModelTransaction transaction(&recipients);
+    WalletQmlModelTransaction transaction{PaymentDraft::Of(recipients), recipients.recipients().at(0)->amount()->unit()};
     QVERIFY(transaction.txid().isEmpty());
 
     CMutableTransaction mutable_transaction;
@@ -149,9 +170,9 @@ void WalletQmlModelTransactionTests::reviewedRecipientsStayBoundToPreparedOutput
 
     CMutableTransaction prepared;
     prepared.vout.emplace_back(900, GetScriptForDestination(DecodeDestination(address.toStdString())));
-    WalletQmlModelTransaction transaction(&recipients);
+    WalletQmlModelTransaction transaction{PaymentDraft::Of(recipients), recipients.recipients().at(0)->amount()->unit()};
     transaction.setWtx(MakeTransactionRef(std::move(prepared)));
-    QVERIFY(transaction.captureReviewedRecipients(recipients));
+    QVERIFY(transaction.captureReviewedRecipients(PaymentDraft::Of(recipients)));
 
     recipient->setAddress(edited_address);
     recipient->setLabel(QStringLiteral("Edited note"));
@@ -180,9 +201,9 @@ void WalletQmlModelTransactionTests::isReviewedRecipientMatchesBech32CaseInsensi
 
     CMutableTransaction prepared;
     prepared.vout.emplace_back(5'000, GetScriptForDestination(dest));
-    WalletQmlModelTransaction transaction(&recipients);
+    WalletQmlModelTransaction transaction{PaymentDraft::Of(recipients), recipients.recipients().at(0)->amount()->unit()};
     transaction.setWtx(MakeTransactionRef(std::move(prepared)));
-    QVERIFY(transaction.captureReviewedRecipients(recipients));
+    QVERIFY(transaction.captureReviewedRecipients(PaymentDraft::Of(recipients)));
     QVERIFY(transaction.isReviewedRecipient(lower));
     QVERIFY(transaction.isReviewedRecipient(upper));
 }

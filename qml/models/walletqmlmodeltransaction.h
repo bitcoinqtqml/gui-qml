@@ -6,7 +6,7 @@
 #define BITCOIN_QML_MODELS_WALLETQMLMODELTRANSACTION_H
 
 #include <qml/bitcoinamount.h>
-#include <qml/models/sendrecipientslistmodel.h>
+#include <qml/paymentdraft.h>
 
 #include <consensus/amount.h>
 #include <primitives/transaction.h>
@@ -31,7 +31,7 @@ class WalletQmlModelTransaction : public QObject
     Q_PROPERTY(int reviewTargetBlocks READ reviewTargetBlocks CONSTANT)
     Q_PROPERTY(QString reviewFeeRate READ reviewFeeRate CONSTANT)
 public:
-    explicit WalletQmlModelTransaction(const SendRecipientsListModel* recipient, QObject* parent = nullptr);
+    WalletQmlModelTransaction(const PaymentDraft& draft, BitcoinAmount::Unit unit, QObject* parent = nullptr);
 
     BitcoinAmount* amountAmount() const;
     BitcoinAmount* feeAmount() const;
@@ -56,7 +56,8 @@ public:
     CAmount getTotalTransactionAmount() const;
 
     void setDisplayUnit(int unit);
-    bool captureReviewedRecipients(const SendRecipientsListModel& recipients);
+    //! Pairs the recipients with the outputs that pay them. False if one has none.
+    bool captureReviewedRecipients(const PaymentDraft& draft);
     void setReviewFeeDetails(int target_blocks, const QString& fee_rate);
 
     void reassignAmounts(int nChangePosRet); // synchronize review totals with the transaction outputs
