@@ -201,6 +201,16 @@ QString SendRecipientsListModel::totalAmount() const
 
 void SendRecipientsListModel::clear()
 {
+    clearInternal(/*clear_selected_coins=*/true);
+}
+
+void SendRecipientsListModel::clearPreservingSelectedCoins()
+{
+    clearInternal(/*clear_selected_coins=*/false);
+}
+
+void SendRecipientsListModel::clearInternal(bool clear_selected_coins)
+{
     beginResetModel();
     const QList<SendRecipient*> old_recipients{m_recipients};
     m_recipients.clear();
@@ -226,7 +236,7 @@ void SendRecipientsListModel::clear()
         recipient->deleteLater();
     }
 
-    if (m_wallet) {
+    if (clear_selected_coins && m_wallet) {
         m_wallet->clearSelectedCoins();
     }
     Q_EMIT listCleared();

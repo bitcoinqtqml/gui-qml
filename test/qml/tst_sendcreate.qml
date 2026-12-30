@@ -58,10 +58,12 @@ TestCase {
         paymentUriHandler.clearForTest()
         walletManager.setSelectedWallet("send-create-test-wallet")
         testWalletModel.sendDraftSweepsWallet = false
+        testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
         testWalletModel.currentTransactionSweepsWallet = false
         testWalletModel.useMaximumCalls = 0
         testWalletModel.clearMaximum()
         testWalletModel.sendTransactionResult = true
+        testWalletModel.broadcastTransactionResult = true
         testWalletModel.transactionNeedsUnlock = false
         testWalletModel.feeEstimatePending = false
         testWalletModel.feeEstimationUnavailable = false
@@ -150,13 +152,11 @@ TestCase {
 
         // Unrelated coin list growth refreshes fee estimates without cancelling a pending file read.
         const feeCallsBeforeCoinRefresh = testWalletModel.scheduleFeeEstimatesCalls
-        const draftRevisionBeforeCoinRefresh = page.draftRevision
         sendPage.applyPaymentRequestFromFile("survives-coin-refresh.txt")
         verify(page.fileImport.pending)
         compare(statusText.visible, true)
         testCoinsListModel.prependCoinForTest()
         verify(testWalletModel.scheduleFeeEstimatesCalls > feeCallsBeforeCoinRefresh)
-        compare(page.draftRevision, draftRevisionBeforeCoinRefresh)
         verify(page.fileImport.pending)
         page.fileImport.complete(BitcoinUri.parseBitcoinUri("bitcoin:bcrt1qrefreshed?amount=0.02"))
         compare(page.recipient.address.address, "bcrt1qrefreshed")
@@ -910,6 +910,8 @@ TestCase {
         compare(sendButton.visible, true)
         compare(sendButton.text, "Send transaction")
         const callsBefore = testWalletModel.sendTransactionCalls
+        page.manualCoinSelection = true
+        testCoinsListModel.toggleCoinSelection(0)
         sendButton.clicked()
         tryCompare(reviewStack, "depth", 2)
         compare(popup.opened, true)
@@ -919,8 +921,6 @@ TestCase {
         compare(completePage.targetBlocks, 6)
         verify(completePage.descriptionText.indexOf("6 blocks") >= 0)
         compare(testWalletModel.sendTransactionCalls, callsBefore + 1)
-        page.manualCoinSelection = true
-        testCoinsListModel.toggleCoinSelection(0)
         findChild(reviewStack, "sendResultDoneButton").clicked()
         tryCompare(popup, "opened", false)
         compare(page.manualCoinSelection, false)
@@ -1710,10 +1710,334 @@ TestCase {
         const prepareCalls = testWalletModel.prepareTransactionCalls
         findChild(page, "sendReviewButton").clicked()
         tryCompare(alert, "opened", true)
-        page.draftRevision++
-        findChild(alert.contentItem, "sendReviewSweepConfirmButton").clicked()
+        const confirmButton = findChild(alert.contentItem, "sendReviewSweepConfirmButton")
+        verify(confirmButton !== null)
+        testRecipientsModel.totalAmountSatoshi = 10000000
+        tryCompare(alert, "visible", false)
+        confirmButton.clicked()
         compare(testWalletModel.prepareTransactionCalls, prepareCalls)
         compare(findChild(page, "transactionReviewPopup").opened, false)
+    }
+
+    function test_prepare_passphrase_busy_tracks_wallet_transaction_operation() {
+        const page = makeVisibleSendPage()
+        const prompt = findChild(page, "reviewPassphrasePopup")
+        const reviewButton = findChild(page, "sendReviewButton")
+        verify(prompt !== null)
+        verify(reviewButton !== null)
+        try {
+            prompt.open()
+            tryCompare(prompt, "opened", true)
+            compare(prompt.busy, false)
+            compare(reviewButton.enabled, true)
+            compare(page.paymentRequestReady, false)
+
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.PreparingWithPassphrase)
+            compare(prompt.busy, true)
+            compare(reviewButton.enabled, false)
+
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            compare(prompt.busy, false)
+            compare(reviewButton.enabled, true)
+        } finally {
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            prompt.close()
+        }
+    }
+
+    function test_send_and_broadcast_busy_track_wallet_transaction_operation() {
+        const review = createTemporaryObject(reviewComponent, testCase.Window.window.contentItem, {width: 1000, height: 900})
+        const sendButton = findChild(review, "sendTransactionReviewSendButton")
+        const saveButton = findChild(review, "sendTransactionReviewSaveButton")
+        const prompt = findChild(review, "sendTransactionPassphrasePopup")
+        verify(sendButton !== null)
+        verify(saveButton !== null)
+        verify(prompt !== null)
+        try {
+            compare(sendButton.enabled, true)
+            compare(saveButton.enabled, true)
+            compare(prompt.busy, false)
+
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.SendingWithPassphrase)
+            compare(prompt.busy, true)
+            compare(sendButton.enabled, false)
+            compare(saveButton.enabled, false)
+
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Broadcasting)
+            compare(prompt.busy, false)
+            compare(sendButton.enabled, false)
+            compare(saveButton.enabled, false)
+
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            compare(sendButton.enabled, true)
+            compare(saveButton.enabled, true)
+        } finally {
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+        }
+    }
+
+    function test_review_cannot_close_during_send_or_broadcast_and_completes_data() {
+        return [
+            { tag: "sending", operation: WalletQmlModel.Sending, imported: false },
+            { tag: "broadcasting", operation: WalletQmlModel.Broadcasting, imported: true },
+        ]
+    }
+
+    function test_review_cannot_close_during_send_or_broadcast_and_completes(data) {
+        const page = makeVisibleSendPage()
+        page.width = testCase.width
+        page.height = testCase.height
+        page.manualCoinSelection = true
+        testCoinsListModel.toggleCoinSelection(0)
+        testWalletModel.currentTransactionIsImportedPsbt = data.imported
+        testWalletModel.currentTransactionCanBroadcast = data.imported
+        testWalletModel.currentTransactionCanSend = !data.imported
+        page.openTransactionReview()
+        const popup = findChild(page, "transactionReviewPopup")
+        const reviewStack = findChild(popup, "sendTransactionReviewStack")
+        tryCompare(popup, "opened", true)
+        const reviewHeader = findChild(popup.contentItem, "sendTransactionReviewHeader")
+        const closeButton = findChild(popup.contentItem, "sendTransactionReviewCloseButton")
+        const sendButton = findChild(popup.contentItem, "sendTransactionReviewSendButton")
+        const saveButton = findChild(popup.contentItem, "sendTransactionReviewSaveButton")
+        verify(reviewHeader !== null)
+        verify(closeButton !== null)
+        verify(sendButton !== null)
+        verify(saveButton !== null)
+        try {
+            compare(closeButton.enabled, true)
+
+            testWalletModel.setTransactionOperationForTest(data.operation)
+            compare(closeButton.enabled, false)
+            compare(sendButton.enabled, false)
+            compare(saveButton.enabled, false)
+
+            // Neither Escape nor the header close button (click or direct signal) may dismiss while busy.
+            mouseClick(closeButton)
+            reviewHeader.closeClicked()
+            keyClick(Qt.Key_Escape)
+            wait(20)
+            compare(popup.opened, true)
+            compare(reviewStack.depth, 1)
+
+            // Completing the operation pushes SendComplete; Done preserves unrelated
+            // imported-PSBT drafts and finishes with a clean form for matching sends.
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            if (data.imported) {
+                testWalletModel.currentTransactionCanBroadcast = false
+                testWalletModel.broadcastTransactionFinished(true, testWalletTransaction.txid, "")
+            } else {
+                testRecipientsModel.clearToFront()
+                testWalletModel.clearSelectedCoins()
+                testWalletModel.sendTransactionFinished(true, testWalletTransaction.txid, false, "")
+            }
+            tryCompare(reviewStack, "depth", 2)
+            compare(popup.opened, true)
+            findChild(reviewStack, "sendResultDoneButton").clicked()
+            tryCompare(popup, "opened", false)
+            compare(page.manualCoinSelection, data.imported)
+            compare(testCoinsListModel.selectedCoinsCount, data.imported ? 1 : 0)
+        } finally {
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            if (popup.opened) popup.close()
+        }
+    }
+
+    function test_imported_psbt_send_and_broadcast_clear_paid_recipient_on_done_data() {
+        return [
+            { tag: "walletCanSign", result: WalletQmlModel.WalletCanSign, amount: 1500 },
+            { tag: "walletCannotSign", result: WalletQmlModel.WalletCannotSign, amount: 1500 },
+            { tag: "exceedsLoadedWalletBalance", result: WalletQmlModel.WalletCannotSign, amount: 2500000000 },
+        ]
+    }
+
+    function test_imported_psbt_send_and_broadcast_clear_paid_recipient_on_done(data) {
+        const page = makeVisibleSendPage()
+        page.width = testCase.width
+        page.height = testCase.height
+        const popup = findChild(page, "transactionReviewPopup")
+        const reviewStack = findChild(popup, "sendTransactionReviewStack")
+        verify(popup !== null)
+        verify(reviewStack !== null)
+        try {
+            // Pre-existing form draft and coin selection before importing the PSBT.
+            testSendRecipient.address.setAddress("bcrt1qolddraft")
+            testSendRecipient.amount.satoshi = 50000000
+            page.manualCoinSelection = true
+            testCoinsListModel.toggleCoinSelection(0)
+            compare(testCoinsListModel.selectedCoinsCount, 1)
+
+            if (data.tag === "exceedsLoadedWalletBalance") {
+                verify(data.amount > testWalletModel.balanceSatoshi)
+            }
+            page.startPsbtImport(testWalletModel, "file:///tmp/test.psbt")
+            compare(testWalletModel.transactionOperation, WalletQmlModel.ImportingPsbt)
+            testWalletModel.completePsbtImportForTest(data.result, "bcrt1qimportedpaid", data.amount)
+            tryCompare(popup, "opened", true)
+            compare(page.recipient.address.address, "bcrt1qimportedpaid")
+            compare(page.recipient.amount.satoshi, data.amount)
+            compare(page.manualCoinSelection, true)
+            compare(testCoinsListModel.selectedCoinsCount, 1)
+
+            const actionButton = findChild(popup, "sendTransactionReviewSendButton")
+            verify(actionButton !== null)
+            actionButton.clicked()
+            tryCompare(reviewStack, "depth", 2)
+
+            findChild(reviewStack, "sendResultDoneButton").clicked()
+            tryCompare(popup, "opened", false)
+            compare(page.recipient.address.address, "")
+            compare(page.recipient.amount.satoshi, 0)
+            compare(page.manualCoinSelection, true)
+            compare(testCoinsListModel.selectedCoinsCount, 1)
+        } finally {
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            if (popup.opened) popup.close()
+        }
+    }
+
+    function test_broadcasting_imported_psbt_preserves_unrelated_draft_through_done() {
+        const page = makeVisibleSendPage()
+        page.width = testCase.width
+        page.height = testCase.height
+        const popup = findChild(page, "transactionReviewPopup")
+        const reviewStack = findChild(popup, "sendTransactionReviewStack")
+        verify(popup !== null)
+        verify(reviewStack !== null)
+        try {
+            page.manualCoinSelection = true
+            testCoinsListModel.toggleCoinSelection(0)
+            page.startPsbtImport(testWalletModel, "file:///tmp/test.psbt")
+            testWalletModel.completePsbtImportForTest(WalletQmlModel.WalletCannotSign, "bcrt1qimportedpaid", 1500)
+            tryCompare(popup, "opened", true)
+
+            // Edit the draft after import so it no longer matches the imported PSBT.
+            testSendRecipient.address.setAddress("bcrt1qkeepdraft")
+            testSendRecipient.amount.satoshi = 50000000
+
+            const broadcastButton = findChild(popup, "sendTransactionReviewSendButton")
+            verify(broadcastButton !== null)
+            broadcastButton.clicked()
+            tryCompare(reviewStack, "depth", 2)
+
+            findChild(reviewStack, "sendResultDoneButton").clicked()
+            tryCompare(popup, "opened", false)
+            compare(page.recipient.address.address, "bcrt1qkeepdraft")
+            compare(page.recipient.amount.satoshi, 50000000)
+            compare(page.manualCoinSelection, true)
+            compare(testCoinsListModel.selectedCoinsCount, 1)
+        } finally {
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            if (popup.opened) popup.close()
+        }
+    }
+
+    function test_retry_after_failed_send_or_broadcast_clears_matching_draft_on_done_data() {
+        return [
+            { tag: "send", imported: false },
+            { tag: "broadcast", imported: true },
+        ]
+    }
+
+    function test_retry_after_failed_send_or_broadcast_clears_matching_draft_on_done(data) {
+        const page = makeVisibleSendPage()
+        page.width = testCase.width
+        page.height = testCase.height
+        const popup = findChild(page, "transactionReviewPopup")
+        const reviewStack = findChild(popup, "sendTransactionReviewStack")
+        verify(popup !== null)
+        verify(reviewStack !== null)
+        try {
+            page.manualCoinSelection = true
+            testCoinsListModel.toggleCoinSelection(0)
+            if (data.imported) {
+                page.startPsbtImport(testWalletModel, "file:///tmp/test.psbt")
+                testWalletModel.completePsbtImportForTest(WalletQmlModel.WalletCannotSign, "bcrt1qimportedpaid", 1500)
+                testWalletModel.broadcastTransactionResult = false
+            } else {
+                testSendRecipient.address.setAddress("bcrt1qretrysend")
+                testSendRecipient.amount.satoshi = 10000
+                page.prepareTransactionForReview()
+                testWalletModel.sendTransactionResult = false
+            }
+            tryCompare(popup, "opened", true)
+            const prepareCallsBeforeRetry = testWalletModel.prepareTransactionCalls
+
+            const actionButton = findChild(popup, "sendTransactionReviewSendButton")
+            verify(actionButton !== null)
+            actionButton.clicked()
+            wait(20)
+            compare(popup.opened, true)
+            compare(reviewStack.depth, 1)
+            compare(page.recipient.address.address, data.imported ? "bcrt1qimportedpaid" : "bcrt1qretrysend")
+            compare(page.recipient.amount.satoshi, data.imported ? 1500 : 10000)
+            compare(testCoinsListModel.selectedCoinsCount, 1)
+
+            // Retry from the same review without re-preparing.
+            if (data.imported) {
+                testWalletModel.broadcastTransactionResult = true
+            } else {
+                testWalletModel.sendTransactionResult = true
+            }
+            actionButton.clicked()
+            tryCompare(reviewStack, "depth", 2)
+            compare(testWalletModel.prepareTransactionCalls, prepareCallsBeforeRetry)
+
+            findChild(reviewStack, "sendResultDoneButton").clicked()
+            tryCompare(popup, "opened", false)
+            compare(page.recipient.address.address, "")
+            compare(page.recipient.amount.satoshi, 0)
+            compare(page.manualCoinSelection, data.imported)
+            compare(testCoinsListModel.selectedCoinsCount, data.imported ? 1 : 0)
+        } finally {
+            testWalletModel.sendTransactionResult = true
+            testWalletModel.broadcastTransactionResult = true
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            if (popup.opened) popup.close()
+        }
+    }
+
+    function test_wallet_switch_during_send_clears_form_on_return() {
+        const page = makeVisibleSendPage()
+        page.width = testCase.width
+        page.height = testCase.height
+        const popup = findChild(page, "transactionReviewPopup")
+        verify(popup !== null)
+        try {
+            testSendRecipient.address.setAddress("bcrt1qfirstwallet")
+            testSendRecipient.amount.satoshi = 100000000
+            page.manualCoinSelection = true
+            testCoinsListModel.toggleCoinSelection(0)
+            compare(testCoinsListModel.selectedCoinsCount, 1)
+
+            page.openTransactionReview()
+            tryCompare(popup, "opened", true)
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Sending)
+
+            // Switching to another wallet closes the review.
+            page.wallet = testSecondWalletModel
+            tryCompare(popup, "visible", false)
+            compare(page.manualCoinSelection, false)
+
+            // Wallet A's send completes in the background while wallet B is selected.
+            testRecipientsModel.clearToFront()
+            testSendRecipient.address.setAddress("")
+            testSendRecipient.amount.satoshi = 0
+            testWalletModel.clearSelectedCoins()
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            testWalletModel.sendTransactionFinished(true, testWalletTransaction.txid, false, "")
+
+            // Returning to wallet A shows a cleared form ready for a new payment.
+            page.wallet = testWalletModel
+            compare(page.recipient.address.address, "")
+            compare(page.recipient.amount.satoshi, 0)
+            compare(page.manualCoinSelection, false)
+            compare(testCoinsListModel.selectedCoinsCount, 0)
+        } finally {
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            page.wallet = testWalletModel
+            if (popup.opened) popup.close()
+        }
     }
 
     // A password prompt authorizes only the transaction it was opened for.
@@ -2223,11 +2547,13 @@ TestCase {
 
         psbtDialog.selectAndAccept("file:///tmp/delayed.psbt")
         tryCompare(psbtDialog, "visible", false)
-        compare(page.pendingPsbtImport, true)
+        compare(testWalletModel.transactionOperation, WalletQmlModel.ImportingPsbt)
+        compare(page.psbtImportPending, true)
         compare(page.paymentRequestReady, false)
 
         testWalletModel.psbtImportFinished(WalletQmlModel.WalletCanSign)
-        compare(page.pendingPsbtImport, false)
+        compare(testWalletModel.transactionOperation, WalletQmlModel.Idle)
+        compare(page.psbtImportPending, false)
         tryCompare(transactionReview, "opened", true)
         compare(page.paymentRequestReady, false)
 

@@ -81,6 +81,17 @@ public:
     };
     Q_ENUM(PsbtImportResult)
 
+    enum class TransactionOperation {
+        Idle = 0,
+        Preparing,
+        PreparingWithPassphrase,
+        ImportingPsbt,
+        Sending,
+        SendingWithPassphrase,
+        Broadcasting,
+    };
+    Q_ENUM(TransactionOperation)
+
 private:
     Q_PROPERTY(bool available READ available NOTIFY availableChanged)
     Q_PROPERTY(QString name READ name NOTIFY nameChanged)
@@ -101,7 +112,7 @@ private:
     Q_PROPERTY(bool receiveRequestReconciliationPending READ receiveRequestReconciliationPending NOTIFY receiveRequestReconciliationPendingChanged)
     Q_PROPERTY(WalletQmlModelTransaction* currentTransaction READ currentTransaction NOTIFY currentTransactionChanged)
     Q_PROPERTY(QVariantMap currentTransactionFlow READ currentTransactionFlow NOTIFY currentTransactionChanged)
-    Q_PROPERTY(bool sendDraftSweepsWallet READ sendDraftSweepsWallet NOTIFY feeEstimateRevisionChanged)
+    Q_PROPERTY(bool sendDraftSweepsWallet READ sendDraftSweepsWallet NOTIFY sendDraftSweepsWalletChanged)
     Q_PROPERTY(bool currentTransactionSweepsWallet READ currentTransactionSweepsWallet NOTIFY currentTransactionChanged)
     Q_PROPERTY(bool currentTransactionIsImportedPsbt READ currentTransactionIsImportedPsbt NOTIFY currentTransactionChanged)
     Q_PROPERTY(unsigned int targetBlocks READ feeTargetBlocks WRITE setFeeTargetBlocks NOTIFY feeTargetBlocksChanged)
@@ -119,7 +130,8 @@ private:
     Q_PROPERTY(double minimumCustomFeeRate READ minimumCustomFeeRate CONSTANT)
     Q_PROPERTY(bool feeEstimatePending READ feeEstimatePending NOTIFY feeEstimatePendingChanged)
     Q_PROPERTY(bool feeEstimationUnavailable READ feeEstimationUnavailable NOTIFY estimatedFeeChanged)
-    Q_PROPERTY(int feeEstimateRevision READ feeEstimateRevision NOTIFY feeEstimateRevisionChanged)
+    Q_PROPERTY(WalletQmlModel::TransactionOperation transactionOperation READ transactionOperation NOTIFY transactionOperationChanged)
+    Q_PROPERTY(bool transactionOperationBusy READ transactionOperationBusy NOTIFY transactionOperationChanged)
     Q_PROPERTY(BumpTransactionModel* bumpModel READ bumpModel CONSTANT)
     Q_PROPERTY(WalletSecurityModel* security READ security CONSTANT)
     Q_PROPERTY(WalletBackupModel* backup READ backup CONSTANT)
@@ -215,7 +227,8 @@ public:
     double minimumCustomFeeRate() const;
     bool feeEstimatePending() const { return m_fee_estimate_pending; }
     bool feeEstimationUnavailable() const;
-    int feeEstimateRevision() const { return m_fee_estimate_revision; }
+    TransactionOperation transactionOperation() const { return m_transaction_operation; }
+    bool transactionOperationBusy() const { return m_transaction_operation != TransactionOperation::Idle; }
     Q_INVOKABLE bool prepareTransaction();
     Q_INVOKABLE void approveExternalSignerTransaction();
     Q_INVOKABLE bool prepareTransactionWithPassphrase(const QString& passphrase);
@@ -308,7 +321,8 @@ Q_SIGNALS:
     void customFeeRateChanged();
     void customFeeRateValidChanged();
     void feeEstimatePendingChanged();
-    void feeEstimateRevisionChanged();
+    void sendDraftSweepsWalletChanged();
+    void transactionOperationChanged();
     void maximumRecipientChanged();
     void walletIsLoadedChanged();
     void receiveRequestReconciliationPendingChanged();
@@ -365,7 +379,22 @@ private:
                            const std::optional<SendFeePreview>& custom_estimate,
                            quint64 request_id);
     std::optional<CAmount> selectedFeeEstimate() const;
+    struct PreparedSendDraft {
+        std::vector<wallet::CRecipient> recipients;
+        int maximum_index{-1};
+        std::set<COutPoint> selected_coins;
+        bool custom_fee_enabled{false};
+        QString custom_fee_rate;
+        unsigned int target_blocks{0};
+        bool from_imported_psbt{false};
+    };
+
+    std::optional<PreparedSendDraft> captureSendDraft(bool from_imported_psbt = false) const;
+    bool matchesSendDraft(const PreparedSendDraft& draft) const;
+    void clearCompletedSendDraft();
     std::optional<SendFeePreview> selectedFeePreview() const;
+    void notifyFeePreviewChanged();
+    void setTransactionOperation(TransactionOperation operation);
     void clearFeeEstimates();
     unsigned int nextPaymentRequestId() const;
     void subscribeToWalletSignals();
@@ -409,7 +438,7 @@ private:
         bool isError() const { return !error.isEmpty(); }
     };
 
-    bool m_broadcast_pending{false};
+    TransactionOperation m_transaction_operation{TransactionOperation::Idle};
     QSet<QString> m_pending_rebroadcast_txids;
     std::deque<RebroadcastNotice> m_rebroadcast_feedback;
     CFeeRate m_dust_relay_fee{DUST_RELAY_TX_FEE};
@@ -450,6 +479,7 @@ private:
     bool m_updating_maximum{false};
     std::unique_ptr<PartiallySignedTransaction> m_current_psbt;
     QVariantMap m_current_transaction_raw_flow;
+    std::optional<PreparedSendDraft> m_prepared_send_draft;
     CurrentTransactionSource m_current_transaction_source{CurrentTransactionSource::None};
     bool m_current_transaction_can_send{false};
     bool m_current_transaction_sweeps_wallet{false};
@@ -461,7 +491,7 @@ private:
     std::optional<SendFeePreview> m_custom_fee_estimate;
     QString m_custom_fee_rate;
     quint64 m_fee_estimate_request_id{0};
-    int m_fee_estimate_revision{0};
+    bool m_send_draft_sweeps_wallet{false};
     bool m_custom_fee_enabled{false};
     bool m_custom_fee_rate_auto_suggested{false};
     bool m_fee_estimate_pending{false};
