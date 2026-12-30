@@ -1775,6 +1775,69 @@ TestCase {
         }
     }
 
+    function test_review_cannot_close_during_send_or_broadcast_and_completes_data() {
+        return [
+            { tag: "sending", operation: WalletQmlModel.Sending, imported: false },
+            { tag: "broadcasting", operation: WalletQmlModel.Broadcasting, imported: true },
+        ]
+    }
+
+    function test_review_cannot_close_during_send_or_broadcast_and_completes(data) {
+        const page = makeVisibleSendPage()
+        page.width = testCase.width
+        page.height = testCase.height
+        page.manualCoinSelection = true
+        testCoinsListModel.toggleCoinSelection(0)
+        testWalletModel.currentTransactionIsImportedPsbt = data.imported
+        testWalletModel.currentTransactionCanBroadcast = data.imported
+        testWalletModel.currentTransactionCanSend = !data.imported
+        page.openTransactionReview()
+        const popup = findChild(page, "transactionReviewPopup")
+        const reviewStack = findChild(popup, "sendTransactionReviewStack")
+        tryCompare(popup, "opened", true)
+        const reviewHeader = findChild(popup.contentItem, "sendTransactionReviewHeader")
+        const closeButton = findChild(popup.contentItem, "sendTransactionReviewCloseButton")
+        const sendButton = findChild(popup.contentItem, "sendTransactionReviewSendButton")
+        const saveButton = findChild(popup.contentItem, "sendTransactionReviewSaveButton")
+        verify(reviewHeader !== null)
+        verify(closeButton !== null)
+        verify(sendButton !== null)
+        verify(saveButton !== null)
+        try {
+            compare(closeButton.enabled, true)
+
+            testWalletModel.setTransactionOperationForTest(data.operation)
+            compare(closeButton.enabled, false)
+            compare(sendButton.enabled, false)
+            compare(saveButton.enabled, false)
+
+            // Neither Escape nor the header close button (click or direct signal) may dismiss while busy.
+            mouseClick(closeButton)
+            reviewHeader.closeClicked()
+            keyClick(Qt.Key_Escape)
+            wait(20)
+            compare(popup.opened, true)
+            compare(reviewStack.depth, 1)
+
+            // Completing the operation pushes SendComplete and Done clears the draft.
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            if (data.imported) {
+                testWalletModel.broadcastTransactionFinished(true, testWalletTransaction.txid, "")
+            } else {
+                testWalletModel.sendTransactionFinished(true, testWalletTransaction.txid, false, "")
+            }
+            tryCompare(reviewStack, "depth", 2)
+            compare(popup.opened, true)
+            findChild(reviewStack, "sendResultDoneButton").clicked()
+            tryCompare(popup, "opened", false)
+            compare(page.manualCoinSelection, false)
+            compare(testCoinsListModel.selectedCoinsCount, 0)
+        } finally {
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            if (popup.opened) popup.close()
+        }
+    }
+
     // A password prompt authorizes only the transaction it was opened for.
     // Importing another PSBT behind it closes it and rejects a submit.
     function test_send_password_prompt_rejects_replaced_transaction() {

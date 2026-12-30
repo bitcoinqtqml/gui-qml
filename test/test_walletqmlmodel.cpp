@@ -1152,6 +1152,7 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void rebroadcastFeedbackQueuePreservesErrorsUntilDismissedAndClearsOnUnload();
     void sendDraftSweepsWalletNotifiesOnEffectiveChange();
     void transactionOperationTracksPrepareSendImportBroadcastAndShutdown();
+    void prepareTransactionRejectsFormEditWhileInFlight();
     void bumpTransactionOnLockedWalletRequiresPassword();
     void bumpTransactionWithPassphraseUnlocksCommitsAndRelocks();
     void bumpTransactionWithWrongPassphraseDoesNotSign();
@@ -7056,6 +7057,95 @@ void WalletQmlModelTests::transactionOperationTracksPrepareSendImportBroadcastAn
     QVERIFY(observed.contains(Op::SendingWithPassphrase));
     QVERIFY(observed.contains(Op::ImportingPsbt));
     QVERIFY(observed.contains(Op::Broadcasting));
+}
+
+void WalletQmlModelTests::prepareTransactionRejectsFormEditWhileInFlight()
+{
+    using Op = WalletQmlModel::TransactionOperation;
+    ChainSelectionGuard chain_guard{ChainType::REGTEST};
+    ManualExecutor executor;
+    auto backend = MakeReviewWallet();
+    auto* wallet = backend.get();
+    wallet->get_available_balance_fn = [](const wallet::CCoinControl&) { return CAmount{100'000}; };
+    wallet->create_transaction_fn = [](const std::vector<wallet::CRecipient>& recipients,
+                                       const wallet::CCoinControl&,
+                                       bool,
+                                       int& change_pos,
+                                       CAmount& fee) -> util::Result<CTransactionRef> {
+        change_pos = -1;
+        fee = 250;
+        CMutableTransaction tx;
+        for (const auto& rec : recipients) {
+            tx.vout.emplace_back(rec.nAmount, GetScriptForDestination(rec.dest));
+        }
+        return util::Result<CTransactionRef>{MakeTransactionRef(std::move(tx))};
+    };
+
+    WalletQmlModel model{WalletSession::Create(executor, std::move(backend))};
+    executor.drainWithGui();
+    SetValidRecipient(model, VALID_REGTEST_ADDRESS);
+    model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(10'000);
+
+    QSignalSpy prepared{&model, &WalletQmlModel::prepareTransactionFinished};
+    QVERIFY(model.prepareTransaction());
+    QCOMPARE(model.transactionOperation(), Op::Preparing);
+
+    // Edit recipient amount while prepare is in flight.
+    model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(20'000);
+    executor.drainWithGui();
+    QCOMPARE(prepared.count(), 1);
+    QVERIFY(!prepared.last().at(0).toBool());
+    QCOMPARE(prepared.last().at(2).toString(), QStringLiteral("The payment was changed while it was being prepared. Review it again."));
+    QCOMPARE(model.currentTransaction(), nullptr);
+    QCOMPARE(model.transactionOperation(), Op::Idle);
+
+    // Add a second recipient, start prepare, then remove it while in flight.
+    prepared.clear();
+    model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(10'000);
+    model.sendRecipientList()->add();
+    CKey second_key;
+    second_key.MakeNewKey(/*fCompressed=*/true);
+    const QString second_address = QString::fromStdString(EncodeDestination(PKHash{second_key.GetPubKey()}));
+    model.sendRecipientList()->currentRecipient()->setAddress(second_address);
+    model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(15'000);
+    QVERIFY(model.sendRecipientList()->allValid());
+
+    QVERIFY(model.prepareTransaction());
+    QCOMPARE(model.transactionOperation(), Op::Preparing);
+    model.sendRecipientList()->removeAt(1);
+    executor.drainWithGui();
+    QCOMPARE(prepared.count(), 1);
+    QVERIFY(!prepared.last().at(0).toBool());
+    QCOMPARE(prepared.last().at(2).toString(), QStringLiteral("The payment was changed while it was being prepared. Review it again."));
+    QCOMPARE(model.currentTransaction(), nullptr);
+    QCOMPARE(model.transactionOperation(), Op::Idle);
+
+    // Changing fee target while prepare is in flight rejects the stale review.
+    prepared.clear();
+    QVERIFY(model.prepareTransaction());
+    QCOMPARE(model.transactionOperation(), Op::Preparing);
+    model.setFeeTargetBlocks(2);
+    executor.drainWithGui();
+    QCOMPARE(prepared.count(), 1);
+    QVERIFY(!prepared.last().at(0).toBool());
+    QCOMPARE(prepared.last().at(2).toString(), QStringLiteral("The payment was changed while it was being prepared. Review it again."));
+    QCOMPARE(model.currentTransaction(), nullptr);
+    QCOMPARE(model.transactionOperation(), Op::Idle);
+
+    // Changing selected coins while prepare is in flight rejects the stale review.
+    prepared.clear();
+    QVERIFY(model.prepareTransaction());
+    QCOMPARE(model.transactionOperation(), Op::Preparing);
+    model.selectCoin(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+    executor.drainWithGui();
+    QCOMPARE(prepared.count(), 1);
+    QVERIFY(!prepared.last().at(0).toBool());
+    QCOMPARE(prepared.last().at(2).toString(), QStringLiteral("The payment was changed while it was being prepared. Review it again."));
+    QCOMPARE(model.currentTransaction(), nullptr);
+    QCOMPARE(model.transactionOperation(), Op::Idle);
+
+    model.beginShutdown();
+    executor.drainWithGui();
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

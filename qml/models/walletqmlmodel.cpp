@@ -2740,6 +2740,9 @@ bool WalletQmlModel::prepareTransactionInternal(std::optional<SecureString> pass
     }
     const unsigned int review_target_blocks = feeTargetBlocks();
     const QString review_fee_rate = estimatedFeeRate();
+    const QString prepared_custom_fee_rate = m_custom_fee_rate;
+    const auto selected_coins = m_coin_control.ListSelected();
+    std::set<COutPoint> prepared_selected_coins(selected_coins.begin(), selected_coins.end());
 
     struct PrepareResult {
         bool ok{false};
@@ -2824,13 +2827,44 @@ bool WalletQmlModel::prepareTransactionInternal(std::optional<SecureString> pass
             relock_guard.relock();
             return out;
         },
-        [this, maximum_index, review_target_blocks, review_fee_rate](PrepareResult out) {
+        [this, maximum_index, review_target_blocks, review_fee_rate,
+         custom_fee_enabled, prepared_custom_fee_rate,
+         prepared_selected_coins = std::move(prepared_selected_coins),
+         prepared = *vec_send](PrepareResult out) {
             setTransactionOperation(TransactionOperation::Idle);
             if (m_stopping) return;
             if (out.refresh_security) refreshSecurityState();
             if (!out.ok || !out.tx) {
                 setTransactionStatus(out.error, out.needs_unlock);
                 Q_EMIT prepareTransactionFinished(false, out.needs_unlock, out.error);
+                return;
+            }
+            // The form can be edited while the wallet prepares the payment.
+            // Never show a review that mixes the two.
+            const auto current = m_send_recipients
+                ? BuildRecipients(*m_send_recipients, m_maximum_recipient)
+                : std::nullopt;
+            const int current_maximum = (m_send_recipients && m_maximum_recipient)
+                ? m_send_recipients->recipients().indexOf(m_maximum_recipient)
+                : -1;
+            const auto current_coins = m_coin_control.ListSelected();
+            const std::set<COutPoint> current_selected_coins(current_coins.begin(), current_coins.end());
+            const bool fee_unchanged = m_custom_fee_enabled == custom_fee_enabled
+                && m_custom_fee_rate == prepared_custom_fee_rate
+                && feeTargetBlocks() == review_target_blocks;
+            bool unchanged = current
+                && current_maximum == maximum_index
+                && current->size() == prepared.size()
+                && current_selected_coins == prepared_selected_coins
+                && fee_unchanged;
+            for (size_t i{0}; unchanged && i < prepared.size(); ++i) {
+                unchanged = (*current)[i].dest == prepared[i].dest
+                    && (static_cast<int>(i) == maximum_index || (*current)[i].nAmount == prepared[i].nAmount);
+            }
+            if (!unchanged) {
+                const QString err = tr("The payment was changed while it was being prepared. Review it again.");
+                setTransactionStatus(err);
+                Q_EMIT prepareTransactionFinished(false, false, err);
                 return;
             }
             if (maximum_index >= 0 && m_maximum_recipient && m_send_recipients &&

@@ -30,8 +30,8 @@ Page {
     readonly property real reviewContentWidth: Math.max(0, Math.min(1100, width - sidePadding * 2))
     readonly property bool operationBusy: wallet !== null && wallet.transactionOperationBusy
     readonly property bool sendingWithPassphrase: wallet !== null && wallet.transactionOperation === WalletQmlModel.SendingWithPassphrase
-    readonly property bool busy: sending || operationBusy
-    property bool sending: false
+    readonly property bool busy: paymentCompleted || operationBusy
+    property bool paymentCompleted: false
     property string saveStatus: ""
     property bool saveError: false
 
@@ -44,7 +44,7 @@ Page {
         if (!visible) {
             sweepAlert.close()
             externalSignerActions.reset()
-            sending = false
+            paymentCompleted = false
             saveStatus = ""
             saveError = false
         }
@@ -115,7 +115,7 @@ Page {
             if (sendPassphrasePopup.visible) {
                 if (success) {
                     sendPassphrasePopup.close()
-                    root.sending = true
+                    root.paymentCompleted = true
                     root.transactionSent(txid.length > 0 ? txid : (root.transaction ? root.transaction.txid : ""))
                 } else {
                     sendPassphrasePopup.errorText = error
@@ -124,7 +124,7 @@ Page {
             }
             if (!root.visible) return
             if (success) {
-                root.sending = true
+                root.paymentCompleted = true
                 root.transactionSent(txid.length > 0 ? txid : (root.transaction ? root.transaction.txid : ""))
             } else if (needsUnlock) {
                 sendPassphrasePopup.reviewedTransaction = root.wallet.currentTransaction
@@ -135,7 +135,7 @@ Page {
         function onBroadcastTransactionFinished(success, txid, error) {
             if (!root.visible) return
             if (success) {
-                root.sending = true
+                root.paymentCompleted = true
                 root.transactionSent(txid.length > 0 ? txid : (root.transaction ? root.transaction.txid : ""))
             }
         }
@@ -187,9 +187,10 @@ Page {
         title: root.title
         titleObjectName: "sendTransactionReviewTitle"
         showCloseButton: true
+        closeButtonEnabled: !root.busy
         closeButtonObjectName: "sendTransactionReviewCloseButton"
         closeButtonSize: CloseButton.Large
-        onCloseClicked: root.back()
+        onCloseClicked: if (!root.busy) root.back()
     }
 
     AppFileDialog {
