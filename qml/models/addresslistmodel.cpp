@@ -11,6 +11,7 @@
 #include <qml/guithread.h>
 #include <qml/models/bitcoinaddress.h>
 #include <qml/models/listdiff.h>
+#include <qml/models/receiverequesthistorymodel.h>
 #include <qml/models/walletqmlmodel.h>
 #include <script/solver.h>
 #include <wallet/types.h>
@@ -76,6 +77,15 @@ AddressListModel::AddressListModel(WalletQmlModel* parent)
     if (m_wallet_model) {
         connect(m_wallet_model, &WalletQmlModel::addressListChanged, this, &AddressListModel::refresh);
         connect(m_wallet_model, &WalletQmlModel::balanceChanged, this, &AddressListModel::refresh);
+        if (auto* requests = m_wallet_model->receiveRequests()) {
+            const auto reconcile_requests{[this] {
+                if (!m_stopped && m_selected.has_selection) reconcileSelection();
+            }};
+            connect(requests, &QAbstractItemModel::modelReset, this, reconcile_requests);
+            connect(requests, &QAbstractItemModel::rowsInserted, this, reconcile_requests);
+            connect(requests, &QAbstractItemModel::rowsRemoved, this, reconcile_requests);
+            connect(requests, &QAbstractItemModel::dataChanged, this, reconcile_requests);
+        }
     }
     refresh();
 }
@@ -118,6 +128,10 @@ QVariant AddressListModel::data(const QModelIndex& index, int role) const
         return BitcoinAddress::ellipsesAddress(entry.address);
     case LabelRole:
         return entry.label;
+    case PendingLabelRole: {
+        const auto it = m_pending_notes.constFind(entry.address);
+        return it != m_pending_notes.constEnd() ? it.value().text : entry.label;
+    }
     case CategoryRole:
         return CategoryName(entry.category);
     case UsedRole:
@@ -145,6 +159,7 @@ QHash<int, QByteArray> AddressListModel::roleNames() const
     roles[FormattedAddressRole] = "formattedAddress";
     roles[EllipsesAddressRole] = "ellipsesAddress";
     roles[LabelRole] = "label";
+    roles[PendingLabelRole] = "pendingLabel";
     roles[CategoryRole] = "category";
     roles[UsedRole] = "isUsed";
     roles[CurrentBalanceRole] = "currentBalance";
@@ -167,14 +182,6 @@ void AddressListModel::setCategory(Category category)
     m_category = category;
     Q_EMIT categoryChanged();
     rebuildVisible();
-}
-
-QVariantList AddressListModel::categoryOptions() const
-{
-    return {
-        QVariantMap{{QStringLiteral("value"), static_cast<int>(SingleUse)}, {QStringLiteral("text"), tr("Receive")}},
-        QVariantMap{{QStringLiteral("value"), static_cast<int>(Change)}, {QStringLiteral("text"), tr("Change")}},
-    };
 }
 
 bool AddressListModel::showUsed() const
@@ -210,30 +217,102 @@ void AddressListModel::setDisplayUnit(int unit)
     if (!m_entries.empty()) {
         Q_EMIT dataChanged(index(0), index(rowCount() - 1), {CurrentBalanceRole, DisplayAmountRole});
     }
+    reconcileSelection();
 }
 
 bool AddressListModel::setAddressLabel(const QString& address, const QString& label)
 {
-    if (m_stopped || !m_wallet_model || !m_session || address.isEmpty()) return false;
+    if (m_stopped || !m_wallet_model || !m_session || address.isEmpty()) {
+        if (!m_stopped && !address.isEmpty()) Q_EMIT labelSaveFailed(address);
+        return false;
+    }
     const CTxDestination dest = DecodeDestination(address.toStdString());
-    if (!IsValidDestination(dest)) return false;
+    if (!IsValidDestination(dest)) {
+        Q_EMIT labelSaveFailed(address);
+        return false;
+    }
 
+    const auto pending_it = m_pending_notes.constFind(address);
+    const uint64_t submitted_revision = pending_it != m_pending_notes.constEnd() ? pending_it.value().revision : 0;
     const QPointer<AddressListModel> guard{this};
     const QPointer<WalletQmlModel> wallet_guard{m_wallet_model};
-    return m_session->post([dest, address, label, guard, wallet_guard](interfaces::Wallet& wallet) {
+    const bool accepted = m_session->post([dest, address, label, submitted_revision, guard, wallet_guard](interfaces::Wallet& wallet) {
         wallet::AddressPurpose purpose{wallet::AddressPurpose::RECEIVE};
         wallet.getAddress(dest, nullptr, &purpose);
-        if (!wallet.setAddressBook(dest, label.toStdString(), purpose)) return;
-        guithread::PostToGui([guard, wallet_guard, address, label] {
+        if (!wallet.setAddressBook(dest, label.toStdString(), purpose)) {
+            guithread::PostToGui([guard, address] {
+                if (!guard || guard->m_stopped) return;
+                Q_EMIT guard->labelSaveFailed(address);
+            });
+            return;
+        }
+        guithread::PostToGui([guard, wallet_guard, address, label, submitted_revision] {
             if (wallet_guard) wallet_guard->syncPaymentRequestNoteToAddress(address, label);
             if (!guard || guard->m_stopped) return;
             for (auto& entry : guard->m_all_receive) {
                 if (entry.address == address) entry.label = label;
             }
+            const auto it = guard->m_pending_notes.constFind(address);
+            if (it != guard->m_pending_notes.constEnd() && it.value().revision == submitted_revision) {
+                guard->m_pending_notes.erase(it);
+                guard->notifyPendingLabelChanged(address);
+                Q_EMIT guard->pendingNotesChanged();
+            }
             guard->rebuildVisible();
             guard->refresh();
         });
     });
+    if (!accepted) {
+        Q_EMIT labelSaveFailed(address);
+    }
+    return accepted;
+}
+
+bool AddressListModel::selectAddress(const QString& address)
+{
+    if (m_stopped || address.isEmpty() || !findEntry(address)) {
+        clearSelection();
+        return false;
+    }
+    m_selected_address = address;
+    reconcileSelection();
+    return true;
+}
+
+void AddressListModel::clearSelection()
+{
+    if (m_selected_address.isEmpty() && !m_selected.has_selection) return;
+    m_selected_address.clear();
+    reconcileSelection();
+}
+
+QString AddressListModel::pendingNote(const QString& address, const QString& fallback) const
+{
+    const auto it = m_pending_notes.constFind(address);
+    return it != m_pending_notes.constEnd() ? it.value().text : fallback;
+}
+
+void AddressListModel::setPendingNote(const QString& address, const QString& note)
+{
+    if (m_stopped || address.isEmpty()) return;
+    if (const AddressEntry* entry = findEntry(address); entry && entry->label == note) {
+        clearPendingNote(address);
+        return;
+    }
+    const auto it = m_pending_notes.constFind(address);
+    if (it != m_pending_notes.constEnd() && it.value().text == note) return;
+    m_pending_notes.insert(address, PendingNote{.text = note, .revision = m_next_note_revision++});
+    notifyPendingLabelChanged(address);
+    Q_EMIT pendingNotesChanged();
+    if (m_selected_address == address) reconcileSelection();
+}
+
+void AddressListModel::clearPendingNote(const QString& address)
+{
+    if (m_pending_notes.remove(address) == 0) return;
+    notifyPendingLabelChanged(address);
+    Q_EMIT pendingNotesChanged();
+    if (m_selected_address == address) reconcileSelection();
 }
 
 QString AddressListModel::addressAt(int row) const
@@ -244,22 +323,66 @@ QString AddressListModel::addressAt(int row) const
 
 QVariantMap AddressListModel::entryForAddress(const QString& address) const
 {
-    if (address.isEmpty()) return {};
-    const auto details{[this](const AddressEntry& entry) -> QVariantMap {
-        return {
-            {QStringLiteral("address"), entry.address},
-            {QStringLiteral("isUsed"), entry.used},
-            {QStringLiteral("displayAmount"), DisplayAmount(entry.current_balance, m_display_unit)},
-            {QStringLiteral("hasAmount"), entry.current_balance != 0},
-        };
-    }};
+    const AddressEntry* entry = findEntry(address);
+    if (!entry) return {};
+    return {
+        {QStringLiteral("address"), entry->address},
+        {QStringLiteral("isUsed"), entry->used},
+        {QStringLiteral("displayAmount"), DisplayAmount(entry->current_balance, m_display_unit)},
+        {QStringLiteral("hasAmount"), entry->current_balance != 0},
+    };
+}
+
+const AddressListModel::AddressEntry* AddressListModel::findEntry(const QString& address) const
+{
+    if (address.isEmpty()) return nullptr;
     for (const AddressEntry& entry : m_all_receive) {
-        if (entry.address == address) return details(entry);
+        if (entry.address == address) return &entry;
     }
     for (const AddressEntry& entry : m_all_change) {
-        if (entry.address == address) return details(entry);
+        if (entry.address == address) return &entry;
     }
-    return {};
+    return nullptr;
+}
+
+bool AddressListModel::hasPaymentRequestForAddress(const QString& address) const
+{
+    if (address.isEmpty() || !m_wallet_model || !m_wallet_model->receiveRequests()) return false;
+    return !m_wallet_model->receiveRequests()->entriesForAddress(address).empty();
+}
+
+void AddressListModel::notifyPendingLabelChanged(const QString& address)
+{
+    for (int row = 0; row < static_cast<int>(m_entries.size()); ++row) {
+        if (m_entries[static_cast<size_t>(row)].address != address) continue;
+        const QModelIndex idx = index(row);
+        Q_EMIT dataChanged(idx, idx, {PendingLabelRole});
+        return;
+    }
+}
+
+void AddressListModel::reconcileSelection()
+{
+    SelectedState next;
+    if (const AddressEntry* entry = findEntry(m_selected_address)) {
+        next.has_selection = true;
+        next.address = entry->address;
+        const auto pending_it = m_pending_notes.constFind(entry->address);
+        next.label = pending_it != m_pending_notes.constEnd() ? pending_it.value().text : entry->label;
+        next.amount = DisplayAmount(entry->current_balance, m_display_unit);
+        next.has_amount = entry->current_balance != 0;
+        next.category = CategoryName(entry->category);
+        next.script_type = entry->script_type;
+        next.used = entry->used;
+        next.can_edit_label = entry->can_edit_label;
+        next.can_create_payment_request = entry->can_create_payment_request;
+        next.has_payment_request = hasPaymentRequestForAddress(entry->address);
+    } else if (!m_selected_address.isEmpty()) {
+        m_selected_address.clear();
+    }
+    if (m_selected == next) return;
+    m_selected = std::move(next);
+    Q_EMIT selectionChanged();
 }
 
 void AddressListModel::rebuildVisible()
@@ -283,6 +406,7 @@ void AddressListModel::rebuildVisible()
     if (previous_count != static_cast<int>(m_entries.size())) {
         Q_EMIT countChanged();
     }
+    reconcileSelection();
 }
 
 AddressListModel::Snapshot AddressListModel::CollectSnapshot(interfaces::Wallet& wallet)

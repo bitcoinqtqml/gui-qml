@@ -20,17 +20,7 @@ SettingsPage {
 
     property WalletQmlModel wallet: null
     property AddressListModel addressModel: wallet.addressListModel
-    property string selectedAddress: ""
-    property string selectedLabel: ""
-    property string selectedAmount: ""
-    property bool selectedHasAmount: false
-    property string selectedCategory: ""
-    property string selectedScriptType: ""
-    property bool selectedUsed: false
-    property bool selectedHasPaymentRequest: false
     property string errorText: ""
-    property var pendingNotesByAddress: ({})
-    property var pendingCreateCloseAction: null
 
     signal paymentRequestRequested(string requestId)
     signal receiveRequested
@@ -45,82 +35,42 @@ SettingsPage {
             || req.noteSelf.trim().length > 0;
     }
 
-    function applyCreatePaymentRequestFromSelected(closeAction) {
-        if (wallet && wallet.setCurrentPaymentRequestAddress(root.selectedAddress)) {
-            if (closeAction) {
-                closeAction();
-            }
+    function applyCreatePaymentRequestFromSelected() {
+        const selectedAddress = root.addressModel.selectedAddress;
+        if (wallet && wallet.setCurrentPaymentRequestAddress(selectedAddress)) {
+            detailsPopup.close();
             root.receiveRequested();
             return;
         }
-        if (closeAction) {
-            closeAction();
-        }
+        detailsPopup.close();
         addressModel.refresh();
         root.errorText = qsTr("This address is no longer available.");
     }
 
-    // The popup shows the row as it was when opened. Refresh the parts a
-    // payment changes whenever the list is rebuilt: once the address is
-    // used its row can disappear while the popup is still open.
-    function refreshSelectedDetails() {
-        if (!detailsPopup.visible || root.selectedAddress === "") return;
-        const entry = root.addressModel.entryForAddress(root.selectedAddress);
-        if (entry.address !== root.selectedAddress) return;
-        root.selectedAmount = entry.displayAmount;
-        root.selectedHasAmount = entry.hasAmount;
-        root.selectedUsed = entry.isUsed;
-    }
-
-    function createPaymentRequestFromSelected(closeAction) {
+    function createPaymentRequestFromSelected() {
         root.errorText = "";
+        const selectedAddress = root.addressModel.selectedAddress;
+        if (selectedAddress === "") return;
         const requests = wallet && wallet.receiveRequests
-            ? wallet.receiveRequests.matchingEntriesForAddress(root.selectedAddress) : [];
+            ? wallet.receiveRequests.matchingEntriesForAddress(selectedAddress) : [];
         if (requests.length > 0) {
-            if (closeAction) closeAction();
+            detailsPopup.close();
             root.paymentRequestRequested(requests[0].requestId);
             return;
         }
         if (hasActiveReceiveDraft()) {
-            root.pendingCreateCloseAction = closeAction;
             replaceDraftAlert.open();
             return;
         }
-        applyCreatePaymentRequestFromSelected(closeAction);
-    }
-
-    function pendingNote(address, fallbackLabel) {
-        const note = root.pendingNotesByAddress[address]
-        return note === undefined ? fallbackLabel : note
-    }
-
-    function updatePendingNote(address, note) {
-        const notes = {}
-        for (const key in root.pendingNotesByAddress) {
-            notes[key] = root.pendingNotesByAddress[key]
-        }
-        notes[address] = note
-        root.pendingNotesByAddress = notes
-    }
-
-    function clearPendingNote(address) {
-        const notes = {}
-        for (const key in root.pendingNotesByAddress) {
-            if (key !== address) notes[key] = root.pendingNotesByAddress[key]
-        }
-        root.pendingNotesByAddress = notes
+        applyCreatePaymentRequestFromSelected();
     }
 
     function updateAddressLabel(address, label) {
         root.errorText = ""
         if (root.addressModel.setAddressLabel(address, label)) {
-            if (root.selectedAddress === address) root.selectedLabel = label
-            root.clearPendingNote(address)
             return true
         }
-        root.clearPendingNote(address)
         root.addressModel.refresh()
-        root.errorText = qsTr("This address is no longer available.")
         return false
     }
 
@@ -136,7 +86,17 @@ SettingsPage {
 
     Connections {
         target: root.addressModel
-        function onModelReset() { root.refreshSelectedDetails() }
+        function onLabelSaveFailed(address) {
+            root.errorText = qsTr("This address is no longer available.");
+            if (detailsPopup && detailsPopup.visible && address === root.addressModel.selectedAddress) {
+                addressDetails.noteErrorText = qsTr("This address is no longer available.");
+            }
+        }
+        function onSelectionChanged() {
+            if (detailsPopup && detailsPopup.opened && !root.addressModel.hasSelection) {
+                detailsPopup.close();
+            }
+        }
     }
 
     ContextMenu {
@@ -162,6 +122,7 @@ SettingsPage {
         parent: Overlay.overlay
         title: qsTr("Address details")
         implicitWidth: 640
+        onClosed: root.addressModel.clearSelection()
         contentItem: ScrollView {
             id: detailsScroll
             contentWidth: availableWidth
@@ -171,24 +132,19 @@ SettingsPage {
             AddressDetails {
                 id: addressDetails
                 width: detailsScroll.availableWidth
-                address: root.selectedAddress
-                label: root.selectedLabel
-                amount: root.selectedAmount
-                hasAmount: root.selectedHasAmount
-                category: root.selectedCategory
-                scriptType: root.selectedScriptType
-                used: root.selectedUsed
-                hasPaymentRequest: root.selectedHasPaymentRequest
+                address: root.addressModel.selectedAddress
+                label: root.addressModel.selectedLabel
+                amount: root.addressModel.selectedAmount
+                hasAmount: root.addressModel.selectedHasAmount
+                category: root.addressModel.selectedCategory
+                scriptType: root.addressModel.selectedScriptType
+                used: root.addressModel.selectedUsed
+                hasPaymentRequest: root.addressModel.selectedHasPaymentRequest
                 onCloseRequested: detailsPopup.close()
-                onCreatePaymentRequestRequested: {
-                    root.createPaymentRequestFromSelected(function() { detailsPopup.close(); });
-                }
+                onCreatePaymentRequestRequested: root.createPaymentRequestFromSelected()
                 onEditLabelRequested: (address, label) => {
                     if (root.updateAddressLabel(address, label)) {
-                        root.selectedLabel = label;
                         noteErrorText = "";
-                    } else {
-                        noteErrorText = qsTr("This address is no longer available.");
                     }
                 }
             }
@@ -203,19 +159,14 @@ SettingsPage {
         AlertAction {
             text: qsTr("Cancel")
             role: AlertAction.Cancel
-            onTriggered: {
-                root.pendingCreateCloseAction = null;
-                replaceDraftAlert.close();
-            }
+            onTriggered: replaceDraftAlert.close()
         }
         AlertAction {
             text: qsTr("Replace")
             role: AlertAction.Destructive
             onTriggered: {
-                const closeAction = root.pendingCreateCloseAction;
-                root.pendingCreateCloseAction = null;
                 replaceDraftAlert.close();
-                root.applyCreatePaymentRequestFromSelected(closeAction);
+                root.applyCreatePaymentRequestFromSelected();
             }
         }
     }
@@ -234,11 +185,11 @@ SettingsPage {
         Layout.fillWidth: true
         Layout.maximumWidth: 360
         Layout.alignment: Qt.AlignHCenter
-        model: root.addressModel.categoryOptions
-        currentIndex: Math.max(0, root.addressModel.categoryOptions.findIndex(option => option.value === root.addressModel.category))
-        onSelected: (index, option) => {
+        model: [qsTr("Receive"), qsTr("Change")]
+        currentIndex: root.addressModel.category === AddressListModel.Change ? 1 : 0
+        onSelected: (index) => {
             root.errorText = "";
-            root.addressModel.category = option.value;
+            root.addressModel.category = index === 1 ? AddressListModel.Change : AddressListModel.SingleUse;
         }
     }
 
@@ -287,25 +238,13 @@ SettingsPage {
                 ListView.onPooled: addressRowDelegate.pooled = true
                 ListView.onReused: addressRowDelegate.pooled = false
                 width: ListView.view.width
-                pendingLabel: root.pendingNote(address, label)
                 showDivider: index < addressList.count - 1
-                onNoteDraftEdited: (address, label) => root.updatePendingNote(address, label)
-                onNoteDraftDiscarded: (address) => root.clearPendingNote(address)
+                onNoteDraftEdited: (address, label) => root.addressModel.setPendingNote(address, label)
+                onNoteDraftDiscarded: (address) => root.addressModel.clearPendingNote(address)
                 onEditLabelRequested: (address, label) => root.updateAddressLabel(address, label)
-                onDetailsRequested: (address, label, amount, hasAmount, category, scriptType, used) => {
-                    root.selectedAddress = address;
-                    root.selectedLabel = root.pendingNote(address, label);
-                    root.selectedAmount = amount;
-                    root.selectedHasAmount = hasAmount;
-                    root.selectedCategory = category;
-                    root.selectedScriptType = scriptType;
-                    root.selectedUsed = used;
-                    // Resolved when the popup opens: a binding over the
-                    // request model would go stale, since it cannot see
-                    // requests added while the same address stays selected.
-                    root.selectedHasPaymentRequest = root.wallet && root.wallet.receiveRequests
-                        ? root.wallet.receiveRequests.matchingEntriesForAddress(address).length > 0
-                        : false;
+                onDetailsRequested: (address) => {
+                    if (!root.addressModel.selectAddress(address)) return;
+                    addressDetails.noteErrorText = "";
                     addressDetails.resetNoteEditor();
                     detailsPopup.open();
                 }

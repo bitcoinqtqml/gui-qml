@@ -15,6 +15,7 @@ AbstractButton {
 
     required property string address
     required property string label
+    required property string pendingLabel
     required property string category
     required property string displayAmount
     required property bool hasAmount
@@ -24,16 +25,14 @@ AbstractButton {
     required property int index
 
     property bool showDivider: true
-    property string pendingLabel: root.label
 
     signal noteDraftEdited(string address, string label)
     signal noteDraftDiscarded(string address)
     signal editLabelRequested(string address, string label)
-    signal detailsRequested(string address, string label, string amount, bool hasAmount, string category, string scriptType, bool used)
+    signal detailsRequested(string address)
 
     function openDetails() {
-        root.detailsRequested(root.address, noteField.text, root.displayAmount, root.hasAmount,
-            root.category, root.scriptType, root.isUsed)
+        root.detailsRequested(root.address)
     }
 
     hoverEnabled: AppMode.isDesktop

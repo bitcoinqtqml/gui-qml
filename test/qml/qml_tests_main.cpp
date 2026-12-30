@@ -442,9 +442,19 @@ class MockAddressListModel : public QAbstractListModel
 {
     Q_OBJECT
     Q_PROPERTY(Category category READ category WRITE setCategory NOTIFY categoryChanged)
-    Q_PROPERTY(QVariantList categoryOptions READ categoryOptions CONSTANT)
     Q_PROPERTY(bool showUsed READ showUsed WRITE setShowUsed NOTIFY showUsedChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
+    Q_PROPERTY(bool hasSelection READ hasSelection NOTIFY selectionChanged)
+    Q_PROPERTY(QString selectedAddress READ selectedAddress NOTIFY selectionChanged)
+    Q_PROPERTY(QString selectedLabel READ selectedLabel NOTIFY selectionChanged)
+    Q_PROPERTY(QString selectedAmount READ selectedAmount NOTIFY selectionChanged)
+    Q_PROPERTY(bool selectedHasAmount READ selectedHasAmount NOTIFY selectionChanged)
+    Q_PROPERTY(QString selectedCategory READ selectedCategory NOTIFY selectionChanged)
+    Q_PROPERTY(QString selectedScriptType READ selectedScriptType NOTIFY selectionChanged)
+    Q_PROPERTY(bool selectedUsed READ selectedUsed NOTIFY selectionChanged)
+    Q_PROPERTY(bool selectedCanEditLabel READ selectedCanEditLabel NOTIFY selectionChanged)
+    Q_PROPERTY(bool selectedCanCreatePaymentRequest READ selectedCanCreatePaymentRequest NOTIFY selectionChanged)
+    Q_PROPERTY(bool selectedHasPaymentRequest READ selectedHasPaymentRequest NOTIFY selectionChanged)
     Q_PROPERTY(bool setAddressLabelSucceeds MEMBER m_set_address_label_succeeds)
 
 public:
@@ -459,6 +469,7 @@ public:
         FormattedAddressRole,
         EllipsesAddressRole,
         LabelRole,
+        PendingLabelRole,
         CategoryRole,
         UsedRole,
         CurrentBalanceRole,
@@ -489,20 +500,26 @@ public:
             return entry.address;
         case LabelRole:
             return entry.label;
+        case PendingLabelRole: {
+            const auto it = m_pending_notes.constFind(entry.address);
+            return it != m_pending_notes.constEnd() ? it.value().text : entry.label;
+        }
         case CategoryRole:
-            return QStringLiteral("single-use");
+            return entry.category;
         case UsedRole:
+            return entry.used;
         case HasAmountRole:
-            return false;
+            return entry.has_amount;
         case CurrentBalanceRole:
-            return QStringLiteral("0");
+            return entry.current_balance;
         case DisplayAmountRole:
-            return QStringLiteral("₿ 0");
+            return entry.display_amount;
         case ScriptTypeRole:
-            return QStringLiteral("P2WPKH");
+            return entry.script_type;
         case CanEditLabelRole:
+            return entry.can_edit_label;
         case CanCreatePaymentRequestRole:
-            return true;
+            return entry.can_create_payment_request;
         }
         return {};
     }
@@ -513,6 +530,7 @@ public:
             {FormattedAddressRole, "formattedAddress"},
             {EllipsesAddressRole, "ellipsesAddress"},
             {LabelRole, "label"},
+            {PendingLabelRole, "pendingLabel"},
             {CategoryRole, "category"},
             {UsedRole, "isUsed"},
             {CurrentBalanceRole, "currentBalance"},
@@ -525,15 +543,19 @@ public:
     }
 
     Category category() const { return m_category; }
-    QVariantList categoryOptions() const
-    {
-        return {
-            QVariantMap{{QStringLiteral("value"), static_cast<int>(SingleUse)}, {QStringLiteral("text"), QStringLiteral("Receive")}},
-            QVariantMap{{QStringLiteral("value"), static_cast<int>(Change)}, {QStringLiteral("text"), QStringLiteral("Change")}},
-        };
-    }
     bool showUsed() const { return m_show_used; }
     int count() const { return rowCount(); }
+    bool hasSelection() const { return m_selected.has_selection; }
+    QString selectedAddress() const { return m_selected.address; }
+    QString selectedLabel() const { return m_selected.label; }
+    QString selectedAmount() const { return m_selected.amount; }
+    bool selectedHasAmount() const { return m_selected.has_amount; }
+    QString selectedCategory() const { return m_selected.category; }
+    QString selectedScriptType() const { return m_selected.script_type; }
+    bool selectedUsed() const { return m_selected.used; }
+    bool selectedCanEditLabel() const { return m_selected.can_edit_label; }
+    bool selectedCanCreatePaymentRequest() const { return m_selected.can_create_payment_request; }
+    bool selectedHasPaymentRequest() const { return m_selected.has_payment_request; }
 
     void setCategory(const Category category)
     {
@@ -549,18 +571,77 @@ public:
         Q_EMIT showUsedChanged();
     }
 
-    Q_INVOKABLE void refresh() {}
+    Q_INVOKABLE void refresh() { reconcileSelection(); }
     Q_INVOKABLE bool setAddressLabel(const QString& address, const QString& label)
     {
-        if (!m_set_address_label_succeeds) return false;
+        if (!m_set_address_label_succeeds) {
+            if (!address.isEmpty()) Q_EMIT labelSaveFailed(address);
+            return false;
+        }
+        const auto pending_it = m_pending_notes.constFind(address);
+        const uint64_t submitted_revision = pending_it != m_pending_notes.constEnd() ? pending_it.value().revision : 0;
         for (int row = 0; row < rowCount(); ++row) {
             Entry& entry{m_rows.at(row)};
             if (entry.address != address) continue;
             entry.label = label;
-            Q_EMIT dataChanged(index(row), index(row), {LabelRole});
-            break;
+            if (const auto it = m_pending_notes.constFind(address);
+                it != m_pending_notes.constEnd() && it.value().revision == submitted_revision) {
+                m_pending_notes.erase(it);
+                Q_EMIT pendingNotesChanged();
+            }
+            Q_EMIT dataChanged(index(row), index(row), {LabelRole, PendingLabelRole});
+            reconcileSelection();
+            return true;
         }
+        if (const auto it = m_pending_notes.constFind(address);
+            it != m_pending_notes.constEnd() && it.value().revision == submitted_revision) {
+            m_pending_notes.erase(it);
+            Q_EMIT pendingNotesChanged();
+        }
+        reconcileSelection();
         return true;
+    }
+    Q_INVOKABLE bool selectAddress(const QString& address)
+    {
+        if (address.isEmpty() || !findEntry(address)) {
+            clearSelection();
+            return false;
+        }
+        m_selected_address = address;
+        reconcileSelection();
+        return true;
+    }
+    Q_INVOKABLE void clearSelection()
+    {
+        if (m_selected_address.isEmpty() && !m_selected.has_selection) return;
+        m_selected_address.clear();
+        reconcileSelection();
+    }
+    Q_INVOKABLE QString pendingNote(const QString& address, const QString& fallback = {}) const
+    {
+        const auto it = m_pending_notes.constFind(address);
+        return it != m_pending_notes.constEnd() ? it.value().text : fallback;
+    }
+    Q_INVOKABLE void setPendingNote(const QString& address, const QString& note)
+    {
+        if (address.isEmpty()) return;
+        if (const Entry* entry = findEntry(address); entry && entry->label == note) {
+            clearPendingNote(address);
+            return;
+        }
+        const auto it = m_pending_notes.constFind(address);
+        if (it != m_pending_notes.constEnd() && it.value().text == note) return;
+        m_pending_notes.insert(address, PendingNote{.text = note, .revision = m_next_note_revision++});
+        notifyPendingLabelChanged(address);
+        Q_EMIT pendingNotesChanged();
+        if (m_selected_address == address) reconcileSelection();
+    }
+    Q_INVOKABLE void clearPendingNote(const QString& address)
+    {
+        if (m_pending_notes.remove(address) == 0) return;
+        notifyPendingLabelChanged(address);
+        Q_EMIT pendingNotesChanged();
+        if (m_selected_address == address) reconcileSelection();
     }
     Q_INVOKABLE QString addressAt(int row) const
     {
@@ -570,50 +651,158 @@ public:
     {
         return row >= 0 && row < rowCount() ? m_rows.at(row).label : QString{};
     }
+    Q_INVOKABLE QString pendingLabelAt(int row) const
+    {
+        return row >= 0 && row < rowCount() ? data(index(row), PendingLabelRole).toString() : QString{};
+    }
     Q_INVOKABLE QVariantMap entryForAddress(const QString& address) const
     {
-        const auto paid = m_paid_display_amounts.find(address);
-        if (paid != m_paid_display_amounts.end()) {
-            return {{QStringLiteral("address"), address}, {QStringLiteral("isUsed"), true},
-                    {QStringLiteral("displayAmount"), paid->second}, {QStringLiteral("hasAmount"), true}};
-        }
-        for (const Entry& entry : m_rows) {
-            if (entry.address != address) continue;
-            return {{QStringLiteral("address"), address}, {QStringLiteral("isUsed"), false},
-                    {QStringLiteral("displayAmount"), QStringLiteral("₿ 0")}, {QStringLiteral("hasAmount"), false}};
-        }
-        return {};
+        const Entry* entry = findEntry(address);
+        if (!entry) return {};
+        return {{QStringLiteral("address"), entry->address}, {QStringLiteral("isUsed"), entry->used},
+                {QStringLiteral("displayAmount"), entry->display_amount}, {QStringLiteral("hasAmount"), entry->has_amount}};
     }
     // Like a payment arriving: the address becomes used, so the rebuilt
     // list hides it while used addresses are not shown.
     Q_INVOKABLE void receivePaymentForTest(const QString& address, const QString& display_amount)
     {
         beginResetModel();
-        std::erase_if(m_rows, [&](const Entry& entry) { return entry.address == address; });
-        m_paid_display_amounts[address] = display_amount;
+        for (auto it = m_rows.begin(); it != m_rows.end(); ++it) {
+            if (it->address != address) continue;
+            Entry paid = *it;
+            paid.used = true;
+            paid.display_amount = display_amount;
+            paid.has_amount = true;
+            paid.can_create_payment_request = false;
+            m_hidden_entries[address] = paid;
+            m_rows.erase(it);
+            break;
+        }
         endResetModel();
         Q_EMIT countChanged();
+        reconcileSelection();
+    }
+    Q_INVOKABLE void removeEntryForTest(const QString& address)
+    {
+        beginResetModel();
+        std::erase_if(m_rows, [&](const Entry& entry) { return entry.address == address; });
+        m_hidden_entries.erase(address);
+        endResetModel();
+        Q_EMIT countChanged();
+        reconcileSelection();
+    }
+    Q_INVOKABLE void setHasPaymentRequestForTest(const QString& address, bool has_request)
+    {
+        if (has_request) {
+            m_request_addresses.insert(address);
+        } else {
+            m_request_addresses.remove(address);
+        }
+        reconcileSelection();
     }
     Q_INVOKABLE void resetForTest()
     {
         beginResetModel();
         m_rows.clear();
-        m_paid_display_amounts.clear();
+        m_hidden_entries.clear();
+        m_pending_notes.clear();
+        m_request_addresses.clear();
+        m_selected_address.clear();
+        m_selected = {};
         populateRows();
         endResetModel();
         Q_EMIT countChanged();
+        Q_EMIT selectionChanged();
+        Q_EMIT pendingNotesChanged();
     }
 
 Q_SIGNALS:
     void categoryChanged();
     void showUsedChanged();
     void countChanged();
+    void selectionChanged();
+    void pendingNotesChanged();
+    void labelSaveFailed(const QString& address);
 
 private:
     struct Entry {
         QString address;
         QString label;
+        QString category{QStringLiteral("single-use")};
+        bool used{false};
+        QString current_balance{QStringLiteral("0")};
+        QString display_amount{QStringLiteral("₿ 0")};
+        bool has_amount{false};
+        QString script_type{QStringLiteral("P2WPKH")};
+        bool can_edit_label{true};
+        bool can_create_payment_request{true};
     };
+
+    struct SelectedState {
+        bool has_selection{false};
+        QString address;
+        QString label;
+        QString amount;
+        bool has_amount{false};
+        QString category;
+        QString script_type;
+        bool used{false};
+        bool can_edit_label{false};
+        bool can_create_payment_request{false};
+        bool has_payment_request{false};
+
+        bool operator==(const SelectedState&) const = default;
+    };
+
+    struct PendingNote {
+        QString text;
+        uint64_t revision{0};
+    };
+
+    const Entry* findEntry(const QString& address) const
+    {
+        if (address.isEmpty()) return nullptr;
+        for (const Entry& entry : m_rows) {
+            if (entry.address == address) return &entry;
+        }
+        const auto hidden = m_hidden_entries.find(address);
+        if (hidden != m_hidden_entries.end()) return &hidden->second;
+        return nullptr;
+    }
+
+    void notifyPendingLabelChanged(const QString& address)
+    {
+        for (int row = 0; row < rowCount(); ++row) {
+            if (m_rows.at(row).address != address) continue;
+            const QModelIndex idx = index(row);
+            Q_EMIT dataChanged(idx, idx, {PendingLabelRole});
+            return;
+        }
+    }
+
+    void reconcileSelection()
+    {
+        SelectedState next;
+        if (const Entry* entry = findEntry(m_selected_address)) {
+            next.has_selection = true;
+            next.address = entry->address;
+            const auto pending_it = m_pending_notes.constFind(entry->address);
+            next.label = pending_it != m_pending_notes.constEnd() ? pending_it.value().text : entry->label;
+            next.amount = entry->display_amount;
+            next.has_amount = entry->has_amount;
+            next.category = entry->category;
+            next.script_type = entry->script_type;
+            next.used = entry->used;
+            next.can_edit_label = entry->can_edit_label;
+            next.can_create_payment_request = entry->can_create_payment_request;
+            next.has_payment_request = m_request_addresses.contains(entry->address);
+        } else if (!m_selected_address.isEmpty()) {
+            m_selected_address.clear();
+        }
+        if (m_selected == next) return;
+        m_selected = std::move(next);
+        Q_EMIT selectionChanged();
+    }
 
     void populateRows()
     {
@@ -626,7 +815,12 @@ private:
     }
 
     std::vector<Entry> m_rows;
-    std::map<QString, QString> m_paid_display_amounts;
+    std::map<QString, Entry> m_hidden_entries;
+    QHash<QString, PendingNote> m_pending_notes;
+    QSet<QString> m_request_addresses;
+    QString m_selected_address;
+    SelectedState m_selected;
+    uint64_t m_next_note_revision{1};
     Category m_category{SingleUse};
     bool m_show_used{false};
     bool m_set_address_label_succeeds{false};
