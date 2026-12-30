@@ -119,16 +119,11 @@ PageStack {
     }
 
     function openPaymentRequestImport() {
-        // The request under review owns the form until it is applied or discarded.
-        if (paymentRequestReviewPopup.visible) return
-        root.returnToSendForm()
-        root.openWhileShown(SendCreate.UriImport)
+        root.requestImporter(SendCreate.UriImport)
     }
 
     function openPsbtFileImport() {
-        if (paymentRequestReviewPopup.visible || root.pendingPsbtImport) return
-        root.returnToSendForm()
-        root.openWhileShown(SendCreate.PsbtImport)
+        root.requestImporter(SendCreate.PsbtImport)
     }
 
     // Counts edits to the payment draft. A confirmation applies only to the
@@ -142,23 +137,50 @@ PageStack {
         reviewSweepAlert.close()
     }
 
-    // Reserve the form immediately. Hiding Send cancels the deferred dialog
-    // even if the page becomes visible again in the same event loop turn.
+    // Reserve the form while an importer waits for Send to become visible.
+    // Hiding Send or changing the wallet cancels any pending or open importer.
     enum Importer { NoImport, UriImport, PsbtImport }
     property int pendingImporter: SendCreate.NoImport
+    readonly property bool importerOpen: (sendUriImportPopup ? sendUriImportPopup.visible : false)
+        || (psbtOpenDialog ? psbtOpenDialog.visible : false)
+    readonly property bool importerHostReady: root.visible
+        && root.wallet !== null
+        && root.depth === 1
+        && !paymentRequestReviewPopup.visible
 
-    function openWhileShown(importer: int) {
+    function requestImporter(importer: int) {
+        // The request under review or an open importer owns the form until it closes.
+        if (!root.wallet || paymentRequestReviewPopup.visible || root.importerOpen) return
+        if (importer === SendCreate.PsbtImport && root.pendingPsbtImport) return
+        // Reserve the form before popping so depth === 1 cannot briefly emit paymentRequestReady.
         root.pendingImporter = importer
-        Qt.callLater(root.openPendingImporter)
+        root.returnToSendForm()
+        root.openPendingImporter()
     }
 
     function openPendingImporter() {
-        if (root.visible) {
-            if (root.pendingImporter === SendCreate.UriImport) sendPage.openPaymentRequestImport()
-            if (root.pendingImporter === SendCreate.PsbtImport) sendPage.openPsbtFileImport()
+        if (root.pendingImporter === SendCreate.NoImport || !root.importerHostReady || !sendPage) return
+        if (root.importerOpen || (root.pendingImporter === SendCreate.PsbtImport && root.pendingPsbtImport)) {
+            root.pendingImporter = SendCreate.NoImport
+            return
         }
-        root.pendingImporter = SendCreate.NoImport
+        const importer = root.pendingImporter
+        if (importer === SendCreate.UriImport) sendPage.openPaymentRequestImport()
+        else if (importer === SendCreate.PsbtImport) sendPage.openPsbtFileImport()
+        // Clear after opening so the dialog holds paymentFormFree continuously.
+        if (root.pendingImporter === importer) root.pendingImporter = SendCreate.NoImport
     }
+
+    function cancelImporter() {
+        root.pendingImporter = SendCreate.NoImport
+        if (sendUriImportPopup && sendUriImportPopup.visible) sendUriImportPopup.close()
+        if (psbtOpenDialog) {
+            psbtOpenDialog.targetWallet = null
+            if (psbtOpenDialog.visible) psbtOpenDialog.close()
+        }
+    }
+
+    onImporterHostReadyChanged: if (importerHostReady) root.openPendingImporter()
 
     // A delivered request reports its outcome once. A clipboard paste reports
     // none, so it cannot complete a queued request.
@@ -202,8 +224,7 @@ PageStack {
         && !paymentRequestReviewPopup.visible
         && !paymentUriOverwritePopup.visible
         && root.pendingImporter === SendCreate.NoImport
-        && !sendUriImportPopup.visible
-        && !psbtOpenDialog.visible
+        && !root.importerOpen
         && !unsupportedPsbtPopup.visible
         && !knownPsbtTxPopup.visible
         && !transactionReviewPopup.visible
@@ -267,7 +288,7 @@ PageStack {
             sendPage.checkClipboard()
         } else {
             if (root.fileImport) root.fileImport.cancel()
-            root.pendingImporter = SendCreate.NoImport
+            root.cancelImporter()
             reviewSweepAlert.close()
             const stayedOnWallet = root.wallet !== null
                 && ApplicationModels.walletManager !== null
@@ -277,6 +298,7 @@ PageStack {
     }
     onWalletChanged: {
         if (root.fileImport) root.fileImport.cancel()
+        root.cancelImporter()
         reviewSweepAlert.close()
         root.pendingPrepare = false
         root.pendingPreparePassphrase = false
@@ -435,13 +457,14 @@ PageStack {
         }
 
         function openPaymentRequestImport() {
+            if (root.importerOpen) return
             uriImportInput.text = ""
             sendUriImportPopup.open()
         }
 
         function openPsbtFileImport() {
             sendOptionsPopup.close()
-            if (root.pendingPsbtImport) return
+            if (root.pendingPsbtImport || root.importerOpen) return
             psbtOpenDialog.targetWallet = root.wallet
             psbtOpenDialog.open()
         }
