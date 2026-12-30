@@ -5,17 +5,32 @@
 #include <qml/models/receiverequesthistorymodel.h>
 
 #include <qml/bitcoinunits.h>
+#include <qml/models/listdiff.h>
 #include <streams.h>
 
 #include <algorithm>
 #include <ios>
+#include <unordered_set>
 
 #include <QDebug>
+#include <QScopeGuard>
 #include <QUrl>
 
 ReceiveRequestHistoryModel::ReceiveRequestHistoryModel(QObject* parent)
     : QAbstractListModel(parent)
 {
+    // Mark lookup indexes dirty before later-connected listeners run during
+    // SyncRows so synchronous observers rebuild lazily on demand, while an
+    // unobserved fragmented sync rebuilds only once when setEntries() finishes.
+    const auto mark_dirty_if_syncing = [this] {
+        if (!m_in_sync) return;
+        m_index_dirty = true;
+        m_sync_mutated = true;
+    };
+    connect(this, &QAbstractItemModel::rowsInserted, this, mark_dirty_if_syncing);
+    connect(this, &QAbstractItemModel::rowsRemoved, this, mark_dirty_if_syncing);
+    connect(this, &QAbstractItemModel::layoutChanged, this, mark_dirty_if_syncing);
+    connect(this, &QAbstractItemModel::dataChanged, this, mark_dirty_if_syncing);
 }
 
 int ReceiveRequestHistoryModel::rowCount(const QModelIndex& parent) const
@@ -105,10 +120,17 @@ QHash<int, QByteArray> ReceiveRequestHistoryModel::roleNames() const
 
 int ReceiveRequestHistoryModel::indexOfId(int64_t id) const
 {
+    ensureIndex();
     return m_row_by_id.value(id, -1);
 }
 
-void ReceiveRequestHistoryModel::rebuildIndex()
+void ReceiveRequestHistoryModel::ensureIndex() const
+{
+    if (!m_index_dirty) return;
+    rebuildIndex();
+}
+
+void ReceiveRequestHistoryModel::rebuildIndex() const
 {
     m_row_by_id.clear();
     m_ids_by_address.clear();
@@ -117,22 +139,60 @@ void ReceiveRequestHistoryModel::rebuildIndex()
         m_row_by_id.insert(entry.id, static_cast<int>(row));
         m_ids_by_address[QString::fromStdString(entry.recipient.address)].push_back(entry.id);
     }
+    m_index_dirty = false;
+    ++m_index_rebuild_count;
 }
 
 void ReceiveRequestHistoryModel::setEntries(std::vector<QmlRecentRequestEntry>&& entries)
 {
-    beginResetModel();
-    m_entries = std::move(entries);
-    std::sort(m_entries.begin(), m_entries.end(),
+    std::sort(entries.begin(), entries.end(),
               [](const QmlRecentRequestEntry& a, const QmlRecentRequestEntry& b) {
                   // Tie-break equal dates on the id so requests created in
                   // the same second keep a deterministic newest-first order.
                   if (a.date != b.date) return a.date > b.date;
                   return a.id > b.id;
               });
-    rebuildIndex();
-    endResetModel();
-    Q_EMIT countChanged();
+
+    // SyncRows requires unique keys. Keep the newest entry if a malformed
+    // wallet store ever contains duplicate request IDs.
+    std::unordered_set<int64_t> seen_ids;
+    seen_ids.reserve(entries.size());
+    entries.erase(std::remove_if(entries.begin(), entries.end(),
+                                 [&seen_ids](const QmlRecentRequestEntry& entry) {
+                                     return !seen_ids.insert(entry.id).second;
+                                 }),
+                  entries.end());
+
+    const int old_count = count();
+    const bool was_in_sync = m_in_sync;
+    const bool was_sync_mutated = m_sync_mutated;
+    m_in_sync = true;
+    m_sync_mutated = false;
+    {
+        const auto reset_sync = qScopeGuard([this, was_in_sync] { m_in_sync = was_in_sync; });
+        listdiff::SyncRows(
+            *this, m_entries, std::move(entries),
+            [](const QmlRecentRequestEntry& entry) { return entry.id; },
+            [](const QmlRecentRequestEntry& a, const QmlRecentRequestEntry& b) {
+                return a.id == b.id
+                    && a.date == b.date
+                    && a.payment_received == b.payment_received
+                    && a.recipient.address == b.recipient.address
+                    && a.recipient.label == b.recipient.label
+                    && a.recipient.amount == b.recipient.amount
+                    && a.recipient.message == b.recipient.message
+                    && a.recipient.noteSelf == b.recipient.noteSelf;
+            });
+    }
+    const bool mutated = m_sync_mutated;
+    m_sync_mutated = was_sync_mutated || mutated;
+    ensureIndex();
+    if (count() != old_count) {
+        Q_EMIT countChanged();
+    }
+    if (!was_in_sync && mutated) {
+        Q_EMIT entriesChanged();
+    }
 }
 
 void ReceiveRequestHistoryModel::prependOrReplace(const QmlRecentRequestEntry& entry)
@@ -144,6 +204,7 @@ void ReceiveRequestHistoryModel::prependOrReplace(const QmlRecentRequestEntry& e
         if (address_changed) rebuildIndex();
         const QModelIndex idx = index(existing);
         Q_EMIT dataChanged(idx, idx);
+        Q_EMIT entriesChanged();
         return;
     }
     beginInsertRows(QModelIndex(), 0, 0);
@@ -151,6 +212,7 @@ void ReceiveRequestHistoryModel::prependOrReplace(const QmlRecentRequestEntry& e
     rebuildIndex();
     endInsertRows();
     Q_EMIT countChanged();
+    Q_EMIT entriesChanged();
 }
 
 bool ReceiveRequestHistoryModel::removeByRequestId(const QString& request_id)
@@ -165,6 +227,7 @@ bool ReceiveRequestHistoryModel::removeByRequestId(const QString& request_id)
     rebuildIndex();
     endRemoveRows();
     Q_EMIT countChanged();
+    Q_EMIT entriesChanged();
     return true;
 }
 
@@ -172,6 +235,7 @@ QVariantList ReceiveRequestHistoryModel::matchingEntriesForAddress(const QString
 {
     QVariantList matches;
     if (address.isEmpty()) return matches;
+    ensureIndex();
     for (const int64_t id : m_ids_by_address.value(address)) {
         matches.append(entryMap(m_entries[indexOfId(id)]));
     }
@@ -182,6 +246,7 @@ std::vector<QmlRecentRequestEntry> ReceiveRequestHistoryModel::entriesForAddress
 {
     std::vector<QmlRecentRequestEntry> matches;
     if (address.isEmpty()) return matches;
+    ensureIndex();
     for (const int64_t id : m_ids_by_address.value(address)) {
         matches.push_back(m_entries[indexOfId(id)]);
     }
@@ -190,6 +255,7 @@ std::vector<QmlRecentRequestEntry> ReceiveRequestHistoryModel::entriesForAddress
 
 QSet<QString> ReceiveRequestHistoryModel::requestAddresses() const
 {
+    ensureIndex();
     QSet<QString> addresses;
     for (auto it = m_ids_by_address.cbegin(); it != m_ids_by_address.cend(); ++it) addresses.insert(it.key());
     return addresses;
