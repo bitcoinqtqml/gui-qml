@@ -21,7 +21,7 @@ SettingsPage {
     property bool standalone: false
 
     readonly property var descriptorsModel: root.wallet ? root.wallet.descriptors : null
-    readonly property var exportItem: {
+    readonly property WalletDescriptorExportItem exportItem: {
         if (!descriptorsModel || root.addressType === "") return null
         const item = descriptorsModel.exportForAddressType(root.addressType)
         return item && item.valid ? item : null

@@ -396,25 +396,29 @@ struct WalletDescriptorsModelForeign {
 struct WalletDescriptorExportItemForeign {
     Q_GADGET
     QML_FOREIGN(WalletDescriptorExportItem)
-    QML_ANONYMOUS
+    QML_NAMED_ELEMENT(WalletDescriptorExportItem)
+    QML_UNCREATABLE("Owned by WalletDescriptorsModel")
 };
 
 struct WalletDescriptorExportListModelForeign {
     Q_GADGET
     QML_FOREIGN(WalletDescriptorExportListModel)
-    QML_ANONYMOUS
+    QML_NAMED_ELEMENT(WalletDescriptorExportListModel)
+    QML_UNCREATABLE("Owned by WalletDescriptorsModel")
 };
 
 struct CoreSettingsModelForeign {
     Q_GADGET
     QML_FOREIGN(CoreSettingsModel)
-    QML_ANONYMOUS
+    QML_NAMED_ELEMENT(CoreSettingsModel)
+    QML_UNCREATABLE("Owned by the application")
 };
 
 struct CoreSettingEntryModelForeign {
     Q_GADGET
     QML_FOREIGN(CoreSettingEntryModel)
-    QML_ANONYMOUS
+    QML_NAMED_ELEMENT(CoreSettingEntryModel)
+    QML_UNCREATABLE("Owned by CoreSettingsModel")
 };
 
 struct GlobalPreferencesForeign {

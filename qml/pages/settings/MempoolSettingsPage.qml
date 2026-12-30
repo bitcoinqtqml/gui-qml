@@ -15,7 +15,7 @@ SettingsPage {
     title: qsTr("Mempool information")
     showBackButton: false
 
-    readonly property var maxMempoolSetting: ApplicationModels.optionsModel.coreSettings.entry("maxmempool")
+    readonly property CoreSettingEntryModel maxMempoolSetting: ApplicationModels.optionsModel.coreSettings.entry("maxmempool")
     property string mempoolSizeError: ""
 
     function formatMegabytes(valueMb) {

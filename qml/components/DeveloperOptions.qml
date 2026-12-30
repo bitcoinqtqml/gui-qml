@@ -13,8 +13,8 @@ ColumnLayout {
     property int surfaceLevel: 0
     property string dbcacheError: ""
     property string scriptThreadsError: ""
-    readonly property var dbcacheSetting: ApplicationModels.optionsModel.coreSettings.entry("dbcache")
-    readonly property var parSetting: ApplicationModels.optionsModel.coreSettings.entry("par")
+    readonly property CoreSettingEntryModel dbcacheSetting: ApplicationModels.optionsModel.coreSettings.entry("dbcache")
+    readonly property CoreSettingEntryModel parSetting: ApplicationModels.optionsModel.coreSettings.entry("par")
 
     spacing: Theme.space.xxl
 

@@ -18,8 +18,8 @@ SettingsPage {
 
     required property var settingsModel
     property bool onboarding: false
-    property var coreSettingsModel: settingsModel.coreSettings
-    readonly property var pruneSetting: coreSettingsModel.entry("prune")
+    property CoreSettingsModel coreSettingsModel: settingsModel.coreSettings
+    readonly property CoreSettingEntryModel pruneSetting: coreSettingsModel.entry("prune")
     property string pruneTargetError: ""
 
     signal pruneTargetCommitted(int target)

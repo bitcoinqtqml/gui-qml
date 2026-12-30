@@ -68,6 +68,7 @@
 #include <qml/models/blockclockhistory.h>
 #include <qml/models/bumptransactionmodel.h>
 #include <qml/models/chainmodel.h>
+#include <qml/models/core_settings_model.h>
 #include <qml/models/debuglogmodel.h>
 #include <qml/models/externalsignermodel.h>
 #include <qml/models/networktraffictower.h>
@@ -84,6 +85,7 @@
 #include <qml/models/rpcconsolemodel.h>
 #include <qml/models/settings_keys.h>
 #include <qml/models/sendrecipient.h>
+#include <qml/models/walletdescriptorsmodel.h>
 #include <qml/models/walletlistmodel.h>
 #include <qml/models/walletqmlmodel.h>
 #include <qml/models/walletqmlmodeltransaction.h>
@@ -405,6 +407,8 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     qmlRegisterType<ActivityFilterProxyModel>("org.bitcoincore.qt", 1, 0, "ActivityFilterProxyModel");
     qmlRegisterUncreatableType<TransactionActivityModel>("org.bitcoincore.qt", 1, 0, "TransactionActivityModel", "Owned by WalletQmlModel");
     qmlRegisterUncreatableType<AddressListModel>("org.bitcoincore.qt", 1, 0, "AddressListModel", "");
+    qmlRegisterUncreatableType<CoreSettingsModel>("org.bitcoincore.qt", 1, 0, "CoreSettingsModel", "Owned by the application");
+    qmlRegisterUncreatableType<CoreSettingEntryModel>("org.bitcoincore.qt", 1, 0, "CoreSettingEntryModel", "Owned by CoreSettingsModel");
     qmlRegisterType<PaymentRequest>("org.bitcoincore.qt", 1, 0, "PaymentRequest");
     qmlRegisterUncreatableType<Transaction>("org.bitcoincore.qt", 1, 0, "Transaction", "");
     qmlRegisterUncreatableType<SendRecipient>("org.bitcoincore.qt", 1, 0, "SendRecipient", "");
@@ -422,6 +426,10 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
                                                           "WalletQmlModelTransaction cannot be instantiated from QML");
     qmlRegisterUncreatableType<WalletListModel>("org.bitcoincore.qt", 1, 0, "WalletListModel",
                                                 "WalletListModel cannot be instantiated from QML");
+    qmlRegisterUncreatableType<WalletDescriptorExportListModel>("org.bitcoincore.qt", 1, 0, "WalletDescriptorExportListModel",
+                                                                "Owned by WalletDescriptorsModel");
+    qmlRegisterUncreatableType<WalletDescriptorExportItem>("org.bitcoincore.qt", 1, 0, "WalletDescriptorExportItem",
+                                                           "Owned by WalletDescriptorsModel");
 #endif
 
     registered = true;

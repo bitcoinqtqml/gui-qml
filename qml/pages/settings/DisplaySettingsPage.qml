@@ -14,7 +14,7 @@ SettingsPage {
     id: root
     objectName: "displaySettingsPage"
     readonly property bool systemReducesMotion: MotionPreference.mode === "reduced"
-    readonly property var languageSetting: ApplicationModels.optionsModel.coreSettings.entry("lang")
+    readonly property CoreSettingEntryModel languageSetting: ApplicationModels.optionsModel.coreSettings.entry("lang")
     title: qsTranslate("SettingsDisplay", "Display")
     showBackButton: false
 

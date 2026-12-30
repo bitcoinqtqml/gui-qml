@@ -3766,7 +3766,7 @@ class MockCoreSettingsModel : public QObject
 public:
     explicit MockCoreSettingsModel(QObject* parent = nullptr) : QObject{parent} {}
 
-    Q_INVOKABLE QObject* entry(const QString& key)
+    Q_INVOKABLE MockCoreSettingEntryModel* entry(const QString& key)
     {
         if (MockCoreSettingEntryModel* existing = m_entries.value(key)) return existing;
         auto* entry = new MockCoreSettingEntryModel{key, *this, this};
@@ -3806,7 +3806,7 @@ public:
     {
         if (!canEdit(QStringLiteral("prune")) || value == m_prune_size_gb || value < 1) return;
         m_prune_size_gb = value;
-        Q_EMIT static_cast<MockCoreSettingEntryModel*>(entry(QStringLiteral("prune")))->valueChanged();
+        Q_EMIT entry(QStringLiteral("prune"))->valueChanged();
         Q_EMIT changed();
     }
     void setProxyEnabled(bool value) { setBool(QStringLiteral("proxy"), m_proxy_enabled, value); }
@@ -3825,7 +3825,7 @@ private:
     {
         if (!canEdit(key) || value == field) return;
         field = value;
-        auto* entry_model = static_cast<MockCoreSettingEntryModel*>(entry(key));
+        auto* entry_model = entry(key);
         Q_EMIT entry_model->valueChanged();
         Q_EMIT entry_model->enabledChanged();
         Q_EMIT changed();
@@ -3836,7 +3836,7 @@ private:
         if (!canEdit(key) || !validateAddress(value).isEmpty()) return false;
         if (value == field) return true;
         field = value;
-        auto* entry_model = static_cast<MockCoreSettingEntryModel*>(entry(key));
+        auto* entry_model = entry(key);
         Q_EMIT entry_model->addressChanged();
         Q_EMIT entry_model->valueChanged();
         Q_EMIT changed();
@@ -4261,8 +4261,8 @@ public:
     Q_INVOKABLE bool commitTorLocation(const QString&) { return true; }
     Q_INVOKABLE bool commitProxyDraft(bool proxy_enabled, const QString& proxy_address,
                                       bool tor_enabled, const QString& tor_address) {
-        auto* proxy_entry = qobject_cast<MockCoreSettingEntryModel*>(m_core_settings.entry(QStringLiteral("proxy")));
-        auto* onion_entry = qobject_cast<MockCoreSettingEntryModel*>(m_core_settings.entry(QStringLiteral("onion")));
+        auto* proxy_entry = m_core_settings.entry(QStringLiteral("proxy"));
+        auto* onion_entry = m_core_settings.entry(QStringLiteral("onion"));
         if (proxy_entry && proxy_entry->canEdit()) {
             const QString trimmed = proxy_address.trimmed();
             if (!trimmed.isEmpty()) proxy_entry->commitAddress(trimmed);
@@ -6996,6 +6996,10 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
         qmlRegisterType<MockActivityFilterProxyModel>("org.bitcoincore.qt", 1, 0, "ActivityFilterProxyModel");
         qmlRegisterUncreatableType<MockTransactionActivityModel>("org.bitcoincore.qt", 1, 0, "TransactionActivityModel", "Test fixture");
         qmlRegisterUncreatableType<MockAddressListModel>("org.bitcoincore.qt", 1, 0, "AddressListModel", "Test stub type");
+        qmlRegisterUncreatableType<MockCoreSettingsModel>("org.bitcoincore.qt", 1, 0, "CoreSettingsModel", "Test stub type");
+        qmlRegisterUncreatableType<MockCoreSettingEntryModel>("org.bitcoincore.qt", 1, 0, "CoreSettingEntryModel", "Test stub type");
+        qmlRegisterUncreatableType<MockWalletDescriptorExportListModel>("org.bitcoincore.qt", 1, 0, "WalletDescriptorExportListModel", "Test stub type");
+        qmlRegisterUncreatableType<MockWalletDescriptorExportItem>("org.bitcoincore.qt", 1, 0, "WalletDescriptorExportItem", "Test stub type");
         qmlRegisterType<MockPaymentRequest>("org.bitcoincore.qt", 1, 0, "PaymentRequest");
         qmlRegisterUncreatableType<MockTransaction>("org.bitcoincore.qt", 1, 0, "Transaction", "Test stub type");
         qmlRegisterUncreatableType<MockSendRecipient>("org.bitcoincore.qt", 1, 0, "SendRecipient", "Test stub type");

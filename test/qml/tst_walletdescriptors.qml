@@ -156,7 +156,7 @@ TestCase {
         compare(findItem(page, "descriptorsType_bech32m").description, "tr(tpubDCVX...if4Vs6Bw)")
         compare(findItem(page, "descriptorsType_bech32").title, segwit.label)
         verify(findItem(page, "descriptorsType_bech32").showsDisclosureIndicator)
-        compare(page.shortDescriptor({scriptName: "sh(wpkh)", xpub: segwit.xpub}), "sh(wpkh(tpubDD7V...gVN1FK5L))")
+        compare(page.shortDescriptor("sh(wpkh)", segwit.xpub), "sh(wpkh(tpubDD7V...gVN1FK5L))")
         compare(findChild(page, "descriptorsTypeList").footerText,
                 "Fingerprint 621f5481. Each descriptor covers receive and change addresses.")
 

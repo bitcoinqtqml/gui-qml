@@ -16,9 +16,9 @@ SettingsPage {
     property var wallet: null
     property var clipboard: Clipboard
     readonly property var descriptorsModel: root.wallet ? root.wallet.descriptors : null
-    readonly property var activeExports: descriptorsModel ? descriptorsModel.activeExports : null
+    readonly property WalletDescriptorExportListModel activeExports: descriptorsModel ? descriptorsModel.activeExports : null
     // Descriptors that no longer give out addresses but may still hold funds.
-    readonly property var inactiveExports: descriptorsModel ? descriptorsModel.inactiveExports : null
+    readonly property WalletDescriptorExportListModel inactiveExports: descriptorsModel ? descriptorsModel.inactiveExports : null
     readonly property int activeCount: activeExports ? activeExports.count : 0
     readonly property int inactiveCount: inactiveExports ? inactiveExports.count : 0
     readonly property int totalCount: activeCount + inactiveCount
@@ -37,10 +37,9 @@ SettingsPage {
     }
 
     // "sh(wpkh)" and a key become "sh(wpkh(tpubDDen...WQTz))".
-    function shortDescriptor(item) {
-        if (!item) return ""
-        const scripts = item.scriptName.replace(/\)/g, "").split("(")
-        return scripts.join("(") + "(" + shortKey(item.xpub) + ")".repeat(scripts.length)
+    function shortDescriptor(scriptName: string, xpub: string): string {
+        const scripts = scriptName.replace(/\)/g, "").split("(")
+        return scripts.join("(") + "(" + shortKey(xpub) + ")".repeat(scripts.length)
     }
 
     DescriptorPrivacyNote {
@@ -78,7 +77,7 @@ SettingsPage {
                 objectName: "descriptorsType_" + descriptorRow.exportId
                 Layout.fillWidth: true
                 title: descriptorRow.label
-                description: root.shortDescriptor({ scriptName: descriptorRow.scriptName, xpub: descriptorRow.xpub })
+                description: root.shortDescriptor(descriptorRow.scriptName, descriptorRow.xpub)
                 showDivider: descriptorRow.index < root.activeCount - 1 || root.inactiveCount > 0
                 showsDisclosureIndicator: true
                 onClicked: root.descriptorRequested(descriptorRow.exportId)
@@ -106,7 +105,7 @@ SettingsPage {
                 Layout.fillWidth: true
                 title: inactiveRow.label
                 //: Shown under an address type in the descriptors list for keys that no longer give out new addresses, such as keys from before a password was set. %1 is a shortened descriptor.
-                description: qsTr("Previous key %1").arg(root.shortDescriptor({ scriptName: inactiveRow.scriptName, xpub: inactiveRow.xpub }))
+                description: qsTr("Previous key %1").arg(root.shortDescriptor(inactiveRow.scriptName, inactiveRow.xpub))
                 showDivider: inactiveRow.index < root.inactiveCount - 1
                 showsDisclosureIndicator: false
                 trailingItem: CopyButton {

@@ -15,7 +15,7 @@ SettingsPage {
     title: qsTr("Choose language")
     backButtonObjectName: "settingsLanguageBack"
 
-    readonly property var languageSetting: ApplicationModels.optionsModel.coreSettings.entry("lang")
+    readonly property CoreSettingEntryModel languageSetting: ApplicationModels.optionsModel.coreSettings.entry("lang")
     readonly property var languages: {
         const all = ApplicationModels.optionsModel.availableLanguages
         if (searchField.text.length === 0) return all
