@@ -350,6 +350,7 @@ private Q_SLOTS:
     void unchangedInactiveTransactionPollsDoNotRebuildRows();
     void feeBumpEligibilityRevalidatesWithoutPollingOrFlowReload();
     void labelChangeWhileInactiveResolvesLazilyOnReactivation();
+    void cancelledRefreshWhileActiveStillRevalidatesOnReactivation();
     void previewActionsCapInlineRowsWhilePreservingFullActionsAndSearch();
     void coalescesFragmentedReceiveRequestSyncIntoSingleRebuild();
 };
@@ -2588,6 +2589,77 @@ void TransactionActivityModelTests::labelChangeWhileInactiveResolvesLazilyOnReac
     QTRY_COMPARE(selected.canBump(), false);
     QCOMPARE(f.state->parent_reads.load(), parent_reads_after_load + 1);
     QCOMPARE(f.state->bump_reads.load(), bump_reads_after_label_resolve + 1);
+}
+
+void TransactionActivityModelTests::cancelledRefreshWhileActiveStillRevalidatesOnReactivation()
+{
+    ManualExecutor executor;
+    auto wallet_impl = std::make_unique<ActivityWallet>();
+    auto* state = wallet_impl.get();
+    const auto tx = MakeTx({{100'000, true}}, {{70'000, false}, {29'000, true, true, 2}}, Time(9, 15));
+    CMutableTransaction parent;
+    parent.vout.emplace_back(100'000, tx.tx->vout[1].scriptPubKey);
+    const QString output_address = Address(tx, 0);
+    const QString input_address = Address(tx, 1);
+    state->flow_parents[tx.tx->vin[0].prevout.hash] = MakeTransactionRef(parent);
+    state->labels[output_address.toStdString()] = "Before cancel";
+    state->labels[input_address.toStdString()] = "Input before cancel";
+    state->put(tx, 0);
+    state->in_mempool[tx.tx->GetHash()] = true;
+    state->can_bump_default = true;
+    auto session = WalletSession::Create(executor, std::move(wallet_impl));
+    WalletQmlModel manual_wallet{session};
+    const auto cleanup = qScopeGuard([&] {
+        manual_wallet.beginShutdown();
+        executor.drainWithGui();
+    });
+    auto* manual_model = manual_wallet.transactionActivityModel();
+    executor.drainWithGui();
+
+    TransactionActivityDetails manual_details;
+    manual_details.setActivityModel(manual_model);
+    manual_details.setTxid(Id(tx));
+    executor.drainWithGui();
+    QCOMPARE(manual_details.detailsLoading(), false);
+    QCOMPARE(manual_details.flow().value("outputs").toList()[0].toMap().value("label").toString(),
+             QStringLiteral("Before cancel"));
+
+    // Label changes while active: step only until the model's label reload emits
+    // detailSourceUpdated and queues the detail resolve, leaving that resolve pending.
+    state->labels[output_address.toStdString()] = "After cancel";
+    state->labels[input_address.toStdString()] = "Input after cancel";
+    Q_EMIT manual_wallet.addressListChanged();
+    QCoreApplication::processEvents();
+    while (!manual_details.detailsLoading() && executor.step()) {
+        QCoreApplication::processEvents();
+    }
+    QVERIFY(manual_details.detailsLoading());
+    QVERIFY(executor.pending() >= size_t{1});
+
+    const int manual_parents_before_cancel = state->parent_reads.load();
+    manual_details.setActive(false);
+    QCOMPARE(manual_details.detailsLoading(), false);
+    executor.drainWithGui();
+    QCOMPARE(state->parent_reads.load(), manual_parents_before_cancel);
+    QCOMPARE(manual_details.flow().value("outputs").toList()[0].toMap().value("label").toString(),
+             QStringLiteral("Before cancel"));
+
+    // Reactivating must still resolve the invalidated details and display the new labels.
+    manual_details.setActive(true);
+    QVERIFY(manual_details.detailsLoading());
+    executor.drainWithGui();
+    QCOMPARE(manual_details.detailsLoading(), false);
+    QCOMPARE(state->parent_reads.load(), manual_parents_before_cancel + 1);
+    QCOMPARE(manual_details.flow().value("outputs").toList()[0].toMap().value("label").toString(),
+             QStringLiteral("After cancel"));
+    QCOMPARE(manual_details.flow().value("inputs").toList()[0].toMap().value("label").toString(),
+             QStringLiteral("Input after cancel"));
+
+    // Subsequent reactivation with no new change does not re-read parents.
+    manual_details.setActive(false);
+    manual_details.setActive(true);
+    executor.drainWithGui();
+    QCOMPARE(state->parent_reads.load(), manual_parents_before_cancel + 1);
 }
 
 void TransactionActivityModelTests::previewActionsCapInlineRowsWhilePreservingFullActionsAndSearch()

@@ -46,12 +46,10 @@ void TransactionActivityDetails::setActivityModel(QAbstractItemModel* model)
             [this](const QSet<QString>& changed_txids, bool reload_all, bool resolve_details) {
                 if (m_txid.isEmpty()) return;
                 if (!reload_all && !changed_txids.contains(m_txid)) return;
-                if (!m_active) {
-                    if (resolve_details) {
-                        m_resolve_stale = true;
-                    }
-                    return;
+                if (resolve_details) {
+                    m_resolve_stale = true;
                 }
+                if (!m_active) return;
                 auto* current_src = source();
                 const bool source_failed = current_src && !current_src->detailSourceLoadError().isEmpty();
                 const bool should_resolve = resolve_details && !source_failed;
@@ -119,6 +117,7 @@ void TransactionActivityDetails::retry()
 {
     if (!m_active || m_txid.isEmpty() || !source()) return;
     m_seen_in_source = false;
+    m_resolve_stale = true;
     m_resolved_missing = false;
     m_resolved_error.clear();
     refreshFromSource(/*request_resolve=*/true);
