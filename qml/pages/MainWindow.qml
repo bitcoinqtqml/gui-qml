@@ -46,7 +46,7 @@ ApplicationWindow {
     property bool preInitOnboardingRanForUi: false
     readonly property bool desktopWalletMode: walletAvailableForUi && appModeDesktopForUi
     readonly property bool waitForPostOnboardingWalletRoute: preInitOnboardingRanForUi && desktopWalletMode
-    property bool postOnboardingWalletRouteResolved: false
+    readonly property bool postOnboardingWalletRouteResolved: postOnboardingWalletRoute.resolved
     property bool shutdownInProgress: false
     property string lastImportingWalletName: ""
     readonly property DesktopWallets activeDesktopShell: main.depth === 1 ? main.currentItem as DesktopWallets : null
@@ -54,7 +54,8 @@ ApplicationWindow {
     readonly property var menuEditTarget: appWindow.editTarget(appWindow.activeFocusItem)
     readonly property var menuWalletManager: appWindow.desktopWalletMode ? ApplicationModels.walletManager : null
     readonly property bool menuNavigationEnabled: main.depth === 1
-        && (!appWindow.waitForPostOnboardingWalletRoute || appWindow.postOnboardingWalletRouteResolved)
+        && !postOnboardingWalletRoute.pending
+        && !postOnboardingWalletRoute.pendingWalletCreation
         && !walletCreationModal.visible
     readonly property bool modalOverlayActive: {
         const overlay = appWindow.Overlay.overlay
@@ -156,26 +157,6 @@ ApplicationWindow {
             return
         }
         walletCreationModal.open()
-    }
-
-    function resolvePostOnboardingWalletRoute() {
-        if (appWindow.postOnboardingWalletRouteResolved) {
-            return
-        }
-        if (!appWindow.waitForPostOnboardingWalletRoute) {
-            return
-        }
-        if (appWindow.shutdownInProgress || !appWindow.activeDesktopShell) {
-            return
-        }
-        if (!ApplicationModels.walletManager.initialized || !ApplicationModels.walletListModel.walletDirLoaded) {
-            return
-        }
-        if (ApplicationModels.walletManager.noWalletsFound) {
-            appWindow.activeDesktopShell.openNode()
-            Qt.callLater(walletCreationModal.openForOnboarding)
-        }
-        appWindow.postOnboardingWalletRouteResolved = true
     }
 
     AppSettings {
@@ -494,13 +475,26 @@ ApplicationWindow {
         nodeWarningsPopup.open()
     }
 
-    Connections {
-        target: appWindow.desktopWalletMode ? ApplicationModels.walletManager : null
-        function onInitializedChanged() {
-            appWindow.resolvePostOnboardingWalletRoute()
-        }
-        function onNoWalletsFoundChanged() {
-            appWindow.resolvePostOnboardingWalletRoute()
+    PostOnboardingWalletRouteController {
+        id: postOnboardingWalletRoute
+        objectName: "postOnboardingWalletRouteController"
+        enabled: appWindow.waitForPostOnboardingWalletRoute
+        shellReady: appWindow.activeDesktopShell !== null
+        shutdownInProgress: appWindow.shutdownInProgress
+        walletManagerInitialized: appWindow.desktopWalletMode
+            && ApplicationModels.walletManager !== null
+            && ApplicationModels.walletManager.initialized
+        walletDirLoaded: appWindow.desktopWalletMode
+            && ApplicationModels.walletListModel !== null
+            && ApplicationModels.walletListModel.walletDirLoaded
+        noWalletsFound: appWindow.desktopWalletMode
+            && ApplicationModels.walletManager !== null
+            && ApplicationModels.walletManager.noWalletsFound
+        walletCreationModalVisible: walletCreationModal.visible
+
+        onOpenWalletCreation: {
+            if (appWindow.activeDesktopShell) appWindow.activeDesktopShell.openNode()
+            walletCreationModal.openForOnboarding()
         }
     }
 
@@ -518,6 +512,7 @@ ApplicationWindow {
             && !ApplicationModels.walletManager.walletLoadInProgress
             && !appWindow.activeDesktopShell.walletSelectionOpen
         modalOverlayActive: appWindow.modalOverlayActive
+            || postOnboardingWalletRoute.pendingWalletCreation
             || (appWindow.activeDesktopShell !== null && appWindow.activeDesktopShell.walletSelectionOpen)
         openWallets: appWindow.desktopWalletMode ? ApplicationModels.walletManager.openWallets : []
         sendVisible: page !== null && page.visible
@@ -535,13 +530,6 @@ ApplicationWindow {
         target: paymentRoute.page
         function onPaymentRequestPaused() {
             paymentRoute.pauseNavigation(paymentRoute.page.wallet)
-        }
-    }
-
-    Connections {
-        target: appWindow.desktopWalletMode ? ApplicationModels.walletListModel : null
-        function onWalletDirLoadedChanged() {
-            appWindow.resolvePostOnboardingWalletRoute()
         }
     }
 
@@ -703,9 +691,6 @@ ApplicationWindow {
         visible = true
         if (appWindow.desktopWalletMode) {
             ApplicationModels.nodeModel.startNodeInitializionThread()
-            if (appWindow.waitForPostOnboardingWalletRoute) {
-                Qt.callLater(appWindow.resolvePostOnboardingWalletRoute)
-            }
         }
     }
 

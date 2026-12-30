@@ -34,7 +34,7 @@ DialogPopup {
         importErrorEntry = false
         if (importErrorPending) {
             importErrorPending = false
-            Qt.callLater(openForImportError)
+            openForImportError()
         }
     }
 

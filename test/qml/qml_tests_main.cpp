@@ -61,6 +61,7 @@
 #include <qml/motionpreference.h>
 #include <qml/controllers/paymenturicontroller.h>
 #include <qml/controllers/peerselectioncontroller.h>
+#include <qml/controllers/postonboardingwalletroutecontroller.h>
 #include <qml/paymenturihandler.h>
 #include <qml/qmlcachepolicy.h>
 #include <qml/qrimageprovider.h>
@@ -6338,6 +6339,7 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
         );
         qmlRegisterType<PaymentUriController>("org.bitcoincore.qt", 1, 0, "PaymentUriController");
         qmlRegisterType<PeerSelectionController>("org.bitcoincore.qt", 1, 0, "PeerSelectionController");
+        qmlRegisterType<PostOnboardingWalletRouteController>("org.bitcoincore.qt", 1, 0, "PostOnboardingWalletRouteController");
         qmlRegisterType<BitcoinAmount>("org.bitcoincore.qt", 1, 0, "BitcoinAmount");
         qmlRegisterType<MockBitcoinAddress>("org.bitcoincore.qt", 1, 0, "BitcoinAddress");
         qmlRegisterType<MockActivityFilterProxyModel>("org.bitcoincore.qt", 1, 0, "ActivityFilterProxyModel");
