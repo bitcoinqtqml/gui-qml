@@ -39,8 +39,20 @@ class TransactionActivityModel : public QAbstractListModel
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     Q_PROPERTY(int transactionCount READ transactionCount NOTIFY countChanged)
     Q_PROPERTY(int requestCount READ requestCount NOTIFY countChanged)
+    Q_PROPERTY(QString detailTxid READ detailTxid NOTIFY detailTxidChanged)
+    Q_PROPERTY(DetailStatus detailStatus READ detailStatus NOTIFY detailStatusChanged)
+    Q_PROPERTY(QVariantMap selectedTransactionDetails READ selectedTransactionDetails NOTIFY transactionDetailsChanged)
 
 public:
+    enum DetailStatus {
+        DetailNone,
+        DetailLoading,
+        DetailReady,
+        DetailError,
+        DetailMissing,
+        DetailRemoved,
+    };
+    Q_ENUM(DetailStatus)
     enum ActivityType {
         Send = int(TransactionActivity::Type::Send),
         Receive = int(TransactionActivity::Type::Receive),
@@ -110,6 +122,9 @@ public:
     int count() const { return rowCount(); }
     int transactionCount() const { return m_transactions.size(); }
     int requestCount() const { return rowCount() - transactionCount(); }
+    QString detailTxid() const { return m_detail_txid; }
+    DetailStatus detailStatus() const { return m_detail_status; }
+    QVariantMap selectedTransactionDetails() const;
 
     Q_INVOKABLE QString rawTransaction(const QString& txid) const;
     Q_INVOKABLE bool hasTransaction(const QString& txid) const;
@@ -122,12 +137,15 @@ public:
     // selected transaction on a worker and emits transactionDetailsChanged.
     Q_INVOKABLE QVariantMap transactionDetails(const QString& txid, bool include_flow = false) const;
     Q_INVOKABLE void requestTransactionDetails(const QString& txid);
+    Q_INVOKABLE void clearTransactionDetails();
     void setDisplayUnit(int unit);
     void stop();
 
 Q_SIGNALS:
     void loadingChanged();
     void countChanged();
+    void detailTxidChanged();
+    void detailStatusChanged();
     // Full details can change without changing any high-level activity role
     // (for example, a previously unknown input's transaction becomes available).
     void transactionDetailsChanged();
@@ -168,10 +186,13 @@ private:
     static bool updateStatus(interfaces::Wallet& wallet, Record& record);
     static void updateLabels(interfaces::Wallet& wallet, Record& record);
     static Snapshot readSnapshot(interfaces::Wallet& wallet, Snapshot snapshot, const Work& work, const std::atomic_bool& cancelled);
+    bool scheduleWork(bool* cleared_error = nullptr);
     void schedule();
     void startWork();
     void poll();
+    void syncRows();
     void rebuildRows();
+    DetailStatus computeDetailStatus() const;
     QString formatAmount(CAmount amount, bool receive) const;
 
     WalletQmlModel* const m_wallet_model;
@@ -186,7 +207,8 @@ private:
     QVariantMap m_detail_flow;
     bool m_detail_flow_resolved{false};
     QMap<QString, QString> m_detail_labels;
-    bool m_detail_can_bump{false}, m_detail_missing{false}, m_details_loading{false};
+    bool m_detail_can_bump{false}, m_detail_missing{false}, m_details_loading{false}, m_detail_was_present{false};
+    DetailStatus m_detail_status{DetailNone};
     Work m_pending;
     std::unique_ptr<execution::AsyncTask> m_read_task;
     quint64 m_generation{0}, m_detail_generation{0};

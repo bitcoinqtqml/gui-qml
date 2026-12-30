@@ -117,6 +117,7 @@ TestCase {
         nodeModel.setBlockSyncActiveForTest(false)
         testTransactionActivityModel.loading = false
         testTransactionActivityModel.loadError = ""
+        testTransactionActivityModel.resetDetailRequests()
         testTransactionActivityModel.setRows(rows())
         testWalletModel.lastLoadedPaymentRequestDetailId = ""
         testWalletModel.lastRemovedRequestId = ""
@@ -1689,5 +1690,226 @@ TestCase {
         // 40 txs x 50 actions = 2,000 total actions; capped at 3 per visible/cached
         // row and cleared on ListView.onPooled, so instantiated items stay tiny.
         verify(actionItems > 0 && actionItems <= 45, "Expected bounded action items, got " + actionItems)
+    }
+
+    function test_detail_replacement_back_navigation_and_no_stale_flash() {
+        const fixture = rows()
+        // Mark "single" as replaced by "receive" so View replacement triggers A -> B via showTransaction.
+        fixture[2].isInactive = true
+        fixture[2].depth = 0
+        fixture[2].status = Transaction.Conflicted
+        fixture[2].replacedByTxid = "receive"
+        testTransactionActivityModel.setRows(fixture)
+
+        Theme.motion.mode = "full"
+        try {
+            const page = createPage()
+            const observedCurrentTxidsDuringReplace = []
+            let droppedToListDuringReplace = false
+            let replacing = false
+            const depthConn = function() {
+                if (replacing && page.depth !== 2) droppedToListDuringReplace = true
+            }
+            const currentItemConn = function() {
+                if (replacing && page.currentItem) {
+                    observedCurrentTxidsDuringReplace.push(page.currentItem.txid || page.currentItem.objectName)
+                }
+            }
+            page.depthChanged.connect(depthConn)
+            page.currentItemChanged.connect(currentItemConn)
+            try {
+                // Open A ("single")
+                page.navigateToTransaction("single")
+                tryCompare(page, "depth", 2)
+                const pageA = page.currentItem
+                verify(pageA !== null)
+                compare(pageA.txid, "single")
+                compare(pageA.amount, "0.00075800 BTC")
+                compare(testTransactionActivityModel.detailTxid, "single")
+                compare(testTransactionActivityModel.detailRequestHistory(), ["single"])
+                compare(testTransactionActivityModel.clearDetailsCalls(), 0)
+
+                // Replace A -> B via TransactionDetail's "View replacement" banner (declarative Connections).
+                replacing = true
+                const replacedButton = findChild(pageA, "replacedBannerPrimaryButton")
+                verify(replacedButton !== null)
+                replacedButton.clicked()
+                replacing = false
+
+                verify(!droppedToListDuringReplace)
+                compare(observedCurrentTxidsDuringReplace, ["receive"])
+                compare(page.depth, 2)
+                const pageB = page.currentItem
+                verify(pageB !== null && pageB !== pageA)
+                compare(pageB.txid, "receive")
+                compare(pageB.amount, "+0.01800000 BTC")
+                // Old page A must retain A's identity while deactivating, never showing B.
+                compare(pageA.txid, "single")
+                compare(pageA.amount, "0.00075800 BTC")
+                // Replacement must never clear details between A and B.
+                compare(testTransactionActivityModel.detailTxid, "receive")
+                compare(testTransactionActivityModel.detailRequestHistory(), ["single", "receive"])
+                compare(testTransactionActivityModel.clearDetailsCalls(), 0)
+                tryCompare(page, "busy", false)
+
+                // Same-ID navigation updates outputIndex in place without replacing or clearing.
+                page.navigateToTransaction("receive", 1)
+                compare(page.depth, 2)
+                compare(page.currentItem, pageB)
+                compare(pageB.outputIndex, 1)
+                compare(testTransactionActivityModel.detailTxid, "receive")
+                compare(testTransactionActivityModel.detailRequestHistory(), ["single", "receive"])
+
+                // Live refresh updates the open detail reactively without replacing the page.
+                const refreshed = rows()
+                refreshed[0].depth = 9
+                refreshed[0].amount = "+0.01900000 BTC"
+                testTransactionActivityModel.setRows(refreshed)
+                compare(page.currentItem, pageB)
+                compare(pageB.depth, 9)
+                compare(pageB.amount, "+0.01900000 BTC")
+
+                // Explicit back button returns to list and synchronously clears detail selection (no wait needed).
+                const backButton = findChild(pageB, "activityDetailsBackButton")
+                verify(backButton !== null)
+                mouseClick(backButton)
+                compare(page.depth, 1)
+                compare(page.currentItem.objectName, "activityPage")
+                compare(testTransactionActivityModel.detailTxid, "")
+                compare(testTransactionActivityModel.detailRequestHistory(), ["single", "receive", ""])
+                tryCompare(page, "busy", false)
+            } finally {
+                page.depthChanged.disconnect(depthConn)
+                page.currentItemChanged.disconnect(currentItemConn)
+            }
+        } finally {
+            Theme.motion.resetMode()
+        }
+    }
+
+    function test_disappearing_transaction_pops_cleanly_and_clears_selection() {
+        // First confirm the mock preserves production's contract: when a previously
+        // present transaction disappears, detailStatus becomes DetailRemoved even
+        // though selectedTransactionDetails still carries txid and an error message.
+        testTransactionActivityModel.requestTransactionDetails("batch")
+        compare(testTransactionActivityModel.detailStatus, TransactionActivityModel.DetailReady)
+        testTransactionActivityModel.setRows(rows().filter(function(entry) { return entry.txid !== "batch" }))
+        compare(testTransactionActivityModel.detailStatus, TransactionActivityModel.DetailRemoved)
+        compare(testTransactionActivityModel.selectedTransactionDetails.txid, "batch")
+        verify(testTransactionActivityModel.selectedTransactionDetails.detailsError.length > 0)
+        testTransactionActivityModel.resetDetailRequests()
+        testTransactionActivityModel.setRows(rows())
+
+        const page = createPage()
+        testTransactionActivityModel.resetDetailLookupCalls()
+        page.navigateToTransaction("batch")
+        tryCompare(page, "depth", 2)
+        compare(page.currentItem.txid, "batch")
+        compare(testTransactionActivityModel.detailTxid, "batch")
+        compare(testTransactionActivityModel.detailStatus, TransactionActivityModel.DetailReady)
+        compare(testTransactionActivityModel.detailLookupCalls(), 0)
+
+        // Normal refreshes update the detail page via selectedTransactionDetails without
+        // ActivityList rebuilding the detail map via transactionDetails().
+        const updated = rows()
+        updated[3].depth = 15
+        testTransactionActivityModel.setRows(updated)
+        compare(page.depth, 2)
+        compare(page.currentItem.depth, 15)
+        compare(testTransactionActivityModel.detailLookupCalls(), 0)
+
+        // Removing the open transaction triggers DetailRemoved and pops cleanly
+        // back to the list while clearing detail selection synchronously.
+        testTransactionActivityModel.setRows(rows().filter(function(entry) { return entry.txid !== "batch" }))
+        compare(page.depth, 1)
+        compare(page.currentItem.objectName, "activityPage")
+        compare(testTransactionActivityModel.detailTxid, "")
+        compare(testTransactionActivityModel.detailStatus, TransactionActivityModel.DetailNone)
+        compare(testTransactionActivityModel.detailLookupCalls(), 0)
+    }
+
+    function test_initial_loading_missing_id_and_retryable_errors_do_not_pop() {
+        const page = createPage()
+
+        // 1. Initial lookup still loading (transaction not yet in rows) stays open, then populates.
+        page.navigateToTransaction("pending-new")
+        tryCompare(page, "depth", 2)
+        compare(page.currentItem.txid, "pending-new")
+        compare(testTransactionActivityModel.detailStatus, TransactionActivityModel.DetailLoading)
+        compare(page.currentItem.detailsLoading, true)
+        verify(findChild(page.currentItem, "transactionDetailsLoading").visible)
+        compare(page.currentItem.detailsError, "")
+
+        const withNew = rows()
+        withNew.push(row({activityId: "tx:pending-new", txid: "pending-new", label: "Fresh send", amount: "0.00050000 BTC"}))
+        testTransactionActivityModel.setRows(withNew)
+        compare(page.depth, 2)
+        compare(testTransactionActivityModel.detailStatus, TransactionActivityModel.DetailReady)
+        compare(page.currentItem.detailsLoading, false)
+        compare(page.currentItem.amount, "0.00050000 BTC")
+
+        // 2. Retryable error on a previously loaded transaction stays open with Try again.
+        testTransactionActivityModel.finishDetailLookupError("Wallet activity could not be loaded. Please try again.")
+        compare(page.depth, 2)
+        compare(testTransactionActivityModel.detailStatus, TransactionActivityModel.DetailError)
+        compare(page.currentItem.detailsError, "Wallet activity could not be loaded. Please try again.")
+        const errorBanner = findChild(page.currentItem, "transactionDetailsError")
+        verify(errorBanner !== null && errorBanner.shown)
+        // Clicking Try again re-requests details and clears the error.
+        errorBanner.actionTriggered()
+        compare(page.depth, 2)
+        compare(testTransactionActivityModel.detailStatus, TransactionActivityModel.DetailReady)
+        compare(page.currentItem.detailsError, "")
+
+        // Return to list before exercising initial missing-ID and initial retryable error.
+        page.returnToList()
+        compare(page.depth, 1)
+
+        // 3. Initial missing-ID lookup stays open with error banner instead of popping.
+        page.navigateToTransaction("never-existed")
+        tryCompare(page, "depth", 2)
+        compare(testTransactionActivityModel.detailStatus, TransactionActivityModel.DetailLoading)
+        testTransactionActivityModel.finishDetailLookupMissing()
+        compare(page.depth, 2)
+        compare(testTransactionActivityModel.detailStatus, TransactionActivityModel.DetailMissing)
+        compare(page.currentItem.detailsLoading, false)
+        verify(page.currentItem.detailsError.length > 0)
+        verify(findChild(page.currentItem, "transactionDetailsError").shown)
+
+        // 4. Retryable error on initial lookup stays open and can retry into DetailLoading.
+        page.returnToList()
+        compare(page.depth, 1)
+        page.navigateToTransaction("transient-error")
+        tryCompare(page, "depth", 2)
+        compare(testTransactionActivityModel.detailStatus, TransactionActivityModel.DetailLoading)
+        testTransactionActivityModel.finishDetailLookupError("Wallet activity could not be loaded. Please try again.")
+        compare(page.depth, 2)
+        compare(testTransactionActivityModel.detailStatus, TransactionActivityModel.DetailError)
+        verify(findChild(page.currentItem, "transactionDetailsError").shown)
+        findChild(page.currentItem, "transactionDetailsError").actionTriggered()
+        compare(page.depth, 2)
+        compare(testTransactionActivityModel.detailStatus, TransactionActivityModel.DetailLoading)
+        compare(page.currentItem.detailsLoading, true)
+        compare(page.currentItem.detailsError, "")
+    }
+
+    function test_direct_pop_and_wallet_switch_clear_detail_selection_synchronously() {
+        const page = createPage()
+        page.navigateToTransaction("single")
+        tryCompare(page, "depth", 2)
+        compare(testTransactionActivityModel.detailTxid, "single")
+
+        // Direct pop() still clears detail selection synchronously without deferred cleanup.
+        page.pop()
+        compare(page.depth, 1)
+        compare(testTransactionActivityModel.detailTxid, "")
+
+        // Switching wallets while a detail is open clears the departing wallet's selection.
+        page.navigateToTransaction("receive")
+        tryCompare(page, "depth", 2)
+        compare(testTransactionActivityModel.detailTxid, "receive")
+        page.wallet = testSecondWalletModel
+        compare(page.depth, 1)
+        compare(testTransactionActivityModel.detailTxid, "")
     }
 }

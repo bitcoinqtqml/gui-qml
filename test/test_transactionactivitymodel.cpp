@@ -101,6 +101,7 @@ public:
     bool can_bump_default{true};
     std::atomic_bool blocking_read_on_gui{false};
     std::atomic_bool fail_history{false};
+    std::atomic_bool fail_tx_read{false};
     std::shared_ptr<ReadGate> history_gate, parent_gate, bump_gate;
     void blockingRead() { if (QThread::currentThread() == qApp->thread()) blocking_read_on_gui = true; }
     bool external_signer{false};
@@ -139,6 +140,7 @@ public:
         blockingRead();
         ++snapshots;
         snapshot_on_worker |= QThread::currentThread() != qApp->thread();
+        if (fail_tx_read) throw std::runtime_error("wallet tx read failed");
         const auto it = transactions.find(id);
         return it == transactions.end() ? interfaces::WalletTx{} : it->second;
     }
@@ -299,6 +301,12 @@ class TransactionActivityModelTests : public QObject
 private Q_SLOTS:
     void historyReadsLeaveTheEventLoopFreeAndDiscardStaleSnapshots();
     void detailReadsDiscardPreviousSelectionsAndHandleMissingTransactions();
+    void detailSelectionABClearDiscardsLateAResult();
+    void detailSelectionClearBeforeDispatchSettlesLoading();
+    void detailSelectionHandlesMissingTxidAndIdempotentClear();
+    void detailSelectionRemovedTransactionTransitionsToDetailRemoved();
+    void detailSelectionInitialMissingAndRetryableErrorsStayDistinctFromRemoved();
+    void detailSelectionSameIdUpdateRefreshesWithoutClearingSelection();
     void largeDetailPreviewDoesNotWaitForInputReads();
     void bumpEligibilityIsOnlyReadForTheSelectedTransaction();
     void deletingWalletDoesNotWaitForActivityReads();
@@ -454,6 +462,468 @@ void TransactionActivityModelTests::detailReadsDiscardPreviousSelectionsAndHandl
     Wait(model);
     QVERIFY(!model->transactionDetails(QString(64, '0'), true).value("detailsError").toString().isEmpty());
     QVERIFY(!f.state->blocking_read_on_gui);
+}
+
+void TransactionActivityModelTests::detailSelectionABClearDiscardsLateAResult()
+{
+    ManualExecutor executor;
+    auto wallet_impl = std::make_unique<ActivityWallet>();
+    auto* state = wallet_impl.get();
+    const auto a = MakeTx({{50'000, true}}, {{49'000, false}});
+    const auto b = MakeTx({{60'000, true}}, {{59'000, false, false, 2}});
+    state->put(a);
+    state->put(b);
+    auto session = WalletSession::Create(executor, std::move(wallet_impl));
+    WalletQmlModel wallet{session};
+    const auto cleanup = qScopeGuard([&] {
+        wallet.beginShutdown();
+        executor.drain();
+        QCoreApplication::processEvents();
+    });
+    auto* model = wallet.transactionActivityModel();
+    const auto flush_all = [&] {
+        QCoreApplication::processEvents();
+        executor.drain();
+        QCoreApplication::processEvents();
+    };
+    flush_all();
+    QCOMPARE(model->rowCount(), 2);
+    QCOMPARE(model->detailTxid(), QString{});
+
+    const int parent_reads_before = state->parent_reads.load();
+    model->requestTransactionDetails(Id(a));
+    QCOMPARE(model->detailTxid(), Id(a));
+    QVERIFY(model->transactionDetails(Id(a), true).value("detailsLoading").toBool());
+    // Dispatch startWork -> worker runs A, but its GUI finish callback stays queued.
+    QCoreApplication::processEvents();
+    QVERIFY(executor.step());
+    QCOMPARE(state->parent_reads.load(), parent_reads_before + 1);
+
+    // Switch A -> B -> clear before A's late result reaches the GUI thread.
+    model->requestTransactionDetails(Id(b));
+    QCOMPARE(model->detailTxid(), Id(b));
+    QVERIFY(model->transactionDetails(Id(b), true).value("detailsLoading").toBool());
+    QVERIFY(model->transactionDetails(Id(b), true).value("rawTransaction").toString().isEmpty());
+
+    model->clearTransactionDetails();
+    QCOMPARE(model->detailTxid(), QString{});
+    QVERIFY(model->transactionDetails(QString{}, true).isEmpty());
+
+    QSignalSpy details_changed{model, &Model::transactionDetailsChanged};
+    QSignalSpy txid_changed{model, &Model::detailTxidChanged};
+    QSignalSpy status_changed{model, &Model::detailStatusChanged};
+
+    // Deliver late A result; it must be discarded with no spurious signals or follow-up B read.
+    flush_all();
+    QCOMPARE(model->detailTxid(), QString{});
+    QCOMPARE(model->detailStatus(), Model::DetailNone);
+    QVERIFY(model->selectedTransactionDetails().isEmpty());
+    QCOMPARE(details_changed.count(), 0);
+    QCOMPARE(txid_changed.count(), 0);
+    QCOMPARE(status_changed.count(), 0);
+    QCOMPARE(state->parent_reads.load(), parent_reads_before + 1);
+    QVERIFY(!model->transactionDetails(Id(a), true).contains("flow"));
+    QVERIFY(!model->transactionDetails(Id(a), true).contains("rawTransaction"));
+    QVERIFY(!model->transactionDetails(Id(b), true).contains("flow"));
+    QVERIFY(!model->transactionDetails(Id(b), true).contains("rawTransaction"));
+    QVERIFY(model->transactionDetails(QString{}, true).isEmpty());
+}
+
+void TransactionActivityModelTests::detailSelectionClearBeforeDispatchSettlesLoading()
+{
+    ManualExecutor executor;
+    auto wallet_impl = std::make_unique<ActivityWallet>();
+    auto* state = wallet_impl.get();
+    const auto a = MakeTx({{50'000, true}}, {{49'000, false}});
+    const auto b = MakeTx({{60'000, true}}, {{59'000, false, false, 2}});
+    state->put(a);
+    state->put(b);
+    auto session = WalletSession::Create(executor, std::move(wallet_impl));
+    WalletQmlModel wallet{session};
+    const auto cleanup = qScopeGuard([&] {
+        wallet.beginShutdown();
+        executor.drain();
+        QCoreApplication::processEvents();
+    });
+    auto* model = wallet.transactionActivityModel();
+    const auto flush_all = [&] {
+        QCoreApplication::processEvents();
+        executor.drain();
+        QCoreApplication::processEvents();
+    };
+    flush_all();
+    QVERIFY(!model->loading());
+    QCOMPARE(executor.pending(), size_t{0});
+
+    // 1. From idle: request A then immediately clear before dispatch must settle loading.
+    QSignalSpy loading_changed{model, &Model::loadingChanged};
+    const int parent_reads_before = state->parent_reads.load();
+    model->requestTransactionDetails(Id(a));
+    QVERIFY(model->loading());
+    QCOMPARE(loading_changed.count(), 1);
+
+    model->clearTransactionDetails();
+    QVERIFY(!model->loading());
+    QCOMPARE(model->detailTxid(), QString{});
+    QCOMPARE(model->detailStatus(), Model::DetailNone);
+    QCOMPARE(loading_changed.count(), 2);
+
+    // Queued startWork runs with empty pending work: no worker job and no extra signals.
+    QCoreApplication::processEvents();
+    QCOMPARE(executor.pending(), size_t{0});
+    QVERIFY(!model->loading());
+    QCOMPARE(loading_changed.count(), 2);
+    QCOMPARE(state->parent_reads.load(), parent_reads_before);
+
+    // 2. Preserve loading when another read is already running in the executor.
+    loading_changed.clear();
+    model->reload();
+    QVERIFY(model->loading());
+    QCoreApplication::processEvents(); // Dispatches reload to ManualExecutor.
+    QCOMPARE(executor.pending(), size_t{1});
+    model->requestTransactionDetails(Id(a));
+    model->clearTransactionDetails();
+    QVERIFY(model->loading());
+    QCOMPARE(model->detailTxid(), QString{});
+    flush_all();
+    QVERIFY(!model->loading());
+    QCOMPARE(state->parent_reads.load(), parent_reads_before);
+
+    // 3. Preserve loading when other pending (undispatched) work remains.
+    loading_changed.clear();
+    const int status_reads_before = state->status_reads.load();
+    model->refreshStatuses();
+    model->requestTransactionDetails(Id(a));
+    model->clearTransactionDetails();
+    QVERIFY(model->loading());
+    flush_all();
+    QVERIFY(!model->loading());
+    QVERIFY(state->status_reads.load() > status_reads_before);
+    QCOMPARE(state->parent_reads.load(), parent_reads_before);
+
+    // 4. Request A -> clear -> request B all before dispatch still runs B and settles cleanly.
+    loading_changed.clear();
+    model->requestTransactionDetails(Id(a));
+    QVERIFY(model->loading());
+    model->clearTransactionDetails();
+    QVERIFY(!model->loading());
+    model->requestTransactionDetails(Id(b));
+    QVERIFY(model->loading());
+    flush_all();
+    QVERIFY(!model->loading());
+    QCOMPARE(model->detailTxid(), Id(b));
+    QCOMPARE(model->detailStatus(), Model::DetailReady);
+    QCOMPARE(model->selectedTransactionDetails().value("rawTransaction").toString(),
+             QString::fromStdString(EncodeHexTx(*b.tx)));
+}
+
+void TransactionActivityModelTests::detailSelectionHandlesMissingTxidAndIdempotentClear()
+{
+    ManualExecutor executor;
+    auto wallet_impl = std::make_unique<ActivityWallet>();
+    auto* state = wallet_impl.get();
+    const auto a = MakeTx({{50'000, true}}, {{49'000, false}});
+    state->put(a);
+    auto session = WalletSession::Create(executor, std::move(wallet_impl));
+    WalletQmlModel wallet{session};
+    const auto cleanup = qScopeGuard([&] {
+        wallet.beginShutdown();
+        executor.drain();
+        QCoreApplication::processEvents();
+    });
+    auto* model = wallet.transactionActivityModel();
+    const auto flush_all = [&] {
+        QCoreApplication::processEvents();
+        executor.drain();
+        QCoreApplication::processEvents();
+    };
+    flush_all();
+
+    QCOMPARE(model->detailTxid(), QString{});
+    QCOMPARE(model->detailStatus(), Model::DetailNone);
+    QVERIFY(model->selectedTransactionDetails().isEmpty());
+    QVERIFY(model->transactionDetails(QString{}, true).isEmpty());
+
+    // Clearing an already-empty selection is a no-op.
+    QSignalSpy txid_changed{model, &Model::detailTxidChanged};
+    QSignalSpy status_changed{model, &Model::detailStatusChanged};
+    QSignalSpy details_changed{model, &Model::transactionDetailsChanged};
+    model->clearTransactionDetails();
+    QCOMPARE(txid_changed.count(), 0);
+    QCOMPARE(status_changed.count(), 0);
+    QCOMPARE(details_changed.count(), 0);
+
+    // Selecting a missing txid reports DetailLoading, then DetailMissing (not DetailRemoved).
+    const QString missing_txid(64, QLatin1Char('a'));
+    QStringList signal_order;
+    connect(model, &Model::detailTxidChanged, model, [&] { signal_order.append(QStringLiteral("txid")); });
+    connect(model, &Model::detailStatusChanged, model, [&] { signal_order.append(QStringLiteral("status")); });
+    connect(model, &Model::transactionDetailsChanged, model, [&] { signal_order.append(QStringLiteral("details")); });
+
+    model->requestTransactionDetails(missing_txid);
+    QCOMPARE(model->detailTxid(), missing_txid);
+    QCOMPARE(model->detailStatus(), Model::DetailLoading);
+    QCOMPARE(signal_order, (QStringList{QStringLiteral("txid"), QStringLiteral("status"), QStringLiteral("details")}));
+    QVERIFY(model->selectedTransactionDetails().value("detailsLoading").toBool());
+    QVERIFY(model->selectedTransactionDetails().value("detailsError").toString().isEmpty());
+
+    flush_all();
+    QCOMPARE(model->detailTxid(), missing_txid);
+    QCOMPARE(model->detailStatus(), Model::DetailMissing);
+    QVERIFY(!model->hasTransaction(missing_txid));
+    QCOMPARE(model->selectedTransactionDetails().value("detailsLoading").toBool(), false);
+    QVERIFY(!model->selectedTransactionDetails().value("detailsError").toString().isEmpty());
+
+    // Explicit clear emits detailTxidChanged before detailStatusChanged and transactionDetailsChanged.
+    signal_order.clear();
+    model->clearTransactionDetails();
+    QCOMPARE(model->detailTxid(), QString{});
+    QCOMPARE(model->detailStatus(), Model::DetailNone);
+    QCOMPARE(signal_order, (QStringList{QStringLiteral("txid"), QStringLiteral("status"), QStringLiteral("details")}));
+    QVERIFY(model->selectedTransactionDetails().isEmpty());
+    QVERIFY(model->transactionDetails(missing_txid, true).isEmpty());
+    QVERIFY(model->transactionDetails(QString{}, true).isEmpty());
+
+    // Empty requestTransactionDetails delegates to clearTransactionDetails cleanly.
+    model->requestTransactionDetails(Id(a));
+    flush_all();
+    QCOMPARE(model->detailTxid(), Id(a));
+    QCOMPARE(model->detailStatus(), Model::DetailReady);
+    model->requestTransactionDetails(QString{});
+    QCOMPARE(model->detailTxid(), QString{});
+    QCOMPARE(model->detailStatus(), Model::DetailNone);
+    QVERIFY(model->selectedTransactionDetails().isEmpty());
+    QVERIFY(!model->transactionDetails(Id(a), true).contains("flow"));
+}
+
+void TransactionActivityModelTests::detailSelectionRemovedTransactionTransitionsToDetailRemoved()
+{
+    ManualExecutor executor;
+    auto wallet_impl = std::make_unique<ActivityWallet>();
+    auto* state = wallet_impl.get();
+    const auto a = MakeTx({{50'000, true}}, {{49'000, false}});
+    const auto b = MakeTx({{60'000, true}}, {{59'000, false, false, 2}});
+    const auto c = MakeTx({{70'000, true}}, {{69'000, false, false, 3}});
+    state->put(a);
+    state->put(b);
+    auto session = WalletSession::Create(executor, std::move(wallet_impl));
+    WalletQmlModel wallet{session};
+    const auto cleanup = qScopeGuard([&] {
+        wallet.beginShutdown();
+        executor.drain();
+        QCoreApplication::processEvents();
+    });
+    auto* model = wallet.transactionActivityModel();
+    const auto flush_all = [&] {
+        QCoreApplication::processEvents();
+        executor.drain();
+        QCoreApplication::processEvents();
+    };
+    flush_all();
+
+    // 1. Load A -> remove A from wallet -> reload() transitions DetailReady -> DetailRemoved.
+    model->requestTransactionDetails(Id(a));
+    flush_all();
+    QCOMPARE(model->detailStatus(), Model::DetailReady);
+    QCOMPARE(model->selectedTransactionDetails().value("txid").toString(), Id(a));
+    QCOMPARE(model->selectedTransactionDetails().value("rawTransaction").toString(),
+             QString::fromStdString(EncodeHexTx(*a.tx)));
+
+    QSignalSpy status_changed{model, &Model::detailStatusChanged};
+    state->transactions.erase(a.tx->GetHash());
+    model->reload();
+    flush_all();
+
+    QCOMPARE(model->detailTxid(), Id(a));
+    QCOMPARE(model->detailStatus(), Model::DetailRemoved);
+    QCOMPARE(status_changed.count(), 1);
+    QVERIFY(!model->hasTransaction(Id(a)));
+    // selectedTransactionDetails still retains txid and reports unavailable error;
+    // observers rely on detailStatus == DetailRemoved rather than an empty txid.
+    const auto removed = model->selectedTransactionDetails();
+    QCOMPARE(removed.value("txid").toString(), Id(a));
+    QCOMPARE(removed.value("detailsLoading").toBool(), false);
+    QVERIFY(!removed.value("detailsError").toString().isEmpty());
+
+    model->clearTransactionDetails();
+    QCOMPARE(model->detailTxid(), QString{});
+    QCOMPARE(model->detailStatus(), Model::DetailNone);
+    QVERIFY(model->selectedTransactionDetails().isEmpty());
+
+    // 2. Load B -> remove B -> CT_DELETED notification also transitions DetailReady -> DetailRemoved.
+    model->requestTransactionDetails(Id(b));
+    flush_all();
+    QCOMPARE(model->detailStatus(), Model::DetailReady);
+    status_changed.clear();
+    state->transactions.erase(b.tx->GetHash());
+    Q_EMIT wallet.transactionChanged(Id(b), CT_DELETED);
+    flush_all();
+    QCOMPARE(model->detailStatus(), Model::DetailRemoved);
+    QCOMPARE(status_changed.count(), 1);
+    model->clearTransactionDetails();
+
+    // 3. Transaction opened before its notification (DetailLoading -> DetailReady) still
+    //    transitions to DetailRemoved if it later disappears on refresh.
+    state->put(c);
+    model->requestTransactionDetails(Id(c));
+    QCOMPARE(model->detailStatus(), Model::DetailLoading);
+    flush_all();
+    QCOMPARE(model->detailStatus(), Model::DetailReady);
+    status_changed.clear();
+    state->transactions.erase(c.tx->GetHash());
+    model->reload();
+    flush_all();
+    QCOMPARE(model->detailStatus(), Model::DetailRemoved);
+    QCOMPARE(status_changed.count(), 1);
+}
+
+void TransactionActivityModelTests::detailSelectionInitialMissingAndRetryableErrorsStayDistinctFromRemoved()
+{
+    ManualExecutor executor;
+    auto wallet_impl = std::make_unique<ActivityWallet>();
+    auto* state = wallet_impl.get();
+    const auto a = MakeTx({{50'000, true}}, {{49'000, false}});
+    const auto b = MakeTx({{60'000, true}}, {{59'000, false, false, 2}});
+    state->put(a);
+    auto session = WalletSession::Create(executor, std::move(wallet_impl));
+    WalletQmlModel wallet{session};
+    const auto cleanup = qScopeGuard([&] {
+        wallet.beginShutdown();
+        executor.drain();
+        QCoreApplication::processEvents();
+    });
+    auto* model = wallet.transactionActivityModel();
+    const auto flush_all = [&] {
+        QCoreApplication::processEvents();
+        executor.drain();
+        QCoreApplication::processEvents();
+    };
+    flush_all();
+
+    // 1. Initial lookup of a never-present txid stays DetailLoading -> DetailMissing, never DetailRemoved.
+    const QString missing_txid(64, QLatin1Char('b'));
+    model->requestTransactionDetails(missing_txid);
+    QCOMPARE(model->detailStatus(), Model::DetailLoading);
+    flush_all();
+    QCOMPARE(model->detailStatus(), Model::DetailMissing);
+    QVERIFY(!model->selectedTransactionDetails().value("detailsError").toString().isEmpty());
+    // Retrying an initial missing ID goes back to DetailLoading -> DetailMissing.
+    model->requestTransactionDetails(missing_txid);
+    QCOMPARE(model->detailStatus(), Model::DetailLoading);
+    flush_all();
+    QCOMPARE(model->detailStatus(), Model::DetailMissing);
+    model->clearTransactionDetails();
+
+    // 2. Retryable read failure during initial lookup -> DetailError (not DetailRemoved or DetailMissing).
+    state->put(b);
+    state->fail_tx_read = true;
+    model->requestTransactionDetails(Id(b));
+    QCOMPARE(model->detailStatus(), Model::DetailLoading);
+    flush_all();
+    QCOMPARE(model->detailStatus(), Model::DetailError);
+    QVERIFY(!model->loadError().isEmpty());
+    QCOMPARE(model->selectedTransactionDetails().value("detailsError").toString(), model->loadError());
+    QCOMPARE(model->selectedTransactionDetails().value("detailsLoading").toBool(), false);
+    // Retrying once the read succeeds resolves to DetailReady.
+    state->fail_tx_read = false;
+    model->requestTransactionDetails(Id(b));
+    QCOMPARE(model->detailStatus(), Model::DetailLoading);
+    QVERIFY(model->loadError().isEmpty());
+    flush_all();
+    QCOMPARE(model->detailStatus(), Model::DetailReady);
+    QVERIFY(model->selectedTransactionDetails().value("detailsError").toString().isEmpty());
+    QCOMPARE(model->selectedTransactionDetails().value("rawTransaction").toString(),
+             QString::fromStdString(EncodeHexTx(*b.tx)));
+
+    // 3. Retryable read failure on an already-loaded transaction -> DetailError (not DetailRemoved)
+    //    while preserving cached data, and retry recovers cleanly.
+    state->fail_history = true;
+    model->reload();
+    flush_all();
+    QCOMPARE(model->detailStatus(), Model::DetailError);
+    QCOMPARE(model->selectedTransactionDetails().value("detailsError").toString(), model->loadError());
+    QCOMPARE(model->selectedTransactionDetails().value("rawTransaction").toString(),
+             QString::fromStdString(EncodeHexTx(*b.tx)));
+
+    state->fail_history = false;
+    model->requestTransactionDetails(Id(b));
+    QCOMPARE(model->detailStatus(), Model::DetailReady);
+    QVERIFY(model->selectedTransactionDetails().value("detailsLoading").toBool());
+    QVERIFY(model->selectedTransactionDetails().value("detailsError").toString().isEmpty());
+    flush_all();
+    QCOMPARE(model->detailStatus(), Model::DetailReady);
+    QCOMPARE(model->selectedTransactionDetails().value("detailsLoading").toBool(), false);
+    QVERIFY(model->selectedTransactionDetails().value("detailsError").toString().isEmpty());
+}
+
+void TransactionActivityModelTests::detailSelectionSameIdUpdateRefreshesWithoutClearingSelection()
+{
+    ManualExecutor executor;
+    auto wallet_impl = std::make_unique<ActivityWallet>();
+    auto* state = wallet_impl.get();
+    const auto a = MakeTx({{50'000, true}}, {{49'000, false}});
+    state->put(a, 0);
+    state->can_bump_default = true;
+    auto session = WalletSession::Create(executor, std::move(wallet_impl));
+    WalletQmlModel wallet{session};
+    const auto cleanup = qScopeGuard([&] {
+        wallet.beginShutdown();
+        executor.drain();
+        QCoreApplication::processEvents();
+    });
+    auto* model = wallet.transactionActivityModel();
+    const auto flush_all = [&] {
+        QCoreApplication::processEvents();
+        executor.drain();
+        QCoreApplication::processEvents();
+    };
+    flush_all();
+
+    model->requestTransactionDetails(Id(a));
+    flush_all();
+    const auto initial = model->selectedTransactionDetails();
+    QCOMPARE(model->detailTxid(), Id(a));
+    QCOMPARE(model->detailStatus(), Model::DetailReady);
+    QCOMPARE(initial.value("depth").toInt(), 0);
+    QCOMPARE(initial.value("canBump").toBool(), true);
+    QCOMPARE(initial.value("rawTransaction").toString(), QString::fromStdString(EncodeHexTx(*a.tx)));
+
+    QSignalSpy txid_changed{model, &Model::detailTxidChanged};
+    QSignalSpy status_changed{model, &Model::detailStatusChanged};
+    QSignalSpy details_changed{model, &Model::transactionDetailsChanged};
+
+    // Same-ID re-request preserves cached resolved details and bump eligibility while refreshing.
+    model->requestTransactionDetails(Id(a));
+    QCOMPARE(txid_changed.count(), 0);
+    QCOMPARE(status_changed.count(), 0);
+    QCOMPARE(model->detailTxid(), Id(a));
+    QCOMPARE(model->detailStatus(), Model::DetailReady);
+    const auto refreshing = model->selectedTransactionDetails();
+    QCOMPARE(refreshing.value("detailsLoading").toBool(), true);
+    QCOMPARE(refreshing.value("canBump").toBool(), true);
+    QCOMPARE(refreshing.value("rawTransaction").toString(), QString::fromStdString(EncodeHexTx(*a.tx)));
+    flush_all();
+    QCOMPARE(model->selectedTransactionDetails().value("detailsLoading").toBool(), false);
+    QVERIFY(details_changed.count() >= 2);
+
+    // Same-ID wallet update refreshes confirmation depth, label, and bump eligibility in place.
+    const int details_count_before_update = details_changed.count();
+    state->statuses[a.tx->GetHash()].depth_in_main_chain = 2;
+    state->statuses[a.tx->GetHash()].is_in_main_chain = true;
+    state->labels[Address(a, 0).toStdString()] = "Updated recipient";
+    Q_EMIT wallet.transactionChanged(Id(a), CT_UPDATED);
+    flush_all();
+
+    QCOMPARE(txid_changed.count(), 0);
+    QCOMPARE(status_changed.count(), 0);
+    QCOMPARE(model->detailTxid(), Id(a));
+    QCOMPARE(model->detailStatus(), Model::DetailReady);
+    QVERIFY(details_changed.count() > details_count_before_update);
+    const auto updated = model->selectedTransactionDetails();
+    QCOMPARE(updated.value("depth").toInt(), 2);
+    QCOMPARE(updated.value("canBump").toBool(), false);
+    QCOMPARE(updated.value("flow").toMap().value("outputs").toList()[0].toMap().value("label").toString(),
+             QStringLiteral("Updated recipient"));
 }
 
 void TransactionActivityModelTests::largeDetailPreviewDoesNotWaitForInputReads()
