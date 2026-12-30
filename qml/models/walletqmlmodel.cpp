@@ -1098,13 +1098,17 @@ bool WalletQmlModel::sendDraftSweepsWallet() const
     return m_send_draft_sweeps_wallet;
 }
 
-void WalletQmlModel::syncSendDraftSweepsWallet()
+void WalletQmlModel::notifyFeePreviewChanged()
 {
     const auto preview = selectedFeePreview();
     const bool sweeps = preview && preview->sweeps_wallet;
-    if (m_send_draft_sweeps_wallet == sweeps) return;
+    const bool sweeps_changed = (m_send_draft_sweeps_wallet != sweeps);
     m_send_draft_sweeps_wallet = sweeps;
-    Q_EMIT sendDraftSweepsWalletChanged();
+    Q_EMIT estimatedFeeChanged();
+    Q_EMIT sendAmountExhaustsBalanceChanged();
+    if (sweeps_changed) {
+        Q_EMIT sendDraftSweepsWalletChanged();
+    }
 }
 
 void WalletQmlModel::setTransactionOperation(TransactionOperation operation)
@@ -1183,9 +1187,7 @@ void WalletQmlModel::setCustomFeeTarget(unsigned int target)
                 guard->m_custom_fee_estimate.reset();
                 Q_EMIT guard->customFeeRateChanged();
                 if (was_valid != guard->customFeeRateValid()) Q_EMIT guard->customFeeRateValidChanged();
-                guard->syncSendDraftSweepsWallet();
-                Q_EMIT guard->estimatedFeeChanged();
-                Q_EMIT guard->sendAmountExhaustsBalanceChanged();
+                guard->notifyFeePreviewChanged();
                 guard->scheduleFeeEstimates();
             }
         });
@@ -2483,9 +2485,7 @@ void WalletQmlModel::scheduleFeeEstimates()
         m_custom_fee_estimate.reset();
     }
     if (estimates_changed || custom_estimate_changed) {
-        syncSendDraftSweepsWallet();
-        Q_EMIT estimatedFeeChanged();
-        Q_EMIT sendAmountExhaustsBalanceChanged();
+        notifyFeePreviewChanged();
     }
 
     bool pending_changed{!m_fee_estimate_pending};
@@ -2623,9 +2623,7 @@ void WalletQmlModel::applyFeeEstimates(const QHash<unsigned int, SendFeePreview>
     }
     updateMaximumAmount();
     if (estimates_changed || custom_estimate_changed) {
-        syncSendDraftSweepsWallet();
-        Q_EMIT estimatedFeeChanged();
-        Q_EMIT sendAmountExhaustsBalanceChanged();
+        notifyFeePreviewChanged();
     }
 
     bool pending_changed{m_fee_estimate_pending};
@@ -2649,9 +2647,7 @@ void WalletQmlModel::clearFeeEstimates()
         m_custom_fee_estimate.reset();
     }
     if (estimates_changed || custom_estimate_changed) {
-        syncSendDraftSweepsWallet();
-        Q_EMIT estimatedFeeChanged();
-        Q_EMIT sendAmountExhaustsBalanceChanged();
+        notifyFeePreviewChanged();
     }
 
     bool pending_changed{m_fee_estimate_pending};
@@ -2850,8 +2846,8 @@ bool WalletQmlModel::prepareTransactionInternal(std::optional<SecureString> pass
             const auto current_coins = m_coin_control.ListSelected();
             const std::set<COutPoint> current_selected_coins(current_coins.begin(), current_coins.end());
             const bool fee_unchanged = m_custom_fee_enabled == custom_fee_enabled
-                && m_custom_fee_rate == prepared_custom_fee_rate
-                && feeTargetBlocks() == review_target_blocks;
+                && (!custom_fee_enabled || m_custom_fee_rate == prepared_custom_fee_rate)
+                && (custom_fee_enabled || feeTargetBlocks() == review_target_blocks);
             bool unchanged = current
                 && current_maximum == maximum_index
                 && current->size() == prepared.size()
@@ -3951,10 +3947,8 @@ void WalletQmlModel::setFeeTargetBlocks(unsigned int target_blocks)
     if (m_coin_control.m_confirm_target != target_blocks) {
         m_coin_control.m_confirm_target = target_blocks;
         updateMaximumAmount();
-        syncSendDraftSweepsWallet();
         Q_EMIT feeTargetBlocksChanged();
-        Q_EMIT estimatedFeeChanged();
-        Q_EMIT sendAmountExhaustsBalanceChanged();
+        notifyFeePreviewChanged();
         if (m_unavailable_fee_targets.contains(target_blocks)) scheduleFeeEstimates();
     }
 }
@@ -3963,10 +3957,8 @@ void WalletQmlModel::setCustomFeeEnabled(const bool enabled)
 {
     if (m_custom_fee_enabled != enabled) {
         m_custom_fee_enabled = enabled;
-        syncSendDraftSweepsWallet();
         Q_EMIT customFeeEnabledChanged();
-        Q_EMIT estimatedFeeChanged();
-        Q_EMIT sendAmountExhaustsBalanceChanged();
+        notifyFeePreviewChanged();
         scheduleFeeEstimates();
     }
 }
@@ -4024,9 +4016,7 @@ void WalletQmlModel::setCustomFeeRate(const QString& fee_rate)
     if (was_valid != customFeeRateValid()) {
         Q_EMIT customFeeRateValidChanged();
     }
-    syncSendDraftSweepsWallet();
-    Q_EMIT estimatedFeeChanged();
-    Q_EMIT sendAmountExhaustsBalanceChanged();
+    notifyFeePreviewChanged();
     scheduleFeeEstimates();
 }
 

@@ -1352,9 +1352,12 @@ PageStack {
         parent: Overlay.overlay
         property WalletQmlModel targetWallet: null
         property bool validForCurrentDraft: false
-        function invalidate() {
+        function clear() {
             validForCurrentDraft = false
             targetWallet = null
+        }
+        function invalidate() {
+            clear()
             close()
         }
         //: Confirmation before reviewing a transaction that sends the wallet's entire available balance.
@@ -1366,10 +1369,7 @@ PageStack {
             text: qsTr("Cancel")
             role: AlertAction.Cancel
             buttonObjectName: "sendReviewSweepCancelButton"
-            onTriggered: {
-                reviewSweepAlert.validForCurrentDraft = false
-                reviewSweepAlert.targetWallet = null
-            }
+            onTriggered: reviewSweepAlert.clear()
         }
         AlertAction {
             //: Confirm using all available funds before unlocking the wallet and reviewing; this does not send it.
@@ -1379,8 +1379,7 @@ PageStack {
                 const isValid = reviewSweepAlert.validForCurrentDraft
                     && reviewSweepAlert.targetWallet !== null
                     && reviewSweepAlert.targetWallet === root.wallet
-                reviewSweepAlert.validForCurrentDraft = false
-                reviewSweepAlert.targetWallet = null
+                reviewSweepAlert.clear()
                 if (isValid) root.prepareTransactionForReview()
             }
         }

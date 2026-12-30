@@ -7144,6 +7144,33 @@ void WalletQmlModelTests::prepareTransactionRejectsFormEditWhileInFlight()
     QCOMPARE(model.currentTransaction(), nullptr);
     QCOMPARE(model.transactionOperation(), Op::Idle);
 
+    // With custom fee enabled, changing feeTargetBlocks alone does not reject the review
+    // (so background target inference from setCustomFeeRate() cannot invalidate it).
+    model.clearSelectedCoins();
+    model.setCustomFeeEnabled(true);
+    model.setCustomFeeRate(QStringLiteral("2.5"));
+    executor.drainWithGui();
+    prepared.clear();
+    QVERIFY(model.prepareTransaction());
+    QCOMPARE(model.transactionOperation(), Op::Preparing);
+    model.setFeeTargetBlocks(10);
+    executor.drainWithGui();
+    QCOMPARE(prepared.count(), 1);
+    QVERIFY(prepared.last().at(0).toBool());
+    QVERIFY(model.currentTransaction() != nullptr);
+    QCOMPARE(model.transactionOperation(), Op::Idle);
+
+    // With custom fee enabled, changing customFeeRate mid-prepare rejects the stale review.
+    prepared.clear();
+    QVERIFY(model.prepareTransaction());
+    QCOMPARE(model.transactionOperation(), Op::Preparing);
+    model.setCustomFeeRate(QStringLiteral("5.0"));
+    executor.drainWithGui();
+    QCOMPARE(prepared.count(), 1);
+    QVERIFY(!prepared.last().at(0).toBool());
+    QCOMPARE(prepared.last().at(2).toString(), QStringLiteral("The payment was changed while it was being prepared. Review it again."));
+    QCOMPARE(model.transactionOperation(), Op::Idle);
+
     model.beginShutdown();
     executor.drainWithGui();
 }

@@ -105,6 +105,11 @@ Page {
         return wallet !== null && reviewed !== null && reviewed === wallet.currentTransaction
     }
 
+    function finishPayment(txid) {
+        root.paymentCompleted = true
+        root.transactionSent(txid.length > 0 ? txid : (root.transaction ? root.transaction.txid : ""))
+    }
+
     Connections {
         target: root.wallet
         function onCurrentTransactionChanged() {
@@ -115,8 +120,7 @@ Page {
             if (sendPassphrasePopup.visible) {
                 if (success) {
                     sendPassphrasePopup.close()
-                    root.paymentCompleted = true
-                    root.transactionSent(txid.length > 0 ? txid : (root.transaction ? root.transaction.txid : ""))
+                    root.finishPayment(txid)
                 } else {
                     sendPassphrasePopup.errorText = error
                 }
@@ -124,8 +128,7 @@ Page {
             }
             if (!root.visible) return
             if (success) {
-                root.paymentCompleted = true
-                root.transactionSent(txid.length > 0 ? txid : (root.transaction ? root.transaction.txid : ""))
+                root.finishPayment(txid)
             } else if (needsUnlock) {
                 sendPassphrasePopup.reviewedTransaction = root.wallet.currentTransaction
                 sendPassphrasePopup.errorText = ""
@@ -135,8 +138,7 @@ Page {
         function onBroadcastTransactionFinished(success, txid, error) {
             if (!root.visible) return
             if (success) {
-                root.paymentCompleted = true
-                root.transactionSent(txid.length > 0 ? txid : (root.transaction ? root.transaction.txid : ""))
+                root.finishPayment(txid)
             }
         }
         function onPsbtSaveFinished(error) {

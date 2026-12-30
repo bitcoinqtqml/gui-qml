@@ -381,7 +381,7 @@ private:
                            quint64 request_id);
     std::optional<CAmount> selectedFeeEstimate() const;
     std::optional<SendFeePreview> selectedFeePreview() const;
-    void syncSendDraftSweepsWallet();
+    void notifyFeePreviewChanged();
     void setTransactionOperation(TransactionOperation operation);
     void clearFeeEstimates();
     unsigned int nextPaymentRequestId() const;
