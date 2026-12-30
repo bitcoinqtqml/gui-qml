@@ -19,9 +19,9 @@ Page {
     property int outputIndex: -1
     property bool detailsExpanded: false
     onTxidChanged: detailsExpanded = false
-    readonly property bool liveModelUpdates: root.StackView.view === null
+    readonly property bool liveModelUpdates: root.visible && (root.StackView.view === null
         || root.StackView.status === StackView.Activating
-        || root.StackView.status === StackView.Active
+        || root.StackView.status === StackView.Active)
     readonly property alias details: detailsObject
     readonly property int detailStatus: detailsObject.detailStatus
     readonly property bool hasTransactionData: detailsObject.hasDetails

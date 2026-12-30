@@ -1932,6 +1932,60 @@ TestCase {
         compare(page.depth, 1)
         tryVerify(function() { return testTransactionActivityModel.trackedLiveDetailCount() === 0 })
 
+        // Returning to a hidden unconfirmed detail revalidates bump eligibility with no
+        // row notification and without reloading the full flow.
+        const unconfirmedRows = rows()
+        unconfirmedRows.unshift(row({
+            activityId: "tx:pending-bump",
+            txid: "pending-bump",
+            label: "Pending send",
+            status: Transaction.Unconfirmed,
+            depth: 0,
+            isPending: true,
+            canBump: true
+        }))
+        testTransactionActivityModel.setRows(unconfirmedRows)
+        page.navigateToTransaction("pending-bump")
+        tryCompare(page, "depth", 2)
+        const bumpDetail = page.currentItem
+        tryCompare(bumpDetail, "detailStatus", TransactionActivityDetails.DetailReady)
+        tryCompare(bumpDetail, "detailsLoading", false)
+        compare(bumpDetail.canBump, true)
+        const speedUpBanner = findChild(bumpDetail, "speedUpBanner")
+        verify(speedUpBanner !== null)
+        compare(speedUpBanner.visible, true)
+        const resolvesBeforeHide = testTransactionActivityModel.detailResolveCalls()
+        const bumpChecksBeforeHide = testTransactionActivityModel.bumpCheckCalls()
+
+        page.visible = false
+        compare(page.depth, 2)
+        compare(page.currentItem, bumpDetail)
+        compare(bumpDetail.txid, "pending-bump")
+        compare(bumpDetail.amount, "0.00075800 BTC")
+        testTransactionActivityModel.setCanBumpWithoutRowChange("pending-bump", false)
+        compare(bumpDetail.canBump, true)
+
+        page.visible = true
+        compare(page.currentItem, bumpDetail)
+        compare(bumpDetail.details, page.currentItem.details)
+        tryCompare(bumpDetail, "canBump", false)
+        compare(speedUpBanner.visible, false)
+        compare(testTransactionActivityModel.detailResolveCalls(), resolvesBeforeHide)
+        compare(testTransactionActivityModel.bumpCheckCalls(), bumpChecksBeforeHide + 1)
+
+        // Eligibility turning back on while hidden also updates on return without a flow reload.
+        page.visible = false
+        testTransactionActivityModel.setCanBumpWithoutRowChange("pending-bump", true)
+        page.visible = true
+        compare(page.currentItem, bumpDetail)
+        tryCompare(bumpDetail, "canBump", true)
+        compare(speedUpBanner.visible, true)
+        compare(testTransactionActivityModel.detailResolveCalls(), resolvesBeforeHide)
+        compare(testTransactionActivityModel.bumpCheckCalls(), bumpChecksBeforeHide + 2)
+
+        page.pop()
+        compare(page.depth, 1)
+
         // Wallet unload settles loading cleanly while keeping cached data visible.
         testTransactionActivityModel.deferDetailLookup = true
         page.navigateToTransaction("receive")

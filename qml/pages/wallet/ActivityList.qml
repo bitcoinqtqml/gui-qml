@@ -14,8 +14,6 @@ PageStack {
     property WalletQmlModel wallet: null
     readonly property TransactionActivityModel activityModel: wallet ? wallet.transactionActivityModel : null
     readonly property TransactionDetail currentDetail: stackView.currentItem as TransactionDetail
-    property WalletQmlModel boundWallet: null
-    property bool hadDetailOpen: false
     property bool transitioningDetail: false
 
     signal repeatPaymentRequestRequested(WalletQmlModel requestWallet, string requestId)
@@ -111,16 +109,9 @@ PageStack {
         }
     }
 
-    onCurrentDetailChanged: {
-        stackView.hadDetailOpen = stackView.currentDetail !== null
-    }
-
     property alias rebroadcastSuccessDismissSeconds: rebroadcastFeedback.successDismissSeconds
 
-    Component.onCompleted: stackView.boundWallet = stackView.wallet
-
     onWalletChanged: {
-        stackView.boundWallet = stackView.wallet
         paymentRequestModal.cancelForWalletChange()
         if (stackView.depth > 1) {
             stackView.returnToList()

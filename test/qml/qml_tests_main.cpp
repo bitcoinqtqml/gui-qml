@@ -5614,6 +5614,7 @@ public:
             {
                 cancel();
                 if (!m_model || m_model->m_stopped || txid.isEmpty()) return false;
+                ++m_model->m_detail_resolve_calls;
                 const QVariantMap row = m_model->rowForTxid(txid);
                 if (m_model->m_defer_detail_lookup
                     || (row.contains(QStringLiteral("detailsLoading")) && row.value(QStringLiteral("detailsLoading")).toBool())) {
@@ -5649,6 +5650,7 @@ public:
                                       std::function<void(bool can_bump)> on_done) override
             {
                 if (!m_model || m_model->m_stopped || txid.isEmpty()) return false;
+                ++m_model->m_bump_check_calls;
                 const QVariantMap row = m_model->rowForTxid(txid);
                 if (row.isEmpty()) return false;
                 if (on_done) on_done(row.value(QStringLiteral("canBump")).toBool());
@@ -5759,7 +5761,14 @@ public:
     Q_INVOKABLE QStringList detailRequestHistory() const { return m_request_history; }
     Q_INVOKABLE int clearDetailsCalls() const { return m_clear_details_calls; }
     Q_INVOKABLE int detailLookupCalls() const { return m_detail_lookup_calls; }
-    Q_INVOKABLE void resetDetailLookupCalls() { m_detail_lookup_calls = 0; }
+    Q_INVOKABLE int detailResolveCalls() const { return m_detail_resolve_calls; }
+    Q_INVOKABLE int bumpCheckCalls() const { return m_bump_check_calls; }
+    Q_INVOKABLE void resetDetailLookupCalls()
+    {
+        m_detail_lookup_calls = 0;
+        m_detail_resolve_calls = 0;
+        m_bump_check_calls = 0;
+    }
     Q_INVOKABLE void resetDetailRequests()
     {
         const bool had_txid = !m_requested_txid.isEmpty();
@@ -5776,6 +5785,8 @@ public:
         m_request_history.clear();
         m_clear_details_calls = 0;
         m_detail_lookup_calls = 0;
+        m_detail_resolve_calls = 0;
+        m_bump_check_calls = 0;
         if (had_txid) Q_EMIT detailTxidChanged();
         if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
     }
@@ -5891,6 +5902,8 @@ private:
     QStringList m_request_history;
     int m_clear_details_calls{0};
     mutable int m_detail_lookup_calls{0};
+    int m_detail_resolve_calls{0};
+    int m_bump_check_calls{0};
     mutable int m_menu_lookup_calls{0};
 };
 

@@ -225,25 +225,13 @@ void TransactionActivityDetails::applyResolvedCanBump(bool can_bump)
 {
     if (!m_active || m_details_loading || !m_flow_resolved || m_txid.isEmpty()) return;
     if (m_resolved_can_bump == can_bump) return;
-    auto* src = source();
-    if (!src) return;
     m_resolved_can_bump = can_bump;
-    bool has_row = false;
-    QVariantMap preview_flow;
-    QVariantMap row_data;
-    src->populateDetailPreview(m_txid, has_row, preview_flow, row_data);
-    Data next = src->buildDetailData(
-        m_txid, row_data, m_resolved_flow, m_resolved_labels,
-        m_flow_resolved, m_resolved_raw_transaction, m_resolved_can_bump);
-    next.txid = m_txid;
-    next.details_loading = m_details_loading;
-    next.details_error = m_resolved_error;
-    if (m_was_present && !has_row) {
-        next.details_error = tr("This transaction is no longer available.");
-        next.has_details = false;
-    }
-    next.detail_status = computeStatus(has_row);
-    apply(next);
+    const bool effective_can_bump = m_resolved_can_bump
+        && m_data.status_known && m_data.depth == 0
+        && !m_data.is_inactive && m_data.replaced_by_txid.isEmpty();
+    if (m_data.can_bump == effective_can_bump) return;
+    m_data.can_bump = effective_can_bump;
+    Q_EMIT canBumpChanged();
 }
 
 void TransactionActivityDetails::applyResolved(

@@ -2455,6 +2455,9 @@ void TransactionActivityModelTests::feeBumpEligibilityRevalidatesWithoutPollingO
     QSignalSpy can_bump_changed{&selected, &TransactionActivityDetails::canBumpChanged};
     QSignalSpy flow_changed{&selected, &TransactionActivityDetails::flowChanged};
     QSignalSpy raw_tx_changed{&selected, &TransactionActivityDetails::rawTransactionChanged};
+    QSignalSpy status_changed{&selected, &TransactionActivityDetails::detailStatusChanged};
+    QSignalSpy has_details_changed{&selected, &TransactionActivityDetails::hasDetailsChanged};
+    QSignalSpy amount_changed{&selected, &TransactionActivityDetails::amountChanged};
 
     // An external mempool descendant changes canBump with no parent row change.
     // Even after a real periodic status poll tick, no periodic bump check or
@@ -2482,6 +2485,9 @@ void TransactionActivityModelTests::feeBumpEligibilityRevalidatesWithoutPollingO
     QCOMPARE(can_bump_changed.count(), 1);
     QCOMPARE(flow_changed.count(), 0);
     QCOMPARE(raw_tx_changed.count(), 0);
+    QCOMPARE(status_changed.count(), 0);
+    QCOMPARE(has_details_changed.count(), 0);
+    QCOMPARE(amount_changed.count(), 0);
     QCOMPARE(details_changed.count(), 0);
     QCOMPARE(data_changed.count(), 0);
     QCOMPARE(model_reset.count(), 0);
