@@ -5,55 +5,40 @@
 #ifndef BITCOIN_QML_MODELS_TRANSACTIONACTIVITYDETAILS_H
 #define BITCOIN_QML_MODELS_TRANSACTIONACTIVITYDETAILS_H
 
+#include <QAbstractItemModel>
+#include <QMap>
+#include <QMetaObject>
 #include <QObject>
+#include <QPointer>
+#include <QSet>
 #include <QString>
 #include <QVariantMap>
 
-/** Typed read-only state for the currently selected transaction in
- * TransactionActivityModel. All fields are updated atomically before emitting
- * per-property NOTIFY signals, and signals are emitted only on effective change.
- */
-class TransactionActivityDetails : public QObject
-{
-    Q_OBJECT
-    Q_PROPERTY(bool hasDetails READ hasDetails NOTIFY hasDetailsChanged)
-    Q_PROPERTY(QString txid READ txid NOTIFY txidChanged)
-    Q_PROPERTY(bool detailsLoading READ detailsLoading NOTIFY detailsLoadingChanged)
-    Q_PROPERTY(QString detailsError READ detailsError NOTIFY detailsErrorChanged)
-    Q_PROPERTY(QString amount READ amount NOTIFY amountChanged)
-    Q_PROPERTY(bool timestampKnown READ timestampKnown NOTIFY timestampChanged)
-    Q_PROPERTY(qint64 timestamp READ timestamp NOTIFY timestampChanged)
-    Q_PROPERTY(int activityType READ activityType NOTIFY activityTypeChanged)
-    Q_PROPERTY(int status READ status NOTIFY statusChanged)
-    Q_PROPERTY(int depth READ depth NOTIFY depthChanged)
-    Q_PROPERTY(int blocksToMaturity READ blocksToMaturity NOTIFY blocksToMaturityChanged)
-    Q_PROPERTY(bool blockHeightKnown READ blockHeightKnown NOTIFY blockHeightChanged)
-    Q_PROPERTY(int blockHeight READ blockHeight NOTIFY blockHeightChanged)
-    Q_PROPERTY(bool statusKnown READ statusKnown NOTIFY statusKnownChanged)
-    Q_PROPERTY(bool isInactive READ isInactive NOTIFY isInactiveChanged)
-    Q_PROPERTY(qint64 netAmountSat READ netAmountSat NOTIFY netAmountSatChanged)
-    Q_PROPERTY(QString replacedByTxid READ replacedByTxid NOTIFY replacedByTxidChanged)
-    Q_PROPERTY(bool canBump READ canBump NOTIFY canBumpChanged)
-    Q_PROPERTY(bool canRebroadcast READ canRebroadcast NOTIFY canRebroadcastChanged)
-    Q_PROPERTY(bool feeKnown READ feeKnown NOTIFY feeChanged)
-    Q_PROPERTY(qint64 feeSat READ feeSat NOTIFY feeChanged)
-    Q_PROPERTY(bool feeRateKnown READ feeRateKnown NOTIFY feeRateChanged)
-    Q_PROPERTY(double feeRateSatPerVb READ feeRateSatPerVb NOTIFY feeRateChanged)
-    Q_PROPERTY(qint64 size READ size NOTIFY sizeChanged)
-    Q_PROPERTY(qint64 virtualSize READ virtualSize NOTIFY virtualSizeChanged)
-    Q_PROPERTY(qint64 weight READ weight NOTIFY weightChanged)
-    Q_PROPERTY(bool versionKnown READ versionKnown NOTIFY versionChanged)
-    Q_PROPERTY(qint64 version READ version NOTIFY versionChanged)
-    Q_PROPERTY(bool lockTimeKnown READ lockTimeKnown NOTIFY lockTimeChanged)
-    Q_PROPERTY(qint64 lockTime READ lockTime NOTIFY lockTimeChanged)
-    Q_PROPERTY(bool signalsRbfKnown READ signalsRbfKnown NOTIFY signalsRbfChanged)
-    Q_PROPERTY(bool signalsRbf READ signalsRbf NOTIFY signalsRbfChanged)
-    Q_PROPERTY(bool coinbase READ coinbase NOTIFY coinbaseChanged)
-    Q_PROPERTY(QString rawTransaction READ rawTransaction NOTIFY rawTransactionChanged)
-    Q_PROPERTY(QVariantMap flow READ flow NOTIFY flowChanged)
+#include <atomic>
+#include <functional>
+#include <memory>
 
+class TransactionActivityDetails;
+
+/** Core-free data source interface implemented by TransactionActivityModel (and
+ * MockTransactionActivityModel in QML tests) so each page-owned
+ * TransactionActivityDetails reads cached previews immediately and resolves
+ * full details lazily on the existing wallet strand without manual retirement.
+ */
+class TransactionActivityDetailsSource
+{
 public:
+    enum DetailStatus {
+        DetailNone,
+        DetailLoading,
+        DetailReady,
+        DetailError,
+        DetailMissing,
+        DetailRemoved,
+    };
+
     struct Data {
+        DetailStatus detail_status{DetailNone};
         bool has_details{false};
         QString txid;
         bool details_loading{false};
@@ -91,10 +76,114 @@ public:
         QVariantMap flow;
     };
 
-    explicit TransactionActivityDetails(QObject* parent = nullptr);
+    struct ResolvedDetail {
+        bool missing{false};
+        bool failed{false};
+        bool flow_resolved{false};
+        bool can_bump{false};
+        QString error;
+        QString raw_transaction;
+        QVariantMap flow;
+        QMap<QString, QString> labels;
+        QVariantMap row_preview;
+    };
 
+    virtual ~TransactionActivityDetailsSource() = default;
+    virtual bool populateDetailPreview(const QString& txid,
+                                       bool& has_row,
+                                       QVariantMap& preview_flow,
+                                       QVariantMap& row_data) const = 0;
+    virtual Data buildDetailData(const QString& txid,
+                                 const QVariantMap& row_data,
+                                 const QVariantMap& base_flow,
+                                 const QMap<QString, QString>& labels,
+                                 bool flow_resolved,
+                                 const QString& raw_transaction,
+                                 bool can_bump) const = 0;
+    virtual bool detailSourceStopped() const = 0;
+    virtual QString detailSourceLoadError() const = 0;
+    virtual void resolveDetail(const QString& txid,
+                               std::shared_ptr<std::atomic_bool> cancelled,
+                               QPointer<TransactionActivityDetails> target,
+                               quint64 request_id) = 0;
+    virtual QMetaObject::Connection observeDetailSource(
+        TransactionActivityDetails* observer,
+        std::function<void(const QSet<QString>& changed_txids, bool reload_all)> on_changed) = 0;
+};
+
+Q_DECLARE_INTERFACE(TransactionActivityDetailsSource, "org.bitcoincore.qt.TransactionActivityDetailsSource/1.0")
+
+/** Page-owned typed read-only state for one transaction detail view.
+ * Normal Qt parent ownership destroys this object with its page; cancellation
+ * and QPointer guards discard stale async completions automatically.
+ */
+class TransactionActivityDetails : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(QAbstractItemModel* activityModel READ activityModel WRITE setActivityModel NOTIFY activityModelChanged)
+    Q_PROPERTY(QString txid READ txid WRITE setTxid NOTIFY txidChanged)
+    Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
+    Q_PROPERTY(DetailStatus detailStatus READ detailStatus NOTIFY detailStatusChanged)
+    Q_PROPERTY(bool hasDetails READ hasDetails NOTIFY hasDetailsChanged)
+    Q_PROPERTY(bool detailsLoading READ detailsLoading NOTIFY detailsLoadingChanged)
+    Q_PROPERTY(QString detailsError READ detailsError NOTIFY detailsErrorChanged)
+    Q_PROPERTY(QString amount READ amount NOTIFY amountChanged)
+    Q_PROPERTY(bool timestampKnown READ timestampKnown NOTIFY timestampChanged)
+    Q_PROPERTY(qint64 timestamp READ timestamp NOTIFY timestampChanged)
+    Q_PROPERTY(int activityType READ activityType NOTIFY activityTypeChanged)
+    Q_PROPERTY(int status READ status NOTIFY statusChanged)
+    Q_PROPERTY(int depth READ depth NOTIFY depthChanged)
+    Q_PROPERTY(int blocksToMaturity READ blocksToMaturity NOTIFY blocksToMaturityChanged)
+    Q_PROPERTY(bool blockHeightKnown READ blockHeightKnown NOTIFY blockHeightChanged)
+    Q_PROPERTY(int blockHeight READ blockHeight NOTIFY blockHeightChanged)
+    Q_PROPERTY(bool statusKnown READ statusKnown NOTIFY statusKnownChanged)
+    Q_PROPERTY(bool isInactive READ isInactive NOTIFY isInactiveChanged)
+    Q_PROPERTY(qint64 netAmountSat READ netAmountSat NOTIFY netAmountSatChanged)
+    Q_PROPERTY(QString replacedByTxid READ replacedByTxid NOTIFY replacedByTxidChanged)
+    Q_PROPERTY(bool canBump READ canBump NOTIFY canBumpChanged)
+    Q_PROPERTY(bool canRebroadcast READ canRebroadcast NOTIFY canRebroadcastChanged)
+    Q_PROPERTY(bool feeKnown READ feeKnown NOTIFY feeChanged)
+    Q_PROPERTY(qint64 feeSat READ feeSat NOTIFY feeChanged)
+    Q_PROPERTY(bool feeRateKnown READ feeRateKnown NOTIFY feeRateChanged)
+    Q_PROPERTY(double feeRateSatPerVb READ feeRateSatPerVb NOTIFY feeRateChanged)
+    Q_PROPERTY(qint64 size READ size NOTIFY sizeChanged)
+    Q_PROPERTY(qint64 virtualSize READ virtualSize NOTIFY virtualSizeChanged)
+    Q_PROPERTY(qint64 weight READ weight NOTIFY weightChanged)
+    Q_PROPERTY(bool versionKnown READ versionKnown NOTIFY versionChanged)
+    Q_PROPERTY(qint64 version READ version NOTIFY versionChanged)
+    Q_PROPERTY(bool lockTimeKnown READ lockTimeKnown NOTIFY lockTimeChanged)
+    Q_PROPERTY(qint64 lockTime READ lockTime NOTIFY lockTimeChanged)
+    Q_PROPERTY(bool signalsRbfKnown READ signalsRbfKnown NOTIFY signalsRbfChanged)
+    Q_PROPERTY(bool signalsRbf READ signalsRbf NOTIFY signalsRbfChanged)
+    Q_PROPERTY(bool coinbase READ coinbase NOTIFY coinbaseChanged)
+    Q_PROPERTY(QString rawTransaction READ rawTransaction NOTIFY rawTransactionChanged)
+    Q_PROPERTY(QVariantMap flow READ flow NOTIFY flowChanged)
+
+public:
+    enum DetailStatus {
+        DetailNone = TransactionActivityDetailsSource::DetailNone,
+        DetailLoading = TransactionActivityDetailsSource::DetailLoading,
+        DetailReady = TransactionActivityDetailsSource::DetailReady,
+        DetailError = TransactionActivityDetailsSource::DetailError,
+        DetailMissing = TransactionActivityDetailsSource::DetailMissing,
+        DetailRemoved = TransactionActivityDetailsSource::DetailRemoved,
+    };
+    Q_ENUM(DetailStatus)
+
+    using Data = TransactionActivityDetailsSource::Data;
+
+    explicit TransactionActivityDetails(QObject* parent = nullptr);
+    ~TransactionActivityDetails() override;
+
+    QAbstractItemModel* activityModel() const { return m_activity_model.data(); }
+    void setActivityModel(QAbstractItemModel* model);
+    QString txid() const { return m_txid; }
+    void setTxid(const QString& txid);
+    bool active() const { return m_active; }
+    void setActive(bool active);
+
+    DetailStatus detailStatus() const { return static_cast<DetailStatus>(m_data.detail_status); }
     bool hasDetails() const { return m_data.has_details; }
-    QString txid() const { return m_data.txid; }
     bool detailsLoading() const { return m_data.details_loading; }
     QString detailsError() const { return m_data.details_error; }
     QString amount() const { return m_data.amount; }
@@ -129,12 +218,20 @@ public:
     QString rawTransaction() const { return m_data.raw_transaction; }
     QVariantMap flow() const { return m_data.flow; }
 
+    Q_INVOKABLE void retry();
+    void applyResolved(quint64 request_id, const TransactionActivityDetailsSource::ResolvedDetail& resolved);
     bool apply(const Data& next);
     bool clear();
+    quint64 requestId() const { return m_request_id; }
+
+    static int liveInstanceCount();
 
 Q_SIGNALS:
-    void hasDetailsChanged();
+    void activityModelChanged();
     void txidChanged();
+    void activeChanged();
+    void detailStatusChanged();
+    void hasDetailsChanged();
     void detailsLoadingChanged();
     void detailsErrorChanged();
     void amountChanged();
@@ -163,6 +260,27 @@ Q_SIGNALS:
     void flowChanged();
 
 private:
+    void cancelPending();
+    void resetTarget(bool clear_displayed);
+    void refreshFromSource(bool request_resolve);
+    TransactionActivityDetailsSource::DetailStatus computeStatus(bool has_row) const;
+    TransactionActivityDetailsSource* source() const;
+
+    QPointer<QAbstractItemModel> m_activity_model;
+    QMetaObject::Connection m_source_connection;
+    QString m_txid;
+    bool m_active{true};
+    std::shared_ptr<std::atomic_bool> m_cancelled{std::make_shared<std::atomic_bool>(false)};
+    quint64 m_request_id{0};
+    bool m_was_present{false};
+    bool m_details_loading{false};
+    bool m_resolved_missing{false};
+    bool m_flow_resolved{false};
+    bool m_resolved_can_bump{false};
+    QString m_resolved_error;
+    QString m_resolved_raw_transaction;
+    QVariantMap m_resolved_flow;
+    QMap<QString, QString> m_resolved_labels;
     Data m_data;
 };
 

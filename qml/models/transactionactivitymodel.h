@@ -32,9 +32,10 @@ class WalletQmlModel;
  * activityType describes the transaction; each action has its own direction,
  * source, outputIndex (or inputs), amountSat, label and paymentRequests.
  */
-class TransactionActivityModel : public QAbstractListModel
+class TransactionActivityModel : public QAbstractListModel, public TransactionActivityDetailsSource
 {
     Q_OBJECT
+    Q_INTERFACES(TransactionActivityDetailsSource)
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
     Q_PROPERTY(QString loadError READ loadError NOTIFY loadingChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
@@ -42,7 +43,6 @@ class TransactionActivityModel : public QAbstractListModel
     Q_PROPERTY(int requestCount READ requestCount NOTIFY countChanged)
     Q_PROPERTY(QString detailTxid READ detailTxid NOTIFY detailTxidChanged)
     Q_PROPERTY(DetailStatus detailStatus READ detailStatus NOTIFY detailStatusChanged)
-    Q_PROPERTY(TransactionActivityDetails* selectedTransactionDetails READ selectedTransactionDetails CONSTANT)
 
 public:
     enum DetailStatus {
@@ -125,7 +125,28 @@ public:
     int requestCount() const { return rowCount() - transactionCount(); }
     QString detailTxid() const { return m_detail_txid; }
     DetailStatus detailStatus() const { return m_detail_status; }
-    TransactionActivityDetails* selectedTransactionDetails() const { return m_selected_details; }
+
+    bool populateDetailPreview(const QString& txid,
+                               bool& has_row,
+                               QVariantMap& preview_flow,
+                               QVariantMap& row_data) const override;
+    TransactionActivityDetails::Data buildDetailData(
+        const QString& txid,
+        const QVariantMap& row_data,
+        const QVariantMap& base_flow,
+        const QMap<QString, QString>& labels,
+        bool flow_resolved,
+        const QString& raw_transaction,
+        bool can_bump) const override;
+    bool detailSourceStopped() const override { return m_stopped; }
+    QString detailSourceLoadError() const override { return m_load_error; }
+    void resolveDetail(const QString& txid,
+                       std::shared_ptr<std::atomic_bool> cancelled,
+                       QPointer<TransactionActivityDetails> target,
+                       quint64 request_id) override;
+    QMetaObject::Connection observeDetailSource(
+        TransactionActivityDetails* observer,
+        std::function<void(const QSet<QString>& changed_txids, bool reload_all)> on_changed) override;
 
     Q_INVOKABLE QString rawTransaction(const QString& txid) const;
     Q_INVOKABLE bool hasTransaction(const QString& txid) const;
@@ -147,6 +168,7 @@ Q_SIGNALS:
     void countChanged();
     void detailTxidChanged();
     void detailStatusChanged();
+    void detailSourceUpdated(const QSet<QString>& changed_txids, bool reload_all);
     // Full details can change without changing any high-level activity role
     // (for example, a previously unknown input's transaction becomes available).
     void transactionDetailsChanged();
@@ -194,8 +216,8 @@ private:
     void syncRows();
     void rebuildRows();
     DetailStatus computeDetailStatus() const;
-    QVariantMap buildDetailFlow(const QString& txid) const;
-    TransactionActivityDetails::Data buildSelectedTransactionDetails() const;
+    QVariantMap buildDetailFlow() const;
+    QVariantMap decorateFlow(const QVariantMap& base_flow, const QMap<QString, QString>& labels) const;
     QString formatAmount(CAmount amount, bool receive) const;
 
     WalletQmlModel* const m_wallet_model;
@@ -212,7 +234,6 @@ private:
     QMap<QString, QString> m_detail_labels;
     bool m_detail_can_bump{false}, m_detail_missing{false}, m_details_loading{false}, m_detail_was_present{false};
     DetailStatus m_detail_status{DetailNone};
-    TransactionActivityDetails* const m_selected_details;
     Work m_pending;
     std::unique_ptr<execution::AsyncTask> m_read_task;
     quint64 m_generation{0}, m_detail_generation{0};

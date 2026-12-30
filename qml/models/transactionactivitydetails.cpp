@@ -4,15 +4,259 @@
 
 #include <qml/models/transactionactivitydetails.h>
 
+namespace {
+std::atomic<int> g_live_instance_count{0};
+} // namespace
+
+int TransactionActivityDetails::liveInstanceCount()
+{
+    return g_live_instance_count.load();
+}
+
 TransactionActivityDetails::TransactionActivityDetails(QObject* parent)
     : QObject(parent)
 {
+    ++g_live_instance_count;
+}
+
+TransactionActivityDetails::~TransactionActivityDetails()
+{
+    m_cancelled->store(true);
+    if (m_source_connection) {
+        QObject::disconnect(m_source_connection);
+    }
+    --g_live_instance_count;
+}
+
+TransactionActivityDetailsSource* TransactionActivityDetails::source() const
+{
+    return qobject_cast<TransactionActivityDetailsSource*>(m_activity_model.data());
+}
+
+void TransactionActivityDetails::cancelPending()
+{
+    m_cancelled->store(true);
+    m_cancelled = std::make_shared<std::atomic_bool>(false);
+    ++m_request_id;
+}
+
+void TransactionActivityDetails::setActivityModel(QAbstractItemModel* model)
+{
+    if (m_activity_model == model) return;
+    cancelPending();
+    if (m_source_connection) {
+        QObject::disconnect(m_source_connection);
+        m_source_connection = {};
+    }
+    m_activity_model = model;
+    if (auto* src = source()) {
+        m_source_connection = src->observeDetailSource(
+            this,
+            [this](const QSet<QString>& changed_txids, bool reload_all) {
+                if (!m_active || m_txid.isEmpty()) return;
+                if (!reload_all && !changed_txids.contains(m_txid)) return;
+                refreshFromSource(reload_all || changed_txids.contains(m_txid));
+            });
+    }
+    Q_EMIT activityModelChanged();
+    if (!m_activity_model) {
+        m_details_loading = false;
+        if (m_txid.isEmpty()) {
+            resetTarget(/*clear_displayed=*/true);
+        } else {
+            Data next = m_data;
+            next.details_loading = false;
+            apply(next);
+        }
+        return;
+    }
+    resetTarget(/*clear_displayed=*/true);
+    if (m_active) {
+        refreshFromSource(/*request_resolve=*/true);
+    }
+}
+
+void TransactionActivityDetails::setTxid(const QString& txid)
+{
+    if (m_txid == txid) return;
+    m_txid = txid;
+    Q_EMIT txidChanged();
+    resetTarget(/*clear_displayed=*/true);
+    if (m_active) {
+        refreshFromSource(/*request_resolve=*/true);
+    }
+}
+
+void TransactionActivityDetails::setActive(bool active)
+{
+    if (m_active == active) return;
+    m_active = active;
+    Q_EMIT activeChanged();
+    if (!m_active) {
+        cancelPending();
+        if (m_details_loading) {
+            m_details_loading = false;
+            Data next = m_data;
+            next.details_loading = false;
+            apply(next);
+        }
+        return;
+    }
+    if (!m_txid.isEmpty() && source()) {
+        const bool needs_resolve = !m_flow_resolved || m_resolved_missing || !m_resolved_error.isEmpty();
+        refreshFromSource(needs_resolve);
+    }
+}
+
+void TransactionActivityDetails::retry()
+{
+    if (!m_active || m_txid.isEmpty() || !source()) return;
+    m_resolved_missing = false;
+    m_resolved_error.clear();
+    refreshFromSource(/*request_resolve=*/true);
+}
+
+void TransactionActivityDetails::resetTarget(bool clear_displayed)
+{
+    cancelPending();
+    m_was_present = false;
+    m_details_loading = false;
+    m_resolved_missing = false;
+    m_flow_resolved = false;
+    m_resolved_can_bump = false;
+    m_resolved_error.clear();
+    m_resolved_raw_transaction.clear();
+    m_resolved_flow.clear();
+    m_resolved_labels.clear();
+    if (clear_displayed) {
+        Data empty;
+        empty.txid = m_txid;
+        apply(empty);
+    }
+}
+
+TransactionActivityDetailsSource::DetailStatus TransactionActivityDetails::computeStatus(bool has_row) const
+{
+    if (m_txid.isEmpty()) return TransactionActivityDetailsSource::DetailNone;
+    if (m_resolved_missing || (m_was_present && !has_row)) {
+        return m_was_present
+            ? TransactionActivityDetailsSource::DetailRemoved
+            : TransactionActivityDetailsSource::DetailMissing;
+    }
+    if (!m_resolved_error.isEmpty() && !m_details_loading) return TransactionActivityDetailsSource::DetailError;
+    return m_was_present
+        ? TransactionActivityDetailsSource::DetailReady
+        : TransactionActivityDetailsSource::DetailLoading;
+}
+
+void TransactionActivityDetails::refreshFromSource(bool request_resolve)
+{
+    auto* src = source();
+    if (!src || m_txid.isEmpty()) {
+        Data empty;
+        empty.txid = m_txid;
+        apply(empty);
+        return;
+    }
+    bool has_row = false;
+    QVariantMap preview_flow;
+    QVariantMap row_data;
+    src->populateDetailPreview(m_txid, has_row, preview_flow, row_data);
+    if (has_row) {
+        m_was_present = true;
+        m_resolved_missing = false;
+    }
+    const bool stopped = src->detailSourceStopped();
+    const QString source_error = src->detailSourceLoadError();
+    if (!source_error.isEmpty() && m_resolved_error.isEmpty() && !request_resolve) {
+        m_resolved_error = source_error;
+    }
+    const bool will_resolve = request_resolve && !stopped && m_active && !(m_was_present && !has_row);
+    if (will_resolve) {
+        m_details_loading = true;
+        m_resolved_error.clear();
+        m_resolved_missing = false;
+    } else if (stopped) {
+        m_details_loading = false;
+    }
+    const QVariantMap& base_flow = m_flow_resolved ? m_resolved_flow : preview_flow;
+    Data next = src->buildDetailData(
+        m_txid, row_data, base_flow, m_resolved_labels,
+        m_flow_resolved, m_resolved_raw_transaction, m_resolved_can_bump);
+    next.txid = m_txid;
+    next.details_loading = m_details_loading;
+    next.details_error = m_resolved_error;
+    if (m_was_present && !has_row) {
+        next.details_error = tr("This transaction is no longer available.");
+        next.has_details = false;
+    }
+    next.detail_status = computeStatus(has_row);
+    apply(next);
+    if (will_resolve) {
+        cancelPending();
+        src->resolveDetail(m_txid, m_cancelled, QPointer<TransactionActivityDetails>(this), m_request_id);
+    }
+}
+
+void TransactionActivityDetails::applyResolved(
+    quint64 request_id,
+    const TransactionActivityDetailsSource::ResolvedDetail& resolved)
+{
+    if (!m_active || request_id != m_request_id) return;
+    m_details_loading = false;
+    if (resolved.failed) {
+        m_resolved_error = resolved.error;
+    } else if (resolved.missing) {
+        m_resolved_missing = true;
+        m_resolved_error = tr("This transaction is no longer available.");
+        m_flow_resolved = false;
+        m_resolved_flow.clear();
+        m_resolved_raw_transaction.clear();
+        m_resolved_labels.clear();
+        m_resolved_can_bump = false;
+    } else {
+        m_resolved_missing = false;
+        m_resolved_error.clear();
+        if (resolved.flow_resolved) {
+            m_flow_resolved = true;
+            m_resolved_flow = resolved.flow;
+            m_resolved_raw_transaction = resolved.raw_transaction;
+            m_resolved_labels = resolved.labels;
+            m_resolved_can_bump = resolved.can_bump;
+        }
+    }
+    auto* src = source();
+    if (!src) return;
+    bool has_row = false;
+    QVariantMap preview_flow;
+    QVariantMap row_data;
+    src->populateDetailPreview(m_txid, has_row, preview_flow, row_data);
+    if (!has_row && !resolved.row_preview.isEmpty() && !resolved.missing) {
+        row_data = resolved.row_preview;
+        has_row = true;
+    }
+    if (has_row && !resolved.missing) {
+        m_was_present = true;
+    }
+    const QVariantMap& base_flow = m_flow_resolved ? m_resolved_flow : preview_flow;
+    Data next = src->buildDetailData(
+        m_txid, row_data, base_flow, m_resolved_labels,
+        m_flow_resolved, m_resolved_raw_transaction, m_resolved_can_bump);
+    next.txid = m_txid;
+    next.details_loading = m_details_loading;
+    next.details_error = m_resolved_error;
+    if (m_was_present && !has_row) {
+        next.details_error = tr("This transaction is no longer available.");
+        next.has_details = false;
+    }
+    next.detail_status = computeStatus(has_row);
+    apply(next);
 }
 
 bool TransactionActivityDetails::apply(const Data& next)
 {
+    const bool detail_status_changed = m_data.detail_status != next.detail_status;
     const bool has_details_changed = m_data.has_details != next.has_details;
-    const bool txid_changed = m_data.txid != next.txid;
     const bool details_loading_changed = m_data.details_loading != next.details_loading;
     const bool details_error_changed = m_data.details_error != next.details_error;
     const bool amount_changed = m_data.amount != next.amount;
@@ -47,19 +291,20 @@ bool TransactionActivityDetails::apply(const Data& next)
     const bool raw_transaction_changed = m_data.raw_transaction != next.raw_transaction;
     const bool flow_changed = m_data.flow != next.flow;
 
-    const bool any_changed = has_details_changed || txid_changed || details_loading_changed
-        || details_error_changed || amount_changed || timestamp_changed || activity_type_changed
-        || status_changed || depth_changed || blocks_to_maturity_changed || block_height_changed
-        || status_known_changed || is_inactive_changed || net_amount_sat_changed
-        || replaced_by_txid_changed || can_bump_changed || can_rebroadcast_changed || fee_changed
-        || fee_rate_changed || size_changed || virtual_size_changed || weight_changed
-        || version_changed || lock_time_changed || signals_rbf_changed || coinbase_changed
+    const bool any_changed = detail_status_changed || has_details_changed
+        || details_loading_changed || details_error_changed || amount_changed
+        || timestamp_changed || activity_type_changed || status_changed || depth_changed
+        || blocks_to_maturity_changed || block_height_changed || status_known_changed
+        || is_inactive_changed || net_amount_sat_changed || replaced_by_txid_changed
+        || can_bump_changed || can_rebroadcast_changed || fee_changed || fee_rate_changed
+        || size_changed || virtual_size_changed || weight_changed || version_changed
+        || lock_time_changed || signals_rbf_changed || coinbase_changed
         || raw_transaction_changed || flow_changed;
     if (!any_changed) return false;
 
     m_data = next;
 
-    if (txid_changed) Q_EMIT txidChanged();
+    if (detail_status_changed) Q_EMIT detailStatusChanged();
     if (has_details_changed) Q_EMIT hasDetailsChanged();
     if (details_loading_changed) Q_EMIT detailsLoadingChanged();
     if (details_error_changed) Q_EMIT detailsErrorChanged();

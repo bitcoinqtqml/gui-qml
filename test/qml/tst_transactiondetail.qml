@@ -84,7 +84,6 @@ TestCase {
     function createDetail(data, properties) {
         const tx = data || transaction()
         testTransactionActivityModel.setRows(tx.txid ? [tx] : [])
-        if (tx.txid) testTransactionActivityModel.requestTransactionDetails(tx.txid)
         const page = createTemporaryObject(detailComponent, this,
             Object.assign({transactionId: tx.txid || ""}, properties || {}))
         verify(page !== null)
@@ -103,7 +102,6 @@ TestCase {
         for (let i = 0; i < data.count; ++i)
             snapshot.flow.outputs.push(entry("output:" + i, 1000, i === 1 ? "wallet" : "external"))
         testTransactionActivityModel.setRows([])
-        testTransactionActivityModel.requestTransactionDetails(snapshot.txid)
         const page = createTemporaryObject(detailComponent, this, {transactionId: snapshot.txid})
         verify(page !== null)
         waitForRendering(page)
@@ -427,7 +425,6 @@ TestCase {
     function test_model_bound_detail_reacts_to_updates_and_emits_back_intent() {
         const snapshot = transaction({depth: 0, amount: "0.00075800 BTC", detailsLoading: true})
         testTransactionActivityModel.setRows([snapshot])
-        testTransactionActivityModel.requestTransactionDetails(snapshot.txid)
 
         const page = createTemporaryObject(detailComponent, this, {
             transactionId: snapshot.txid,

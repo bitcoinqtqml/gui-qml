@@ -6,6 +6,7 @@
 
 #include <qml/asynctask.h>
 #include <qml/bitcoinunits.h>
+#include <qml/guithread.h>
 #include <qml/models/transactionflow.h>
 #include <qml/models/walletqmlmodel.h>
 
@@ -13,7 +14,6 @@
 #include <key_io.h>
 
 #include <QDateTime>
-#include <QQmlEngine>
 
 #include <exception>
 #include <tuple>
@@ -42,9 +42,7 @@ TransactionActivityModel::TransactionActivityModel(WalletQmlModel* wallet_model)
     : QAbstractListModel(wallet_model)
     , m_wallet_model(wallet_model)
     , m_display_unit(wallet_model->displayUnit())
-    , m_selected_details(new TransactionActivityDetails(this))
 {
-    QQmlEngine::setObjectOwnership(m_selected_details, QQmlEngine::CppOwnership);
     if (const auto session = wallet_model->walletSession()) {
         m_read_task = std::make_unique<execution::AsyncTask>(
             session->strand(), execution::SingleFlightPolicy::Coalesce);
@@ -191,7 +189,7 @@ void TransactionActivityModel::stop()
     if (m_read_task) m_read_task->stop();
     m_pending = {};
     m_loading = m_details_loading = false;
-    m_selected_details->apply(buildSelectedTransactionDetails());
+    Q_EMIT detailSourceUpdated({}, true);
     Q_EMIT loadingChanged();
 }
 
@@ -266,7 +264,6 @@ void TransactionActivityModel::clearTransactionDetails()
     m_detail_status = computeDetailStatus();
     if (had_txid) Q_EMIT detailTxidChanged();
     if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
-    m_selected_details->apply(buildSelectedTransactionDetails());
     Q_EMIT transactionDetailsChanged();
     if (settle_loading) Q_EMIT loadingChanged();
 }
@@ -318,7 +315,6 @@ void TransactionActivityModel::requestTransactionDetails(const QString& txid)
     m_detail_status = computeDetailStatus();
     if (txid_changed) Q_EMIT detailTxidChanged();
     if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
-    m_selected_details->apply(buildSelectedTransactionDetails());
     Q_EMIT transactionDetailsChanged();
     if (emit_loading) Q_EMIT loadingChanged();
 }
@@ -350,7 +346,6 @@ void TransactionActivityModel::schedule()
     m_detail_status = computeDetailStatus();
     if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
     if (cleared_error && !m_detail_txid.isEmpty()) {
-        m_selected_details->apply(buildSelectedTransactionDetails());
         Q_EMIT transactionDetailsChanged();
     }
     if (emit_loading) Q_EMIT loadingChanged();
@@ -430,12 +425,17 @@ void TransactionActivityModel::startWork()
         const bool status_changed = (m_detail_status != previous_status);
         m_loading = !m_pending.empty();
         if (status_changed) Q_EMIT detailStatusChanged();
-        const bool selected_changed = m_selected_details->apply(buildSelectedTransactionDetails());
-        if ((emit_details || selected_changed) && (!status_changed || detail_generation == m_detail_generation)) {
+        if (emit_details && (!status_changed || detail_generation == m_detail_generation)) {
             Q_EMIT transactionDetailsChanged();
         }
         if (m_loading != previous_loading || m_load_error != previous_load_error) {
             Q_EMIT loadingChanged();
+        }
+        if (!result) {
+            Q_EMIT detailSourceUpdated({}, true);
+        } else if (result->rows_changed) {
+            const bool reload_all = work.reload || work.labels || work.statuses || work.poll;
+            Q_EMIT detailSourceUpdated(reload_all ? QSet<QString>{} : work.transactions, reload_all);
         }
         schedule();
     };
@@ -621,7 +621,7 @@ void TransactionActivityModel::setDisplayUnit(int unit)
 void TransactionActivityModel::rebuildRows()
 {
     syncRows();
-    m_selected_details->apply(buildSelectedTransactionDetails());
+    Q_EMIT detailSourceUpdated({}, true);
     Q_EMIT transactionDetailsChanged();
 }
 
@@ -805,11 +805,12 @@ void TransactionActivityModel::syncRows()
     if (old_count != rowCount() || old_requests != requestCount()) Q_EMIT countChanged();
 }
 
-QVariantMap TransactionActivityModel::buildDetailFlow(const QString& txid) const
+QVariantMap TransactionActivityModel::decorateFlow(
+    const QVariantMap& base_flow,
+    const QMap<QString, QString>& labels) const
 {
-    Q_UNUSED(txid);
-    if (m_detail_flow.isEmpty()) return {};
-    QVariantMap flow = m_detail_flow;
+    if (base_flow.isEmpty()) return {};
+    QVariantMap flow = base_flow;
     for (const QString& side : {QStringLiteral("inputs"), QStringLiteral("outputs")}) {
         QVariantList entries;
         for (const auto& value : flow.value(side).toList()) {
@@ -821,7 +822,7 @@ QVariantMap TransactionActivityModel::buildDetailFlow(const QString& txid) const
                 ? m_wallet_model->receiveRequests()->matchingEntriesForAddress(address) : QVariantList{};
             entry.insert("paymentRequests", requests);
             entry.insert("label", !requests.isEmpty() ? requests.first().toMap().value("noteSelf").toString()
-                : m_detail_labels.value(address));
+                : labels.value(address));
             entry.insert("amount", entry.value("amountKnown").toBool()
                 ? formatAmount(entry.value("amountSat").toLongLong(), false) : QString{});
             entries.append(entry);
@@ -833,59 +834,228 @@ QVariantMap TransactionActivityModel::buildDetailFlow(const QString& txid) const
     return flow;
 }
 
-TransactionActivityDetails::Data TransactionActivityModel::buildSelectedTransactionDetails() const
+QVariantMap TransactionActivityModel::buildDetailFlow() const
+{
+    return decorateFlow(m_detail_flow, m_detail_labels);
+}
+
+bool TransactionActivityModel::populateDetailPreview(
+    const QString& txid,
+    bool& has_row,
+    QVariantMap& preview_flow,
+    QVariantMap& row_data) const
+{
+    has_row = false;
+    preview_flow.clear();
+    row_data.clear();
+    const auto names = roleNames();
+    for (const auto& row : m_rows) {
+        if (row.value(TxidRole).toString() != txid || row.value(IsPendingRequestRole).toBool()) continue;
+        has_row = true;
+        for (auto it = names.cbegin(); it != names.cend(); ++it) {
+            row_data.insert(QString::fromUtf8(it.value()), row.value(it.key()));
+        }
+        const auto record = m_transactions.constFind(txid);
+        if (record != m_transactions.cend()) {
+            row_data.insert("blockHeight", record->status_known && record->depth > 0
+                ? QVariant{record->block_height} : QVariant{});
+            interfaces::WalletTx cached{};
+            cached.tx = record->transaction;
+            cached.debit = record->activity.wallet_debit;
+            cached.txin_is_mine = record->inputs_mine;
+            cached.txout_is_mine = record->outputs_mine;
+            cached.txout_is_change = record->outputs_change;
+            // Wallet outputs and request notes can show immediately before input
+            // lookups or fee-bump checks finish.
+            preview_flow = BuildTransactionFlow(cached, {}, true);
+        }
+        return true;
+    }
+    return false;
+}
+
+TransactionActivityDetails::Data TransactionActivityModel::buildDetailData(
+    const QString& txid,
+    const QVariantMap& row_data,
+    const QVariantMap& base_flow,
+    const QMap<QString, QString>& labels,
+    bool flow_resolved,
+    const QString& raw_transaction,
+    bool can_bump) const
 {
     TransactionActivityDetails::Data data;
-    if (m_detail_txid.isEmpty()) return data;
-    data.txid = m_detail_txid;
-    data.details_loading = m_details_loading;
-    data.details_error = m_detail_missing ? tr("This transaction is no longer available.") : m_load_error;
-    for (const auto& row : m_rows) {
-        if (row.value(TxidRole).toString() != m_detail_txid || row.value(IsPendingRequestRole).toBool()) continue;
-        const auto& record = m_transactions[m_detail_txid];
-        data.has_details = true;
-        data.amount = row.value(AmountRole).toString();
-        const QVariant timestamp_value = row.value(TimestampRole);
-        data.timestamp_known = timestamp_value.isValid() && !timestamp_value.isNull();
-        data.timestamp = data.timestamp_known ? timestamp_value.toLongLong() : 0;
-        data.activity_type = row.value(ActivityTypeRole).toInt();
-        data.status = row.value(StatusRole).toInt();
-        data.depth = row.value(DepthRole).toInt();
-        data.blocks_to_maturity = row.value(BlocksToMaturityRole).toInt();
-        data.status_known = row.value(StatusKnownRole).toBool();
-        data.block_height_known = record.status_known && record.depth > 0;
-        data.block_height = data.block_height_known ? record.block_height : 0;
-        data.is_inactive = row.value(IsInactiveRole).toBool();
-        data.net_amount_sat = row.value(NetAmountSatRole).toLongLong();
-        data.replaced_by_txid = row.value(ReplacedByTxidRole).toString();
-        data.can_bump = m_detail_can_bump && !data.is_inactive;
-        data.can_rebroadcast = row.value(CanRebroadcastRole).toBool();
-        data.fee_known = row.value(FeeKnownRole).toBool();
-        data.fee_sat = data.fee_known ? row.value(FeeSatRole).toLongLong() : 0;
-        if (!m_detail_flow.isEmpty()) {
-            data.flow = buildDetailFlow(m_detail_txid);
-            data.coinbase = data.flow.value("coinbase").toBool();
-            if (m_detail_flow_resolved) data.raw_transaction = m_detail_raw_transaction;
-            data.virtual_size = data.flow.value("virtualSize").toLongLong();
-            data.size = data.flow.value("size").toLongLong();
-            data.weight = data.flow.value("weight").toLongLong();
-            const QVariant version_value = data.flow.value("version");
-            data.version_known = version_value.isValid() && !version_value.isNull();
-            data.version = data.version_known ? version_value.toLongLong() : 0;
-            const QVariant lock_time_value = data.flow.value("lockTime");
-            data.lock_time_known = lock_time_value.isValid() && !lock_time_value.isNull();
-            data.lock_time = data.lock_time_known ? lock_time_value.toLongLong() : 0;
-            const QVariant signals_rbf_value = data.flow.value("signalsRbf");
-            data.signals_rbf_known = signals_rbf_value.isValid() && !signals_rbf_value.isNull();
-            data.signals_rbf = data.signals_rbf_known && signals_rbf_value.toBool();
-            data.fee_known = data.flow.value("feeKnown").toBool();
-            data.fee_sat = data.fee_known ? data.flow.value("feeSat").toLongLong() : 0;
-            data.fee_rate_known = data.fee_known && data.virtual_size > 0;
-            data.fee_rate_sat_per_vb = data.fee_rate_known ? double(data.fee_sat) / data.virtual_size : 0.0;
-        }
-        return data;
+    data.txid = txid;
+    if (row_data.isEmpty()) return data;
+    data.has_details = true;
+    data.amount = row_data.value("amount").toString();
+    const QVariant timestamp_value = row_data.value("timestamp");
+    data.timestamp_known = timestamp_value.isValid() && !timestamp_value.isNull();
+    data.timestamp = data.timestamp_known ? timestamp_value.toLongLong() : 0;
+    data.activity_type = row_data.value("activityType").toInt();
+    data.status = row_data.value("status").toInt();
+    data.depth = row_data.value("depth").toInt();
+    data.blocks_to_maturity = row_data.value("blocksToMaturity").toInt();
+    data.status_known = row_data.value("statusKnown").toBool();
+    const QVariant block_height_value = row_data.value("blockHeight");
+    data.block_height_known = data.status_known && data.depth > 0
+        && block_height_value.isValid() && !block_height_value.isNull();
+    data.block_height = data.block_height_known ? block_height_value.toInt() : 0;
+    data.is_inactive = row_data.value("isInactive").toBool();
+    data.net_amount_sat = row_data.value("netAmountSat").toLongLong();
+    data.replaced_by_txid = row_data.value("replacedByTxid").toString();
+    data.can_bump = can_bump && data.status_known && data.depth == 0
+        && !data.is_inactive && data.replaced_by_txid.isEmpty();
+    data.can_rebroadcast = row_data.value("canRebroadcast").toBool();
+    data.fee_known = row_data.value("feeKnown").toBool();
+    data.fee_sat = data.fee_known ? row_data.value("feeSat").toLongLong() : 0;
+    if (!base_flow.isEmpty()) {
+        data.flow = decorateFlow(base_flow, labels);
+        data.coinbase = data.flow.value("coinbase").toBool();
+        if (flow_resolved) data.raw_transaction = raw_transaction;
+        data.virtual_size = data.flow.value("virtualSize").toLongLong();
+        data.size = data.flow.value("size").toLongLong();
+        data.weight = data.flow.value("weight").toLongLong();
+        const QVariant version_value = data.flow.value("version");
+        data.version_known = version_value.isValid() && !version_value.isNull();
+        data.version = data.version_known ? version_value.toLongLong() : 0;
+        const QVariant lock_time_value = data.flow.value("lockTime");
+        data.lock_time_known = lock_time_value.isValid() && !lock_time_value.isNull();
+        data.lock_time = data.lock_time_known ? lock_time_value.toLongLong() : 0;
+        const QVariant signals_rbf_value = data.flow.value("signalsRbf");
+        data.signals_rbf_known = signals_rbf_value.isValid() && !signals_rbf_value.isNull();
+        data.signals_rbf = data.signals_rbf_known && signals_rbf_value.toBool();
+        data.fee_known = data.flow.value("feeKnown").toBool();
+        data.fee_sat = data.fee_known ? data.flow.value("feeSat").toLongLong() : 0;
+        data.fee_rate_known = data.fee_known && data.virtual_size > 0;
+        data.fee_rate_sat_per_vb = data.fee_rate_known ? double(data.fee_sat) / data.virtual_size : 0.0;
     }
     return data;
+}
+
+void TransactionActivityModel::resolveDetail(
+    const QString& txid,
+    std::shared_ptr<std::atomic_bool> cancelled,
+    QPointer<TransactionActivityDetails> target,
+    quint64 request_id)
+{
+    const auto session = m_wallet_model->walletSession();
+    if (m_stopped || !session || txid.isEmpty()) {
+        if (target && !cancelled->load()) {
+            TransactionActivityDetailsSource::ResolvedDetail failed;
+            failed.failed = true;
+            failed.error = tr("Wallet activity could not be loaded. Please try again.");
+            target->applyResolved(request_id, failed);
+        }
+        return;
+    }
+    const QPointer<TransactionActivityModel> self{this};
+    const bool has_cached = m_transactions.contains(txid);
+    const Record cached_record = has_cached ? m_transactions.value(txid) : Record{};
+    const int display_unit = m_display_unit;
+    const bool posted = session->post(
+        [self, target, cancelled, request_id, txid, has_cached, cached_record, display_unit](interfaces::Wallet& wallet) mutable {
+            if (cancelled->load()) return;
+            TransactionActivityDetailsSource::ResolvedDetail resolved;
+            try {
+                const auto hash = uint256::FromHex(txid.toStdString());
+                if (!hash) {
+                    resolved.missing = true;
+                } else {
+                    const auto wtx = wallet.getWalletTx(Txid::FromUint256(*hash));
+                    if (!wtx.tx) {
+                        resolved.missing = true;
+                    } else {
+                        std::map<Txid, CTransactionRef> parents;
+                        std::vector<std::optional<CTxOut>> prevouts;
+                        if (!wtx.tx->IsCoinBase()) {
+                            for (const auto& input : wtx.tx->vin) {
+                                if (cancelled->load()) return;
+                                auto [it, inserted] = parents.try_emplace(input.prevout.hash);
+                                if (inserted) it->second = wallet.getTx(input.prevout.hash);
+                                prevouts.push_back(it->second && input.prevout.n < it->second->vout.size()
+                                    ? std::optional{it->second->vout[input.prevout.n]} : std::nullopt);
+                            }
+                        }
+                        if (cancelled->load()) return;
+                        resolved.flow = BuildTransactionFlow(wtx, prevouts);
+                        resolved.flow_resolved = true;
+                        resolved.raw_transaction = QString::fromStdString(EncodeHexTx(*wtx.tx));
+                        for (const QString& side : {QStringLiteral("inputs"), QStringLiteral("outputs")}) {
+                            for (const auto& value : resolved.flow.value(side).toList()) {
+                                if (cancelled->load()) return;
+                                const auto address = value.toMap().value("address").toString();
+                                if (!resolved.labels.contains(address)) {
+                                    resolved.labels.insert(address, AddressLabel(wallet, address));
+                                }
+                            }
+                        }
+                        Record status_record = has_cached ? cached_record : Record{};
+                        bool discovered_row = false;
+                        if (!has_cached) {
+                            if (auto activity = TransactionActivity::fromWalletTx(wtx)) {
+                                status_record.activity = std::move(*activity);
+                                updateStatus(wallet, status_record);
+                                discovered_row = true;
+                            }
+                        }
+                        if (status_record.status_known && status_record.status == Transaction::Unconfirmed
+                            && status_record.activity.replaced_by_txid.isEmpty()) {
+                            resolved.can_bump = wallet.transactionCanBeBumped(Txid::FromUint256(*hash));
+                        }
+                        if (discovered_row) {
+                            const auto& tx = status_record.activity;
+                            const bool replaced = !tx.replaced_by_txid.isEmpty() && (!status_record.status_known || status_record.depth <= 0);
+                            const bool inactive = replaced || (status_record.status_known &&
+                                (status_record.status == Transaction::Conflicted
+                                    || status_record.status == Transaction::Abandoned
+                                    || status_record.status == Transaction::NotAccepted));
+                            const auto unit = QmlBitcoinUnits::fromDisplayUnit(display_unit);
+                            const CAmount impact = tx.walletImpact();
+                            const QString amount_text = QmlBitcoinUnits::formatForDisplay(unit, qAbs(impact), impact > 0)
+                                + QLatin1Char(' ') + QmlBitcoinUnits::label(unit, impact);
+                            resolved.row_preview = {
+                                {"txid", tx.txid},
+                                {"timestamp", tx.timestamp},
+                                {"netAmountSat", qint64(impact)},
+                                {"amount", amount_text},
+                                {"activityType", static_cast<int>(tx.type)},
+                                {"depth", status_record.depth},
+                                {"status", status_record.status},
+                                {"statusKnown", status_record.status_known},
+                                {"blocksToMaturity", status_record.blocks_to_maturity},
+                                {"blockHeight", status_record.status_known && status_record.depth > 0 ? QVariant{status_record.block_height} : QVariant{}},
+                                {"isInactive", inactive},
+                                {"replacedByTxid", tx.replaced_by_txid},
+                                {"canRebroadcast", status_record.status_known && status_record.can_rebroadcast && !replaced},
+                                {"feeKnown", tx.fee.has_value()},
+                                {"feeSat", tx.fee ? QVariant{qint64(*tx.fee)} : QVariant{}},
+                            };
+                        }
+                    }
+                }
+            } catch (const std::exception&) {
+                resolved.failed = true;
+                resolved.error = tr("Wallet activity could not be loaded. Please try again.");
+            }
+            if (cancelled->load()) return;
+            guithread::PostToGui([self, target, cancelled, request_id, resolved = std::move(resolved)]() mutable {
+                if (!self || !target || cancelled->load() || target->requestId() != request_id) return;
+                target->applyResolved(request_id, resolved);
+            });
+        });
+    if (!posted && target && !cancelled->load()) {
+        TransactionActivityDetailsSource::ResolvedDetail failed;
+        failed.failed = true;
+        failed.error = tr("Wallet activity could not be loaded. Please try again.");
+        target->applyResolved(request_id, failed);
+    }
+}
+
+QMetaObject::Connection TransactionActivityModel::observeDetailSource(
+    TransactionActivityDetails* observer,
+    std::function<void(const QSet<QString>& changed_txids, bool reload_all)> on_changed)
+{
+    return connect(this, &TransactionActivityModel::detailSourceUpdated, observer, std::move(on_changed));
 }
 
 QVariantMap TransactionActivityModel::transactionDetails(const QString& txid, bool include_flow) const
@@ -903,7 +1073,7 @@ QVariantMap TransactionActivityModel::transactionDetails(const QString& txid, bo
         result.insert("detailsError", m_detail_missing ? tr("This transaction is no longer available.") : m_load_error);
         result.insert("canBump", m_detail_can_bump && !result.value("isInactive").toBool());
         if (m_detail_flow.isEmpty()) return result;
-        QVariantMap flow = buildDetailFlow(txid);
+        QVariantMap flow = buildDetailFlow();
         const bool fee_known = flow.value("feeKnown").toBool();
         const qint64 vsize = flow.value("virtualSize").toLongLong();
         result.insert("flow", flow);

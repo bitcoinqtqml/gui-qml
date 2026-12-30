@@ -221,7 +221,6 @@ struct TransactionActivityDetailsForeign {
     Q_GADGET
     QML_FOREIGN(TransactionActivityDetails)
     QML_NAMED_ELEMENT(TransactionActivityDetails)
-    QML_UNCREATABLE("Owned by TransactionActivityModel")
 };
 
 struct AddressListModelForeign {
