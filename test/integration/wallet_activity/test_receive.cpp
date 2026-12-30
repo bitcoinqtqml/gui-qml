@@ -24,6 +24,7 @@ class ReceiveIntegrationTests : public QObject
         QList<QQuickItem*> pending{m_app.window()->contentItem()};
         while (!pending.isEmpty()) {
             auto* item = pending.takeLast();
+            if (qmltest::IsPooledDelegate(item)) continue;
             if (item->objectName() == "addressRow" && item->property("address").toString() == address) return item;
             pending.append(item->childItems());
         }

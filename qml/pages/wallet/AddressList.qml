@@ -282,6 +282,10 @@ SettingsPage {
             spacing: 0
 
             delegate: AddressRow {
+                id: addressRowDelegate
+                property bool pooled: false
+                ListView.onPooled: addressRowDelegate.pooled = true
+                ListView.onReused: addressRowDelegate.pooled = false
                 width: ListView.view.width
                 pendingLabel: root.pendingNote(address, label)
                 showDivider: index < addressList.count - 1

@@ -6,7 +6,10 @@
 #include <test/integration/fixture/test_util.h>
 
 #include <QQmlComponent>
+#include <QQmlContext>
 #include <QSignalSpy>
+#include <QSortFilterProxyModel>
+#include <QStringListModel>
 
 class FixtureIntegrationTests : public QObject
 {
@@ -149,6 +152,58 @@ private Q_SLOTS:
         QVERIFY(qobject_cast<QQuickItem*>(found.object->parent())->isVisible());
         QVERIFY(!qmltest::FindNamedObject({root}, "declaredProbe", /*visible_only=*/true).object);
         QVERIFY(qmltest::FindNamedObject({root}, "missingProbe").error.isEmpty());
+    }
+
+    void findNamedObjectIgnoresPooledReuseItemsDelegates()
+    {
+        QStringListModel source{QStringList{QStringLiteral("alpha"), QStringLiteral("beta"), QStringLiteral("gamma")}};
+        QSortFilterProxyModel proxy;
+        proxy.setSourceModel(&source);
+        QQmlContext context{m_app.engine().rootContext()};
+        context.setContextProperty(QStringLiteral("pooledProbeModel"), &proxy);
+        QQmlComponent component{&m_app.engine()};
+        component.setData(R"(
+            import QtQuick 2.15
+            ListView {
+                width: 300; height: 200
+                reuseItems: true
+                model: pooledProbeModel
+                delegate: Item {
+                    id: del
+                    required property string display
+                    property bool pooled: false
+                    ListView.onPooled: del.pooled = true
+                    ListView.onReused: del.pooled = false
+                    width: 300; height: 40
+                    Item {
+                        objectName: "pooledRow_" + del.display
+                        width: 300; height: 40
+                        Item { objectName: "pooledRowChild" }
+                    }
+                }
+            }
+        )", QUrl{});
+        std::unique_ptr<QObject> object{component.create(&context)};
+        QVERIFY2(object, qPrintable(component.errorString()));
+        auto* list = qobject_cast<QQuickItem*>(object.get());
+        QVERIFY(list);
+        list->setParentItem(m_app.window()->contentItem());
+        QVERIFY(qmltest::WaitForPolish(list));
+        QTRY_VERIFY(qmltest::FindNamedObject({list}, QStringLiteral("pooledRow_beta"), /*visible_only=*/true).object != nullptr);
+
+        // Filter to "alpha" so "beta" enters the reuseItems pool, then switch to "beta".
+        // On Qt 6.4 pooled delegates stay isVisible() == true; lookup must resolve only the active row.
+        proxy.setFilterFixedString(QStringLiteral("alpha"));
+        QVERIFY(qmltest::WaitForPolish(list));
+        proxy.setFilterFixedString(QStringLiteral("beta"));
+        QVERIFY(qmltest::WaitForPolish(list));
+
+        const auto row = qmltest::FindNamedObject({list}, QStringLiteral("pooledRow_beta"), /*visible_only=*/true);
+        QVERIFY2(row.object != nullptr, qPrintable(row.error));
+        QVERIFY(row.error.isEmpty());
+        const auto child = qmltest::FindNamedObject({list}, QStringLiteral("pooledRowChild"), /*visible_only=*/true);
+        QVERIFY2(child.object != nullptr, qPrintable(child.error));
+        QVERIFY(child.error.isEmpty());
     }
 
     void clickRequiresAHandlerAndConfirmsDelivery()
