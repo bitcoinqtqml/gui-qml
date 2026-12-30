@@ -82,18 +82,6 @@ bool IsThirdPartyTransactionUrlSchemeAllowed(const QUrl& url)
     const QString scheme = url.scheme().toLower();
     return scheme == QStringLiteral("http") || scheme == QStringLiteral("https");
 }
-
-QVariantMap CoreSettingStatusesForNames(const QVariantMap& statuses, const QStringList& names)
-{
-    QVariantMap subset;
-    for (const QString& name : names) {
-        const auto it = statuses.constFind(name);
-        if (it != statuses.constEnd()) {
-            subset.insert(name, *it);
-        }
-    }
-    return subset;
-}
 } // namespace
 
 OptionsQmlModel::OptionsQmlModel(NodeSession& session, PreferencesStore& preferences, ArgsManager& args)
@@ -317,7 +305,7 @@ bool OptionsQmlModel::writeCoreSettingOverride(const QString& name, const common
 
 void OptionsQmlModel::refreshCoreSettingStatuses()
 {
-    m_core_settings.setStatuses(CoreSettingStatusesForNames(coreSettingStatuses(), QmlCoreSettings::OnboardingCoreSettingNames()));
+    m_core_settings.setStatuses(coreSettingStatuses());
     Q_EMIT coreSettingStatusesChanged();
 }
 

@@ -5,6 +5,7 @@
 #include <qml/models/walletdescriptorsmodel.h>
 
 #include <qml/guithread.h>
+#include <qml/models/listdiff.h>
 #include <qml/util.h>
 
 #include <base58.h>
@@ -24,11 +25,11 @@
 #include <array>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <string>
 #include <tuple>
 #include <vector>
 
-#include <QPointer>
 #include <QRegularExpression>
 
 namespace {
@@ -100,8 +101,8 @@ std::optional<SingleKeyDescriptor> ParseSingleKeyDescriptor(const wallet::Script
 
 struct WatchOnlyDescriptor {
     QString text;
-    // Empty when receive and change could not be joined and are listed separately.
-    QVariantMap parts;
+    // Invalid when receive and change could not be joined and are listed separately.
+    WalletDescriptorParts parts;
 };
 
 // Joins the receive and change chains into one BIP 389 multipath descriptor.
@@ -123,14 +124,17 @@ WatchOnlyDescriptor MakeWatchOnlyDescriptor(const SingleKeyDescriptor& receive,
         text = QString::fromStdString(descriptor) + QLatin1Char('#') + checksum;
     }
 
-    QVariantMap parts;
-    parts.insert(QStringLiteral("opening"), receive.script);
-    parts.insert(QStringLiteral("origin"), receive.origin);
-    parts.insert(QStringLiteral("key"), receive.xpub);
-    parts.insert(QStringLiteral("path"), path);
-    parts.insert(QStringLiteral("closing"), receive.closing);
-    parts.insert(QStringLiteral("checksum"), checksum);
-    return {.text = text, .parts = parts};
+    return {
+        .text = text,
+        .parts = WalletDescriptorParts{
+            .opening = receive.script,
+            .origin = receive.origin,
+            .key = receive.xpub,
+            .path = path,
+            .closing = receive.closing,
+            .checksum = checksum,
+        },
+    };
 }
 
 std::optional<OutputType> SingleKeyOutputType(const QString& script)
@@ -210,9 +214,9 @@ std::vector<std::pair<uint256, bool>> SnapshotDescriptorState(const wallet::CWal
     return state;
 }
 
-QVariantList BuildActiveExports(const wallet::CWallet& raw_wallet)
+std::vector<WalletDescriptorExport> BuildActiveExports(const wallet::CWallet& raw_wallet)
 {
-    QVariantList exports;
+    std::vector<WalletDescriptorExport> exports;
     LOCK(raw_wallet.cs_wallet);
     for (const OutputType type : DESCRIPTOR_EXPORT_TYPES) {
         const auto receive = ParseSingleKeyDescriptor(raw_wallet.GetScriptPubKeyMan(type, /*internal=*/false));
@@ -221,10 +225,6 @@ QVariantList BuildActiveExports(const wallet::CWallet& raw_wallet)
         const auto change = ParseSingleKeyDescriptor(change_man);
         // A change chain in another form is listed as it is, and no single key covers it.
         const bool change_unreadable{change_man && !change};
-        QVariantMap item;
-        item.insert(QStringLiteral("id"), QmlUtil::OutputTypeId(type));
-        item.insert(QStringLiteral("label"), QmlUtil::OutputTypeLabel(type));
-        item.insert(QStringLiteral("description"), OutputTypeDescription(type));
         WatchOnlyDescriptor descriptor{MakeWatchOnlyDescriptor(*receive, change)};
         if (change_unreadable) {
             std::string change_text;
@@ -239,25 +239,31 @@ QVariantList BuildActiveExports(const wallet::CWallet& raw_wallet)
                 .parts = {},
             };
         }
-        item.insert(QStringLiteral("scriptName"), DescriptorScriptName(type));
-        item.insert(QStringLiteral("descriptor"), descriptor.text);
-        item.insert(QStringLiteral("descriptorParts"), descriptor.parts);
-        item.insert(QStringLiteral("receiveChain"), receive->branch.mid(1));
-        item.insert(QStringLiteral("changeChain"), change ? change->branch.mid(1) : QString{});
-        item.insert(QStringLiteral("coversChange"), change.has_value() || descriptor.text.contains(QLatin1Char('\n')));
-        item.insert(QStringLiteral("xpub"), receive->xpub);
         // A bare key implies /0/* and /1/*, so any other layout needs the descriptor.
         const bool key_covers_both{!change_unreadable && receive->branch == QLatin1String("/0") &&
-                                   change && !descriptor.parts.isEmpty() && change->branch == QLatin1String("/1")};
-        item.insert(QStringLiteral("extendedKey"), key_covers_both ? Slip132ExtendedKey(receive->xpub, type) : QString{});
-        item.insert(QStringLiteral("fingerprint"), receive->fingerprint);
-        item.insert(QStringLiteral("derivationPath"), receive->derivation_path);
-        exports.append(item);
+                                   change && descriptor.parts.isValid() && change->branch == QLatin1String("/1")};
+        const QString id{QmlUtil::OutputTypeId(type)};
+        exports.push_back(WalletDescriptorExport{
+            .row_key = id,
+            .id = id,
+            .label = QmlUtil::OutputTypeLabel(type),
+            .description = OutputTypeDescription(type),
+            .script_name = DescriptorScriptName(type),
+            .descriptor = descriptor.text,
+            .parts = std::move(descriptor.parts),
+            .receive_chain = receive->branch.mid(1),
+            .change_chain = change ? change->branch.mid(1) : QString{},
+            .covers_change = change.has_value() || descriptor.text.contains(QLatin1Char('\n')),
+            .xpub = receive->xpub,
+            .extended_key = key_covers_both ? Slip132ExtendedKey(receive->xpub, type) : QString{},
+            .fingerprint = receive->fingerprint,
+            .derivation_path = receive->derivation_path,
+        });
     }
     return exports;
 }
 
-QVariantList BuildInactiveExports(const wallet::CWallet& raw_wallet)
+std::vector<WalletDescriptorExport> BuildInactiveExports(const wallet::CWallet& raw_wallet)
 {
     struct Inactive {
         SingleKeyDescriptor descriptor;
@@ -280,17 +286,31 @@ QVariantList BuildInactiveExports(const wallet::CWallet& raw_wallet)
                           item.descriptor.origin, item.descriptor.xpub, item.descriptor.branch};
     });
 
-    QVariantList exports;
+    std::vector<WalletDescriptorExport> exports;
+    std::set<QString> seen_keys;
     const auto append = [&](const Inactive& receive, const std::optional<SingleKeyDescriptor>& change) {
-        QVariantMap item;
-        item.insert(QStringLiteral("id"), QmlUtil::OutputTypeId(receive.type));
-        item.insert(QStringLiteral("label"), QmlUtil::OutputTypeLabel(receive.type));
-        item.insert(QStringLiteral("scriptName"), DescriptorScriptName(receive.type));
-        item.insert(QStringLiteral("descriptor"), MakeWatchOnlyDescriptor(receive.descriptor, change).text);
-        item.insert(QStringLiteral("coversChange"), change.has_value());
-        item.insert(QStringLiteral("xpub"), receive.descriptor.xpub);
-        item.insert(QStringLiteral("fingerprint"), receive.descriptor.fingerprint);
-        exports.append(item);
+        const QString descriptor_text{MakeWatchOnlyDescriptor(receive.descriptor, change).text};
+        QString row_key{descriptor_text};
+        int suffix{1};
+        while (!seen_keys.insert(row_key).second) {
+            row_key = QStringLiteral("%1#%2").arg(descriptor_text).arg(suffix++);
+        }
+        exports.push_back(WalletDescriptorExport{
+            .row_key = std::move(row_key),
+            .id = QmlUtil::OutputTypeId(receive.type),
+            .label = QmlUtil::OutputTypeLabel(receive.type),
+            .description = {},
+            .script_name = DescriptorScriptName(receive.type),
+            .descriptor = descriptor_text,
+            .parts = {},
+            .receive_chain = {},
+            .change_chain = {},
+            .covers_change = change.has_value(),
+            .xpub = receive.descriptor.xpub,
+            .extended_key = {},
+            .fingerprint = receive.descriptor.fingerprint,
+            .derivation_path = {},
+        });
     };
     for (auto it = found.begin(); it != found.end();) {
         const auto end = std::find_if(it, found.end(), [&](const Inactive& item) {
@@ -308,6 +328,27 @@ QVariantList BuildInactiveExports(const wallet::CWallet& raw_wallet)
         it = end;
     }
     return exports;
+}
+
+bool ComputeAllCoverChange(const std::vector<WalletDescriptorExport>& active,
+                           const std::vector<WalletDescriptorExport>& inactive)
+{
+    if (active.empty() && inactive.empty()) return false;
+    const auto covers = [](const WalletDescriptorExport& item) { return item.covers_change; };
+    return std::ranges::all_of(active, covers) && std::ranges::all_of(inactive, covers);
+}
+
+QString ComputeSharedFingerprint(const std::vector<WalletDescriptorExport>& active,
+                                 const std::vector<WalletDescriptorExport>& inactive)
+{
+    const WalletDescriptorExport* first = !active.empty() ? &active.front()
+        : (!inactive.empty() ? &inactive.front() : nullptr);
+    if (!first) return {};
+    const QString& fingerprint = first->fingerprint;
+    const auto matches = [&](const WalletDescriptorExport& item) { return item.fingerprint == fingerprint; };
+    return (std::ranges::all_of(active, matches) && std::ranges::all_of(inactive, matches))
+        ? fingerprint
+        : QString{};
 }
 
 enum class PublicImport { Importable, NeedsPrivateKeys, NoScripts };
@@ -390,9 +431,131 @@ ImportSnapshot BuildImportSnapshot(const wallet::CWallet& raw_wallet)
 
 } // namespace
 
+WalletDescriptorExportItem::WalletDescriptorExportItem(QObject* parent)
+    : QObject(parent)
+{
+}
+
+void WalletDescriptorExportItem::update(bool valid, WalletDescriptorExport data, bool has_previous_keys)
+{
+    if (m_valid == valid && m_has_previous_keys == has_previous_keys && m_data == data) return;
+    m_valid = valid;
+    m_has_previous_keys = has_previous_keys;
+    m_data = std::move(data);
+    Q_EMIT changed();
+}
+
+WalletDescriptorExportListModel::WalletDescriptorExportListModel(QObject* parent)
+    : QAbstractListModel(parent)
+{
+}
+
+int WalletDescriptorExportListModel::rowCount(const QModelIndex& parent) const
+{
+    if (parent.isValid()) return 0;
+    return static_cast<int>(m_rows.size());
+}
+
+QVariant WalletDescriptorExportListModel::data(const QModelIndex& index, int role) const
+{
+    if (!index.isValid() || index.row() < 0 || index.row() >= static_cast<int>(m_rows.size())) {
+        return {};
+    }
+    const WalletDescriptorExport& item = m_rows[static_cast<size_t>(index.row())];
+    switch (role) {
+    case IdRole:
+        return item.id;
+    case LabelRole:
+        return item.label;
+    case DescriptionRole:
+        return item.description;
+    case ScriptNameRole:
+        return item.script_name;
+    case DescriptorRole:
+        return item.descriptor;
+    case HasDescriptorPartsRole:
+        return item.parts.isValid();
+    case PartsOpeningRole:
+        return item.parts.opening;
+    case PartsOriginRole:
+        return item.parts.origin;
+    case PartsKeyRole:
+        return item.parts.key;
+    case PartsPathRole:
+        return item.parts.path;
+    case PartsClosingRole:
+        return item.parts.closing;
+    case PartsChecksumRole:
+        return item.parts.checksum;
+    case ReceiveChainRole:
+        return item.receive_chain;
+    case ChangeChainRole:
+        return item.change_chain;
+    case CoversChangeRole:
+        return item.covers_change;
+    case XpubRole:
+        return item.xpub;
+    case ExtendedKeyRole:
+        return item.extended_key;
+    case FingerprintRole:
+        return item.fingerprint;
+    case DerivationPathRole:
+        return item.derivation_path;
+    default:
+        return {};
+    }
+}
+
+QHash<int, QByteArray> WalletDescriptorExportListModel::roleNames() const
+{
+    return {
+        {IdRole, "exportId"},
+        {LabelRole, "label"},
+        {DescriptionRole, "description"},
+        {ScriptNameRole, "scriptName"},
+        {DescriptorRole, "descriptor"},
+        {HasDescriptorPartsRole, "hasDescriptorParts"},
+        {PartsOpeningRole, "partsOpening"},
+        {PartsOriginRole, "partsOrigin"},
+        {PartsKeyRole, "partsKey"},
+        {PartsPathRole, "partsPath"},
+        {PartsClosingRole, "partsClosing"},
+        {PartsChecksumRole, "partsChecksum"},
+        {ReceiveChainRole, "receiveChain"},
+        {ChangeChainRole, "changeChain"},
+        {CoversChangeRole, "coversChange"},
+        {XpubRole, "xpub"},
+        {ExtendedKeyRole, "extendedKey"},
+        {FingerprintRole, "fingerprint"},
+        {DerivationPathRole, "derivationPath"},
+    };
+}
+
+QString WalletDescriptorExportListModel::idAt(int index) const
+{
+    if (index < 0 || index >= static_cast<int>(m_rows.size())) return {};
+    return m_rows[static_cast<size_t>(index)].id;
+}
+
+void WalletDescriptorExportListModel::sync(std::vector<WalletDescriptorExport> next)
+{
+    const auto previous_size = m_rows.size();
+    listdiff::SyncRows(
+        *this,
+        m_rows,
+        std::move(next),
+        [](const WalletDescriptorExport& row) { return row.row_key.toStdString(); },
+        [](const WalletDescriptorExport& a, const WalletDescriptorExport& b) { return a == b; });
+    if (m_rows.size() != previous_size) {
+        Q_EMIT countChanged();
+    }
+}
+
 WalletDescriptorsModel::WalletDescriptorsModel(std::shared_ptr<WalletSession> session, QObject* parent)
     : QObject(parent)
     , m_session(std::move(session))
+    , m_active_exports(this)
+    , m_inactive_exports(this)
 {
     if (m_session) {
         m_refresh_task = std::make_unique<execution::AsyncTask>(
@@ -431,8 +594,8 @@ void WalletDescriptorsModel::refresh()
 
     struct ExportsSnapshot {
         bool changed{false};
-        QVariantList active;
-        QVariantList inactive;
+        std::vector<WalletDescriptorExport> active;
+        std::vector<WalletDescriptorExport> inactive;
     };
 
     auto strand_state = m_strand_state;
@@ -459,9 +622,14 @@ void WalletDescriptorsModel::refresh()
         return out;
     }, [this](ExportsSnapshot out) {
         if (m_stopping || !out.changed) return;
-        m_active_exports = std::move(out.active);
-        m_inactive_exports = std::move(out.inactive);
+        m_active_exports.sync(std::move(out.active));
+        m_inactive_exports.sync(std::move(out.inactive));
         m_can_show = !m_active_exports.isEmpty() || !m_inactive_exports.isEmpty();
+        m_covers_change = ComputeAllCoverChange(m_active_exports.rows(), m_inactive_exports.rows());
+        m_shared_fingerprint = ComputeSharedFingerprint(m_active_exports.rows(), m_inactive_exports.rows());
+        for (auto it = m_active_items.cbegin(); it != m_active_items.cend(); ++it) {
+            updateActiveItem(it.key(), it.value());
+        }
         Q_EMIT changed();
         if (m_import_data_requested) {
             refreshImportData();
@@ -491,23 +659,33 @@ void WalletDescriptorsModel::refreshImportData()
     });
 }
 
-QVariantMap WalletDescriptorsModel::exportForAddressType(const QString& address_type) const
+const WalletDescriptorExport* WalletDescriptorsModel::findActiveExport(const QString& address_type) const
 {
-    for (const QVariant& entry : m_active_exports) {
-        const QVariantMap item = entry.toMap();
-        if (item.value(QStringLiteral("id")).toString() == address_type) {
-            return item;
-        }
+    for (const WalletDescriptorExport& entry : m_active_exports.rows()) {
+        if (entry.id == address_type) return &entry;
     }
-    return {};
+    return nullptr;
+}
+
+void WalletDescriptorsModel::updateActiveItem(const QString& address_type, WalletDescriptorExportItem* item) const
+{
+    const WalletDescriptorExport* found = findActiveExport(address_type);
+    item->update(found != nullptr, found ? *found : WalletDescriptorExport{}, hasPreviousKeysFor(address_type));
+}
+
+WalletDescriptorExportItem* WalletDescriptorsModel::exportForAddressType(const QString& address_type)
+{
+    if (auto* existing = m_active_items.value(address_type)) return existing;
+    auto* item = new WalletDescriptorExportItem(this);
+    m_active_items.insert(address_type, item);
+    updateActiveItem(address_type, item);
+    return item;
 }
 
 bool WalletDescriptorsModel::hasPreviousKeysFor(const QString& address_type) const
 {
-    for (const QVariant& entry : m_inactive_exports) {
-        if (entry.toMap().value(QStringLiteral("id")).toString() == address_type) {
-            return true;
-        }
+    for (const WalletDescriptorExport& entry : m_inactive_exports.rows()) {
+        if (entry.id == address_type) return true;
     }
     return false;
 }

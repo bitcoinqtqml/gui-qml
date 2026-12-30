@@ -13,7 +13,8 @@ ColumnLayout {
     property int surfaceLevel: 0
     property string dbcacheError: ""
     property string scriptThreadsError: ""
-    readonly property var coreStatuses: ApplicationModels.optionsModel.coreSettingStatuses
+    readonly property var dbcacheSetting: ApplicationModels.optionsModel.coreSettings.entry("dbcache")
+    readonly property var parSetting: ApplicationModels.optionsModel.coreSettings.entry("par")
 
     spacing: Theme.space.xxl
 
@@ -33,8 +34,8 @@ ColumnLayout {
             Layout.fillWidth: true
             title: qsTr("Database cache size (MiB)")
             dividerColor: Theme.color.surface(root.surfaceLevel + 2)
-            enabled: (root.coreStatuses.dbcache || ({})).canEdit !== false
-            supportingText: (root.coreStatuses.dbcache || ({})).infoText || ""
+            enabled: root.dbcacheSetting.canEdit
+            supportingText: root.dbcacheSetting.infoText
             errorText: root.dbcacheError
             fieldObjectName: "developerDbcacheField"
             fieldWidth: 88
@@ -60,8 +61,8 @@ ColumnLayout {
             Layout.fillWidth: true
             title: qsTr("Script verification threads")
             showDivider: false
-            enabled: (root.coreStatuses.par || ({})).canEdit !== false
-            supportingText: (root.coreStatuses.par || ({})).infoText || ""
+            enabled: root.parSetting.canEdit
+            supportingText: root.parSetting.infoText
             errorText: root.scriptThreadsError
             fieldObjectName: "developerScriptThreadsField"
             fieldWidth: 88

@@ -84,7 +84,7 @@ public:
     explicit CoreSettingsModel(QObject* parent = nullptr);
     CoreSettingsModel(QmlCoreSettings::Values values, QVariantMap statuses = {}, QObject* parent = nullptr);
 
-    Q_INVOKABLE QObject* entry(const QString& key);
+    Q_INVOKABLE CoreSettingEntryModel* entry(const QString& key);
     Q_INVOKABLE QVariantMap status(const QString& key) const;
 
     const QmlCoreSettings::Values& values() const { return m_session.values(); }

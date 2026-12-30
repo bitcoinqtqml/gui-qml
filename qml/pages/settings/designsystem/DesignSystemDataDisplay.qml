@@ -105,14 +105,13 @@ DesignSystemSection {
             DescriptorText {
                 Layout.fillWidth: true
                 descriptor: "wpkh([621f5481/84h/1h/0h]tpubDD7VgqKs35ZQein21QPXtb5o8tUngVN1FK5L/<0;1>/*)#hv6zap77"
-                parts: ({
-                    opening: "wpkh(",
-                    origin: "[621f5481/84h/1h/0h]",
-                    key: "tpubDD7VgqKs35ZQein21QPXtb5o8tUngVN1FK5L",
-                    path: "/<0;1>/*",
-                    closing: ")",
-                    checksum: "hv6zap77"
-                })
+                hasParts: true
+                partsOpening: "wpkh("
+                partsOrigin: "[621f5481/84h/1h/0h]"
+                partsKey: "tpubDD7VgqKs35ZQein21QPXtb5o8tUngVN1FK5L"
+                partsPath: "/<0;1>/*"
+                partsClosing: ")"
+                partsChecksum: "hv6zap77"
             }
         }
         DesignSystemState {

@@ -22,7 +22,7 @@ FormSection {
     // The field and Browse share one height, which grows with larger text
     // so neither label outgrows its control.
     readonly property int controlHeight: Math.round(Theme.size.control * Math.max(1, Theme.textScale))
-    readonly property var signerStatus: (ApplicationModels.optionsModel.coreSettingStatuses || ({})).signer || ({})
+    readonly property var signerSetting: ApplicationModels.optionsModel.coreSettings.entry("signer")
     // The path and the check results live in externalSignerModel, shared by
     // every page that shows them; the section binds to it and forwards input.
     readonly property bool editable: ApplicationModels.externalSignerModel.canEdit
@@ -127,7 +127,7 @@ FormSection {
                         //: Example path shown in the empty signer executable field on Linux. Keep it a file path.
                         : qsTr("/home/you/Downloads/hwi")
                 errorText: root.pathError
-                supportingText: root.signerStatus.infoText || ""
+                supportingText: root.signerSetting.infoText
                 onTextChanged: ApplicationModels.externalSignerModel.draftPath = text
                 onAccepted: root.check()
             }

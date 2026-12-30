@@ -4715,11 +4715,18 @@ void OptionsModelTests::runtimeCoreSettingStatusesRefreshAfterWrite()
     QCOMPARE(model.coreSettingStatus(QStringLiteral("maxmempool")).value("source").toString(), QString("default"));
 
     QSignalSpy status_spy(&model, &OptionsQmlModel::coreSettingStatusesChanged);
+    CoreSettingEntryModel* maxmempool_entry = model.coreSettings()->entry(QStringLiteral("maxmempool"));
+    QVERIFY(maxmempool_entry);
+    QSignalSpy maxmempool_status_spy(maxmempool_entry, &CoreSettingEntryModel::statusChanged);
     model.setMaxMempoolSizeMB(456);
     QTRY_VERIFY(!model.settingsPending());
     QVERIFY(status_spy.count() > 0);
+    QVERIFY(maxmempool_status_spy.count() > 0);
     QCOMPARE(model.coreSettingStatus(QStringLiteral("maxmempool")).value("source").toString(), QString("settings_json"));
     QCOMPARE(model.coreSettingStatuses().value(QStringLiteral("maxmempool")).toMap().value("source").toString(), QString("settings_json"));
+    QVERIFY(maxmempool_entry->canEdit());
+    QVERIFY(!maxmempool_entry->createsGuiOverride());
+    QCOMPARE(maxmempool_entry->infoText(), model.coreSettingStatus(QStringLiteral("maxmempool")).value("infoText").toString());
 }
 
 void OptionsModelTests::commandLineOverriddenSettingDoesNotWrite()
@@ -4745,6 +4752,11 @@ void OptionsModelTests::commandLineOverriddenSettingDoesNotWrite()
     QVERIFY(!model.listen());
     QCOMPARE(model.coreSettingStatus(QStringLiteral("listen")).value("source").toString(), QString("command_line"));
     QCOMPARE(model.coreSettingStatus(QStringLiteral("listen")).value("canEdit").toBool(), false);
+    CoreSettingEntryModel* listen_entry = model.coreSettings()->entry(QStringLiteral("listen"));
+    QVERIFY(listen_entry);
+    QCOMPARE(listen_entry->canEdit(), false);
+    QCOMPARE(listen_entry->createsGuiOverride(), false);
+    QCOMPARE(listen_entry->infoText(), model.coreSettingStatus(QStringLiteral("listen")).value("infoText").toString());
 
     model.setListen(true);
     QTRY_VERIFY(!model.settingsPending());
@@ -4804,6 +4816,8 @@ void OptionsModelTests::runtimeCommandLineOverridesDisplayEffectiveValues()
     QCOMPARE(model.coreSettingStatus(QStringLiteral("proxy")).value("canEdit").toBool(), false);
     QCOMPARE(model.coreSettingStatus(QStringLiteral("dbcache")).value("canEdit").toBool(), false);
     QCOMPARE(model.coreSettingStatus(QStringLiteral("signer")).value("canEdit").toBool(), false);
+    QCOMPARE(model.coreSettings()->entry(QStringLiteral("dbcache"))->canEdit(), false);
+    QCOMPARE(model.coreSettings()->entry(QStringLiteral("signer"))->canEdit(), false);
 }
 
 void OptionsModelTests::runtimeParameterInteractionsDisplayEffectiveValues()

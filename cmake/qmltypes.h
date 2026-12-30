@@ -29,6 +29,7 @@
 #include <qml/models/bumptransactionmodel.h>
 #include <qml/models/chainmodel.h>
 #include <qml/models/coinslistmodel.h>
+#include <qml/models/core_settings_model.h>
 #include <qml/models/debuglogmodel.h>
 #include <qml/models/desktoptrayiconcontroller.h>
 #include <qml/models/desktopwindowbehaviormodel.h>
@@ -389,6 +390,30 @@ struct WalletBackupModelForeign {
 struct WalletDescriptorsModelForeign {
     Q_GADGET
     QML_FOREIGN(WalletDescriptorsModel)
+    QML_ANONYMOUS
+};
+
+struct WalletDescriptorExportItemForeign {
+    Q_GADGET
+    QML_FOREIGN(WalletDescriptorExportItem)
+    QML_ANONYMOUS
+};
+
+struct WalletDescriptorExportListModelForeign {
+    Q_GADGET
+    QML_FOREIGN(WalletDescriptorExportListModel)
+    QML_ANONYMOUS
+};
+
+struct CoreSettingsModelForeign {
+    Q_GADGET
+    QML_FOREIGN(CoreSettingsModel)
+    QML_ANONYMOUS
+};
+
+struct CoreSettingEntryModelForeign {
+    Q_GADGET
+    QML_FOREIGN(CoreSettingEntryModel)
     QML_ANONYMOUS
 };
 

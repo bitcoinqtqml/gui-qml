@@ -521,7 +521,7 @@ private Q_SLOTS:
         // Encrypting replaces active descriptors with a new seed, leaving the funded descriptor inactive.
         QVERIFY(qmltest::EncryptWallet(*wallet, "watch-export-pass"));
 
-        QTRY_VERIFY_WITH_TIMEOUT(!wallet->descriptors()->inactiveExports().isEmpty(), 10'000);
+        QTRY_VERIFY_WITH_TIMEOUT(!wallet->descriptors()->inactiveExports()->isEmpty(), 10'000);
         wallet->descriptors()->ensureImportData();
         QTRY_VERIFY_WITH_TIMEOUT(!wallet->descriptors()->importJson().isEmpty(), 10'000);
         const QString import_json = wallet->descriptors()->importJson();

@@ -15,7 +15,7 @@ SettingsPage {
     title: qsTr("Choose language")
     backButtonObjectName: "settingsLanguageBack"
 
-    readonly property var languageStatus: (ApplicationModels.optionsModel.coreSettingStatuses || ({})).lang || ({})
+    readonly property var languageSetting: ApplicationModels.optionsModel.coreSettings.entry("lang")
     readonly property var languages: {
         const all = ApplicationModels.optionsModel.availableLanguages
         if (searchField.text.length === 0) return all
@@ -63,7 +63,7 @@ SettingsPage {
                     width: parent.width
                     title: ApplicationModels.optionsModel.languageLabel(delegate.modelData)
                     description: ApplicationModels.optionsModel.languageCoverageNote(delegate.modelData)
-                    enabled: root.languageStatus.canEdit !== false
+                    enabled: root.languageSetting.canEdit
                     showDivider: delegate.index < root.languages.length - 1
                     Accessible.description: delegate.current
                         ? [delegate.description, qsTr("Selected")].filter(text => text.length > 0).join(", ")

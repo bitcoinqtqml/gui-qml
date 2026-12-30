@@ -80,7 +80,7 @@ class OptionsQmlModel : public QObject
     Q_PROPERTY(bool developerSettingsDirty READ developerSettingsDirty NOTIFY developerSettingsDirtyChanged)
     Q_PROPERTY(bool mempoolSettingsDirty READ mempoolSettingsDirty NOTIFY mempoolSettingsDirtyChanged)
     Q_PROPERTY(bool restartRequired READ restartRequired NOTIFY restartRequiredChanged)
-    Q_PROPERTY(QObject* coreSettings READ coreSettings CONSTANT)
+    Q_PROPERTY(CoreSettingsModel* coreSettings READ coreSettings CONSTANT)
     Q_PROPERTY(QVariantMap coreSettingStatuses READ coreSettingStatuses NOTIFY coreSettingStatusesChanged)
     Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY languageChanged)
     Q_PROPERTY(QString languageSummary READ languageSummary NOTIFY languageChanged)
@@ -161,7 +161,7 @@ public:
     bool developerSettingsDirty() const { return dirtySections().testFlag(Section::Developer); }
     bool mempoolSettingsDirty() const { return dirtySections().testFlag(Section::Mempool); }
     bool restartRequired() const { return dirtySections() != Sections{}; }
-    QObject* coreSettings() { return &m_core_settings; }
+    CoreSettingsModel* coreSettings() { return &m_core_settings; }
     QVariantMap coreSettingStatuses() const;
     Q_INVOKABLE QVariantMap coreSettingStatus(const QString& name) const;
     Q_INVOKABLE QString validateProxyLocation(const QString& location) const;

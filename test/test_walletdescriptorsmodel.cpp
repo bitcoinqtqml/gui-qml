@@ -28,10 +28,9 @@
 #include <wallet/wallet.h>
 #include <wallet/walletutil.h>
 
+#include <QAbstractItemModelTester>
 #include <QCoreApplication>
 #include <QSignalSpy>
-#include <QVariantList>
-#include <QVariantMap>
 #include <QtTest/QtTest>
 
 #include <algorithm>
@@ -131,10 +130,10 @@ void LoadActiveDescriptor(wallet::CWallet& wallet, const std::string& descriptor
     wallet.LoadActiveScriptPubKeyMan(id, type, internal);
 }
 
-QVariantMap ExportFor(const QVariantList& exports, const QString& id)
+WalletDescriptorExport ExportFor(const std::vector<WalletDescriptorExport>& exports, const QString& id)
 {
-    for (const QVariant& item : exports) {
-        if (item.toMap().value(QStringLiteral("id")).toString() == id) return item.toMap();
+    for (const WalletDescriptorExport& item : exports) {
+        if (item.id == id) return item;
     }
     return {};
 }
@@ -214,41 +213,60 @@ void WalletDescriptorsModelTests::descriptorExportsJoinReceiveAndChange()
     ManualExecutor executor;
     auto session = WalletSession::Create(executor, std::make_unique<DescriptorMockWallet>(&raw_wallet));
     WalletDescriptorsModel model{session};
+    QAbstractItemModelTester active_tester{model.activeExports(), QAbstractItemModelTester::FailureReportingMode::QtTest};
+    QAbstractItemModelTester inactive_tester{model.inactiveExports(), QAbstractItemModelTester::FailureReportingMode::QtTest};
     PumpAll(executor);
 
-    const QVariantList exports = model.activeExports();
-    QCOMPARE(exports.size(), 4);
-    QCOMPARE(exports.at(0).toMap().value(QStringLiteral("id")).toString(), QStringLiteral("bech32m"));
+    const auto& exports = model.activeExports()->rows();
+    QCOMPARE(exports.size(), size_t{4});
+    QCOMPARE(model.activeExports()->count(), 4);
+    QCOMPARE(model.activeExports()->idAt(0), QStringLiteral("bech32m"));
+    QCOMPARE(exports.at(0).id, QStringLiteral("bech32m"));
+    QVERIFY(!model.coversChange());
+    QCOMPARE(model.sharedFingerprint(), QString::fromStdString(HexStr(std::span{master_id.begin(), 4})));
+    QCOMPARE(model.activeExports()->data(model.activeExports()->index(0, 0), WalletDescriptorExportListModel::IdRole).toString(),
+             QStringLiteral("bech32m"));
+    QVERIFY(model.activeExports()->roleNames().contains(WalletDescriptorExportListModel::IdRole));
+    QCOMPARE(model.activeExports()->roleNames().value(WalletDescriptorExportListModel::IdRole), QByteArray("exportId"));
 
     const std::string taproot{"tr(" + OriginDescriptor(master, 86) + "/<0;1>/*)"};
-    const QVariantMap taproot_export{ExportFor(exports, QStringLiteral("bech32m"))};
-    QCOMPARE(taproot_export.value(QStringLiteral("descriptor")).toString(),
+    const WalletDescriptorExport taproot_export{ExportFor(exports, QStringLiteral("bech32m"))};
+    QCOMPARE(taproot_export.descriptor,
              QString::fromStdString(taproot + "#" + GetDescriptorChecksum(taproot)));
-    QCOMPARE(taproot_export.value(QStringLiteral("extendedKey")).toString(),
+    QCOMPARE(taproot_export.extended_key,
              QString::fromStdString(EncodeExtPubKey(DeriveHardened(master, {86, 1, 0}).Neuter())));
-    QCOMPARE(taproot_export.value(QStringLiteral("fingerprint")).toString(),
+    QCOMPARE(taproot_export.fingerprint,
              QString::fromStdString(HexStr(std::span{master_id.begin(), 4})));
-    QCOMPARE(taproot_export.value(QStringLiteral("derivationPath")).toString(), QStringLiteral("m/86h/1h/0h"));
+    QCOMPARE(taproot_export.derivation_path, QStringLiteral("m/86h/1h/0h"));
     FlatSigningProvider provider;
     std::string error;
-    QCOMPARE(Parse(taproot_export.value(QStringLiteral("descriptor")).toString().toStdString(), provider, error,
+    QCOMPARE(Parse(taproot_export.descriptor.toStdString(), provider, error,
                    /*require_checksum=*/true).size(), 2U);
-    QCOMPARE(taproot_export.value(QStringLiteral("scriptName")).toString(), QStringLiteral("tr"));
-    QCOMPARE(taproot_export.value(QStringLiteral("receiveChain")).toString(), QStringLiteral("0"));
-    QCOMPARE(taproot_export.value(QStringLiteral("changeChain")).toString(), QStringLiteral("1"));
-    QVERIFY(taproot_export.value(QStringLiteral("coversChange")).toBool());
-    const QVariantMap taproot_parts{taproot_export.value(QStringLiteral("descriptorParts")).toMap()};
-    QCOMPARE(taproot_parts.value(QStringLiteral("opening")).toString(), QStringLiteral("tr("));
-    QCOMPARE(taproot_parts.value(QStringLiteral("origin")).toString() + taproot_parts.value(QStringLiteral("key")).toString(),
+    QCOMPARE(taproot_export.script_name, QStringLiteral("tr"));
+    QCOMPARE(taproot_export.receive_chain, QStringLiteral("0"));
+    QCOMPARE(taproot_export.change_chain, QStringLiteral("1"));
+    QVERIFY(taproot_export.covers_change);
+    QVERIFY(taproot_export.parts.isValid());
+    QCOMPARE(taproot_export.parts.opening, QStringLiteral("tr("));
+    QCOMPARE(taproot_export.parts.origin + taproot_export.parts.key,
              QString::fromStdString(OriginDescriptor(master, 86)));
-    QCOMPARE(taproot_parts.value(QStringLiteral("path")).toString(), QStringLiteral("/<0;1>/*"));
-    QCOMPARE(taproot_parts.value(QStringLiteral("closing")).toString(), QStringLiteral(")"));
-    QCOMPARE(taproot_parts.value(QStringLiteral("checksum")).toString(), QString::fromStdString(GetDescriptorChecksum(taproot)));
+    QCOMPARE(taproot_export.parts.path, QStringLiteral("/<0;1>/*"));
+    QCOMPARE(taproot_export.parts.closing, QStringLiteral(")"));
+    QCOMPARE(taproot_export.parts.checksum, QString::fromStdString(GetDescriptorChecksum(taproot)));
 
-    const QVariantMap segwit_export{ExportFor(exports, QStringLiteral("bech32"))};
-    QVERIFY(segwit_export.value(QStringLiteral("descriptor")).toString().startsWith(QStringLiteral("wpkh([")) &&
-            segwit_export.value(QStringLiteral("descriptor")).toString().contains(QStringLiteral("/<0;1>/*)#")));
-    const QString vpub{segwit_export.value(QStringLiteral("extendedKey")).toString()};
+    WalletDescriptorExportItem* taproot_item = model.exportForAddressType(QStringLiteral("bech32m"));
+    QVERIFY(taproot_item != nullptr);
+    QVERIFY(taproot_item->valid());
+    QVERIFY(!taproot_item->hasPreviousKeys());
+    QCOMPARE(taproot_item->descriptor(), taproot_export.descriptor);
+    QVERIFY(taproot_item->hasDescriptorParts());
+    QCOMPARE(taproot_item->partsOpening(), QStringLiteral("tr("));
+    QCOMPARE(taproot_item->partsChecksum(), QString::fromStdString(GetDescriptorChecksum(taproot)));
+
+    const WalletDescriptorExport segwit_export{ExportFor(exports, QStringLiteral("bech32"))};
+    QVERIFY(segwit_export.descriptor.startsWith(QStringLiteral("wpkh([")) &&
+            segwit_export.descriptor.contains(QStringLiteral("/<0;1>/*)#")));
+    const QString vpub{segwit_export.extended_key};
     QVERIFY(vpub.startsWith(QStringLiteral("vpub")));
     const auto segwit_key{DecodeExtendedKey(QString::fromStdString(
         EncodeExtPubKey(DeriveHardened(master, {84, 1, 0}).Neuter())))};
@@ -256,26 +274,26 @@ void WalletDescriptorsModelTests::descriptorExportsJoinReceiveAndChange()
     QVERIFY(std::equal(segwit_key.begin() + 4, segwit_key.end(), vpub_key.begin() + 4, vpub_key.end()));
 
     // Without a change descriptor, an importer would use change addresses this wallet doesn't watch.
-    const QVariantMap nested_export{ExportFor(exports, QStringLiteral("p2sh-segwit"))};
-    QVERIFY(nested_export.value(QStringLiteral("extendedKey")).toString().isEmpty());
-    QVERIFY(nested_export.value(QStringLiteral("descriptor")).toString().startsWith(QStringLiteral("sh(wpkh([")));
-    QVERIFY(nested_export.value(QStringLiteral("descriptor")).toString().contains(QStringLiteral("/0/*))#")));
-    QCOMPARE(nested_export.value(QStringLiteral("changeChain")).toString(), QString{});
-    QVERIFY(!nested_export.value(QStringLiteral("coversChange")).toBool());
-    const QVariantMap nested_parts{nested_export.value(QStringLiteral("descriptorParts")).toMap()};
-    QCOMPARE(nested_parts.value(QStringLiteral("opening")).toString(), QStringLiteral("sh(wpkh("));
-    QCOMPARE(nested_parts.value(QStringLiteral("path")).toString(), QStringLiteral("/0/*"));
-    QCOMPARE(nested_parts.value(QStringLiteral("closing")).toString(), QStringLiteral("))"));
-    QVERIFY(nested_export.value(QStringLiteral("descriptor")).toString().endsWith(
-        QStringLiteral("#") + nested_parts.value(QStringLiteral("checksum")).toString()));
+    const WalletDescriptorExport nested_export{ExportFor(exports, QStringLiteral("p2sh-segwit"))};
+    QVERIFY(nested_export.extended_key.isEmpty());
+    QVERIFY(nested_export.descriptor.startsWith(QStringLiteral("sh(wpkh([")));
+    QVERIFY(nested_export.descriptor.contains(QStringLiteral("/0/*))#")));
+    QCOMPARE(nested_export.change_chain, QString{});
+    QVERIFY(!nested_export.covers_change);
+    QVERIFY(nested_export.parts.isValid());
+    QCOMPARE(nested_export.parts.opening, QStringLiteral("sh(wpkh("));
+    QCOMPARE(nested_export.parts.path, QStringLiteral("/0/*"));
+    QCOMPARE(nested_export.parts.closing, QStringLiteral("))"));
+    QVERIFY(nested_export.descriptor.endsWith(QStringLiteral("#") + nested_export.parts.checksum));
 
-    const QStringList legacy_lines{ExportFor(exports, QStringLiteral("legacy")).value(QStringLiteral("descriptor")).toString().split(QLatin1Char('\n'))};
+    const WalletDescriptorExport legacy_export{ExportFor(exports, QStringLiteral("legacy"))};
+    const QStringList legacy_lines{legacy_export.descriptor.split(QLatin1Char('\n'))};
     QCOMPARE(legacy_lines.size(), 2);
-    QVERIFY(ExportFor(exports, QStringLiteral("legacy")).value(QStringLiteral("descriptorParts")).toMap().isEmpty());
+    QVERIFY(!legacy_export.parts.isValid());
     QVERIFY(legacy_lines.at(0).startsWith(QString::fromStdString(legacy_receive) + QLatin1Char('#')));
     QVERIFY(legacy_lines.at(1).startsWith(QString::fromStdString(legacy_change) + QLatin1Char('#')));
-    QVERIFY(ExportFor(exports, QStringLiteral("legacy")).value(QStringLiteral("extendedKey")).toString().isEmpty());
-    QVERIFY(ExportFor(exports, QStringLiteral("legacy")).value(QStringLiteral("coversChange")).toBool());
+    QVERIFY(legacy_export.extended_key.isEmpty());
+    QVERIFY(legacy_export.covers_change);
 
     wallet::CWallet branch_wallet{chain.get(), "watch-only-branch-test", nullptr};
     QVERIFY(branch_wallet.LoadWalletFlags(wallet::WALLET_FLAG_DESCRIPTORS | wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS));
@@ -285,9 +303,10 @@ void WalletDescriptorsModelTests::descriptorExportsJoinReceiveAndChange()
     auto branch_session = WalletSession::Create(executor, std::make_unique<DescriptorMockWallet>(&branch_wallet));
     WalletDescriptorsModel branch_model{branch_session};
     PumpAll(executor);
-    const QVariantMap swapped_export{ExportFor(branch_model.activeExports(), QStringLiteral("bech32"))};
-    QCOMPARE(swapped_export.value(QStringLiteral("descriptorParts")).toMap().value(QStringLiteral("path")).toString(), QStringLiteral("/<1;0>/*"));
-    QVERIFY(swapped_export.value(QStringLiteral("extendedKey")).toString().isEmpty());
+    const WalletDescriptorExport swapped_export{ExportFor(branch_model.activeExports()->rows(), QStringLiteral("bech32"))};
+    QCOMPARE(swapped_export.parts.path, QStringLiteral("/<1;0>/*"));
+    QVERIFY(swapped_export.extended_key.isEmpty());
+    QVERIFY(branch_model.coversChange());
 
     // A change chain this view can't read still keeps the key from being offered alone.
     wallet::CWallet unread_wallet{chain.get(), "watch-only-unread-change-test", nullptr};
@@ -299,10 +318,10 @@ void WalletDescriptorsModelTests::descriptorExportsJoinReceiveAndChange()
     auto unread_session = WalletSession::Create(executor, std::make_unique<DescriptorMockWallet>(&unread_wallet));
     WalletDescriptorsModel unread_model{unread_session};
     PumpAll(executor);
-    const QVariantMap unread_export{ExportFor(unread_model.activeExports(), QStringLiteral("bech32"))};
-    QVERIFY(unread_export.value(QStringLiteral("extendedKey")).toString().isEmpty());
-    QVERIFY(unread_export.value(QStringLiteral("descriptorParts")).toMap().isEmpty());
-    const QStringList unread_lines{unread_export.value(QStringLiteral("descriptor")).toString().split(QLatin1Char('\n'))};
+    const WalletDescriptorExport unread_export{ExportFor(unread_model.activeExports()->rows(), QStringLiteral("bech32"))};
+    QVERIFY(unread_export.extended_key.isEmpty());
+    QVERIFY(!unread_export.parts.isValid());
+    const QStringList unread_lines{unread_export.descriptor.split(QLatin1Char('\n'))};
     QCOMPARE(unread_lines.size(), 2);
     QVERIFY(unread_lines.at(0).startsWith(QString::fromStdString(unread_receive) + QLatin1Char('#')));
     QVERIFY(unread_lines.at(1).startsWith(QString::fromStdString(unread_change) + QLatin1Char('#')));
@@ -331,11 +350,11 @@ void WalletDescriptorsModelTests::descriptorExportsUseMainnetSlip132Prefixes()
     WalletDescriptorsModel model{session};
     PumpAll(executor);
 
-    const QVariantList exports = model.activeExports();
-    QVERIFY(ExportFor(exports, QStringLiteral("bech32m")).value(QStringLiteral("extendedKey")).toString().startsWith(QStringLiteral("xpub")));
-    QVERIFY(ExportFor(exports, QStringLiteral("bech32")).value(QStringLiteral("extendedKey")).toString().startsWith(QStringLiteral("zpub")));
-    QVERIFY(ExportFor(exports, QStringLiteral("p2sh-segwit")).value(QStringLiteral("extendedKey")).toString().startsWith(QStringLiteral("ypub")));
-    QVERIFY(ExportFor(exports, QStringLiteral("legacy")).value(QStringLiteral("extendedKey")).toString().startsWith(QStringLiteral("xpub")));
+    const auto& exports = model.activeExports()->rows();
+    QVERIFY(ExportFor(exports, QStringLiteral("bech32m")).extended_key.startsWith(QStringLiteral("xpub")));
+    QVERIFY(ExportFor(exports, QStringLiteral("bech32")).extended_key.startsWith(QStringLiteral("zpub")));
+    QVERIFY(ExportFor(exports, QStringLiteral("p2sh-segwit")).extended_key.startsWith(QStringLiteral("ypub")));
+    QVERIFY(ExportFor(exports, QStringLiteral("legacy")).extended_key.startsWith(QStringLiteral("xpub")));
 }
 
 void WalletDescriptorsModelTests::descriptorExportsSkipMultiKeyDescriptors()
@@ -345,7 +364,7 @@ void WalletDescriptorsModelTests::descriptorExportsSkipMultiKeyDescriptors()
         auto session = WalletSession::Create(executor, std::make_unique<DescriptorMockWallet>(nullptr));
         WalletDescriptorsModel model{session};
         PumpAll(executor);
-        QVERIFY(model.activeExports().isEmpty());
+        QVERIFY(model.activeExports()->isEmpty());
     }
 
     ChainSelectionGuard chain_guard{ChainType::REGTEST};
@@ -364,7 +383,7 @@ void WalletDescriptorsModelTests::descriptorExportsSkipMultiKeyDescriptors()
     auto session = WalletSession::Create(executor, std::make_unique<DescriptorMockWallet>(&raw_wallet));
     WalletDescriptorsModel model{session};
     PumpAll(executor);
-    QVERIFY(model.activeExports().isEmpty());
+    QVERIFY(model.activeExports()->isEmpty());
 }
 
 void WalletDescriptorsModelTests::descriptorExportsIncludeUsedInactiveDescriptors()
@@ -397,25 +416,31 @@ void WalletDescriptorsModelTests::descriptorExportsIncludeUsedInactiveDescriptor
     WalletDescriptorsModel model{session};
     PumpAll(executor);
 
-    QCOMPARE(model.activeExports().size(), 1);
-    const QVariantList inactive = model.inactiveExports();
-    QCOMPARE(inactive.size(), 2);
+    QCOMPARE(model.activeExports()->count(), 1);
+    const auto& inactive = model.inactiveExports()->rows();
+    QCOMPARE(inactive.size(), size_t{2});
+    QCOMPARE(model.inactiveExports()->count(), 2);
+    QVERIFY(model.sharedFingerprint().isEmpty());
+    QVERIFY(model.hasPreviousKeysFor(QStringLiteral("bech32")));
+    QVERIFY(model.hasPreviousKeysFor(QStringLiteral("legacy")));
+    QVERIFY(!model.hasPreviousKeysFor(QStringLiteral("bech32m")));
+    QVERIFY(model.exportForAddressType(QStringLiteral("bech32"))->hasPreviousKeys());
 
     const std::string joined{old_segwit + "/<0;1>/*)"};
-    const QVariantMap segwit{inactive.at(0).toMap()};
-    QCOMPARE(segwit.value(QStringLiteral("id")).toString(), QStringLiteral("bech32"));
-    QCOMPARE(segwit.value(QStringLiteral("descriptor")).toString(), QString::fromStdString(joined + "#" + GetDescriptorChecksum(joined)));
-    QCOMPARE(segwit.value(QStringLiteral("scriptName")).toString(), QStringLiteral("wpkh"));
-    QCOMPARE(segwit.value(QStringLiteral("xpub")).toString(),
+    const WalletDescriptorExport& segwit{inactive.at(0)};
+    QCOMPARE(segwit.id, QStringLiteral("bech32"));
+    QCOMPARE(segwit.descriptor, QString::fromStdString(joined + "#" + GetDescriptorChecksum(joined)));
+    QCOMPARE(segwit.script_name, QStringLiteral("wpkh"));
+    QCOMPARE(segwit.xpub,
              QString::fromStdString(EncodeExtPubKey(DeriveHardened(old_master, {84, 1, 0}).Neuter())));
     const CKeyID old_id{old_master.key.GetPubKey().GetID()};
-    QCOMPARE(segwit.value(QStringLiteral("fingerprint")).toString(), QString::fromStdString(HexStr(std::span{old_id.begin(), 4})));
-    QVERIFY(segwit.value(QStringLiteral("coversChange")).toBool());
+    QCOMPARE(segwit.fingerprint, QString::fromStdString(HexStr(std::span{old_id.begin(), 4})));
+    QVERIFY(segwit.covers_change);
 
-    const QVariantMap legacy{inactive.at(1).toMap()};
-    QCOMPARE(legacy.value(QStringLiteral("id")).toString(), QStringLiteral("legacy"));
-    QVERIFY(!legacy.value(QStringLiteral("coversChange")).toBool());
-    QVERIFY(legacy.value(QStringLiteral("descriptor")).toString().startsWith(QString::fromStdString(old_legacy) + QLatin1Char('#')));
+    const WalletDescriptorExport& legacy{inactive.at(1)};
+    QCOMPARE(legacy.id, QStringLiteral("legacy"));
+    QVERIFY(!legacy.covers_change);
+    QVERIFY(legacy.descriptor.startsWith(QString::fromStdString(old_legacy) + QLatin1Char('#')));
 }
 
 void WalletDescriptorsModelTests::canShowDescriptorsFollowsActiveDescriptors()
@@ -432,12 +457,17 @@ void WalletDescriptorsModelTests::canShowDescriptorsFollowsActiveDescriptors()
     PumpAll(executor);
     QVERIFY(!model.canShow());
 
+    WalletDescriptorExportItem* bech32_item = model.exportForAddressType(QStringLiteral("bech32"));
+    QVERIFY(!bech32_item->valid());
+    QSignalSpy item_changed{bech32_item, &WalletDescriptorExportItem::changed};
     QSignalSpy changed{&model, &WalletDescriptorsModel::changed};
     CExtKey master;
     master.SetSeed(std::array<std::byte, 32>{});
     LoadActiveDescriptor(raw_wallet, "wpkh(" + OriginDescriptor(master, 84) + "/0/*)", OutputType::BECH32);
     PumpAll(executor);
     QVERIFY(changed.count() > 0);
+    QVERIFY(item_changed.count() > 0);
+    QVERIFY(bech32_item->valid());
     QVERIFY(model.canShow());
 }
 
@@ -462,8 +492,8 @@ void WalletDescriptorsModelTests::canShowDescriptorsWithOnlyPreviousKeys()
     LoadDescriptor(raw_wallet, "wpkh(" + OriginDescriptor(master, 84) + "/0/*)", {}, /*next_index=*/2);
     model.refresh();
     PumpAll(executor);
-    QVERIFY(model.activeExports().isEmpty());
-    QCOMPARE(model.inactiveExports().size(), 1);
+    QVERIFY(model.activeExports()->isEmpty());
+    QCOMPARE(model.inactiveExports()->count(), 1);
     QVERIFY(model.canShow());
 }
 
@@ -495,7 +525,7 @@ void WalletDescriptorsModelTests::descriptorExportsChangeWhenAPreviousKeyReceive
     PumpAll(executor);
     QCOMPARE(changed.count(), 1);
     QVERIFY(model.canShow());
-    QCOMPARE(model.inactiveExports().size(), 1);
+    QCOMPARE(model.inactiveExports()->count(), 1);
 }
 
 void WalletDescriptorsModelTests::descriptorImportJsonListsEveryPublicDescriptor()

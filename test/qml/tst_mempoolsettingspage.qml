@@ -78,4 +78,14 @@ TestCase {
         compare(optionsModel.maxMempoolSizeMB, 300)
         verify(findChild(page, "mempoolSizeLimitRow").errorText.length > 0)
     }
+
+    function test_command_line_status_disables_mempool_size_limit() {
+        const text = "Set by command line (-maxmempool)."
+        optionsModel.setCoreSettingStatusForTest("maxmempool", false, "command_line", text, false)
+        const page = createPage()
+        const row = findChild(page, "mempoolSizeLimitRow")
+        verify(row !== null)
+        verify(!row.enabled)
+        compare(row.supportingText, text)
+    }
 }
