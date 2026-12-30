@@ -14,13 +14,19 @@ import "../controls"
 AbstractButton {
     id: root
 
-    property var parts: ({})
+    property bool hasParts: false
+    property string partsOpening: ""
+    property string partsOrigin: ""
+    property string partsKey: ""
+    property string partsPath: ""
+    property string partsClosing: ""
+    property string partsChecksum: ""
     property string descriptor: ""
     property int indent: Theme.space.l
     property int surfaceLevel: 0
     property var textStyle: Theme.text.monoCaption
     property var clipboard: Clipboard
-    readonly property bool structured: !!parts && Object.keys(parts).length > 0
+    readonly property bool structured: root.hasParts
     readonly property bool showCopiedStatus: copiedResetTimer.running
     readonly property string objectNamePrefix: root.objectName.length > 0 ? root.objectName : "descriptorText"
 
@@ -92,7 +98,7 @@ AbstractButton {
             Part {
                 objectName: root.objectNamePrefix + "Opening"
                 visible: root.structured
-                text: root.structured && root.parts && root.parts.opening ? root.parts.opening : ""
+                text: root.structured ? root.partsOpening : ""
                 color: Theme.color.accentText
             }
 
@@ -100,7 +106,7 @@ AbstractButton {
                 objectName: root.objectNamePrefix + "Origin"
                 visible: root.structured && text !== ""
                 leftIndent: root.indent
-                text: root.structured && root.parts && root.parts.origin ? root.parts.origin : ""
+                text: root.structured ? root.partsOrigin : ""
                 color: Theme.color.neutral7
             }
 
@@ -109,14 +115,14 @@ AbstractButton {
                 visible: root.structured
                 leftIndent: root.indent
                 textFormat: Text.RichText
-                text: root.structured && root.parts && root.parts.key ? root.chunkedKey(root.parts.key) : ""
+                text: root.structured && root.partsKey !== "" ? root.chunkedKey(root.partsKey) : ""
             }
 
             Part {
                 objectName: root.objectNamePrefix + "Path"
                 visible: root.structured
                 leftIndent: root.indent
-                text: root.structured && root.parts && root.parts.path ? root.parts.path : ""
+                text: root.structured ? root.partsPath : ""
                 color: Theme.color.infoText
             }
 
@@ -124,9 +130,9 @@ AbstractButton {
                 objectName: root.objectNamePrefix + "Closing"
                 visible: root.structured
                 textFormat: Text.RichText
-                text: root.structured && root.parts
-                    ? "<font color=\"" + Theme.color.accentText + "\">" + (root.parts.closing || "") + "</font>"
-                      + (root.parts.checksum ? "<font color=\"" + Theme.color.neutral7 + "\">#" + root.parts.checksum + "</font>" : "")
+                text: root.structured
+                    ? "<font color=\"" + Theme.color.accentText + "\">" + root.partsClosing + "</font>"
+                      + (root.partsChecksum !== "" ? "<font color=\"" + Theme.color.neutral7 + "\">#" + root.partsChecksum + "</font>" : "")
                     : ""
             }
 

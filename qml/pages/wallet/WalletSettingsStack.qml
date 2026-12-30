@@ -38,9 +38,9 @@ PageStack {
         if (!root.wallet || !root.wallet.descriptors) return
         const exports = root.wallet.descriptors.activeExports
         const inactive = root.wallet.descriptors.inactiveExports
-        if (exports.length === 0 && inactive.length === 0) return
-        if (exports.length === 1 && inactive.length === 0) {
-            root.push(descriptorDetailPage, { "addressType": exports[0].id, "standalone": true })
+        if (exports.count === 0 && inactive.count === 0) return
+        if (exports.count === 1 && inactive.count === 0) {
+            root.push(descriptorDetailPage, { "addressType": exports.idAt(0), "standalone": true })
         } else {
             root.push(descriptorsPage)
         }

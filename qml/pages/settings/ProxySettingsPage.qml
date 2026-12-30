@@ -5,6 +5,7 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
+import org.bitcoincore.qt 1.0
 
 import "../../controls"
 import "../../components"
@@ -17,9 +18,9 @@ SettingsPage {
 
     required property var settingsModel
     property bool onboardingModal: false
-    property var coreSettingsModel: settingsModel.coreSettings
-    readonly property var proxySetting: coreSettingsModel.entry("proxy")
-    readonly property var onionSetting: coreSettingsModel.entry("onion")
+    property CoreSettingsModel coreSettingsModel: settingsModel.coreSettings
+    readonly property CoreSettingEntryModel proxySetting: coreSettingsModel.entry("proxy")
+    readonly property CoreSettingEntryModel onionSetting: coreSettingsModel.entry("onion")
     property bool draftProxyEnabled: false
     property string draftProxyAddress: ""
     property string draftProxyValidationError: ""

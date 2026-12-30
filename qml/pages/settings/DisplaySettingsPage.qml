@@ -14,6 +14,7 @@ SettingsPage {
     id: root
     objectName: "displaySettingsPage"
     readonly property bool systemReducesMotion: MotionPreference.mode === "reduced"
+    readonly property CoreSettingEntryModel languageSetting: ApplicationModels.optionsModel.coreSettings.entry("lang")
     title: qsTranslate("SettingsDisplay", "Display")
     showBackButton: false
 
@@ -239,7 +240,7 @@ SettingsPage {
             Layout.fillWidth: true
             title: qsTranslate("SettingsDisplay", "Language")
             showDivider: AppMode.walletEnabled
-            enabled: ((ApplicationModels.optionsModel.coreSettingStatuses || ({})).lang || ({})).canEdit !== false
+            enabled: root.languageSetting.canEdit
             showsDisclosureIndicator: true
             disclosureIndicatorObjectName: "displayLanguageDisclosureIndicator"
             trailingItem: CoreText {

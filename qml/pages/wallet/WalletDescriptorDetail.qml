@@ -21,21 +21,13 @@ SettingsPage {
     property bool standalone: false
 
     readonly property var descriptorsModel: root.wallet ? root.wallet.descriptors : null
-    readonly property var exportItem: {
-        const exports = descriptorsModel && descriptorsModel.activeExports ? descriptorsModel.activeExports : []
-        for (let i = 0; i < exports.length; ++i) {
-            if (exports[i].id === root.addressType) return exports[i]
-        }
-        return null
+    readonly property WalletDescriptorExportItem exportItem: {
+        if (!descriptorsModel || root.addressType === "") return null
+        const item = descriptorsModel.exportForAddressType(root.addressType)
+        return item && item.valid ? item : null
     }
     // Previous keys of this type are separate descriptors.
-    readonly property bool hasPreviousKeys: {
-        const inactive = descriptorsModel && descriptorsModel.inactiveExports ? descriptorsModel.inactiveExports : []
-        for (let i = 0; i < inactive.length; ++i) {
-            if (inactive[i].id === root.addressType) return true
-        }
-        return false
-    }
+    readonly property bool hasPreviousKeys: !!exportItem && exportItem.hasPreviousKeys
     readonly property bool extendedKeyAvailable: !!exportItem && exportItem.extendedKey !== ""
     readonly property string payload: !exportItem ? ""
         : extendedKeyFormat ? exportItem.extendedKey : exportItem.descriptor
@@ -125,7 +117,13 @@ SettingsPage {
         objectName: "descriptorsDetail"
         visible: !root.extendedKeyFormat && !!root.exportItem
         Layout.fillWidth: true
-        parts: visible && root.exportItem ? root.exportItem.descriptorParts : ({})
+        hasParts: visible && !!root.exportItem && root.exportItem.hasDescriptorParts
+        partsOpening: visible && root.exportItem ? root.exportItem.partsOpening : ""
+        partsOrigin: visible && root.exportItem ? root.exportItem.partsOrigin : ""
+        partsKey: visible && root.exportItem ? root.exportItem.partsKey : ""
+        partsPath: visible && root.exportItem ? root.exportItem.partsPath : ""
+        partsClosing: visible && root.exportItem ? root.exportItem.partsClosing : ""
+        partsChecksum: visible && root.exportItem ? root.exportItem.partsChecksum : ""
         descriptor: visible && root.exportItem ? root.exportItem.descriptor : ""
         clipboard: root.clipboard
     }

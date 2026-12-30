@@ -15,7 +15,7 @@ SettingsPage {
     title: qsTr("Mempool information")
     showBackButton: false
 
-    readonly property var maxMempoolStatus: (ApplicationModels.optionsModel.coreSettingStatuses || ({})).maxmempool || ({})
+    readonly property CoreSettingEntryModel maxMempoolSetting: ApplicationModels.optionsModel.coreSettings.entry("maxmempool")
     property string mempoolSizeError: ""
 
     function formatMegabytes(valueMb) {
@@ -57,7 +57,7 @@ SettingsPage {
             Layout.fillWidth: true
             title: qsTr("Mempool size limit (MB)")
             enabled: ApplicationModels.optionsModel.settingsReady !== false && !ApplicationModels.optionsModel.settingsPending
-                && root.maxMempoolStatus.canEdit !== false
+                && root.maxMempoolSetting.canEdit
             fieldObjectName: "mempoolSizeLimitInput"
             fieldWidth: 80
             tracksValue: true
@@ -71,7 +71,7 @@ SettingsPage {
             inputMethodHints: Qt.ImhDigitsOnly
             errorText: root.mempoolSizeError
             supportingText: root.mempoolSizeError.length === 0
-                ? root.maxMempoolStatus.infoText || ""
+                ? root.maxMempoolSetting.infoText
                 : ""
             showDivider: false
             onTextEdited: root.mempoolSizeError = ""

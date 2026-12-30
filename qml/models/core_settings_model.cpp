@@ -143,7 +143,7 @@ CoreSettingsModel::CoreSettingsModel(QmlCoreSettings::Values values, QVariantMap
 {
 }
 
-QObject* CoreSettingsModel::entry(const QString& key)
+CoreSettingEntryModel* CoreSettingsModel::entry(const QString& key)
 {
     return ensureEntry(key);
 }

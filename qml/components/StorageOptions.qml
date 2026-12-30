@@ -4,6 +4,7 @@
 
 import QtQuick 2.15
 import QtQuick.Layouts 1.15
+import org.bitcoincore.qt 1.0
 
 
 import "../controls"
@@ -11,7 +12,7 @@ import "../controls"
 ColumnLayout {
     id: root
     required property var settingsModel
-    property var coreSettingsModel: settingsModel.coreSettings
+    property CoreSettingsModel coreSettingsModel: settingsModel.coreSettings
     property int assumedBlockchainSize: 0
     property int assumedChainstateSize: 0
     property bool customStorage: false
@@ -23,7 +24,7 @@ ColumnLayout {
     readonly property int fullRequiredGB: root.settingsModel.fullStorageRequiredGB || (root.assumedBlockchainSize + root.assumedChainstateSize)
     readonly property int availableGB: root.settingsModel.storageAvailableGB || 0
     readonly property bool hasStorageResult: root.settingsModel.storageAvailableText && !root.settingsModel.storageCheckPending
-    readonly property var pruneSetting: root.coreSettingsModel.entry("prune")
+    readonly property CoreSettingEntryModel pruneSetting: root.coreSettingsModel.entry("prune")
     readonly property bool storageOptionsEditable: root.pruneSetting.canEdit
     readonly property bool existingProfile: root.settingsModel.existingProfile || false
     readonly property bool keepingCurrentStorage: root.existingProfile && root.settingsModel.keepingCurrentStorage

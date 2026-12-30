@@ -98,26 +98,25 @@ TestCase {
         SignalSpy {}
     }
 
-    function makeWallet(exports, inactive, omitted) {
-        const inactiveList = inactive || []
-        const all = exports.concat(inactiveList)
-        return {
-            name: "watch/wallet",
-            descriptors: {
-                canShow: all.length > 0,
-                activeExports: exports,
-                inactiveExports: inactiveList,
-                omittedImportCount: omitted || 0,
-                importJson: all.length > 0 ? JSON.stringify(all.map(item => ({desc: item.descriptor}))) : "",
-                importDataLoading: false,
-                ensureImportData: () => {}
-            }
-        }
+    function init() {
+        testWalletModel.resetWalletSettingsTestState()
+        testSecondWalletModel.resetWalletSettingsTestState()
+    }
+
+    function cleanup() {
+        testWalletModel.resetWalletSettingsTestState()
+        testSecondWalletModel.resetWalletSettingsTestState()
+    }
+
+    function configureWallet(wallet, exports, inactive, omitted) {
+        wallet.setDescriptorExportsForTest(exports || [], inactive || [])
+        wallet.descriptors.setOmittedImportCountForTest(omitted || 0)
+        return wallet
     }
 
     function createList(exports, inactive, clipboard) {
         const page = createTemporaryObject(listComponent, this, {
-            wallet: makeWallet(exports, inactive),
+            wallet: configureWallet(testWalletModel, exports, inactive),
             clipboard: clipboard || { setText: () => {} },
             width: 720,
             height: 1100,
@@ -128,7 +127,7 @@ TestCase {
 
     function createDetail(exports, addressType, clipboard, inactive, standalone) {
         const page = createTemporaryObject(detailComponent, this, {
-            wallet: makeWallet(exports, inactive),
+            wallet: configureWallet(testWalletModel, exports, inactive),
             addressType: addressType,
             standalone: !!standalone,
             clipboard: clipboard || { setText: () => {} },
@@ -157,7 +156,7 @@ TestCase {
         compare(findItem(page, "descriptorsType_bech32m").description, "tr(tpubDCVX...if4Vs6Bw)")
         compare(findItem(page, "descriptorsType_bech32").title, segwit.label)
         verify(findItem(page, "descriptorsType_bech32").showsDisclosureIndicator)
-        compare(page.shortDescriptor({scriptName: "sh(wpkh)", xpub: segwit.xpub}), "sh(wpkh(tpubDD7V...gVN1FK5L))")
+        compare(page.shortDescriptor("sh(wpkh)", segwit.xpub), "sh(wpkh(tpubDD7V...gVN1FK5L))")
         compare(findChild(page, "descriptorsTypeList").footerText,
                 "Fingerprint 621f5481. Each descriptor covers receive and change addresses.")
 
@@ -193,7 +192,7 @@ TestCase {
         const receiveOnly = Object.assign({}, segwit, {coversChange: false})
         const page = createList([taproot, receiveOnly])
         compare(findChild(page, "descriptorsTypeList").footerText, "Fingerprint 621f5481.")
-        page.wallet = makeWallet([taproot], [Object.assign({}, previousSegwit, {coversChange: false})])
+        page.wallet = configureWallet(testSecondWalletModel, [taproot], [Object.assign({}, previousSegwit, {coversChange: false})])
         compare(findChild(page, "descriptorsTypeList").footerText, "")
     }
 
@@ -213,7 +212,7 @@ TestCase {
         const page = createList([segwit])
         const note = findChild(page, "descriptorsCopyAllNote")
         verify(note.text.indexOf("left out") < 0)
-        page.wallet = makeWallet([segwit], [], 2)
+        configureWallet(testWalletModel, [segwit], [], 2)
         verify(note.text.indexOf("2 older descriptors") > 0)
         verify(note.text.indexOf("watch-only copy") > 0)
     }
@@ -222,10 +221,10 @@ TestCase {
         const page = createList([segwit])
         const button = findChild(page, "descriptorsCopyAll")
         verify(button.enabled)
-        const wallet = makeWallet([segwit])
-        wallet.backup = { exportingWatchOnly: true }
-        page.wallet = wallet
-        verify(!button.enabled)
+        verify(testWalletModel.backup.exportWatchOnlyWallet("/tmp/watchonly-test.dat"))
+        tryCompare(button, "enabled", false)
+        testWalletModel.backup.finishWatchOnlyExport("")
+        tryCompare(button, "enabled", true)
     }
 
     function test_copy_all_is_hidden_without_descriptors() {
@@ -237,7 +236,7 @@ TestCase {
     function test_list_follows_the_wallet() {
         const page = createList([taproot, segwit])
         verify(findItem(page, "descriptorsType_bech32m") !== null)
-        page.wallet = makeWallet([legacy])
+        page.wallet = configureWallet(testSecondWalletModel, [legacy])
         tryVerify(() => findItem(page, "descriptorsType_bech32m") === null)
         verify(findItem(page, "descriptorsType_legacy") !== null)
     }
@@ -386,11 +385,11 @@ TestCase {
         const page = createDetail([segwit], "bech32")
         findChild(page, "descriptorsFormatPicker").selected(1, "Extended key")
         const replaced = Object.assign({}, segwit, {descriptor: "wpkh(new)#aaaaaaaa", descriptorParts: {}, extendedKey: ""})
-        page.wallet = makeWallet([replaced])
+        configureWallet(testWalletModel, [replaced])
         compare(page.payload, replaced.descriptor)
         verify(!page.extendedKeyFormat)
 
-        page.wallet = makeWallet([taproot])
+        configureWallet(testWalletModel, [taproot])
         compare(page.payload, "")
         verify(!findChild(page, "descriptorsCopyButton").enabled)
     }

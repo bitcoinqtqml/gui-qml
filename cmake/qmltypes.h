@@ -29,6 +29,7 @@
 #include <qml/models/bumptransactionmodel.h>
 #include <qml/models/chainmodel.h>
 #include <qml/models/coinslistmodel.h>
+#include <qml/models/core_settings_model.h>
 #include <qml/models/debuglogmodel.h>
 #include <qml/models/desktoptrayiconcontroller.h>
 #include <qml/models/desktopwindowbehaviormodel.h>
@@ -390,6 +391,34 @@ struct WalletDescriptorsModelForeign {
     Q_GADGET
     QML_FOREIGN(WalletDescriptorsModel)
     QML_ANONYMOUS
+};
+
+struct WalletDescriptorExportItemForeign {
+    Q_GADGET
+    QML_FOREIGN(WalletDescriptorExportItem)
+    QML_NAMED_ELEMENT(WalletDescriptorExportItem)
+    QML_UNCREATABLE("Owned by WalletDescriptorsModel")
+};
+
+struct WalletDescriptorExportListModelForeign {
+    Q_GADGET
+    QML_FOREIGN(WalletDescriptorExportListModel)
+    QML_NAMED_ELEMENT(WalletDescriptorExportListModel)
+    QML_UNCREATABLE("Owned by WalletDescriptorsModel")
+};
+
+struct CoreSettingsModelForeign {
+    Q_GADGET
+    QML_FOREIGN(CoreSettingsModel)
+    QML_NAMED_ELEMENT(CoreSettingsModel)
+    QML_UNCREATABLE("Owned by the application")
+};
+
+struct CoreSettingEntryModelForeign {
+    Q_GADGET
+    QML_FOREIGN(CoreSettingEntryModel)
+    QML_NAMED_ELEMENT(CoreSettingEntryModel)
+    QML_UNCREATABLE("Owned by CoreSettingsModel")
 };
 
 struct GlobalPreferencesForeign {

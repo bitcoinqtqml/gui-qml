@@ -47,7 +47,7 @@ class OnboardingOptionsModel : public QObject
     Q_PROPERTY(QString proxyAddress READ proxyAddress WRITE setProxyAddress NOTIFY proxyAddressChanged)
     Q_PROPERTY(bool torEnabled READ torEnabled WRITE setTorEnabled NOTIFY torEnabledChanged)
     Q_PROPERTY(QString torAddress READ torAddress WRITE setTorAddress NOTIFY torAddressChanged)
-    Q_PROPERTY(QObject* coreSettings READ coreSettings CONSTANT)
+    Q_PROPERTY(CoreSettingsModel* coreSettings READ coreSettings CONSTANT)
     Q_PROPERTY(QVariantMap coreSettingStatuses READ coreSettingStatuses NOTIFY coreSettingStatusesChanged)
     Q_PROPERTY(bool validationPending READ validationPending NOTIFY validationPendingChanged)
     Q_PROPERTY(QString previewError READ previewError NOTIFY previewErrorChanged)
@@ -123,7 +123,7 @@ public:
     QString torAddress() const { return m_core_settings.values().tor_address; }
     void setTorAddress(const QString& address);
 
-    QObject* coreSettings() { return &m_core_settings; }
+    CoreSettingsModel* coreSettings() { return &m_core_settings; }
     QVariantMap coreSettingStatuses() const { return m_core_settings.statuses(); }
     QString previewError() const { return m_preview_error; }
     bool submissionPending() const { return m_submission != Submission::None; }

@@ -19,6 +19,9 @@
 #include <QHash>
 #include <QIcon>
 #include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLocale>
 #include <QPixmap>
 #include <QPointF>
@@ -1499,12 +1502,194 @@ private:
     QString m_backup_test_error;
 };
 
+class MockWalletDescriptorsModel;
+
+class MockWalletDescriptorExportItem : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool valid READ valid NOTIFY changed)
+    Q_PROPERTY(bool hasPreviousKeys READ hasPreviousKeys NOTIFY changed)
+    Q_PROPERTY(QString id READ id NOTIFY changed)
+    Q_PROPERTY(QString label READ label NOTIFY changed)
+    Q_PROPERTY(QString description READ description NOTIFY changed)
+    Q_PROPERTY(QString scriptName READ scriptName NOTIFY changed)
+    Q_PROPERTY(QString descriptor READ descriptor NOTIFY changed)
+    Q_PROPERTY(bool hasDescriptorParts READ hasDescriptorParts NOTIFY changed)
+    Q_PROPERTY(QString partsOpening READ partsOpening NOTIFY changed)
+    Q_PROPERTY(QString partsOrigin READ partsOrigin NOTIFY changed)
+    Q_PROPERTY(QString partsKey READ partsKey NOTIFY changed)
+    Q_PROPERTY(QString partsPath READ partsPath NOTIFY changed)
+    Q_PROPERTY(QString partsClosing READ partsClosing NOTIFY changed)
+    Q_PROPERTY(QString partsChecksum READ partsChecksum NOTIFY changed)
+    Q_PROPERTY(QString receiveChain READ receiveChain NOTIFY changed)
+    Q_PROPERTY(QString changeChain READ changeChain NOTIFY changed)
+    Q_PROPERTY(bool coversChange READ coversChange NOTIFY changed)
+    Q_PROPERTY(QString xpub READ xpub NOTIFY changed)
+    Q_PROPERTY(QString extendedKey READ extendedKey NOTIFY changed)
+    Q_PROPERTY(QString fingerprint READ fingerprint NOTIFY changed)
+    Q_PROPERTY(QString derivationPath READ derivationPath NOTIFY changed)
+
+public:
+    MockWalletDescriptorExportItem(QString address_type, const MockWalletDescriptorsModel& model, QObject* parent = nullptr);
+
+    bool valid() const;
+    bool hasPreviousKeys() const;
+    QString id() const;
+    QString label() const;
+    QString description() const;
+    QString scriptName() const;
+    QString descriptor() const;
+    bool hasDescriptorParts() const;
+    QString partsOpening() const;
+    QString partsOrigin() const;
+    QString partsKey() const;
+    QString partsPath() const;
+    QString partsClosing() const;
+    QString partsChecksum() const;
+    QString receiveChain() const;
+    QString changeChain() const;
+    bool coversChange() const;
+    QString xpub() const;
+    QString extendedKey() const;
+    QString fingerprint() const;
+    QString derivationPath() const;
+
+Q_SIGNALS:
+    void changed();
+
+private:
+    QVariantMap activeData() const;
+    QVariantMap parts() const;
+
+    QString m_address_type;
+    const MockWalletDescriptorsModel& m_model;
+};
+
+class MockWalletDescriptorExportListModel : public QAbstractListModel
+{
+    Q_OBJECT
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+
+public:
+    enum Roles {
+        IdRole = Qt::UserRole + 1,
+        LabelRole,
+        DescriptionRole,
+        ScriptNameRole,
+        DescriptorRole,
+        HasDescriptorPartsRole,
+        PartsOpeningRole,
+        PartsOriginRole,
+        PartsKeyRole,
+        PartsPathRole,
+        PartsClosingRole,
+        PartsChecksumRole,
+        ReceiveChainRole,
+        ChangeChainRole,
+        CoversChangeRole,
+        XpubRole,
+        ExtendedKeyRole,
+        FingerprintRole,
+        DerivationPathRole,
+    };
+
+    explicit MockWalletDescriptorExportListModel(QObject* parent = nullptr) : QAbstractListModel(parent) {}
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override
+    {
+        if (parent.isValid()) return 0;
+        return static_cast<int>(m_rows.size());
+    }
+
+    QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override
+    {
+        if (!index.isValid() || index.row() < 0 || index.row() >= static_cast<int>(m_rows.size())) {
+            return {};
+        }
+        const QVariantMap& item = m_rows.at(index.row());
+        const QVariantMap parts = item.value(QStringLiteral("descriptorParts")).toMap();
+        switch (role) {
+        case IdRole: return item.value(QStringLiteral("id")).toString();
+        case LabelRole: return item.value(QStringLiteral("label")).toString();
+        case DescriptionRole: return item.value(QStringLiteral("description")).toString();
+        case ScriptNameRole: return item.value(QStringLiteral("scriptName")).toString();
+        case DescriptorRole: return item.value(QStringLiteral("descriptor")).toString();
+        case HasDescriptorPartsRole: return !parts.isEmpty();
+        case PartsOpeningRole: return parts.value(QStringLiteral("opening")).toString();
+        case PartsOriginRole: return parts.value(QStringLiteral("origin")).toString();
+        case PartsKeyRole: return parts.value(QStringLiteral("key")).toString();
+        case PartsPathRole: return parts.value(QStringLiteral("path")).toString();
+        case PartsClosingRole: return parts.value(QStringLiteral("closing")).toString();
+        case PartsChecksumRole: return parts.value(QStringLiteral("checksum")).toString();
+        case ReceiveChainRole: return item.value(QStringLiteral("receiveChain")).toString();
+        case ChangeChainRole: return item.value(QStringLiteral("changeChain")).toString();
+        case CoversChangeRole: return item.value(QStringLiteral("coversChange")).toBool();
+        case XpubRole: return item.value(QStringLiteral("xpub")).toString();
+        case ExtendedKeyRole: return item.value(QStringLiteral("extendedKey")).toString();
+        case FingerprintRole: return item.value(QStringLiteral("fingerprint")).toString();
+        case DerivationPathRole: return item.value(QStringLiteral("derivationPath")).toString();
+        default: return {};
+        }
+    }
+
+    QHash<int, QByteArray> roleNames() const override
+    {
+        return {
+            {IdRole, "exportId"},
+            {LabelRole, "label"},
+            {DescriptionRole, "description"},
+            {ScriptNameRole, "scriptName"},
+            {DescriptorRole, "descriptor"},
+            {HasDescriptorPartsRole, "hasDescriptorParts"},
+            {PartsOpeningRole, "partsOpening"},
+            {PartsOriginRole, "partsOrigin"},
+            {PartsKeyRole, "partsKey"},
+            {PartsPathRole, "partsPath"},
+            {PartsClosingRole, "partsClosing"},
+            {PartsChecksumRole, "partsChecksum"},
+            {ReceiveChainRole, "receiveChain"},
+            {ChangeChainRole, "changeChain"},
+            {CoversChangeRole, "coversChange"},
+            {XpubRole, "xpub"},
+            {ExtendedKeyRole, "extendedKey"},
+            {FingerprintRole, "fingerprint"},
+            {DerivationPathRole, "derivationPath"},
+        };
+    }
+
+    int count() const { return static_cast<int>(m_rows.size()); }
+    bool isEmpty() const { return m_rows.isEmpty(); }
+    const QList<QVariantMap>& rows() const { return m_rows; }
+    Q_INVOKABLE QString idAt(int index) const
+    {
+        if (index < 0 || index >= m_rows.size()) return {};
+        return m_rows.at(index).value(QStringLiteral("id")).toString();
+    }
+
+    void replaceAll(QList<QVariantMap> rows)
+    {
+        const int previous = count();
+        beginResetModel();
+        m_rows = std::move(rows);
+        endResetModel();
+        if (count() != previous) Q_EMIT countChanged();
+    }
+
+Q_SIGNALS:
+    void countChanged();
+
+private:
+    QList<QVariantMap> m_rows;
+};
+
 class MockWalletDescriptorsModel : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(bool canShow READ canShow NOTIFY changed)
-    Q_PROPERTY(QVariantList activeExports READ activeExports NOTIFY changed)
-    Q_PROPERTY(QVariantList inactiveExports READ inactiveExports NOTIFY changed)
+    Q_PROPERTY(bool coversChange READ coversChange NOTIFY changed)
+    Q_PROPERTY(QString sharedFingerprint READ sharedFingerprint NOTIFY changed)
+    Q_PROPERTY(MockWalletDescriptorExportListModel* activeExports READ activeExports CONSTANT)
+    Q_PROPERTY(MockWalletDescriptorExportListModel* inactiveExports READ inactiveExports CONSTANT)
     Q_PROPERTY(int omittedImportCount READ omittedImportCount NOTIFY importDataChanged)
     Q_PROPERTY(QString importJson READ importJson NOTIFY importDataChanged)
     Q_PROPERTY(bool importDataLoading READ importDataLoading NOTIFY importDataChanged)
@@ -1512,34 +1697,108 @@ class MockWalletDescriptorsModel : public QObject
 public:
     explicit MockWalletDescriptorsModel(QObject* parent = nullptr)
         : QObject(parent)
+        , m_active_exports(this)
+        , m_inactive_exports(this)
     {
     }
 
     bool canShow() const { return !m_active_exports.isEmpty() || !m_inactive_exports.isEmpty(); }
-    QVariantList activeExports() const { return m_active_exports; }
-    QVariantList inactiveExports() const { return m_inactive_exports; }
+    bool coversChange() const
+    {
+        const auto& active = m_active_exports.rows();
+        const auto& inactive = m_inactive_exports.rows();
+        if (active.isEmpty() && inactive.isEmpty()) return false;
+        const auto covers = [](const QVariantMap& row) { return row.value(QStringLiteral("coversChange")).toBool(); };
+        return std::all_of(active.cbegin(), active.cend(), covers) &&
+               std::all_of(inactive.cbegin(), inactive.cend(), covers);
+    }
+    QString sharedFingerprint() const
+    {
+        const auto& active = m_active_exports.rows();
+        const auto& inactive = m_inactive_exports.rows();
+        if (active.isEmpty() && inactive.isEmpty()) return {};
+        const QString fp = (!active.isEmpty() ? active.first() : inactive.first()).value(QStringLiteral("fingerprint")).toString();
+        const auto matches = [&](const QVariantMap& row) { return row.value(QStringLiteral("fingerprint")).toString() == fp; };
+        return (std::all_of(active.cbegin(), active.cend(), matches) &&
+                std::all_of(inactive.cbegin(), inactive.cend(), matches)) ? fp : QString{};
+    }
+    MockWalletDescriptorExportListModel* activeExports()
+    {
+        QQmlEngine::setObjectOwnership(&m_active_exports, QQmlEngine::CppOwnership);
+        return &m_active_exports;
+    }
+    MockWalletDescriptorExportListModel* inactiveExports()
+    {
+        QQmlEngine::setObjectOwnership(&m_inactive_exports, QQmlEngine::CppOwnership);
+        return &m_inactive_exports;
+    }
     int omittedImportCount() const { return m_omitted_import_count; }
     QString importJson() const { return m_import_json; }
     bool importDataLoading() const { return false; }
 
     Q_INVOKABLE void refresh() {}
     Q_INVOKABLE void ensureImportData() {}
+    Q_INVOKABLE MockWalletDescriptorExportItem* exportForAddressType(const QString& address_type)
+    {
+        auto* item = m_active_items.value(address_type);
+        if (!item) {
+            item = new MockWalletDescriptorExportItem(address_type, *this, this);
+            m_active_items.insert(address_type, item);
+        }
+        QQmlEngine::setObjectOwnership(item, QQmlEngine::CppOwnership);
+        return item;
+    }
+    Q_INVOKABLE bool hasPreviousKeysFor(const QString& address_type) const
+    {
+        for (const QVariantMap& entry : m_inactive_exports.rows()) {
+            if (entry.value(QStringLiteral("id")).toString() == address_type) return true;
+        }
+        return false;
+    }
+
+    Q_INVOKABLE void setOmittedImportCountForTest(int count)
+    {
+        if (m_omitted_import_count == count) return;
+        m_omitted_import_count = count;
+        Q_EMIT importDataChanged();
+    }
 
     void setExportsForTest(const QVariantList& active, const QVariantList& inactive)
     {
-        m_active_exports = active;
-        m_inactive_exports = inactive;
-        m_import_json = (!active.isEmpty() || !inactive.isEmpty()) ? QStringLiteral("[]") : QString{};
+        QList<QVariantMap> active_rows;
+        active_rows.reserve(active.size());
+        for (const QVariant& entry : active) active_rows.push_back(entry.toMap());
+        QList<QVariantMap> inactive_rows;
+        inactive_rows.reserve(inactive.size());
+        for (const QVariant& entry : inactive) inactive_rows.push_back(entry.toMap());
+        const auto changed_items = collectChangedItems(active_rows, inactive_rows);
+        m_active_exports.replaceAll(std::move(active_rows));
+        m_inactive_exports.replaceAll(std::move(inactive_rows));
+        QJsonArray json_items;
+        for (const QVariantMap& row : m_active_exports.rows()) {
+            QJsonObject obj;
+            obj.insert(QStringLiteral("desc"), row.value(QStringLiteral("descriptor")).toString());
+            json_items.append(obj);
+        }
+        for (const QVariantMap& row : m_inactive_exports.rows()) {
+            QJsonObject obj;
+            obj.insert(QStringLiteral("desc"), row.value(QStringLiteral("descriptor")).toString());
+            json_items.append(obj);
+        }
+        m_import_json = json_items.isEmpty() ? QString{} : QString::fromUtf8(QJsonDocument(json_items).toJson(QJsonDocument::Compact));
+        for (MockWalletDescriptorExportItem* item : changed_items) Q_EMIT item->changed();
         Q_EMIT changed();
         Q_EMIT importDataChanged();
     }
 
     void reset()
     {
-        m_active_exports.clear();
-        m_inactive_exports.clear();
+        const auto changed_items = collectChangedItems({}, {});
+        m_active_exports.replaceAll({});
+        m_inactive_exports.replaceAll({});
         m_omitted_import_count = 0;
         m_import_json.clear();
+        for (MockWalletDescriptorExportItem* item : changed_items) Q_EMIT item->changed();
         Q_EMIT changed();
         Q_EMIT importDataChanged();
     }
@@ -1549,11 +1808,88 @@ Q_SIGNALS:
     void importDataChanged();
 
 private:
-    QVariantList m_active_exports;
-    QVariantList m_inactive_exports;
+    friend class MockWalletDescriptorExportItem;
+
+    static const QVariantMap* findById(const QList<QVariantMap>& rows, const QString& address_type)
+    {
+        for (const QVariantMap& row : rows) {
+            if (row.value(QStringLiteral("id")).toString() == address_type) return &row;
+        }
+        return nullptr;
+    }
+
+    const QVariantMap* findActiveExport(const QString& address_type) const
+    {
+        return findById(m_active_exports.rows(), address_type);
+    }
+
+    std::vector<MockWalletDescriptorExportItem*> collectChangedItems(const QList<QVariantMap>& next_active,
+                                                                     const QList<QVariantMap>& next_inactive) const
+    {
+        std::vector<MockWalletDescriptorExportItem*> changed_items;
+        changed_items.reserve(static_cast<size_t>(m_active_items.size()));
+        for (auto it = m_active_items.cbegin(); it != m_active_items.cend(); ++it) {
+            const QVariantMap* old_row = findById(m_active_exports.rows(), it.key());
+            const QVariantMap* new_row = findById(next_active, it.key());
+            const bool active_changed = (old_row == nullptr) != (new_row == nullptr) ||
+                                        (old_row && new_row && *old_row != *new_row);
+            const bool previous_changed = (findById(m_inactive_exports.rows(), it.key()) != nullptr) !=
+                                          (findById(next_inactive, it.key()) != nullptr);
+            if (active_changed || previous_changed) {
+                changed_items.push_back(it.value());
+            }
+        }
+        return changed_items;
+    }
+
+    MockWalletDescriptorExportListModel m_active_exports;
+    MockWalletDescriptorExportListModel m_inactive_exports;
+    QHash<QString, MockWalletDescriptorExportItem*> m_active_items;
     int m_omitted_import_count{0};
     QString m_import_json;
 };
+
+MockWalletDescriptorExportItem::MockWalletDescriptorExportItem(QString address_type,
+                                                               const MockWalletDescriptorsModel& model,
+                                                               QObject* parent)
+    : QObject(parent)
+    , m_address_type(std::move(address_type))
+    , m_model(model)
+{
+}
+
+QVariantMap MockWalletDescriptorExportItem::activeData() const
+{
+    const QVariantMap* row = m_model.findActiveExport(m_address_type);
+    return row ? *row : QVariantMap{};
+}
+
+QVariantMap MockWalletDescriptorExportItem::parts() const
+{
+    return activeData().value(QStringLiteral("descriptorParts")).toMap();
+}
+
+bool MockWalletDescriptorExportItem::valid() const { return m_model.findActiveExport(m_address_type) != nullptr; }
+bool MockWalletDescriptorExportItem::hasPreviousKeys() const { return m_model.hasPreviousKeysFor(m_address_type); }
+QString MockWalletDescriptorExportItem::id() const { return activeData().value(QStringLiteral("id")).toString(); }
+QString MockWalletDescriptorExportItem::label() const { return activeData().value(QStringLiteral("label")).toString(); }
+QString MockWalletDescriptorExportItem::description() const { return activeData().value(QStringLiteral("description")).toString(); }
+QString MockWalletDescriptorExportItem::scriptName() const { return activeData().value(QStringLiteral("scriptName")).toString(); }
+QString MockWalletDescriptorExportItem::descriptor() const { return activeData().value(QStringLiteral("descriptor")).toString(); }
+bool MockWalletDescriptorExportItem::hasDescriptorParts() const { return !parts().isEmpty(); }
+QString MockWalletDescriptorExportItem::partsOpening() const { return parts().value(QStringLiteral("opening")).toString(); }
+QString MockWalletDescriptorExportItem::partsOrigin() const { return parts().value(QStringLiteral("origin")).toString(); }
+QString MockWalletDescriptorExportItem::partsKey() const { return parts().value(QStringLiteral("key")).toString(); }
+QString MockWalletDescriptorExportItem::partsPath() const { return parts().value(QStringLiteral("path")).toString(); }
+QString MockWalletDescriptorExportItem::partsClosing() const { return parts().value(QStringLiteral("closing")).toString(); }
+QString MockWalletDescriptorExportItem::partsChecksum() const { return parts().value(QStringLiteral("checksum")).toString(); }
+QString MockWalletDescriptorExportItem::receiveChain() const { return activeData().value(QStringLiteral("receiveChain")).toString(); }
+QString MockWalletDescriptorExportItem::changeChain() const { return activeData().value(QStringLiteral("changeChain")).toString(); }
+bool MockWalletDescriptorExportItem::coversChange() const { return activeData().value(QStringLiteral("coversChange")).toBool(); }
+QString MockWalletDescriptorExportItem::xpub() const { return activeData().value(QStringLiteral("xpub")).toString(); }
+QString MockWalletDescriptorExportItem::extendedKey() const { return activeData().value(QStringLiteral("extendedKey")).toString(); }
+QString MockWalletDescriptorExportItem::fingerprint() const { return activeData().value(QStringLiteral("fingerprint")).toString(); }
+QString MockWalletDescriptorExportItem::derivationPath() const { return activeData().value(QStringLiteral("derivationPath")).toString(); }
 
 class MockReceiveAddressModel : public QObject
 {
@@ -3438,6 +3774,7 @@ class MockCoreSettingEntryModel : public QObject
     Q_PROPERTY(QVariantMap status READ status NOTIFY statusChanged)
     Q_PROPERTY(bool canEdit READ canEdit NOTIFY statusChanged)
     Q_PROPERTY(QString infoText READ infoText NOTIFY statusChanged)
+    Q_PROPERTY(bool createsGuiOverride READ createsGuiOverride NOTIFY statusChanged)
 
 public:
     MockCoreSettingEntryModel(QString key, MockCoreSettingsModel& model, QObject* parent = nullptr);
@@ -3452,6 +3789,7 @@ public:
     QVariantMap status() const;
     bool canEdit() const;
     QString infoText() const;
+    bool createsGuiOverride() const;
 
     Q_INVOKABLE QString validate(const QString& value) const;
     Q_INVOKABLE bool commitAddress(const QString& address);
@@ -3476,7 +3814,7 @@ class MockCoreSettingsModel : public QObject
 public:
     explicit MockCoreSettingsModel(QObject* parent = nullptr) : QObject{parent} {}
 
-    Q_INVOKABLE QObject* entry(const QString& key)
+    Q_INVOKABLE MockCoreSettingEntryModel* entry(const QString& key)
     {
         if (MockCoreSettingEntryModel* existing = m_entries.value(key)) return existing;
         auto* entry = new MockCoreSettingEntryModel{key, *this, this};
@@ -3516,7 +3854,7 @@ public:
     {
         if (!canEdit(QStringLiteral("prune")) || value == m_prune_size_gb || value < 1) return;
         m_prune_size_gb = value;
-        Q_EMIT static_cast<MockCoreSettingEntryModel*>(entry(QStringLiteral("prune")))->valueChanged();
+        Q_EMIT entry(QStringLiteral("prune"))->valueChanged();
         Q_EMIT changed();
     }
     void setProxyEnabled(bool value) { setBool(QStringLiteral("proxy"), m_proxy_enabled, value); }
@@ -3535,7 +3873,7 @@ private:
     {
         if (!canEdit(key) || value == field) return;
         field = value;
-        auto* entry_model = static_cast<MockCoreSettingEntryModel*>(entry(key));
+        auto* entry_model = entry(key);
         Q_EMIT entry_model->valueChanged();
         Q_EMIT entry_model->enabledChanged();
         Q_EMIT changed();
@@ -3546,7 +3884,7 @@ private:
         if (!canEdit(key) || !validateAddress(value).isEmpty()) return false;
         if (value == field) return true;
         field = value;
-        auto* entry_model = static_cast<MockCoreSettingEntryModel*>(entry(key));
+        auto* entry_model = entry(key);
         Q_EMIT entry_model->addressChanged();
         Q_EMIT entry_model->valueChanged();
         Q_EMIT changed();
@@ -3656,6 +3994,11 @@ QString MockCoreSettingEntryModel::infoText() const
     return status().value(QStringLiteral("infoText")).toString();
 }
 
+bool MockCoreSettingEntryModel::createsGuiOverride() const
+{
+    return status().value(QStringLiteral("createsGuiOverride")).toBool();
+}
+
 QString MockCoreSettingEntryModel::validate(const QString& value) const
 {
     return m_model.validateAddress(value);
@@ -3711,7 +4054,7 @@ class MockOptionsModel : public QObject
     Q_PROPERTY(bool proxySettingsDirty MEMBER m_proxy_settings_dirty NOTIFY proxySettingsDirtyChanged)
     Q_PROPERTY(bool walletSettingsDirty MEMBER m_wallet_settings_dirty NOTIFY walletSettingsDirtyChanged)
     Q_PROPERTY(bool restartRequired MEMBER m_restart_required NOTIFY restartRequiredChanged)
-    Q_PROPERTY(QObject* coreSettings READ coreSettings CONSTANT)
+    Q_PROPERTY(MockCoreSettingsModel* coreSettings READ coreSettings CONSTANT)
     Q_PROPERTY(QVariantMap coreSettingStatuses READ coreSettingStatuses NOTIFY coreSettingStatusesChanged)
     Q_PROPERTY(QString previewError MEMBER m_preview_error NOTIFY previewErrorChanged)
     Q_PROPERTY(QString submissionError MEMBER m_submission_error NOTIFY submissionChanged)
@@ -3966,8 +4309,8 @@ public:
     Q_INVOKABLE bool commitTorLocation(const QString&) { return true; }
     Q_INVOKABLE bool commitProxyDraft(bool proxy_enabled, const QString& proxy_address,
                                       bool tor_enabled, const QString& tor_address) {
-        auto* proxy_entry = qobject_cast<MockCoreSettingEntryModel*>(m_core_settings.entry(QStringLiteral("proxy")));
-        auto* onion_entry = qobject_cast<MockCoreSettingEntryModel*>(m_core_settings.entry(QStringLiteral("onion")));
+        auto* proxy_entry = m_core_settings.entry(QStringLiteral("proxy"));
+        auto* onion_entry = m_core_settings.entry(QStringLiteral("onion"));
         if (proxy_entry && proxy_entry->canEdit()) {
             const QString trimmed = proxy_address.trimmed();
             if (!trimmed.isEmpty()) proxy_entry->commitAddress(trimmed);
@@ -3984,7 +4327,7 @@ public:
     Q_INVOKABLE QString defaultProxyAddress() const { return QStringLiteral("127.0.0.1:9050"); }
     Q_INVOKABLE QString externalSignerPathValidationError(const QString&) const { return {}; }
     Q_INVOKABLE QUrl externalSignerPathFolder(const QString&) const { return QUrl{QStringLiteral("file:///signer/folder")}; }
-    QObject* coreSettings() { return &m_core_settings; }
+    MockCoreSettingsModel* coreSettings() { return &m_core_settings; }
     QVariantMap coreSettingStatuses() const {
         QVariantMap statuses;
         const QStringList names{
@@ -6701,6 +7044,10 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
         qmlRegisterType<MockActivityFilterProxyModel>("org.bitcoincore.qt", 1, 0, "ActivityFilterProxyModel");
         qmlRegisterUncreatableType<MockTransactionActivityModel>("org.bitcoincore.qt", 1, 0, "TransactionActivityModel", "Test fixture");
         qmlRegisterUncreatableType<MockAddressListModel>("org.bitcoincore.qt", 1, 0, "AddressListModel", "Test stub type");
+        qmlRegisterUncreatableType<MockCoreSettingsModel>("org.bitcoincore.qt", 1, 0, "CoreSettingsModel", "Test stub type");
+        qmlRegisterUncreatableType<MockCoreSettingEntryModel>("org.bitcoincore.qt", 1, 0, "CoreSettingEntryModel", "Test stub type");
+        qmlRegisterUncreatableType<MockWalletDescriptorExportListModel>("org.bitcoincore.qt", 1, 0, "WalletDescriptorExportListModel", "Test stub type");
+        qmlRegisterUncreatableType<MockWalletDescriptorExportItem>("org.bitcoincore.qt", 1, 0, "WalletDescriptorExportItem", "Test stub type");
         qmlRegisterType<MockPaymentRequest>("org.bitcoincore.qt", 1, 0, "PaymentRequest");
         qmlRegisterUncreatableType<MockTransaction>("org.bitcoincore.qt", 1, 0, "Transaction", "Test stub type");
         qmlRegisterUncreatableType<MockSendRecipient>("org.bitcoincore.qt", 1, 0, "SendRecipient", "Test stub type");

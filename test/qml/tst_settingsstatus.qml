@@ -5,6 +5,7 @@
 import QtQuick 2.15
 import QtTest 1.2
 import org.bitcoincore.qt 1.0
+import "../../qml/components"
 import "../../qml/pages/settings"
 
 TestCase {
@@ -39,6 +40,32 @@ TestCase {
         AboutSettingsPage {
             width: 460
             height: 680
+        }
+    }
+
+    Component {
+        id: developerOptionsComponent
+
+        DeveloperOptions {
+            width: 460
+        }
+    }
+
+    Component {
+        id: languageSettingsComponent
+
+        SettingsLanguage {
+            width: 460
+            height: 680
+        }
+    }
+
+    Component {
+        id: externalSignerSectionComponent
+
+        ExternalSignerPathSection {
+            width: 460
+            namePrefix: "statusSigner"
         }
     }
 
@@ -154,5 +181,49 @@ TestCase {
 
         optionsModel.connectionSettingsDirty = true
         compare(notice.shown, true)
+    }
+
+    function test_developer_options_bind_typed_entry_status() {
+        const dbcacheText = "Set by command line (-dbcache)."
+        const parText = "Loaded from bitcoin.conf."
+        optionsModel.setCoreSettingStatusForTest("dbcache", false, "command_line", dbcacheText, false)
+        optionsModel.setCoreSettingStatusForTest("par", true, "bitcoin_conf", parText, true)
+
+        const page = createTemporaryObject(developerOptionsComponent, this)
+        verify(page !== null)
+        const dbcacheField = findChild(page, "developerDbcacheField")
+        const parField = findChild(page, "developerScriptThreadsField")
+        verify(dbcacheField !== null)
+        verify(parField !== null)
+        verify(!dbcacheField.enabled)
+        verify(parField.enabled)
+        compare(page.dbcacheSetting.infoText, dbcacheText)
+        compare(page.parSetting.infoText, parText)
+        compare(page.parSetting.createsGuiOverride, true)
+    }
+
+    function test_language_settings_bind_typed_entry_status() {
+        const text = "Set by command line (-lang)."
+        optionsModel.setCoreSettingStatusForTest("lang", false, "command_line", text, false)
+
+        const displayPage = createTemporaryObject(displaySettingsComponent, this)
+        verify(displayPage !== null)
+        verify(!findChild(displayPage, "displayLanguageRow").enabled)
+
+        const languagePage = createTemporaryObject(languageSettingsComponent, this)
+        verify(languagePage !== null)
+        verify(!languagePage.languageSetting.canEdit)
+        const enRow = findChild(languagePage, "language_en")
+        if (enRow) verify(!enRow.enabled)
+    }
+
+    function test_external_signer_section_binds_typed_entry_info_text() {
+        const text = "Loaded from bitcoin.conf."
+        optionsModel.setCoreSettingStatusForTest("signer", true, "bitcoin_conf", text, true)
+
+        const section = createTemporaryObject(externalSignerSectionComponent, this)
+        verify(section !== null)
+        compare(section.signerSetting.infoText, text)
+        compare(section.signerSetting.createsGuiOverride, true)
     }
 }
