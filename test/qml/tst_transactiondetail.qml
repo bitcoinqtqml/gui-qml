@@ -274,6 +274,24 @@ TestCase {
         findChild(complete.contentItem, "speedUpCompleteDoneButton").clicked()
         tryCompare(complete, "opened", false)
     }
+    function test_fee_bump_rejection_refreshes_eligibility_without_row_change() {
+        const page = createDetail()
+        const banner = findChild(page, "speedUpBanner")
+        verify(banner.visible)
+        testBumpModel.prepareError = "Transaction has descendants and cannot be bumped."
+        try {
+            testTransactionActivityModel.setCanBumpWithoutRowChange(page.txid, false)
+            banner.primaryClicked()
+            const overlay = findChild(page, "speedUpOverlay")
+            tryCompare(overlay, "opened", true)
+            compare(testBumpModel.state, BumpTransactionModel.Failed)
+            tryCompare(banner, "visible", false)
+            mouseClick(findChild(overlay.contentItem, "speedUpCloseButton"))
+            tryCompare(overlay, "visible", false)
+        } finally {
+            testBumpModel.prepareError = ""
+        }
+    }
     function test_full_width_scroll_and_narrow_layout() {
         const page = createDetail(transaction(), {width: 390, height: 650})
         const scroll = findChild(page, "transactionDetailScroll")

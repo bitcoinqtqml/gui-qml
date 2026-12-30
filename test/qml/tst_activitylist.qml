@@ -1728,15 +1728,16 @@ TestCase {
             page.currentItemChanged.connect(currentItemConn)
             try {
                 // Open A ("single") with deferred resolution so we can verify late-A handling.
-                const baselineInstances = testTransactionActivityModel.liveDetailInstances()
+                testTransactionActivityModel.resetTrackedDetailInstances()
                 testTransactionActivityModel.deferDetailLookup = true
                 page.navigateToTransaction("single")
                 tryCompare(page, "depth", 2)
                 const pageA = page.currentItem
                 verify(pageA !== null)
+                testTransactionActivityModel.trackDetailInstance(pageA.details)
                 compare(pageA.txid, "single")
                 compare(pageA.amount, "0.00075800 BTC")
-                compare(testTransactionActivityModel.liveDetailInstances(), baselineInstances + 1)
+                compare(testTransactionActivityModel.trackedLiveDetailCount(), 1)
                 compare(testTransactionActivityModel.pendingDetailLookupCount(), 1)
 
                 // Replace A -> B via TransactionDetail's "View replacement" banner (declarative Connections).
@@ -1751,6 +1752,7 @@ TestCase {
                 compare(page.depth, 2)
                 const pageB = page.currentItem
                 verify(pageB !== null && pageB !== pageA)
+                testTransactionActivityModel.trackDetailInstance(pageB.details)
                 verify(pageA.details !== null && pageB.details !== null && pageA.details !== pageB.details)
                 compare(pageB.txid, "receive")
                 compare(pageB.amount, "+0.01800000 BTC")
@@ -1768,7 +1770,7 @@ TestCase {
                 testTransactionActivityModel.deferDetailLookup = false
                 tryCompare(page, "busy", false)
                 // Outgoing page A's details object is reclaimed automatically via Qt parent ownership.
-                tryVerify(function() { return testTransactionActivityModel.liveDetailInstances() === baselineInstances + 1 })
+                tryVerify(function() { return testTransactionActivityModel.trackedLiveDetailCount() === 1 })
 
                 // Same-ID navigation updates outputIndex in place without replacing the page.
                 page.navigateToTransaction("receive", 1)
@@ -1792,7 +1794,7 @@ TestCase {
                 compare(page.depth, 1)
                 compare(page.currentItem.objectName, "activityPage")
                 tryCompare(page, "busy", false)
-                tryVerify(function() { return testTransactionActivityModel.liveDetailInstances() === baselineInstances })
+                tryVerify(function() { return testTransactionActivityModel.trackedLiveDetailCount() === 0 })
             } finally {
                 testTransactionActivityModel.deferDetailLookup = false
                 page.depthChanged.disconnect(depthConn)
@@ -1805,13 +1807,14 @@ TestCase {
 
     function test_disappearing_transaction_pops_cleanly_and_clears_selection() {
         const page = createPage()
-        const baselineInstances = testTransactionActivityModel.liveDetailInstances()
+        testTransactionActivityModel.resetTrackedDetailInstances()
         testTransactionActivityModel.resetDetailLookupCalls()
         page.navigateToTransaction("batch")
         tryCompare(page, "depth", 2)
+        testTransactionActivityModel.trackDetailInstance(page.currentItem.details)
         compare(page.currentItem.txid, "batch")
         compare(page.currentItem.detailStatus, TransactionActivityDetails.DetailReady)
-        compare(testTransactionActivityModel.liveDetailInstances(), baselineInstances + 1)
+        compare(testTransactionActivityModel.trackedLiveDetailCount(), 1)
         compare(testTransactionActivityModel.detailLookupCalls(), 0)
 
         // Normal refreshes update the page-owned TransactionActivityDetails directly without
@@ -1829,7 +1832,7 @@ TestCase {
         compare(page.depth, 1)
         compare(page.currentItem.objectName, "activityPage")
         compare(testTransactionActivityModel.detailLookupCalls(), 0)
-        tryVerify(function() { return testTransactionActivityModel.liveDetailInstances() === baselineInstances })
+        tryVerify(function() { return testTransactionActivityModel.trackedLiveDetailCount() === 0 })
     }
 
     function test_initial_loading_missing_id_and_retryable_errors_do_not_pop() {
@@ -1906,10 +1909,11 @@ TestCase {
 
     function test_direct_pop_and_wallet_switch_clear_detail_selection_synchronously() {
         const page = createPage()
-        const baselineInstances = testTransactionActivityModel.liveDetailInstances()
+        testTransactionActivityModel.resetTrackedDetailInstances()
         page.navigateToTransaction("single")
         tryCompare(page, "depth", 2)
         const hiddenDetail = page.currentItem
+        testTransactionActivityModel.trackDetailInstance(hiddenDetail.details)
         compare(hiddenDetail.txid, "single")
 
         // Leaving and returning to Activity (hiding without destroying, as StackLayout does)
@@ -1926,12 +1930,13 @@ TestCase {
         // Direct pop() returns to list and Qt destroys the page-owned details object.
         page.pop()
         compare(page.depth, 1)
-        tryVerify(function() { return testTransactionActivityModel.liveDetailInstances() === baselineInstances })
+        tryVerify(function() { return testTransactionActivityModel.trackedLiveDetailCount() === 0 })
 
         // Wallet unload settles loading cleanly while keeping cached data visible.
         testTransactionActivityModel.deferDetailLookup = true
         page.navigateToTransaction("receive")
         tryCompare(page, "depth", 2)
+        testTransactionActivityModel.trackDetailInstance(page.currentItem.details)
         compare(page.currentItem.detailsLoading, true)
         testTransactionActivityModel.notifyWalletUnloaded()
         compare(page.currentItem.detailsLoading, false)
@@ -1942,7 +1947,7 @@ TestCase {
         // Switching wallets pops back to the list and reclaims the departing page's details object.
         page.wallet = testSecondWalletModel
         compare(page.depth, 1)
-        tryVerify(function() { return testTransactionActivityModel.liveDetailInstances() === baselineInstances })
+        tryVerify(function() { return testTransactionActivityModel.trackedLiveDetailCount() === 0 })
     }
 
     function test_pooled_activity_rows_clear_object_name_and_visibility() {

@@ -14,7 +14,6 @@
 #include <QString>
 #include <QVariantMap>
 
-#include <atomic>
 #include <functional>
 #include <memory>
 
@@ -88,6 +87,18 @@ public:
         QVariantMap row_preview;
     };
 
+    /** Single-flight async detail resolver owned by TransactionActivityDetails. */
+    class DetailTask
+    {
+    public:
+        virtual ~DetailTask() = default;
+        virtual bool resolve(const QString& txid,
+                             std::function<void(const ResolvedDetail&)> on_done) = 0;
+        virtual bool checkBumpEligibility(const QString& txid,
+                                          std::function<void(bool can_bump)> on_done) = 0;
+        virtual void cancel() = 0;
+    };
+
     virtual ~TransactionActivityDetailsSource() = default;
     virtual bool populateDetailPreview(const QString& txid,
                                        bool& has_row,
@@ -102,10 +113,7 @@ public:
                                  bool can_bump) const = 0;
     virtual bool detailSourceStopped() const = 0;
     virtual QString detailSourceLoadError() const = 0;
-    virtual void resolveDetail(const QString& txid,
-                               std::shared_ptr<std::atomic_bool> cancelled,
-                               QPointer<TransactionActivityDetails> target,
-                               quint64 request_id) = 0;
+    virtual std::unique_ptr<DetailTask> createDetailTask() = 0;
     virtual QMetaObject::Connection observeDetailSource(
         TransactionActivityDetails* observer,
         std::function<void(const QSet<QString>& changed_txids, bool reload_all)> on_changed) = 0;
@@ -114,8 +122,8 @@ public:
 Q_DECLARE_INTERFACE(TransactionActivityDetailsSource, "org.bitcoincore.qt.TransactionActivityDetailsSource/1.0")
 
 /** Page-owned typed read-only state for one transaction detail view.
- * Normal Qt parent ownership destroys this object with its page; cancellation
- * and QPointer guards discard stale async completions automatically.
+ * Normal Qt parent ownership destroys this object with its page; an owned
+ * CancelPrevious DetailTask discards stale async completions automatically.
  */
 class TransactionActivityDetails : public QObject
 {
@@ -219,12 +227,10 @@ public:
     QVariantMap flow() const { return m_data.flow; }
 
     Q_INVOKABLE void retry();
-    void applyResolved(quint64 request_id, const TransactionActivityDetailsSource::ResolvedDetail& resolved);
+    Q_INVOKABLE void refreshBumpEligibility();
+    void applyResolved(const TransactionActivityDetailsSource::ResolvedDetail& resolved);
     bool apply(const Data& next);
     bool clear();
-    quint64 requestId() const { return m_request_id; }
-
-    static int liveInstanceCount();
 
 Q_SIGNALS:
     void activityModelChanged();
@@ -263,15 +269,15 @@ private:
     void cancelPending();
     void resetTarget(bool clear_displayed);
     void refreshFromSource(bool request_resolve);
+    void applyResolvedCanBump(bool can_bump);
     TransactionActivityDetailsSource::DetailStatus computeStatus(bool has_row) const;
     TransactionActivityDetailsSource* source() const;
 
     QPointer<QAbstractItemModel> m_activity_model;
     QMetaObject::Connection m_source_connection;
+    std::unique_ptr<TransactionActivityDetailsSource::DetailTask> m_detail_task;
     QString m_txid;
     bool m_active{true};
-    std::shared_ptr<std::atomic_bool> m_cancelled{std::make_shared<std::atomic_bool>(false)};
-    quint64 m_request_id{0};
     bool m_was_present{false};
     bool m_details_loading{false};
     bool m_resolved_missing{false};

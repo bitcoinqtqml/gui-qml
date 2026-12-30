@@ -140,10 +140,7 @@ public:
         bool can_bump) const override;
     bool detailSourceStopped() const override { return m_stopped; }
     QString detailSourceLoadError() const override { return m_load_error; }
-    void resolveDetail(const QString& txid,
-                       std::shared_ptr<std::atomic_bool> cancelled,
-                       QPointer<TransactionActivityDetails> target,
-                       quint64 request_id) override;
+    std::unique_ptr<DetailTask> createDetailTask() override;
     QMetaObject::Connection observeDetailSource(
         TransactionActivityDetails* observer,
         std::function<void(const QSet<QString>& changed_txids, bool reload_all)> on_changed) override;
@@ -208,6 +205,23 @@ private:
     };
     static bool updateStatus(interfaces::Wallet& wallet, Record& record);
     static void updateLabels(interfaces::Wallet& wallet, Record& record);
+    static bool canBumpRecord(interfaces::Wallet& wallet, const Txid& hash, const Record& record);
+    static bool resolveFlowAndLabels(interfaces::Wallet& wallet,
+                                     const Txid& hash,
+                                     QVariantMap& flow,
+                                     QString& raw_transaction,
+                                     QMap<QString, QString>& labels,
+                                     bool resolve_flow,
+                                     bool clear_labels,
+                                     const std::atomic_bool& cancelled,
+                                     interfaces::WalletTx* out_wtx = nullptr);
+    static TransactionActivityDetailsSource::ResolvedDetail resolveDetailFromWallet(
+        interfaces::Wallet& wallet,
+        const QString& txid,
+        bool has_cached,
+        const Record& cached_record,
+        int display_unit,
+        const std::atomic_bool& cancelled);
     static Snapshot readSnapshot(interfaces::Wallet& wallet, Snapshot snapshot, const Work& work, const std::atomic_bool& cancelled);
     bool scheduleWork(bool* cleared_error = nullptr);
     void schedule();

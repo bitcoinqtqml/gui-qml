@@ -348,7 +348,7 @@ private Q_SLOTS:
     void rebroadcastEligibilitySkipsImpossibleCandidatesAndAllowsMissingMempool();
     void rebroadcastEligibilityHidesReplacedOriginalWhileReplacementIsActive();
     void unchangedInactiveTransactionPollsDoNotRebuildRows();
-    void feeBumpEligibilityRefreshesDuringUnchangedPolls();
+    void feeBumpEligibilityRevalidatesWithoutPollingOrFlowReload();
     void previewActionsCapInlineRowsWhilePreservingFullActionsAndSearch();
     void coalescesFragmentedReceiveRequestSyncIntoSingleRebuild();
 };
@@ -954,33 +954,39 @@ void TransactionActivityModelTests::pageOwnedDetailsLifecycleAndNoRetainedInstan
     };
     flush_all();
 
-    const int baseline_instances = TransactionActivityDetails::liveInstanceCount();
-
     // 1. A -> B where A's page is destroyed before A's async worker completes.
     {
         auto page_a = std::make_unique<TransactionActivityDetails>();
+        QPointer<TransactionActivityDetails> page_a_ptr = page_a.get();
+        QSignalSpy page_a_destroyed{page_a.get(), &QObject::destroyed};
         page_a->setActivityModel(model);
         page_a->setTxid(Id(tx_a));
-        QCOMPARE(TransactionActivityDetails::liveInstanceCount(), baseline_instances + 1);
+        QVERIFY(page_a_ptr);
         QVERIFY(page_a->hasDetails());
         QVERIFY(page_a->detailsLoading());
 
         auto page_b = std::make_unique<TransactionActivityDetails>();
+        QPointer<TransactionActivityDetails> page_b_ptr = page_b.get();
+        QSignalSpy page_b_destroyed{page_b.get(), &QObject::destroyed};
         page_b->setActivityModel(model);
         page_b->setTxid(Id(tx_b));
-        QCOMPARE(TransactionActivityDetails::liveInstanceCount(), baseline_instances + 2);
+        QVERIFY(page_b_ptr);
 
         // Destroy A before draining its queued worker result.
         page_a.reset();
-        QCOMPARE(TransactionActivityDetails::liveInstanceCount(), baseline_instances + 1);
+        QVERIFY(!page_a_ptr);
+        QCOMPARE(page_a_destroyed.count(), 1);
 
         flush_all();
+        QVERIFY(page_b_ptr);
         QCOMPARE(page_b->txid(), Id(tx_b));
         QCOMPARE(page_b->detailStatus(), TransactionActivityDetails::DetailReady);
         QCOMPARE(page_b->rawTransaction(), QString::fromStdString(EncodeHexTx(*tx_b.tx)));
         QCOMPARE(page_b->depth(), 3);
+        page_b.reset();
+        QVERIFY(!page_b_ptr);
+        QCOMPARE(page_b_destroyed.count(), 1);
     }
-    QCOMPARE(TransactionActivityDetails::liveInstanceCount(), baseline_instances);
 
     // 2. Request superseded on the same object before completion ignores stale A result.
     {
@@ -993,7 +999,6 @@ void TransactionActivityModelTests::pageOwnedDetailsLifecycleAndNoRetainedInstan
         QCOMPARE(page.txid(), Id(tx_b));
         QCOMPARE(page.rawTransaction(), QString::fromStdString(EncodeHexTx(*tx_b.tx)));
     }
-    QCOMPARE(TransactionActivityDetails::liveInstanceCount(), baseline_instances);
 
     // 3. Removing a previously displayed transaction transitions to DetailRemoved.
     {
@@ -1008,7 +1013,6 @@ void TransactionActivityModelTests::pageOwnedDetailsLifecycleAndNoRetainedInstan
         QCOMPARE(page.detailStatus(), TransactionActivityDetails::DetailRemoved);
         QVERIFY(!page.detailsError().isEmpty());
     }
-    QCOMPARE(TransactionActivityDetails::liveInstanceCount(), baseline_instances);
 
     // 4. Wallet unload / stop settles loading while keeping cached preview intact.
     {
@@ -1021,7 +1025,6 @@ void TransactionActivityModelTests::pageOwnedDetailsLifecycleAndNoRetainedInstan
         QVERIFY(page.hasDetails());
         QCOMPARE(page.depth(), 3);
     }
-    QCOMPARE(TransactionActivityDetails::liveInstanceCount(), baseline_instances);
 
     // 5. Browse 100 distinct transactions and confirm zero retained instances.
     ManualExecutor bench_executor;
@@ -1090,16 +1093,23 @@ void TransactionActivityModelTests::pageOwnedDetailsLifecycleAndNoRetainedInstan
     measure_open(QStringLiteral("many-input-50-reopen"), Id(heavy_tx));
 
     const qint64 rss_before_kb = read_rss_kb();
+    QList<QPointer<TransactionActivityDetails>> opened;
+    opened.reserve(bench_txids.size());
     for (const auto& id : bench_txids) {
-        TransactionActivityDetails page;
-        page.setActivityModel(bench_model);
-        page.setTxid(id);
+        auto page = std::make_unique<TransactionActivityDetails>();
+        opened.append(page.get());
+        page->setActivityModel(bench_model);
+        page->setTxid(id);
         flush_bench();
-        QCOMPARE(page.detailStatus(), TransactionActivityDetails::DetailReady);
+        QCOMPARE(page->detailStatus(), TransactionActivityDetails::DetailReady);
     }
     const qint64 rss_after_kb = read_rss_kb();
-    QCOMPARE(TransactionActivityDetails::liveInstanceCount(), baseline_instances);
-    qInfo() << "after-100-txs live_instances=" << TransactionActivityDetails::liveInstanceCount()
+    int live_instances = 0;
+    for (const auto& ptr : opened) {
+        if (ptr) ++live_instances;
+    }
+    QCOMPARE(live_instances, 0);
+    qInfo() << "after-100-txs live_instances=" << live_instances
             << "rss_before_kb=" << rss_before_kb << "rss_after_kb=" << rss_after_kb;
 }
 
@@ -2418,40 +2428,81 @@ void TransactionActivityModelTests::unchangedInactiveTransactionPollsDoNotRebuil
     QVERIFY(!data_changed.isEmpty());
 }
 
-void TransactionActivityModelTests::feeBumpEligibilityRefreshesDuringUnchangedPolls()
+void TransactionActivityModelTests::feeBumpEligibilityRevalidatesWithoutPollingOrFlowReload()
 {
     Fixture f;
     const auto tx = MakeTx({{50'000, true}}, {{49'000, false, false, 1}}, Time(9, 15));
+    CMutableTransaction parent;
+    parent.vout.emplace_back(50'000, tx.tx->vout[0].scriptPubKey);
+    f.state->flow_parents[tx.tx->vin[0].prevout.hash] = MakeTransactionRef(parent);
     f.state->put(tx, 0);
     f.state->in_mempool[tx.tx->GetHash()] = true;
     f.state->can_rebroadcast[tx.tx->GetHash()] = true;
     f.state->can_bump_default = true;
 
     auto* source = f.model();
-    source->requestTransactionDetails(Id(tx));
-    Wait(source);
-    QCOMPARE(source->transactionDetails(Id(tx), true).value("canBump").toBool(), true);
+    TransactionActivityDetails selected;
+    selected.setActivityModel(source);
+    selected.setTxid(Id(tx));
+    QTRY_COMPARE(selected.detailStatus(), TransactionActivityDetails::DetailReady);
+    QTRY_COMPARE(selected.detailsLoading(), false);
+    QCOMPARE(selected.canBump(), true);
+    QVERIFY(!selected.rawTransaction().isEmpty());
 
     QSignalSpy data_changed{source, &QAbstractItemModel::dataChanged};
     QSignalSpy model_reset{source, &QAbstractItemModel::modelReset};
     QSignalSpy details_changed{source, &Model::transactionDetailsChanged};
+    QSignalSpy can_bump_changed{&selected, &TransactionActivityDetails::canBumpChanged};
+    QSignalSpy flow_changed{&selected, &TransactionActivityDetails::flowChanged};
+    QSignalSpy raw_tx_changed{&selected, &TransactionActivityDetails::rawTransactionChanged};
 
+    // An external mempool descendant changes canBump with no parent row change.
+    // Even after a real periodic status poll tick, no periodic bump check or
+    // flow reload runs while the detail view sits open.
+    const int status_reads_after_load = f.state->status_reads.load();
     const int bump_reads_after_load = f.state->bump_reads.load();
-    QVERIFY2(QTest::qWaitFor([&] { return f.state->bump_reads.load() >= bump_reads_after_load + 2; }, 5000),
-        "selected transaction bump eligibility was not polled");
+    const int parent_reads_after_load = f.state->parent_reads.load();
+    f.state->can_bump_default = false;
+    QTRY_VERIFY_WITH_TIMEOUT(f.state->status_reads.load() > status_reads_after_load, 3000);
     Wait(source);
-
-    // Unchanged fee-bump polls must not rebuild rows or emit spurious detail updates.
+    QCOMPARE(selected.canBump(), true);
+    QCOMPARE(f.state->bump_reads.load(), bump_reads_after_load);
+    QCOMPARE(f.state->parent_reads.load(), parent_reads_after_load);
     QCOMPARE(data_changed.count(), 0);
     QCOMPARE(model_reset.count(), 0);
     QCOMPARE(details_changed.count(), 0);
+    QCOMPARE(can_bump_changed.count(), 0);
 
-    // An external mempool descendant changes canBump without changing status or rebroadcast eligibility.
-    f.state->can_bump_default = false;
-    QTRY_COMPARE(source->transactionDetails(Id(tx), true).value("canBump").toBool(), false);
-    QCOMPARE(details_changed.count(), 1);
+    // Speed Up rejection / explicit revalidation checks bump eligibility on the
+    // wallet strand and updates canBump without reloading the full flow.
+    selected.refreshBumpEligibility();
+    QTRY_COMPARE(selected.canBump(), false);
+    QCOMPARE(f.state->bump_reads.load(), bump_reads_after_load + 1);
+    QCOMPARE(f.state->parent_reads.load(), parent_reads_after_load);
+    QCOMPARE(can_bump_changed.count(), 1);
+    QCOMPARE(flow_changed.count(), 0);
+    QCOMPARE(raw_tx_changed.count(), 0);
+    QCOMPARE(details_changed.count(), 0);
     QCOMPARE(data_changed.count(), 0);
     QCOMPARE(model_reset.count(), 0);
+
+    // Reactivating the page also revalidates eligibility without reloading the full flow.
+    f.state->can_bump_default = true;
+    selected.setActive(false);
+    selected.setActive(true);
+    QTRY_COMPARE(selected.canBump(), true);
+    QCOMPARE(f.state->bump_reads.load(), bump_reads_after_load + 2);
+    QCOMPARE(f.state->parent_reads.load(), parent_reads_after_load);
+    QCOMPARE(can_bump_changed.count(), 2);
+    QCOMPARE(flow_changed.count(), 0);
+    QCOMPARE(raw_tx_changed.count(), 0);
+
+    // Unchanged revalidation emits zero signals.
+    selected.refreshBumpEligibility();
+    QTRY_COMPARE(f.state->bump_reads.load(), bump_reads_after_load + 3);
+    QCOMPARE(can_bump_changed.count(), 2);
+    QCOMPARE(flow_changed.count(), 0);
+    QCOMPARE(raw_tx_changed.count(), 0);
 }
 
 void TransactionActivityModelTests::previewActionsCapInlineRowsWhilePreservingFullActionsAndSearch()

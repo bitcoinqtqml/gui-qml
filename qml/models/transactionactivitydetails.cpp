@@ -4,28 +4,17 @@
 
 #include <qml/models/transactionactivitydetails.h>
 
-namespace {
-std::atomic<int> g_live_instance_count{0};
-} // namespace
-
-int TransactionActivityDetails::liveInstanceCount()
-{
-    return g_live_instance_count.load();
-}
-
 TransactionActivityDetails::TransactionActivityDetails(QObject* parent)
     : QObject(parent)
 {
-    ++g_live_instance_count;
 }
 
 TransactionActivityDetails::~TransactionActivityDetails()
 {
-    m_cancelled->store(true);
+    m_detail_task.reset();
     if (m_source_connection) {
         QObject::disconnect(m_source_connection);
     }
-    --g_live_instance_count;
 }
 
 TransactionActivityDetailsSource* TransactionActivityDetails::source() const
@@ -35,15 +24,15 @@ TransactionActivityDetailsSource* TransactionActivityDetails::source() const
 
 void TransactionActivityDetails::cancelPending()
 {
-    m_cancelled->store(true);
-    m_cancelled = std::make_shared<std::atomic_bool>(false);
-    ++m_request_id;
+    if (m_detail_task) {
+        m_detail_task->cancel();
+    }
 }
 
 void TransactionActivityDetails::setActivityModel(QAbstractItemModel* model)
 {
     if (m_activity_model == model) return;
-    cancelPending();
+    m_detail_task.reset();
     if (m_source_connection) {
         QObject::disconnect(m_source_connection);
         m_source_connection = {};
@@ -105,6 +94,9 @@ void TransactionActivityDetails::setActive(bool active)
     if (!m_txid.isEmpty() && source()) {
         const bool needs_resolve = !m_flow_resolved || m_resolved_missing || !m_resolved_error.isEmpty();
         refreshFromSource(needs_resolve);
+        if (!needs_resolve) {
+            refreshBumpEligibility();
+        }
     }
 }
 
@@ -114,6 +106,24 @@ void TransactionActivityDetails::retry()
     m_resolved_missing = false;
     m_resolved_error.clear();
     refreshFromSource(/*request_resolve=*/true);
+}
+
+void TransactionActivityDetails::refreshBumpEligibility()
+{
+    auto* src = source();
+    if (!m_active || m_details_loading || !m_flow_resolved || m_txid.isEmpty() || !src || src->detailSourceStopped()) {
+        return;
+    }
+    if (!m_data.status_known || m_data.depth != 0 || m_data.is_inactive || !m_data.replaced_by_txid.isEmpty()) {
+        return;
+    }
+    if (!m_detail_task) {
+        m_detail_task = src->createDetailTask();
+    }
+    if (!m_detail_task) return;
+    m_detail_task->checkBumpEligibility(m_txid, [this](bool can_bump) {
+        applyResolvedCanBump(can_bump);
+    });
 }
 
 void TransactionActivityDetails::resetTarget(bool clear_displayed)
@@ -178,6 +188,7 @@ void TransactionActivityDetails::refreshFromSource(bool request_resolve)
         m_resolved_missing = false;
     } else if (stopped) {
         m_details_loading = false;
+        m_detail_task.reset();
     }
     const QVariantMap& base_flow = m_flow_resolved ? m_resolved_flow : preview_flow;
     Data next = src->buildDetailData(
@@ -193,16 +204,52 @@ void TransactionActivityDetails::refreshFromSource(bool request_resolve)
     next.detail_status = computeStatus(has_row);
     apply(next);
     if (will_resolve) {
-        cancelPending();
-        src->resolveDetail(m_txid, m_cancelled, QPointer<TransactionActivityDetails>(this), m_request_id);
+        if (!m_detail_task) {
+            m_detail_task = src->createDetailTask();
+        }
+        const bool started = m_detail_task && m_detail_task->resolve(
+            m_txid,
+            [this](const TransactionActivityDetailsSource::ResolvedDetail& resolved) {
+                applyResolved(resolved);
+            });
+        if (!started) {
+            TransactionActivityDetailsSource::ResolvedDetail failed;
+            failed.failed = true;
+            failed.error = tr("Wallet activity could not be loaded. Please try again.");
+            applyResolved(failed);
+        }
     }
 }
 
+void TransactionActivityDetails::applyResolvedCanBump(bool can_bump)
+{
+    if (!m_active || m_details_loading || !m_flow_resolved || m_txid.isEmpty()) return;
+    if (m_resolved_can_bump == can_bump) return;
+    auto* src = source();
+    if (!src) return;
+    m_resolved_can_bump = can_bump;
+    bool has_row = false;
+    QVariantMap preview_flow;
+    QVariantMap row_data;
+    src->populateDetailPreview(m_txid, has_row, preview_flow, row_data);
+    Data next = src->buildDetailData(
+        m_txid, row_data, m_resolved_flow, m_resolved_labels,
+        m_flow_resolved, m_resolved_raw_transaction, m_resolved_can_bump);
+    next.txid = m_txid;
+    next.details_loading = m_details_loading;
+    next.details_error = m_resolved_error;
+    if (m_was_present && !has_row) {
+        next.details_error = tr("This transaction is no longer available.");
+        next.has_details = false;
+    }
+    next.detail_status = computeStatus(has_row);
+    apply(next);
+}
+
 void TransactionActivityDetails::applyResolved(
-    quint64 request_id,
     const TransactionActivityDetailsSource::ResolvedDetail& resolved)
 {
-    if (!m_active || request_id != m_request_id) return;
+    if (!m_active) return;
     m_details_loading = false;
     if (resolved.failed) {
         m_resolved_error = resolved.error;

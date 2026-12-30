@@ -307,6 +307,7 @@ Page {
             speedUpComplete.txid = speedUpOverlay.newTxid
             speedUpComplete.open()
         }
+        onBumpFailed: detailsObject.refreshBumpEligibility()
     }
 
     SpeedUpComplete {
