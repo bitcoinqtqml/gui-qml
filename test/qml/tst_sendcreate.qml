@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
+import QtQuick.Controls 2.15
 import QtQuick.Window 2.15
 import QtTest 1.2
 import org.bitcoincore.qt 1.0
@@ -28,6 +29,12 @@ TestCase {
         id: reviewComponent
 
         SendTransactionReview { wallet: testWalletModel }
+    }
+
+    Component {
+        id: subpageComponent
+
+        Item {}
     }
 
     function cleanup() {
@@ -2307,6 +2314,340 @@ TestCase {
 
         findChild(popup.contentItem, "sendPaymentUriOverwriteCancelButton").clicked()
         tryCompare(popup, "visible", false)
+        compare(page.paymentRequestReady, true)
+    }
+
+    function test_deferred_uri_importer_opens_when_shown_without_ready_glitch() {
+        const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem,
+            {width: testCase.width, height: testCase.height, visible: false})
+        verify(page !== null)
+        const importPopup = findChild(page, "sendUriImportPopup")
+        verify(importPopup !== null)
+
+        page.push(subpageComponent, {}, StackView.Immediate)
+        compare(page.depth, 2)
+        compare(page.paymentRequestReady, false)
+
+        let becameReadyDuringTransition = false
+        let aboutToShowCount = 0
+        let openedCount = 0
+        page.paymentRequestReadyChanged.connect(function() {
+            if (page.paymentRequestReady) becameReadyDuringTransition = true
+        })
+        importPopup.aboutToShow.connect(function() { ++aboutToShowCount })
+        importPopup.openedChanged.connect(function() {
+            if (importPopup.opened) ++openedCount
+        })
+
+        page.openPaymentRequestImport()
+        compare(page.depth, 1)
+        compare(page.pendingImporter, SendCreate.UriImport)
+        compare(page.paymentRequestReady, false)
+        compare(becameReadyDuringTransition, false)
+        compare(importPopup.visible, false)
+        compare(aboutToShowCount, 0)
+
+        page.visible = true
+        tryCompare(importPopup, "opened", true)
+        compare(aboutToShowCount, 1)
+        compare(openedCount, 1)
+        compare(page.pendingImporter, SendCreate.NoImport)
+        compare(page.paymentRequestReady, false)
+        compare(becameReadyDuringTransition, false)
+
+        importPopup.close()
+        tryCompare(importPopup, "visible", false)
+        compare(page.paymentRequestReady, true)
+    }
+
+    function test_deferred_psbt_importer_opens_when_shown_without_ready_glitch() {
+        const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem,
+            {width: testCase.width, height: testCase.height, visible: false})
+        verify(page !== null)
+        const psbtDialog = findChild(page, "sendPsbtOpenDialog")
+        verify(psbtDialog !== null)
+
+        page.push(subpageComponent, {}, StackView.Immediate)
+        compare(page.depth, 2)
+        compare(page.paymentRequestReady, false)
+
+        let becameReadyDuringTransition = false
+        const openCallsBefore = psbtDialog.openCalls
+        page.paymentRequestReadyChanged.connect(function() {
+            if (page.paymentRequestReady) becameReadyDuringTransition = true
+        })
+
+        page.openPsbtFileImport()
+        compare(page.depth, 1)
+        compare(page.pendingImporter, SendCreate.PsbtImport)
+        compare(page.paymentRequestReady, false)
+        compare(becameReadyDuringTransition, false)
+        compare(psbtDialog.visible, false)
+        compare(psbtDialog.openCalls, openCallsBefore)
+
+        page.visible = true
+        compare(psbtDialog.visible, true)
+        compare(psbtDialog.openCalls, openCallsBefore + 1)
+        compare(psbtDialog.targetWallet, testWalletModel)
+        compare(page.pendingImporter, SendCreate.NoImport)
+        compare(page.paymentRequestReady, false)
+        compare(becameReadyDuringTransition, false)
+
+        psbtDialog.close()
+        compare(psbtDialog.visible, false)
+        compare(page.paymentRequestReady, true)
+    }
+
+    function test_importer_from_subpage_while_visible_opens_once_without_ready_glitch() {
+        const page = makeVisibleSendPage()
+        const importPopup = findChild(page, "sendUriImportPopup")
+        const uriInput = findChild(importPopup.contentItem, "sendUriImportInput")
+        const psbtDialog = findChild(page, "sendPsbtOpenDialog")
+        verify(importPopup !== null)
+        verify(uriInput !== null)
+        verify(psbtDialog !== null)
+
+        let becameReadyDuringTransition = false
+        let aboutToShowCount = 0
+        let openedCount = 0
+        page.paymentRequestReadyChanged.connect(function() {
+            if (page.paymentRequestReady) becameReadyDuringTransition = true
+        })
+        importPopup.aboutToShow.connect(function() {
+            ++aboutToShowCount
+            uriInput.text = "bitcoin:bcrt1qsentinel"
+        })
+        importPopup.openedChanged.connect(function() {
+            if (importPopup.opened) ++openedCount
+        })
+
+        // Starting at depth > 1 while visible fires onImporterHostReadyChanged
+        // during returnToSendForm() before requestImporter() calls
+        // openPendingImporter(); the dialog must open once with no ready glitch.
+        page.push(subpageComponent, {}, StackView.Immediate)
+        compare(page.depth, 2)
+        compare(page.paymentRequestReady, false)
+        compare(page.importerHostReady, false)
+        becameReadyDuringTransition = false
+
+        page.openPaymentRequestImport()
+        tryCompare(importPopup, "opened", true)
+        compare(page.depth, 1)
+        compare(page.pendingImporter, SendCreate.NoImport)
+        compare(page.paymentRequestReady, false)
+        compare(becameReadyDuringTransition, false)
+        compare(aboutToShowCount, 1)
+        compare(openedCount, 1)
+        compare(uriInput.text, "bitcoin:bcrt1qsentinel")
+
+        importPopup.close()
+        tryCompare(importPopup, "visible", false)
+        compare(page.paymentRequestReady, true)
+
+        page.push(subpageComponent, {}, StackView.Immediate)
+        compare(page.depth, 2)
+        compare(page.paymentRequestReady, false)
+        compare(page.importerHostReady, false)
+        becameReadyDuringTransition = false
+        const openCallsBefore = psbtDialog.openCalls
+
+        page.openPsbtFileImport()
+        compare(page.depth, 1)
+        compare(psbtDialog.visible, true)
+        compare(psbtDialog.openCalls, openCallsBefore + 1)
+        compare(psbtDialog.targetWallet, testWalletModel)
+        compare(page.pendingImporter, SendCreate.NoImport)
+        compare(page.paymentRequestReady, false)
+        compare(becameReadyDuringTransition, false)
+
+        psbtDialog.close()
+        compare(psbtDialog.visible, false)
+        compare(page.paymentRequestReady, true)
+    }
+
+    function test_open_importer_guards_against_stacking_and_resetting_text() {
+        const page = makeVisibleSendPage()
+        const sendPage = findChild(page, "walletSendPage")
+        const importPopup = findChild(page, "sendUriImportPopup")
+        const uriInput = findChild(importPopup.contentItem, "sendUriImportInput")
+        const psbtDialog = findChild(page, "sendPsbtOpenDialog")
+        verify(sendPage !== null)
+        verify(importPopup !== null)
+        verify(uriInput !== null)
+        verify(psbtDialog !== null)
+
+        let aboutToShowCount = 0
+        importPopup.aboutToShow.connect(function() { ++aboutToShowCount })
+        const psbtOpenCallsBefore = psbtDialog.openCalls
+
+        // Requesting PSBT or URI again while the URI importer is open must not
+        // stack the PSBT dialog, reopen the popup, or reset entered text.
+        page.openPaymentRequestImport()
+        tryCompare(importPopup, "opened", true)
+        compare(aboutToShowCount, 1)
+        uriInput.text = "bitcoin:bcrt1qdraft?amount=0.05"
+
+        page.openPsbtFileImport()
+        compare(psbtDialog.visible, false)
+        compare(psbtDialog.openCalls, psbtOpenCallsBefore)
+        compare(psbtDialog.targetWallet, null)
+        compare(importPopup.visible, true)
+        compare(importPopup.opened, true)
+        compare(uriInput.text, "bitcoin:bcrt1qdraft?amount=0.05")
+        compare(page.pendingImporter, SendCreate.NoImport)
+        compare(page.paymentRequestReady, false)
+
+        page.openPaymentRequestImport()
+        sendPage.openPaymentRequestImport()
+        sendPage.openPsbtFileImport()
+        compare(psbtDialog.visible, false)
+        compare(psbtDialog.openCalls, psbtOpenCallsBefore)
+        compare(importPopup.visible, true)
+        compare(importPopup.opened, true)
+        compare(aboutToShowCount, 1)
+        compare(uriInput.text, "bitcoin:bcrt1qdraft?amount=0.05")
+        compare(page.pendingImporter, SendCreate.NoImport)
+
+        importPopup.close()
+        tryCompare(importPopup, "visible", false)
+        compare(psbtDialog.visible, false)
+        compare(psbtDialog.openCalls, psbtOpenCallsBefore)
+        compare(page.paymentRequestReady, true)
+
+        // Requesting URI or PSBT again while the PSBT importer is open must not
+        // stack the URI popup or re-open the PSBT file dialog.
+        page.openPsbtFileImport()
+        compare(psbtDialog.visible, true)
+        compare(psbtDialog.openCalls, psbtOpenCallsBefore + 1)
+        compare(psbtDialog.targetWallet, testWalletModel)
+        compare(page.paymentRequestReady, false)
+
+        page.openPaymentRequestImport()
+        compare(importPopup.visible, false)
+        compare(aboutToShowCount, 1)
+        compare(psbtDialog.visible, true)
+        compare(psbtDialog.openCalls, psbtOpenCallsBefore + 1)
+        compare(psbtDialog.targetWallet, testWalletModel)
+        compare(page.pendingImporter, SendCreate.NoImport)
+        compare(page.paymentRequestReady, false)
+
+        page.openPsbtFileImport()
+        sendPage.openPaymentRequestImport()
+        sendPage.openPsbtFileImport()
+        compare(importPopup.visible, false)
+        compare(aboutToShowCount, 1)
+        compare(psbtDialog.visible, true)
+        compare(psbtDialog.openCalls, psbtOpenCallsBefore + 1)
+        compare(psbtDialog.targetWallet, testWalletModel)
+        compare(page.pendingImporter, SendCreate.NoImport)
+
+        psbtDialog.close()
+        compare(psbtDialog.visible, false)
+        compare(importPopup.visible, false)
+        compare(aboutToShowCount, 1)
+        compare(page.paymentRequestReady, true)
+    }
+
+    function test_hiding_send_cancels_open_and_pending_importers() {
+        const page = makeVisibleSendPage()
+        const importPopup = findChild(page, "sendUriImportPopup")
+        const psbtDialog = findChild(page, "sendPsbtOpenDialog")
+        verify(importPopup !== null)
+        verify(psbtDialog !== null)
+
+        page.openPaymentRequestImport()
+        tryCompare(importPopup, "opened", true)
+        compare(page.paymentRequestReady, false)
+        page.visible = false
+        tryCompare(importPopup, "visible", false)
+        compare(page.pendingImporter, SendCreate.NoImport)
+        page.visible = true
+        compare(importPopup.visible, false)
+        compare(page.paymentRequestReady, true)
+
+        page.openPsbtFileImport()
+        compare(psbtDialog.visible, true)
+        compare(psbtDialog.targetWallet, testWalletModel)
+        compare(page.paymentRequestReady, false)
+        page.visible = false
+        compare(psbtDialog.visible, false)
+        compare(psbtDialog.targetWallet, null)
+        compare(page.pendingImporter, SendCreate.NoImport)
+        page.visible = true
+        compare(psbtDialog.visible, false)
+        compare(page.paymentRequestReady, true)
+    }
+
+    function test_wallet_change_cancels_pending_and_open_importers() {
+        const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem,
+            {width: testCase.width, height: testCase.height, visible: false})
+        verify(page !== null)
+        const importPopup = findChild(page, "sendUriImportPopup")
+        const psbtDialog = findChild(page, "sendPsbtOpenDialog")
+        verify(importPopup !== null)
+        verify(psbtDialog !== null)
+
+        // Switching wallets while Send is hidden drops a pending URI importer.
+        page.openPaymentRequestImport()
+        compare(page.pendingImporter, SendCreate.UriImport)
+        compare(page.paymentRequestReady, false)
+        page.wallet = testSecondWalletModel
+        compare(page.pendingImporter, SendCreate.NoImport)
+        page.visible = true
+        compare(importPopup.visible, false)
+        compare(page.paymentRequestReady, true)
+
+        // Switching wallets while Send is hidden drops a pending PSBT importer.
+        page.visible = false
+        page.openPsbtFileImport()
+        compare(page.pendingImporter, SendCreate.PsbtImport)
+        page.wallet = testWalletModel
+        compare(page.pendingImporter, SendCreate.NoImport)
+        page.visible = true
+        compare(psbtDialog.visible, false)
+        compare(psbtDialog.targetWallet, null)
+
+        // Switching wallets while an importer is open closes it and clears its target wallet.
+        page.openPsbtFileImport()
+        compare(psbtDialog.visible, true)
+        compare(psbtDialog.targetWallet, testWalletModel)
+        page.wallet = testSecondWalletModel
+        compare(psbtDialog.visible, false)
+        compare(psbtDialog.targetWallet, null)
+
+        page.openPaymentRequestImport()
+        tryCompare(importPopup, "opened", true)
+        page.wallet = null
+        tryCompare(importPopup, "visible", false)
+        compare(page.pendingImporter, SendCreate.NoImport)
+
+        // Requests with no wallet do not queue a pending importer.
+        page.openPaymentRequestImport()
+        page.openPsbtFileImport()
+        compare(page.pendingImporter, SendCreate.NoImport)
+    }
+
+    function test_later_pending_importer_replaces_earlier_while_hidden() {
+        const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem,
+            {width: testCase.width, height: testCase.height, visible: false})
+        verify(page !== null)
+        const importPopup = findChild(page, "sendUriImportPopup")
+        const psbtDialog = findChild(page, "sendPsbtOpenDialog")
+        verify(importPopup !== null)
+        verify(psbtDialog !== null)
+
+        page.openPaymentRequestImport()
+        compare(page.pendingImporter, SendCreate.UriImport)
+        page.openPsbtFileImport()
+        compare(page.pendingImporter, SendCreate.PsbtImport)
+        compare(page.paymentRequestReady, false)
+
+        page.visible = true
+        compare(psbtDialog.visible, true)
+        compare(importPopup.visible, false)
+        compare(page.pendingImporter, SendCreate.NoImport)
+
+        psbtDialog.close()
         compare(page.paymentRequestReady, true)
     }
 }

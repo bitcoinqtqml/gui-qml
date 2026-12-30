@@ -1167,12 +1167,7 @@ public:
     Q_INVOKABLE void toggleCoinSelection(int index)
     {
         if (index < 0 || index >= rowCount()) return;
-        CoinRow& row = m_rows[static_cast<size_t>(index)];
-        if (row.locked) return;
-        row.selected = !row.selected;
-        const QModelIndex model_index = createIndex(index, 0);
-        Q_EMIT dataChanged(model_index, model_index, {SelectedRole});
-        emitAggregateSignals();
+        toggleCoinSelectionById(m_rows[static_cast<size_t>(index)].id);
     }
 
     Q_INVOKABLE bool toggleCoinSelectionById(const QString& id)
