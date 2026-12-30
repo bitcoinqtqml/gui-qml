@@ -645,27 +645,13 @@ std::optional<std::vector<wallet::CRecipient>> CaptureDraftRecipients(const Send
 
 std::optional<std::vector<wallet::CRecipient>> BuildRecipients(const SendRecipientsListModel& recipients, const SendRecipient* maximum_recipient = nullptr)
 {
-    std::vector<wallet::CRecipient> vec_send;
-    vec_send.reserve(recipients.recipients().size());
-
-    for (auto* recipient : recipients.recipients()) {
+    for (const auto* recipient : recipients.recipients()) {
         if (recipient == nullptr || (recipient != maximum_recipient && !recipient->isValid())) {
             return std::nullopt;
         }
-
-        const CTxDestination destination = DecodeDestination(recipient->address()->address().toStdString());
-        if (!IsValidDestination(destination)) {
-            return std::nullopt;
-        }
-
-        vec_send.push_back({destination, recipient->cAmount(), false});
     }
 
-    if (vec_send.empty()) {
-        return std::nullopt;
-    }
-
-    return vec_send;
+    return CaptureDraftRecipients(recipients);
 }
 
 bool WalletUsesMultiKeyDescriptor(const wallet::CWallet& wallet)
