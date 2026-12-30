@@ -307,6 +307,7 @@ Item {
     }
 
     function _updateHover() {
+        if (!root || !actionsHover || !pointerArea || !listView) return
         if (actionsHover.hovered) return
         const row = pointerArea.containsMouse && !pointerArea.pressed
             ? root._rowAtY(pointerArea.mouseY) : -1
@@ -450,7 +451,17 @@ Item {
         }
     }
 
+    // Wait for ListView layout to settle before calling indexAt() and coalesce
+    // bursts of row changes; a child Timer dies with the view on Qt 6.2.
+    Timer {
+        id: hoverUpdateTimer
+        interval: 0
+        repeat: false
+        onTriggered: root._updateHover()
+    }
+
     Connections {
+        id: modelConnections
         target: root.listModel
         ignoreUnknownSignals: true
         function onRowsInserted() { root._onRowsChanged() }
@@ -459,11 +470,13 @@ Item {
         function onDataChanged()  { root.scheduleSearchRefresh(false) }
     }
 
+    Component.onDestruction: modelConnections.target = null
+
     function _onRowsChanged() {
         root._hoverBounds = null
         root.scheduleSearchRefresh(false)
-        if (root.autoScrollToBottom && root.searchText.length === 0) tailTimer.restart()
-        Qt.callLater(root._updateHover)
+        if (root.autoScrollToBottom && root.searchText.length === 0 && tailTimer) tailTimer.restart()
+        if (hoverUpdateTimer) hoverUpdateTimer.restart()
     }
 
     // Row indices held by the selection and the hover no longer point at the

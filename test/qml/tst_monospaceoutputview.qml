@@ -582,4 +582,15 @@ TestCase {
         compare(screenTop(output, highlight) + highlight.height, screenTop(output, last) + last.height)
         compare(screenTop(output, loader), Math.max(4, screenTop(output, first)))
     }
+
+    function test_destroyDuringPendingHoverRefreshDoesNotWarn() {
+        const model = createTemporaryObject(regressionModelComponent, testWindow.contentItem)
+        verify(model !== null)
+        const output = outputComponent.createObject(testWindow.contentItem, { listModel: model })
+        verify(output !== null)
+        model.append({ content: "row 0" })
+        model.append({ content: "row 1" })
+        output.destroy()
+        wait(0)
+    }
 }

@@ -66,6 +66,7 @@ Page {
     }
 
     function ensureFocusedItemVisible() {
+        if (!root || !scrollView || !contentFrame) return
         const window = root.Window.window
         const item = window ? window.activeFocusItem : null
         let ancestor = item
@@ -99,12 +100,30 @@ Page {
             flickable.contentHeight - flickable.height))
     }
 
+    // Wait for scroll and child geometry to settle and coalesce focus/resize
+    // bursts; a child Timer dies with the view on Qt 6.2 (matches SettingsPage).
+    Timer {
+        id: focusScrollTimer
+        interval: 0
+        repeat: false
+        onTriggered: root.ensureFocusedItemVisible()
+    }
+
+    function scheduleEnsureFocusedItemVisible() {
+        if (focusScrollTimer) focusScrollTimer.restart()
+    }
+
+    // Disconnect before child teardown so a focus change during destruction
+    // cannot reach focusScrollTimer after it has already been destroyed.
     Connections {
-        target: root.Window.window
+        id: windowFocusConnections
+        target: root.visible ? root.Window.window : null
         function onActiveFocusItemChanged() {
-            if (root) Qt.callLater(root.ensureFocusedItemVisible)
+            root.scheduleEnsureFocusedItemVisible()
         }
     }
+
+    Component.onDestruction: windowFocusConnections.target = null
 
     padding: 0
     background: null
@@ -155,8 +174,8 @@ Page {
         clip: true
         contentWidth: availableWidth
         contentHeight: contentFrame.height
-        onHeightChanged: if (root) Qt.callLater(root.ensureFocusedItemVisible)
-        onContentHeightChanged: if (root) Qt.callLater(root.ensureFocusedItemVisible)
+        onHeightChanged: root.scheduleEnsureFocusedItemVisible()
+        onContentHeightChanged: root.scheduleEnsureFocusedItemVisible()
         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
         ScrollBar.vertical.policy: contentFrame.height > root.viewportHeight
             ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff

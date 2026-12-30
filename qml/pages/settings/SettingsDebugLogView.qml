@@ -52,6 +52,7 @@ SettingsPage {
     }
 
     function scrollToBottom() {
+        if (!root || !logList) return
         logList.forceLayout()
         logList.positionViewAtEnd()
         logList.returnToBounds()
@@ -345,7 +346,24 @@ SettingsPage {
         onTriggered: ApplicationModels.debugLogModel.filter = searchBar.text
     }
 
+    // Wait for ListView delegate geometry to settle after inserts/resets and
+    // coalesce burst updates; child Timers die with the view on Qt 6.2.
+    Timer {
+        id: scrollToBottomTimer
+        interval: 0
+        repeat: false
+        onTriggered: root.scrollToBottom()
+    }
+
+    Timer {
+        id: restorePrependAnchorTimer
+        interval: 0
+        repeat: false
+        onTriggered: root.restorePrependAnchor()
+    }
+
     Connections {
+        id: debugLogConnections
         target: ApplicationModels.debugLogModel
 
         function onRowsAboutToBeInserted(parent, first, last) {
@@ -363,15 +381,17 @@ SettingsPage {
 
         function onRowsInserted(parent, first, last) {
             if (root.prependAnchorIndex >= 0 && first === 0) {
-                Qt.callLater(root.restorePrependAnchor)
+                if (restorePrependAnchorTimer) restorePrependAnchorTimer.restart()
             } else if (root.followAppend) {
                 root.followAppend = false
-                Qt.callLater(root.scrollToBottom)
+                if (scrollToBottomTimer) scrollToBottomTimer.restart()
             }
         }
 
         function onModelReset() {
-            if (logList.count > 0) Qt.callLater(root.scrollToBottom)
+            if (restorePrependAnchorTimer) restorePrependAnchorTimer.stop()
+            root.prependAnchorIndex = -1
+            if (logList && logList.count > 0 && scrollToBottomTimer) scrollToBottomTimer.restart()
         }
     }
 
@@ -379,10 +399,11 @@ SettingsPage {
         root.pageHeader.objectName = "debugLogSettingsHeader"
         root.contentLayout.objectName = "debugLogContentLayout"
         root.updateDebugLogActivity()
-        if (logList.count > 0) Qt.callLater(root.scrollToBottom)
+        if (logList && logList.count > 0 && scrollToBottomTimer) scrollToBottomTimer.restart()
     }
     onVisibleChanged: root.updateDebugLogActivity()
     Component.onDestruction: {
+        debugLogConnections.target = null
         if (root.ownsDebugLogActivity) ApplicationModels.debugLogModel.active = false
     }
 }

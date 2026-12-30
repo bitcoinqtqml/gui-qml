@@ -513,4 +513,15 @@ TestCase {
         verify(message !== null)
         compare(message.wrapMode, TextEdit.Wrap)
     }
+
+    function test_destroyDuringPendingScrollDoesNotWarn() {
+        if (typeof failOnWarning === "function") failOnWarning(/SettingsDebugLogView\.qml/)
+        testDebugLogModel.resetForTest(50, true)
+        const view = viewComponent.createObject(testWindow.contentItem)
+        verify(view !== null)
+        testDebugLogModel.prependRowsForTest(3)
+        testDebugLogModel.resetForTest(20, true)
+        view.destroy()
+        wait(0)
+    }
 }

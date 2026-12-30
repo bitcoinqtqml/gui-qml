@@ -315,4 +315,28 @@ TestCase {
         compare(input.text, "foobar")
         compare(rpcConsoleModel.submittedCommands.length, 0)
     }
+
+    function test_initial_focus_respects_tabActive() {
+        testWindow.requestActivate()
+        tryCompare(testWindow, "active", true)
+        const inactive = createTemporaryObject(consoleComponent, testWindow.contentItem, { tabActive: false })
+        verify(inactive !== null)
+        const inactiveInput = findChild(inactive, "consoleInput")
+        verify(inactiveInput !== null)
+        wait(0)
+        compare(inactiveInput.activeFocus, false)
+
+        const active = createTemporaryObject(consoleComponent, testWindow.contentItem, { tabActive: true })
+        verify(active !== null)
+        const activeInput = findChild(active, "consoleInput")
+        verify(activeInput !== null)
+        tryCompare(activeInput, "activeFocus", true)
+    }
+
+    function test_destroyDuringPendingInitialFocusDoesNotWarn() {
+        const page = consoleComponent.createObject(testWindow.contentItem)
+        verify(page !== null)
+        page.destroy()
+        wait(0)
+    }
 }

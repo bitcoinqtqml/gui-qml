@@ -83,6 +83,10 @@ CoreText {
         return { left: left, right: right }
     }
     function measureLinkArea() {
+        if (!root || width <= 0 || height <= 0) {
+            linkAreas = []
+            return
+        }
         const lines = []
         let line = null
         for (let y = 0; y < height; y += 2) {
@@ -108,10 +112,21 @@ CoreText {
             return Qt.rect(l.left, l.top, right - l.left, l.bottom - l.top + 2)
         })
     }
-    onWidthChanged: Qt.callLater(measureLinkArea)
-    onHeightChanged: Qt.callLater(measureLinkArea)
-    onTextChanged: Qt.callLater(measureLinkArea)
-    Component.onCompleted: Qt.callLater(measureLinkArea)
+    // Wait for Text layout to settle before calling linkAt() and coalesce
+    // width/height/text/completion bursts; a child Timer dies with the item.
+    Timer {
+        id: measureLinkAreaTimer
+        interval: 0
+        repeat: false
+        onTriggered: root.measureLinkArea()
+    }
+    function scheduleMeasureLinkArea() {
+        if (measureLinkAreaTimer) measureLinkAreaTimer.restart()
+    }
+    onWidthChanged: scheduleMeasureLinkArea()
+    onHeightChanged: scheduleMeasureLinkArea()
+    onTextChanged: scheduleMeasureLinkArea()
+    Component.onCompleted: scheduleMeasureLinkArea()
     textStyle: Theme.text.description
     wrap: true
     horizontalAlignment: Text.AlignLeft

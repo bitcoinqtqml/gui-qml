@@ -158,4 +158,14 @@ TestCase {
         mouseClick(linkText, 1, first.y + first.height / 2)
         compare(activatedSpy.count, 2)
     }
+
+    function test_destroyDuringPendingMeasurementDoesNotWarn() {
+        if (typeof failOnWarning === "function") failOnWarning(/LinkText\.qml/)
+        const column = linkTextComponent.createObject(testCase)
+        verify(column !== null)
+        column.linkText.width = 220
+        column.linkText.linkText = "updated link"
+        column.destroy()
+        wait(0)
+    }
 }
