@@ -20,7 +20,6 @@
 #include <utility>
 
 #include <QDebug>
-#include <QEventLoop>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
