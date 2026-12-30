@@ -14,18 +14,20 @@ DialogPopup {
     enum Outcome {
         Dismissed,
         Deleted,
-        Repeat
+        Repeat,
+        WalletChanged
     }
 
     property WalletQmlModel wallet: null
     property WalletQmlModel openedWallet: null
     property real originY: -1
-    property int closeOutcome: PaymentRequestModal.Dismissed
+    property int pendingOutcome: PaymentRequestModal.Outcome.Dismissed
+    property string pendingRequestId: ""
     property string deletedRequestId: ""
-    property string repeatRequestId: ""
+    property bool destroying: false
     readonly property alias card: card
 
-    signal completed(int outcome, WalletQmlModel requestWallet, string requestId)
+    signal closedWithOutcome(int outcome, WalletQmlModel completedWallet, string requestId)
 
     property bool closeAfterUpdate: false
     busy: card.pendingUpdateId !== ""
@@ -36,6 +38,22 @@ DialogPopup {
         if (busy || closePrompt.visible || !opened) return
         if (card.modified) closePrompt.open()
         else close()
+    }
+
+    function cancelForWalletChange() {
+        pendingOutcome = PaymentRequestModal.Outcome.WalletChanged
+        pendingRequestId = ""
+        card.pendingUpdateId = ""
+        closeAfterUpdate = false
+        closePrompt.close()
+        if (visible) close()
+    }
+
+    property Connections openedWalletConnections: Connections {
+        target: root.openedWallet
+        function onAvailableChanged() {
+            if (root.openedWallet && !root.openedWallet.available) root.cancelForWalletChange()
+        }
     }
 
     property AlertPopup closePrompt: AlertPopup {
@@ -81,57 +99,67 @@ DialogPopup {
 
     function openRequest(requestId, fromY) {
         if (busy || (visible && card.modified)) return false
-        if (!wallet || !wallet.loadPaymentRequestDetail(requestId)) return false
+        if (!wallet || !wallet.available || !wallet.loadPaymentRequestDetail(requestId)) return false
         originY = fromY === undefined ? -1 : fromY
-        closeOutcome = PaymentRequestModal.Dismissed
+        pendingOutcome = PaymentRequestModal.Outcome.Dismissed
+        pendingRequestId = ""
         deletedRequestId = ""
-        repeatRequestId = ""
         card.resetFields()
         openedWallet = wallet
         open()
         return true
     }
-    onAboutToShow: if (scroll.contentItem) scroll.contentItem.contentY = 0
+    onAboutToShow: {
+        if (scroll.contentItem) scroll.contentItem.contentY = 0
+        if (!openedWallet && wallet) {
+            openedWallet = wallet
+        }
+    }
     onAboutToHide: {
         closePrompt.close()
         closeAfterUpdate = false
     }
-    onClosed: {
-        const outcome = closeOutcome
-        const requestWallet = openedWallet
-        const deletedId = deletedRequestId
-        const requestId = outcome === PaymentRequestModal.Repeat ? repeatRequestId
-            : (outcome === PaymentRequestModal.Deleted ? deletedId : "")
-
-        closeOutcome = PaymentRequestModal.Dismissed
+    Component.onDestruction: {
+        destroying = true
+        pendingOutcome = PaymentRequestModal.Outcome.Dismissed
+        pendingRequestId = ""
         deletedRequestId = ""
-        repeatRequestId = ""
+        openedWallet = null
+    }
+    onClosed: {
+        if (destroying) return
+        const outcomeWallet = openedWallet
+        const sameWallet = outcomeWallet !== null
+            && outcomeWallet === wallet
+            && outcomeWallet.available
+        let outcome = pendingOutcome
+        let requestId = pendingRequestId
+        const deletedId = deletedRequestId
+        if (outcomeWallet !== null && !sameWallet) {
+            outcome = PaymentRequestModal.Outcome.WalletChanged
+            requestId = ""
+        } else if ((outcome === PaymentRequestModal.Outcome.Deleted || outcome === PaymentRequestModal.Outcome.Repeat)
+                   && (!sameWallet || requestId === "")) {
+            outcome = PaymentRequestModal.Outcome.Dismissed
+            requestId = ""
+        }
+        pendingOutcome = PaymentRequestModal.Outcome.Dismissed
+        pendingRequestId = ""
+        deletedRequestId = ""
         openedWallet = null
         card.resetFields()
 
-        if (outcome === PaymentRequestModal.Deleted && requestWallet && requestWallet === wallet && deletedId) {
-            if (requestWallet.currentPaymentRequest && requestWallet.currentPaymentRequest.id === deletedId) {
-                requestWallet.currentPaymentRequest.clear()
-            }
-            if (requestWallet.detailPaymentRequest && requestWallet.detailPaymentRequest.id === deletedId) {
-                requestWallet.detailPaymentRequest.clear()
-            }
+        if (deletedId !== "" && outcomeWallet !== null && outcomeWallet.detailPaymentRequest
+            && outcomeWallet.detailPaymentRequest.id === deletedId) {
+            outcomeWallet.detailPaymentRequest.clear()
         }
-
-        if (outcome === PaymentRequestModal.Repeat && (!requestWallet || requestWallet !== wallet)) {
-            root.completed(PaymentRequestModal.Dismissed, requestWallet, "")
-            return
-        }
-
-        root.completed(outcome, requestWallet, requestId)
+        const completedWallet = sameWallet && outcome !== PaymentRequestModal.Outcome.WalletChanged
+            ? outcomeWallet : null
+        closedWithOutcome(outcome, completedWallet, requestId)
     }
     onWalletChanged: {
         if (openedWallet && wallet !== openedWallet) {
-            closeOutcome = PaymentRequestModal.Dismissed
-            deletedRequestId = ""
-            repeatRequestId = ""
-            card.pendingUpdateId = ""
-            close()
+            cancelForWalletChange()
         }
     }
 
@@ -161,12 +189,15 @@ DialogPopup {
                 if (success) root.close()
             }
             onRequestAgain: function(requestId) {
-                root.closeOutcome = PaymentRequestModal.Repeat
-                root.repeatRequestId = requestId
+                if (!root.openedWallet || root.openedWallet !== root.wallet || !root.openedWallet.available || !requestId) return
+                root.pendingOutcome = PaymentRequestModal.Outcome.Repeat
+                root.pendingRequestId = requestId
                 root.close()
             }
             onDeleted: function(requestId) {
-                root.closeOutcome = PaymentRequestModal.Deleted
+                if (!root.openedWallet || root.openedWallet !== root.wallet || !root.openedWallet.available || !requestId) return
+                root.pendingOutcome = PaymentRequestModal.Outcome.Deleted
+                root.pendingRequestId = requestId
                 root.deletedRequestId = requestId
                 root.close()
             }

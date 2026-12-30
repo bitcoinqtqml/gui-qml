@@ -96,6 +96,8 @@ TestCase {
         testWalletModel.lastTemplateRequestId = ""
         testWalletModel.usePaymentRequestAsTemplateResult = true
         testWalletModel.usePaymentRequestAsTemplateCalls = 0
+        testWalletModel.templateApplicationCalls = 0
+        testWalletModel.available = true
         testWalletModel.lastRemovedRequestId = ""
         testWalletModel.removeReceiveRequestResult = true
         testWalletModel.deferPaymentRequestUpdate = false
@@ -106,6 +108,13 @@ TestCase {
         testWalletModel.historyRecoveryProgress = -1
         testSecondWalletModel.historyRecovery = ""
         testSecondWalletModel.historyRecoveryProgress = -1
+        testSecondWalletModel.lastTemplateRequestId = ""
+        testSecondWalletModel.usePaymentRequestAsTemplateCalls = 0
+        testSecondWalletModel.templateApplicationCalls = 0
+        testSecondWalletModel.usePaymentRequestAsTemplateResult = true
+        testSecondWalletModel.available = true
+        testSecondWalletModel.currentPaymentRequest.clear()
+        walletManager.setSelectedWalletObject(testWalletModel)
     }
 
     function test_new_addresses_pause_while_import_recovers() {
@@ -850,7 +859,19 @@ TestCase {
         editField(page.draftCard, "requestPaymentNoteSelfInput", "Lunch with Hal")
         const card = createRequest(page)
         const id = card.request.id
+        const originalAddress = card.request.address
         card.request.paymentReceived = data.paid
+        const ensureCallsBefore = testWalletModel.ensureReceivingAddressCalls
+        const sequenceBefore = testWalletModel.receivingAddressSequence
+        const outcomes = []
+        const repeatIntents = []
+        page.requestModal.closedWithOutcome.connect(function(outcome, completedWallet, requestId) {
+            outcomes.push({ outcome: outcome, wallet: completedWallet, requestId: requestId })
+        })
+        page.repeatPaymentRequestRequested.connect(function(requestWallet, requestId) {
+            repeatIntents.push({ wallet: requestWallet, requestId: requestId })
+            requestWallet.usePaymentRequestAsTemplate(requestId)
+        })
         findChild(card, "paymentRequestMoreButton").clicked()
         tryCompare(findChild(card, "paymentRequestMoreMenu"), "opened", true)
         findChild(card, "requestPaymentAgainMenuButton").clicked()
@@ -858,15 +879,22 @@ TestCase {
         tryCompare(repeatSpy, "count", 1)
         compare(repeatSpy.signalArguments[0][0], testWalletModel)
         compare(repeatSpy.signalArguments[0][1], id)
-        // Applying the template and preparing Receive belong to WalletView, not the modal.
-        compare(testWalletModel.usePaymentRequestAsTemplateCalls, 0)
-        verify(testWalletModel.usePaymentRequestAsTemplate(id))
-        page.prepareForReceive()
+        compare(outcomes.length, 1)
+        compare(outcomes[0].outcome, PaymentRequestModal.Outcome.Repeat)
+        compare(outcomes[0].wallet, testWalletModel)
+        compare(outcomes[0].requestId, id)
+        compare(repeatIntents.length, 1)
+        compare(repeatIntents[0].wallet, testWalletModel)
+        compare(repeatIntents[0].requestId, id)
+        compare(testWalletModel.templateApplicationCalls, 1)
         compare(testWalletModel.lastTemplateRequestId, id)
         compare(testPaymentRequest.id, "")
         compare(testPaymentRequest.noteSelf, "Lunch with Hal")
-        tryCompare(findChild(page.draftCard, "requestPaymentNoteSelfInput"), "text", "Lunch with Hal")
+        compare(findChild(page.draftCard, "requestPaymentNoteSelfInput").text, "Lunch with Hal")
         tryCompare(findChild(page.draftCard, "requestPaymentGenerateButton"), "enabled", true)
+        compare(testWalletModel.ensureReceivingAddressCalls, ensureCallsBefore + 1)
+        compare(testWalletModel.receivingAddressSequence, sequenceBefore + 1)
+        verify(testWalletModel.receivingAddress.address !== "" && testWalletModel.receivingAddress.address !== originalAddress)
     }
 
     function test_request_again_waits_for_unsaved_edits() {
@@ -887,40 +915,235 @@ TestCase {
 
     function test_request_again_reveals_populated_hidden_fields() {
         const page = createPage()
-        page.repeatPaymentRequestRequested.connect(function(requestWallet, repeatId) {
-            if (requestWallet === testWalletModel && testWalletModel.usePaymentRequestAsTemplate(repeatId)) {
-                page.prepareForReceive()
-            }
-        })
+        page.ensureReceivingAddress(false, "p2sh-segwit")
+        compare(testWalletModel.receivingAddress.addressType, "p2sh-segwit")
         editField(page.draftCard, "requestPaymentAmountInput", "0.001").editingFinished()
         editField(page.draftCard, "requestPaymentMessageInput", "Lunch split").editingFinished()
         editField(page.draftCard, "requestPaymentYourNameInput", "Hal").editingFinished()
+        editField(page.draftCard, "requestPaymentNoteSelfInput", "Counter note").editingFinished()
         page.draftCard.createRequest()
         tryCompare(page.requestModal, "opened", true)
         const requestId = page.requestModal.card.request.id
+        const originalAddress = page.requestModal.card.request.address
         page.requestModal.close()
         tryCompare(page.requestModal, "visible", false)
 
+        // Switch default receive type away so repeating proves the template's type is preserved.
+        page.ensureReceivingAddress(false, "bech32")
+        compare(testWalletModel.receivingAddress.addressType, "bech32")
         page.draftCard.showAmount = false
         page.draftCard.showMessage = false
         page.draftCard.showRecipientName = false
+        page.repeatPaymentRequestRequested.connect(function(requestWallet, closedRequestId) {
+            requestWallet.usePaymentRequestAsTemplate(closedRequestId)
+        })
         verify(page.requestModal.openRequest(requestId))
         tryCompare(page.requestModal, "opened", true)
         const card = page.requestModal.card
+        const ensureCallsBefore = testWalletModel.ensureReceivingAddressCalls
+        const sequenceBefore = testWalletModel.receivingAddressSequence
         findChild(card, "paymentRequestMoreButton").clicked()
         tryCompare(findChild(card, "paymentRequestMoreMenu"), "opened", true)
         findChild(card, "requestPaymentAgainMenuButton").clicked()
         tryCompare(page.requestModal, "visible", false)
-        tryCompare(testWalletModel, "lastTemplateRequestId", requestId)
-        tryCompare(findChild(page.draftCard, "requestPaymentGenerateButton"), "enabled", true)
-
-        tryCompare(findChild(page.draftCard, "requestPaymentMessageInput"), "text", "Lunch split")
+        compare(testWalletModel.templateApplicationCalls, 1)
+        compare(testWalletModel.lastTemplateRequestId, requestId)
         compare(testPaymentRequest.id, "")
+        compare(findChild(page.draftCard, "requestPaymentMessageInput").text, "Lunch split")
         compare(findChild(page.draftCard, "requestPaymentAmountInput").text, "0.00100000")
         compare(findChild(page.draftCard, "requestPaymentYourNameInput").text, "Hal")
+        compare(findChild(page.draftCard, "requestPaymentNoteSelfInput").text, "Counter note")
         verify(findChild(page.draftCard, "requestPaymentAmountField").visible)
         verify(findChild(page.draftCard, "requestPaymentMessageRow").visible)
         verify(findChild(page.draftCard, "requestPaymentLabelRow").visible)
+        tryCompare(findChild(page.draftCard, "requestPaymentGenerateButton"), "enabled", true)
+        compare(testWalletModel.ensureReceivingAddressCalls, ensureCallsBefore + 1)
+        compare(testWalletModel.receivingAddressSequence, sequenceBefore + 1)
+        compare(testWalletModel.receivingAddress.addressType, "p2sh-segwit")
+        verify(testWalletModel.receivingAddress.address !== originalAddress)
+    }
+
+    function test_request_again_subsequent_close_preserves_draft() {
+        const page = createPage()
+        page.ensureReceivingAddress(false, "p2sh-segwit")
+        editField(page.draftCard, "requestPaymentAmountInput", "0.002").editingFinished()
+        editField(page.draftCard, "requestPaymentMessageInput", "Team dinner").editingFinished()
+        editField(page.draftCard, "requestPaymentYourNameInput", "Satoshi").editingFinished()
+        editField(page.draftCard, "requestPaymentNoteSelfInput", "Split").editingFinished()
+        const card = createRequest(page)
+        const requestId = card.request.id
+
+        page.repeatPaymentRequestRequested.connect(function(requestWallet, closedRequestId) {
+            requestWallet.usePaymentRequestAsTemplate(closedRequestId)
+        })
+        findChild(card, "paymentRequestMoreButton").clicked()
+        tryCompare(findChild(card, "paymentRequestMoreMenu"), "opened", true)
+        findChild(card, "requestPaymentAgainMenuButton").clicked()
+        tryCompare(page.requestModal, "visible", false)
+        tryCompare(findChild(page.draftCard, "requestPaymentGenerateButton"), "enabled", true)
+        const repeatedAddress = testWalletModel.receivingAddress.address
+        const ensureCallsAfterRepeat = testWalletModel.ensureReceivingAddressCalls
+        const sequenceAfterRepeat = testWalletModel.receivingAddressSequence
+
+        // Opening and dismissing the modal later must not clobber the repeated draft or rotate its address.
+        const outcomes = []
+        page.requestModal.closedWithOutcome.connect(function(outcome, completedWallet, closedRequestId) {
+            outcomes.push({ outcome: outcome, wallet: completedWallet, requestId: closedRequestId })
+        })
+        verify(page.requestModal.openRequest(requestId))
+        tryCompare(page.requestModal, "opened", true)
+        page.requestModal.close()
+        tryCompare(page.requestModal, "visible", false)
+        compare(outcomes.length, 1)
+        compare(outcomes[0].outcome, PaymentRequestModal.Outcome.Dismissed)
+        compare(testPaymentRequest.id, "")
+        compare(testPaymentRequest.label, "Satoshi")
+        compare(testPaymentRequest.message, "Team dinner")
+        compare(testPaymentRequest.noteSelf, "Split")
+        compare(testPaymentRequest.amount.satoshi, 200000)
+        compare(findChild(page.draftCard, "requestPaymentYourNameInput").text, "Satoshi")
+        compare(findChild(page.draftCard, "requestPaymentMessageInput").text, "Team dinner")
+        compare(findChild(page.draftCard, "requestPaymentNoteSelfInput").text, "Split")
+        compare(testWalletModel.receivingAddress.address, repeatedAddress)
+        compare(testWalletModel.receivingAddress.addressType, "p2sh-segwit")
+        compare(testWalletModel.ensureReceivingAddressCalls, ensureCallsAfterRepeat)
+        compare(testWalletModel.receivingAddressSequence, sequenceAfterRepeat)
+    }
+
+    function test_request_again_failed_template_lookup_preserves_draft() {
+        const page = createPage()
+        const card = createRequest(page)
+        const requestId = card.request.id
+        page.requestModal.close()
+        tryCompare(page.requestModal, "visible", false)
+        tryVerify(function() { return testWalletModel.receivingAddress.address !== "" })
+
+        testPaymentRequest.label = "Keep active draft"
+        testPaymentRequest.message = "Keep message"
+        const reservedAddress = testWalletModel.receivingAddress.address
+        const ensureCallsBefore = testWalletModel.ensureReceivingAddressCalls
+        const sequenceBefore = testWalletModel.receivingAddressSequence
+        testWalletModel.usePaymentRequestAsTemplateResult = false
+
+        const repeatIntents = []
+        page.repeatPaymentRequestRequested.connect(function(requestWallet, closedRequestId) {
+            repeatIntents.push({ wallet: requestWallet, requestId: closedRequestId })
+            verify(!requestWallet.usePaymentRequestAsTemplate(closedRequestId))
+        })
+
+        verify(page.requestModal.openRequest(requestId))
+        tryCompare(page.requestModal, "opened", true)
+        findChild(page.requestModal.card, "paymentRequestMoreButton").clicked()
+        tryCompare(findChild(page.requestModal.card, "paymentRequestMoreMenu"), "opened", true)
+        findChild(page.requestModal.card, "requestPaymentAgainMenuButton").clicked()
+        tryCompare(page.requestModal, "visible", false)
+
+        compare(repeatIntents.length, 1)
+        compare(repeatIntents[0].wallet, testWalletModel)
+        compare(repeatIntents[0].requestId, requestId)
+        compare(testWalletModel.templateApplicationCalls, 0)
+        compare(testPaymentRequest.label, "Keep active draft")
+        compare(testPaymentRequest.message, "Keep message")
+        compare(testWalletModel.receivingAddress.address, reservedAddress)
+        compare(testWalletModel.ensureReceivingAddressCalls, ensureCallsBefore)
+        compare(testWalletModel.receivingAddressSequence, sequenceBefore)
+    }
+
+    function test_request_again_cancelled_on_wallet_switch_or_unload() {
+        const page = createPage()
+        editField(page.draftCard, "requestPaymentMessageInput", "Original").editingFinished()
+        const card = createRequest(page)
+        const requestId = card.request.id
+
+        testSecondWalletModel.currentPaymentRequest.label = "Wallet B draft"
+        const outcomes = []
+        const repeatIntents = []
+        page.requestModal.closedWithOutcome.connect(function(outcome, completedWallet, closedRequestId) {
+            outcomes.push({ outcome: outcome, wallet: completedWallet, requestId: closedRequestId })
+        })
+        page.repeatPaymentRequestRequested.connect(function(requestWallet, closedRequestId) {
+            repeatIntents.push({ wallet: requestWallet, requestId: closedRequestId })
+            requestWallet.usePaymentRequestAsTemplate(closedRequestId)
+        })
+
+        Theme.motion.mode = "full"
+        try {
+            findChild(card, "paymentRequestMoreButton").clicked()
+            tryCompare(findChild(card, "paymentRequestMoreMenu"), "opened", true)
+            findChild(card, "requestPaymentAgainMenuButton").clicked()
+            // Switch the page's wallet mid-close (during the exit transition).
+            page.wallet = testSecondWalletModel
+            tryCompare(page.requestModal, "visible", false)
+            compare(outcomes.length, 1)
+            compare(outcomes[0].outcome, PaymentRequestModal.Outcome.WalletChanged)
+            compare(outcomes[0].wallet, null)
+            compare(outcomes[0].requestId, "")
+            compare(repeatIntents.length, 0)
+            compare(testWalletModel.templateApplicationCalls, 0)
+            compare(testSecondWalletModel.templateApplicationCalls, 0)
+            // Switching wallets must not clear the newly bound wallet's draft.
+            compare(testSecondWalletModel.currentPaymentRequest.label, "Wallet B draft")
+
+            // Repeat cancelled when the opened wallet unloads (available becomes false) mid-close.
+            page.wallet = testWalletModel
+            verify(page.requestModal.openRequest(requestId))
+            tryCompare(page.requestModal, "opened", true)
+            findChild(page.requestModal.card, "paymentRequestMoreButton").clicked()
+            tryCompare(findChild(page.requestModal.card, "paymentRequestMoreMenu"), "opened", true)
+            findChild(page.requestModal.card, "requestPaymentAgainMenuButton").clicked()
+            testWalletModel.available = false
+            tryCompare(page.requestModal, "visible", false)
+            compare(outcomes.length, 2)
+            compare(outcomes[1].outcome, PaymentRequestModal.Outcome.WalletChanged)
+            compare(outcomes[1].wallet, null)
+            compare(outcomes[1].requestId, "")
+            compare(repeatIntents.length, 0)
+            compare(testWalletModel.templateApplicationCalls, 0)
+
+            // A -> B -> A during dismissal keeps WalletChanged and never clears A's draft or repeats.
+            testWalletModel.available = true
+            verify(page.requestModal.openRequest(requestId))
+            tryCompare(page.requestModal, "opened", true)
+            page.presentedWallet = testWalletModel
+            page.presentedRequestId = requestId
+            testWalletModel.currentPaymentRequest.id = requestId
+            testWalletModel.currentPaymentRequest.label = "Keep A draft"
+            page.requestModal.close()
+            verify(page.requestModal.visible)
+            page.wallet = testSecondWalletModel
+            page.wallet = testWalletModel
+            tryCompare(page.requestModal, "visible", false)
+            compare(outcomes.length, 3)
+            compare(outcomes[2].outcome, PaymentRequestModal.Outcome.WalletChanged)
+            compare(outcomes[2].wallet, null)
+            compare(outcomes[2].requestId, "")
+            compare(repeatIntents.length, 0)
+            compare(testWalletModel.templateApplicationCalls, 0)
+            compare(testWalletModel.currentPaymentRequest.id, requestId)
+            compare(testWalletModel.currentPaymentRequest.label, "Keep A draft")
+
+            // A -> B -> A during Repeat close also cancels cleanly with WalletChanged.
+            verify(page.requestModal.openRequest(requestId))
+            tryCompare(page.requestModal, "opened", true)
+            findChild(page.requestModal.card, "paymentRequestMoreButton").clicked()
+            tryCompare(findChild(page.requestModal.card, "paymentRequestMoreMenu"), "opened", true)
+            findChild(page.requestModal.card, "requestPaymentAgainMenuButton").clicked()
+            verify(page.requestModal.visible)
+            page.wallet = testSecondWalletModel
+            page.wallet = testWalletModel
+            tryCompare(page.requestModal, "visible", false)
+            compare(outcomes.length, 4)
+            compare(outcomes[3].outcome, PaymentRequestModal.Outcome.WalletChanged)
+            compare(outcomes[3].wallet, null)
+            compare(outcomes[3].requestId, "")
+            compare(repeatIntents.length, 0)
+            compare(testWalletModel.templateApplicationCalls, 0)
+            compare(testWalletModel.currentPaymentRequest.id, requestId)
+            compare(testWalletModel.currentPaymentRequest.label, "Keep A draft")
+        } finally {
+            testWalletModel.available = true
+            Theme.motion.resetMode()
+        }
     }
 
     function test_empty_request_reverted_edit_restores_copy_data() {
@@ -1353,6 +1576,12 @@ TestCase {
         const page = createPage()
         const card = createRequest(page)
         const requestId = card.request.id
+        // Stale draft-card state must be cleared when deleting the presented request.
+        page.draftCard.amountErrorText = "Stale amount error"
+        const draftMessage = findChild(page.draftCard, "requestPaymentMessageInput")
+        draftMessage.text = "Stale edit"
+        draftMessage.textEdited()
+        verify(page.draftCard.modified)
         findChild(card, "paymentRequestMoreButton").clicked()
         tryCompare(findChild(card, "paymentRequestMoreMenu"), "opened", true)
         verify(findChild(card, "requestPaymentCopyQRMenuButton").visible)
@@ -1367,6 +1596,9 @@ TestCase {
         compare(card.request.id, "")
         compare(testPaymentRequest.id, "")
         verify(page.draftCard.visible)
+        compare(page.draftCard.amountErrorText, "")
+        verify(!page.draftCard.modified)
+        compare(draftMessage.text, "")
     }
 
     function test_delete_failure_preserves_request_and_modal() {
@@ -1384,6 +1616,123 @@ TestCase {
         verify(page.requestModal.opened)
         compare(card.request.id, requestId)
         compare(testWalletModel.lastRemovedRequestId, "")
+    }
+
+    function test_delete_then_wallet_switch_during_exit_clears_request_and_prepares_fresh_address() {
+        const page = createPage()
+        testSecondWalletModel.currentPaymentRequest.label = "Wallet B draft"
+        testSecondWalletModel.currentPaymentRequest.message = "Keep B"
+
+        Theme.motion.mode = "full"
+        try {
+            const card = createRequest(page)
+            const requestId = card.request.id
+            const deletedAddress = card.request.address
+            compare(testWalletModel.currentPaymentRequest.id, requestId)
+            compare(testWalletModel.detailPaymentRequest.id, requestId)
+            verify(!testWalletModel.receiveAddress.hasUsableAddress)
+
+            findChild(card, "paymentRequestMoreButton").clicked()
+            tryCompare(findChild(card, "paymentRequestMoreMenu"), "opened", true)
+            findChild(card, "requestPaymentDeleteMenuButton").clicked()
+            const confirmation = findChild(card, "requestPaymentDeleteConfirmation")
+            tryCompare(confirmation, "opened", true)
+            verify(page.requestModal.opened)
+            findChild(confirmation.contentItem, "deletePaymentRequestConfirmButton").clicked()
+
+            // Deletion succeeded while the modal is still exiting under full motion.
+            // currentPaymentRequest clears right away; detailPaymentRequest stays populated
+            // until the exit finishes so the modal does not blank out mid-fade.
+            tryCompare(testWalletModel, "lastRemovedRequestId", requestId)
+            verify(page.requestModal.visible)
+            compare(testWalletModel.currentPaymentRequest.id, "")
+            compare(testWalletModel.detailPaymentRequest.id, requestId)
+
+            page.wallet = testSecondWalletModel
+            tryCompare(page.requestModal, "visible", false)
+            compare(testWalletModel.currentPaymentRequest.id, "")
+            compare(testWalletModel.detailPaymentRequest.id, "")
+            compare(testSecondWalletModel.currentPaymentRequest.label, "Wallet B draft")
+            compare(testSecondWalletModel.currentPaymentRequest.message, "Keep B")
+
+            page.wallet = testWalletModel
+            compare(testWalletModel.currentPaymentRequest.id, "")
+            compare(testWalletModel.detailPaymentRequest.id, "")
+            verify(!page.requestModal.visible)
+            tryCompare(testWalletModel.receiveAddress, "hasUsableAddress", true)
+            verify(testWalletModel.receiveAddress.address !== "" && testWalletModel.receiveAddress.address !== deletedAddress)
+            compare(testSecondWalletModel.currentPaymentRequest.label, "Wallet B draft")
+            compare(testSecondWalletModel.currentPaymentRequest.message, "Keep B")
+        } finally {
+            Theme.motion.resetMode()
+        }
+    }
+
+    function test_clearing_unsaved_draft_drops_invalid_amount_and_error() {
+        const page = createPage()
+        compare(testPaymentRequest.id, "")
+        const input = editField(page.draftCard, "requestPaymentAmountInput", "99999999999")
+        input.editingFinished()
+        verify(page.draftCard.amountErrorText.length > 0)
+        compare(input.text, "99999999999")
+
+        testPaymentRequest.clear()
+        compare(page.draftCard.amountErrorText, "")
+        compare(input.text, "")
+    }
+
+    function test_request_again_over_invalid_draft_resets_fields_and_errors() {
+        const page = createPage()
+        editField(page.draftCard, "requestPaymentAmountInput", "0.002").editingFinished()
+        editField(page.draftCard, "requestPaymentMessageInput", "Lunch").editingFinished()
+        const savedCard = createRequest(page)
+        const requestId = savedCard.request.id
+        page.requestModal.close()
+        tryCompare(page.requestModal, "visible", false)
+        compare(testPaymentRequest.id, "")
+
+        const amountInput = editField(page.draftCard, "requestPaymentAmountInput", "99999999999")
+        amountInput.editingFinished()
+        verify(page.draftCard.amountErrorText.length > 0)
+        compare(amountInput.text, "99999999999")
+
+        page.repeatPaymentRequestRequested.connect(function(requestWallet, closedRequestId) {
+            requestWallet.usePaymentRequestAsTemplate(closedRequestId)
+        })
+        verify(page.requestModal.openRequest(requestId))
+        tryCompare(page.requestModal, "opened", true)
+        findChild(page.requestModal.card, "paymentRequestMoreButton").clicked()
+        tryCompare(findChild(page.requestModal.card, "paymentRequestMoreMenu"), "opened", true)
+        findChild(page.requestModal.card, "requestPaymentAgainMenuButton").clicked()
+        tryCompare(page.requestModal, "visible", false)
+
+        compare(page.draftCard.amountErrorText, "")
+        compare(page.draftCard.actionErrorText, "")
+        verify(!page.draftCard.modified)
+        compare(amountInput.text, "0.00200000")
+        compare(findChild(page.draftCard, "requestPaymentMessageInput").text, "Lunch")
+    }
+
+    function test_wallet_unload_closes_open_modal_with_wallet_changed() {
+        const page = createPage()
+        createRequest(page)
+        verify(page.requestModal.opened)
+
+        const outcomes = []
+        page.requestModal.closedWithOutcome.connect(function(outcome, completedWallet, closedRequestId) {
+            outcomes.push({ outcome: outcome, wallet: completedWallet, requestId: closedRequestId })
+        })
+
+        try {
+            testWalletModel.available = false
+            tryCompare(page.requestModal, "visible", false)
+            compare(outcomes.length, 1)
+            compare(outcomes[0].outcome, PaymentRequestModal.Outcome.WalletChanged)
+            compare(outcomes[0].wallet, null)
+            compare(outcomes[0].requestId, "")
+        } finally {
+            testWalletModel.available = true
+        }
     }
 
     function test_history_button_requests_navigation() {

@@ -1064,6 +1064,7 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void setCurrentPaymentRequestAddressRejectsUsedAddress();
     void paidPickedAddressStaysWithItsDraft();
     void usePaymentRequestAsTemplatePreservesAddressType();
+    void usePaymentRequestAsTemplateRejectsMissingOrUnavailable();
     void commitPaymentRequestOnLockedWalletSignalsNeedsUnlock();
     void commitPaymentRequestWithPassphraseUnlocksRetriesAndRelocks();
     void commitPaymentRequestWithPassphraseWrongPasswordSurfacesError();
@@ -1093,6 +1094,7 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void receivePauseUnloadAndShutdownCancelPendingCleanly();
     void repeatTemplateIgnoresLateAddressAndPreservesDefaultType();
     void removeReceiveRequestRemovesPendingActivityRow();
+    void removeReceiveRequestClearsMatchingHeldRequests();
     void editedReceiveRequestNameShownInActivityMetadata();
     void editedRequestSyncsAddressBookLabel();
     void requestSaveLeavesUneditedAddressBookLabelAlone();
@@ -3735,8 +3737,12 @@ void WalletQmlModelTests::usePaymentRequestAsTemplatePreservesAddressType()
     };
 
     model->currentPaymentRequest()->setLabel(QStringLiteral("typed template"));
+    model->currentPaymentRequest()->setMessage(QStringLiteral("Invoice 42"));
+    model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Private memo"));
+    model->currentPaymentRequest()->amount()->setSatoshi(125'000);
     model->currentPaymentRequest()->setAddressType(QStringLiteral("p2sh-segwit"));
     QVERIFY(CommitPaymentRequestAndWait(*model));
+    QVERIFY(!model->currentPaymentRequest()->isEditing());
 
     QVERIFY(EnsureReceivingAddressAndWait(*model));
     const int generated = wallet->get_new_destination_calls;
@@ -3744,8 +3750,46 @@ void WalletQmlModelTests::usePaymentRequestAsTemplatePreservesAddressType()
     QVERIFY(!model->usePaymentRequestAsTemplate(QStringLiteral("999")));
     QCOMPARE(model->receivingAddress()->address(), previous_address);
 
-    QVERIFY(model->usePaymentRequestAsTemplate(QStringLiteral("1")));
+    QSignalSpy editing_spy{model->currentPaymentRequest(), &PaymentRequest::isEditingChanged};
+    QSignalSpy template_spy{model->currentPaymentRequest(), &PaymentRequest::templateApplied};
+    QString observed_label;
+    QString observed_message;
+    QString observed_note;
+    QString observed_type;
+    QString observed_id;
+    qint64 observed_amount{0};
+    bool observed_editing{false};
+    QObject::connect(model->currentPaymentRequest(), &PaymentRequest::templateApplied, model.get(), [&] {
+        observed_label = model->currentPaymentRequest()->label();
+        observed_message = model->currentPaymentRequest()->message();
+        observed_note = model->currentPaymentRequest()->noteSelf();
+        observed_type = model->currentPaymentRequest()->addressType();
+        observed_id = model->currentPaymentRequest()->id();
+        observed_amount = model->currentPaymentRequest()->amount()->satoshi();
+        observed_editing = model->currentPaymentRequest()->isEditing();
+    });
+    // Observers connected to property-change signals must never see a temporarily empty draft.
+    bool saw_empty_draft_during_notify{false};
+    auto check_coherent = [&] {
+        if (model->currentPaymentRequest()->label() != QStringLiteral("typed template") ||
+            model->currentPaymentRequest()->message() != QStringLiteral("Invoice 42") ||
+            model->currentPaymentRequest()->noteSelf() != QStringLiteral("Private memo") ||
+            model->currentPaymentRequest()->addressType() != QStringLiteral("p2sh-segwit") ||
+            !model->currentPaymentRequest()->id().isEmpty() ||
+            !model->currentPaymentRequest()->isEditing()) {
+            saw_empty_draft_during_notify = true;
+        }
+    };
+    const auto id_conn = QObject::connect(model->currentPaymentRequest(), &PaymentRequest::idChanged, model.get(), check_coherent);
+    const auto addr_conn = QObject::connect(model->currentPaymentRequest(), &PaymentRequest::addressChanged, model.get(), check_coherent);
+    const auto editing_conn = QObject::connect(model->currentPaymentRequest(), &PaymentRequest::isEditingChanged, model.get(), check_coherent);
 
+    QVERIFY(model->usePaymentRequestAsTemplate(QStringLiteral("1")));
+    QObject::disconnect(id_conn);
+    QObject::disconnect(addr_conn);
+    QObject::disconnect(editing_conn);
+
+    QVERIFY(!saw_empty_draft_during_notify);
     QVERIFY(model->receivingAddress()->address().isEmpty());
     QVERIFY(model->currentPaymentRequest()->id().isEmpty());
     QCOMPARE(wallet->get_new_destination_calls, generated);
@@ -3753,6 +3797,62 @@ void WalletQmlModelTests::usePaymentRequestAsTemplatePreservesAddressType()
     QVERIFY(model->currentPaymentRequest()->address().isEmpty());
     QCOMPARE(model->currentPaymentRequest()->addressType(), QStringLiteral("p2sh-segwit"));
     QCOMPARE(model->currentPaymentRequest()->label(), QStringLiteral("typed template"));
+    QCOMPARE(model->currentPaymentRequest()->message(), QStringLiteral("Invoice 42"));
+    QCOMPARE(model->currentPaymentRequest()->noteSelf(), QStringLiteral("Private memo"));
+    QCOMPARE(model->currentPaymentRequest()->amount()->satoshi(), qint64{125'000});
+    QVERIFY(model->currentPaymentRequest()->isEditing());
+    // Single clean transition from false -> true, without a synthetic toggle.
+    QCOMPARE(editing_spy.count(), 1);
+    QCOMPARE(template_spy.count(), 1);
+    QCOMPARE(observed_id, QString{});
+    QCOMPARE(observed_label, QStringLiteral("typed template"));
+    QCOMPARE(observed_message, QStringLiteral("Invoice 42"));
+    QCOMPARE(observed_note, QStringLiteral("Private memo"));
+    QCOMPARE(observed_type, QStringLiteral("p2sh-segwit"));
+    QCOMPARE(observed_amount, qint64{125'000});
+    QVERIFY(observed_editing);
+
+    // Repeating again while already editing must not emit a synthetic isEditingChanged.
+    editing_spy.clear();
+    template_spy.clear();
+    QVERIFY(model->usePaymentRequestAsTemplate(QStringLiteral("1")));
+    QCOMPARE(editing_spy.count(), 0);
+    QCOMPARE(template_spy.count(), 1);
+
+    // clear() always emits idChanged even when id is already empty so forms drop unsaved input.
+    QSignalSpy clear_id_spy{model->currentPaymentRequest(), &PaymentRequest::idChanged};
+    QVERIFY(model->currentPaymentRequest()->id().isEmpty());
+    model->currentPaymentRequest()->clear();
+    QCOMPARE(clear_id_spy.count(), 1);
+}
+
+void WalletQmlModelTests::usePaymentRequestAsTemplateRejectsMissingOrUnavailable()
+{
+    auto [wallet, model] = MakePasswordWalletModel();
+    QVERIFY(model);
+    model->currentPaymentRequest()->setLabel(QStringLiteral("Saved"));
+    QVERIFY(CommitPaymentRequestAndWait(*model));
+    QVERIFY(EnsureReceivingAddressAndWait(*model));
+    const QString reserved_address{model->receivingAddress()->address()};
+    QVERIFY(!reserved_address.isEmpty());
+
+    model->currentPaymentRequest()->clear();
+    model->currentPaymentRequest()->setLabel(QStringLiteral("Keep this draft"));
+    QSignalSpy template_spy{model->currentPaymentRequest(), &PaymentRequest::templateApplied};
+
+    // Unknown request ID leaves the active draft and receiving address untouched.
+    QVERIFY(!model->usePaymentRequestAsTemplate(QStringLiteral("999")));
+    QCOMPARE(template_spy.count(), 0);
+    QCOMPARE(model->currentPaymentRequest()->label(), QStringLiteral("Keep this draft"));
+    QCOMPARE(model->receivingAddress()->address(), reserved_address);
+
+    // Unloading/unavailable wallet rejects template application without touching the draft.
+    wallet->notifyUnload();
+    QVERIFY(!model->available());
+    QVERIFY(!model->usePaymentRequestAsTemplate(QStringLiteral("1")));
+    QCOMPARE(template_spy.count(), 0);
+    QCOMPARE(model->currentPaymentRequest()->label(), QStringLiteral("Keep this draft"));
+    QCOMPARE(model->receivingAddress()->address(), reserved_address);
 }
 
 void WalletQmlModelTests::commitPaymentRequestOnLockedWalletSignalsNeedsUnlock()
@@ -3849,6 +3949,81 @@ void WalletQmlModelTests::removeReceiveRequestRemovesPendingActivityRow()
     QCOMPARE(wallet->set_address_receive_request_calls, 2);
     QCOMPARE(wallet->receive_request_ids.back(), std::string{"1"});
     QTRY_COMPARE(model->transactionActivityModel()->rowCount(), 0);
+}
+
+void WalletQmlModelTests::removeReceiveRequestClearsMatchingHeldRequests()
+{
+    auto [wallet, model] = MakePasswordWalletModel();
+    QVERIFY(model);
+
+    // Deleting a saved request clears currentPaymentRequest when it still references
+    // the deleted ID, while leaving detailPaymentRequest populated so an open modal
+    // does not blank out during its exit animation.
+    model->currentPaymentRequest()->setLabel(QStringLiteral("First request"));
+    QVERIFY(CommitPaymentRequestAndWait(*model));
+    const QString first_id = model->currentPaymentRequest()->id();
+    QVERIFY(!first_id.isEmpty());
+    QVERIFY(model->loadPaymentRequestDetail(first_id));
+    QCOMPARE(model->currentPaymentRequest()->id(), first_id);
+    QCOMPARE(model->detailPaymentRequest()->id(), first_id);
+
+    QVERIFY(RemoveReceiveRequestAndWait(*model, first_id));
+    QVERIFY(model->currentPaymentRequest()->id().isEmpty());
+    QVERIFY(model->currentPaymentRequest()->label().isEmpty());
+    QCOMPARE(model->detailPaymentRequest()->id(), first_id);
+    QCOMPARE(model->detailPaymentRequest()->label(), QStringLiteral("First request"));
+
+    // Deleting an older request preserves a different saved request ID held in currentPaymentRequest.
+    model->currentPaymentRequest()->setLabel(QStringLiteral("Older request"));
+    QVERIFY(CommitPaymentRequestAndWait(*model));
+    const QString older_id = model->currentPaymentRequest()->id();
+    QVERIFY(!older_id.isEmpty());
+    QVERIFY(model->loadPaymentRequestDetail(older_id));
+
+    model->currentPaymentRequest()->clear();
+    model->currentPaymentRequest()->setLabel(QStringLiteral("Newer request"));
+    QVERIFY(CommitPaymentRequestAndWait(*model));
+    const QString newer_id = model->currentPaymentRequest()->id();
+    QVERIFY(!newer_id.isEmpty());
+    QVERIFY(newer_id != older_id);
+    QCOMPARE(model->detailPaymentRequest()->id(), older_id);
+    QCOMPARE(model->currentPaymentRequest()->id(), newer_id);
+
+    QVERIFY(RemoveReceiveRequestAndWait(*model, older_id));
+    QCOMPARE(model->detailPaymentRequest()->id(), older_id);
+    QCOMPARE(model->currentPaymentRequest()->id(), newer_id);
+    QCOMPARE(model->currentPaymentRequest()->label(), QStringLiteral("Newer request"));
+
+    // Deleting a request preserves an unsaved draft held in currentPaymentRequest.
+    QVERIFY(model->loadPaymentRequestDetail(newer_id));
+    model->currentPaymentRequest()->clear();
+    model->currentPaymentRequest()->setLabel(QStringLiteral("Unsaved draft"));
+    QVERIFY(model->currentPaymentRequest()->id().isEmpty());
+
+    QVERIFY(RemoveReceiveRequestAndWait(*model, newer_id));
+    QCOMPARE(model->detailPaymentRequest()->id(), newer_id);
+    QVERIFY(model->currentPaymentRequest()->id().isEmpty());
+    QCOMPARE(model->currentPaymentRequest()->label(), QStringLiteral("Unsaved draft"));
+
+    // Failed deletion leaves both held requests untouched.
+    model->currentPaymentRequest()->clear();
+    model->currentPaymentRequest()->setLabel(QStringLiteral("Keep on failure"));
+    QVERIFY(CommitPaymentRequestAndWait(*model));
+    const QString failed_id = model->currentPaymentRequest()->id();
+    QVERIFY(!failed_id.isEmpty());
+    QVERIFY(model->loadPaymentRequestDetail(failed_id));
+    wallet->set_address_receive_request_result = false;
+
+    QSignalSpy spy{model.get(), &WalletQmlModel::paymentRequestRemoved};
+    QVERIFY(model->removeReceiveRequest(failed_id));
+    if (spy.empty()) QVERIFY(spy.wait(5000));
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(spy.at(0).at(0).toString(), failed_id);
+    QCOMPARE(spy.at(0).at(1).toBool(), false);
+    QCOMPARE(model->currentPaymentRequest()->id(), failed_id);
+    QCOMPARE(model->currentPaymentRequest()->label(), QStringLiteral("Keep on failure"));
+    QCOMPARE(model->detailPaymentRequest()->id(), failed_id);
+    QCOMPARE(model->detailPaymentRequest()->label(), QStringLiteral("Keep on failure"));
 }
 
 void WalletQmlModelTests::editedReceiveRequestNameShownInActivityMetadata()

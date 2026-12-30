@@ -70,11 +70,16 @@ Item {
         sendPage.openPsbtFileImport()
     }
 
-    function repeatPaymentRequest(requestWallet: WalletQmlModel, requestId: string) {
-        if (!root.active || !requestWallet || requestWallet !== root.wallet || !root.wallet.available || !requestId) return
-        if (!root.wallet.usePaymentRequestAsTemplate(requestId)) return
-        receivePage.prepareForReceive()
+    function repeatPaymentRequest(requestWallet: WalletQmlModel, requestId: string): bool {
+        if (!root.active || requestWallet === null || requestWallet !== root.wallet
+            || !root.wallet.available || requestId === "") {
+            return false
+        }
+        if (!root.wallet.usePaymentRequestAsTemplate(requestId)) {
+            return false
+        }
         root.requestTab(WalletView.Receive)
+        return true
     }
 
     function openSettingsRoute(route, argument) {

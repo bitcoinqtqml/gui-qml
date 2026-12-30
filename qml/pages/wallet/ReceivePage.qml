@@ -13,10 +13,11 @@ Page {
     id: root
     objectName: "requestPaymentPage"
     property WalletQmlModel wallet: null
-    property PaymentRequest request: wallet ? wallet.currentPaymentRequest : null
+    readonly property PaymentRequest request: wallet ? wallet.currentPaymentRequest : null
     readonly property ReceiveAddressModel receiveAddress: wallet ? wallet.receiveAddress : null
     property var clipboard: Clipboard
-    property PaymentRequest presentedRequest: null
+    property WalletQmlModel presentedWallet: null
+    property string presentedRequestId: ""
     readonly property string addressErrorText: receiveAddress ? receiveAddress.error : ""
     readonly property bool newAddressesPaused: wallet !== null && wallet.newAddressesPaused
     readonly property bool showPassphrasePrompt: root.visible && !root.newAddressesPaused
@@ -38,10 +39,6 @@ Page {
 
     function ensureReceivingAddress(next, type) {
         if (root.receiveAddress) root.receiveAddress.ensureAddress(!!next, type || "")
-    }
-
-    function prepareForReceive() {
-        card.resetFields()
     }
 
     function prepareReceivingAddress() {
@@ -68,8 +65,11 @@ Page {
     // Saved requests always use the same modal, including this entry point.
     function openPendingSavedRequest() {
         if (!root._completed || !root.visible || !root.request || !root.request.id || requestModal.visible) return
-        root.presentedRequest = root.request
-        requestModal.openRequest(root.request.id)
+        const requestId = root.request.id
+        if (requestModal.openRequest(requestId)) {
+            root.presentedWallet = root.wallet
+            root.presentedRequestId = requestId
+        }
     }
 
     onShowPassphrasePromptChanged: syncPassphrasePrompt()
@@ -87,8 +87,9 @@ Page {
         root._boundWallet = root.wallet
         if (hadWallet) {
             root.closePassphrasePrompt()
-            requestModal.close()
-            root.presentedRequest = null
+            requestModal.cancelForWalletChange()
+            root.presentedWallet = null
+            root.presentedRequestId = ""
             card.resetFields()
             syncPassphrasePrompt()
             openPendingSavedRequest()
@@ -237,9 +238,11 @@ Page {
                         root.addressHistoryRequested()
                     }
                     onCreated: function(requestId) {
-                        root.presentedRequest = root.request
                         root.paymentRequestCreated()
-                        requestModal.openRequest(requestId)
+                        if (requestModal.openRequest(requestId)) {
+                            root.presentedWallet = root.wallet
+                            root.presentedRequestId = requestId
+                        }
                     }
                 }
             }
@@ -249,15 +252,25 @@ Page {
         id: requestModal
         parent: Overlay.overlay
         wallet: root.wallet
-        onCompleted: function(outcome, requestWallet, requestId) {
-            const presented = root.presentedRequest
-            root.presentedRequest = null
-            if (outcome === PaymentRequestModal.Repeat) {
-                root.repeatPaymentRequestRequested(requestWallet, requestId)
+        onClosedWithOutcome: function(outcome, completedWallet, requestId) {
+            const sameWallet = completedWallet !== null && completedWallet === root.wallet
+            const wasPresented = sameWallet
+                && root.presentedWallet === completedWallet
+                && root.presentedRequestId !== ""
+            const presentedId = root.presentedRequestId
+            root.presentedWallet = null
+            root.presentedRequestId = ""
+            if (!sameWallet || outcome === PaymentRequestModal.Outcome.WalletChanged) return
+            if (outcome === PaymentRequestModal.Outcome.Repeat) {
+                if (requestId !== "") root.repeatPaymentRequestRequested(completedWallet, requestId)
                 return
             }
-            if (presented && root.request === presented) root.request.clear()
-            card.resetFields()
+            const matchesPresentedRequest = wasPresented && root.request && root.request.id === presentedId
+            const deletedPresentedRequest = wasPresented
+                && outcome === PaymentRequestModal.Outcome.Deleted
+                && requestId === presentedId
+            if (matchesPresentedRequest) root.request.clear()
+            if (matchesPresentedRequest || deletedPresentedRequest) card.resetFields()
         }
     }
     WalletPassphrasePopup {

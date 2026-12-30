@@ -766,6 +766,7 @@ public:
         Q_EMIT unlockErrorChanged();
         Q_EMIT createdIsoChanged();
         Q_EMIT isEditingChanged();
+        Q_EMIT m_amount.amountChanged();
         Q_EMIT m_amount.displayChanged();
     }
     Q_INVOKABLE void edit()
@@ -789,6 +790,7 @@ Q_SIGNALS:
     void unlockErrorChanged();
     void createdIsoChanged();
     void isEditingChanged();
+    void templateApplied();
 };
 
 class MockReceiveRequests : public QObject
@@ -1840,6 +1842,7 @@ private:
     Q_PROPERTY(int historyRecoveryProgress MEMBER m_history_recovery_progress NOTIFY historyRecoveryChanged)
     Q_PROPERTY(bool newAddressesPaused READ newAddressesPaused NOTIFY historyRecoveryChanged)
     Q_PROPERTY(int ensureReceivingAddressCalls MEMBER m_ensure_receiving_address_calls)
+    Q_PROPERTY(int receivingAddressSequence MEMBER m_receiving_sequence NOTIFY receivingAddressSequenceChanged)
     Q_PROPERTY(QObject* bumpModel READ bumpModel CONSTANT)
     Q_PROPERTY(QObject* importedPsbt READ importedPsbt CONSTANT)
     Q_PROPERTY(QObject* recipients READ recipients CONSTANT)
@@ -1909,6 +1912,7 @@ private:
     Q_PROPERTY(QString lastTemplateRequestId MEMBER m_last_template_request_id NOTIFY lastTemplateRequestIdChanged)
     Q_PROPERTY(bool usePaymentRequestAsTemplateResult MEMBER m_use_payment_request_as_template_result NOTIFY usePaymentRequestAsTemplateResultChanged)
     Q_PROPERTY(int usePaymentRequestAsTemplateCalls MEMBER m_use_payment_request_as_template_calls NOTIFY usePaymentRequestAsTemplateCallsChanged)
+    Q_PROPERTY(int templateApplicationCalls MEMBER m_template_application_calls NOTIFY templateApplicationCallsChanged)
     Q_PROPERTY(QString lastRemovedRequestId MEMBER m_last_removed_request_id NOTIFY lastRemovedRequestIdChanged)
     Q_PROPERTY(bool removeReceiveRequestResult MEMBER m_remove_receive_request_result NOTIFY removeReceiveRequestResultChanged)
     Q_PROPERTY(bool deferPaymentRequestUpdate MEMBER m_defer_payment_request_update)
@@ -1975,6 +1979,7 @@ public:
     QString m_last_template_request_id;
     bool m_use_payment_request_as_template_result{true};
     int m_use_payment_request_as_template_calls{0};
+    int m_template_application_calls{0};
     QString m_last_removed_request_id;
     bool m_remove_receive_request_result{true};
     bool m_defer_payment_request_update{false};
@@ -2027,6 +2032,7 @@ public:
         m_last_ensure_address_type.clear();
         m_ensure_receiving_address_calls = 0;
         m_cancel_receiving_address_unlock_calls = 0;
+        m_template_application_calls = 0;
         m_receive_address_model.setActive(false);
         m_receive_address_model.setPaused(false);
         m_receive_address_model.resetState();
@@ -2084,6 +2090,7 @@ public:
             m_receiving_address.m_address = QStringLiteral("bcrt1qreceivingaddress%1").arg(++m_receiving_sequence);
             m_receiving_address.m_address_type = selected;
             if (persist_preferred_type) m_default_receive_address_type = selected;
+            Q_EMIT receivingAddressSequenceChanged();
             Q_EMIT m_receiving_address.addressChanged();
             Q_EMIT m_receiving_address.addressTypeChanged();
         }
@@ -2517,23 +2524,29 @@ public:
         m_receiving_address.clear();
         m_receive_address_model.resetState();
         m_last_template_request_id = request_id;
+        ++m_template_application_calls;
         Q_EMIT lastTemplateRequestIdChanged();
+        Q_EMIT templateApplicationCallsChanged();
+        const bool id_changed = !request->m_id.isEmpty();
+        const bool editing_changed = !request->m_is_editing;
         request->m_id.clear();
-        request->m_label = m_saved_payment_request_label;
-        request->m_message = m_saved_payment_request_message;
-        request->m_note_self = m_saved_payment_request_note_self;
+        request->m_label = request_id == "1" ? m_saved_payment_request_label : QStringLiteral("Alice");
+        request->m_message = request_id == "1" ? m_saved_payment_request_message : QStringLiteral("Coffee");
+        request->m_note_self = request_id == "1" ? m_saved_payment_request_note_self : QStringLiteral("Counter");
         request->m_address.clear();
         request->m_address_type = m_saved_payment_request_address_type;
         request->m_is_editing = true;
-        request->m_amount.m_display = m_saved_payment_request_amount_display;
-        Q_EMIT request->idChanged();
+        request->m_amount.m_display = request_id == "1" ? m_saved_payment_request_amount_display : QStringLiteral("0.00100000");
+        if (id_changed) Q_EMIT request->idChanged();
         Q_EMIT request->labelChanged();
         Q_EMIT request->messageChanged();
         Q_EMIT request->noteSelfChanged();
         Q_EMIT request->addressChanged();
         Q_EMIT request->addressTypeChanged();
-        Q_EMIT request->isEditingChanged();
+        if (editing_changed) Q_EMIT request->isEditingChanged();
+        Q_EMIT request->m_amount.amountChanged();
         Q_EMIT request->m_amount.displayChanged();
+        Q_EMIT request->templateApplied();
         m_receive_address_model.setSuppressEvaluation(false);
         return true;
     }
@@ -2548,6 +2561,10 @@ public:
         if (!m_remove_receive_request_result) {
             Q_EMIT paymentRequestRemoved(request_id, false);
             return false;
+        }
+        if (auto* current = qobject_cast<MockPaymentRequest*>(m_current_payment_request);
+            current && current->m_id == request_id) {
+            current->clear();
         }
         m_last_removed_request_id = request_id;
         Q_EMIT lastRemovedRequestIdChanged();
@@ -2683,6 +2700,8 @@ Q_SIGNALS:
     void lastTemplateRequestIdChanged();
     void usePaymentRequestAsTemplateResultChanged();
     void usePaymentRequestAsTemplateCallsChanged();
+    void templateApplicationCallsChanged();
+    void receivingAddressSequenceChanged();
     void lastRemovedRequestIdChanged();
     void removeReceiveRequestResultChanged();
     void updatePaymentRequestResultChanged();

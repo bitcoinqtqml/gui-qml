@@ -15,6 +15,7 @@ Page {
     property WalletQmlModel wallet: null
     readonly property TransactionActivityModel activityModel: wallet ? wallet.transactionActivityModel : null
     property string transactionId: ""
+    onWalletChanged: paymentRequestModal.cancelForWalletChange()
     property var transactionData: ({})
     property int outputIndex: -1
     property bool detailsExpanded: false
@@ -121,9 +122,9 @@ Page {
         objectName: "transactionPaymentRequestModal"
         parent: Overlay.overlay
         wallet: root.wallet
-        onCompleted: function(outcome, requestWallet, requestId) {
-            if (outcome === PaymentRequestModal.Repeat) {
-                root.repeatPaymentRequestRequested(requestWallet, requestId)
+        onClosedWithOutcome: function(outcome, completedWallet, requestId) {
+            if (outcome === PaymentRequestModal.Outcome.Repeat && completedWallet !== null && requestId !== "") {
+                root.repeatPaymentRequestRequested(completedWallet, requestId)
             }
         }
     }

@@ -137,7 +137,7 @@ PageStack {
             stackView.boundWallet.transactionActivityModel.clearTransactionDetails()
         }
         stackView.boundWallet = stackView.wallet
-        paymentRequestModal.close()
+        paymentRequestModal.cancelForWalletChange()
         if (stackView.depth > 1) {
             stackView.returnToList()
         }
@@ -174,9 +174,9 @@ PageStack {
         id: paymentRequestModal
         parent: Overlay.overlay
         wallet: stackView.wallet
-        onCompleted: function(outcome, requestWallet, requestId) {
-            if (outcome === PaymentRequestModal.Repeat) {
-                stackView.repeatPaymentRequestRequested(requestWallet, requestId)
+        onClosedWithOutcome: function(outcome, completedWallet, requestId) {
+            if (outcome === PaymentRequestModal.Outcome.Repeat && completedWallet !== null && requestId !== "") {
+                stackView.repeatPaymentRequestRequested(completedWallet, requestId)
             }
         }
     }

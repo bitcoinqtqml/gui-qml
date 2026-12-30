@@ -107,16 +107,15 @@ Pane {
         } else request[name] = ""
         field.reset()
     }
-    function revealTemplateFields() {
-        if (!request || saved || !request.isEditing) return
+    function revealDraftFields() {
+        if (modalView || !request || saved) return
         if (request.amount.satoshi > 0) showAmount = true
         if (request.message.trim() !== "") showMessage = true
         if (request.label.trim() !== "") showRecipientName = true
     }
     onRequestChanged: {
         resetFields()
-        if (request && request.label.trim() !== "") showRecipientName = true
-        revealTemplateFields()
+        revealDraftFields()
     }
     Component.onCompleted: resetFields()
 
@@ -295,10 +294,13 @@ Pane {
     }
     Connections {
         target: root.request
-        function onIsEditingChanged() { root.revealTemplateFields() }
+        function onTemplateApplied() {
+            if (root.modalView) return
+            root.revealDraftFields()
+            root.resetFields()
+        }
         function onLabelChanged() {
-            // Make a recipient name supplied by "Request again" visible in the draft.
-            if (!root.modalView && root.request.label.trim() !== "") root.showRecipientName = true
+            if (!root.modalView && !root.saved && root.request.label.trim() !== "") root.showRecipientName = true
         }
         function onPaymentReceivedChanged() {
             if (!root.paymentReceived) return

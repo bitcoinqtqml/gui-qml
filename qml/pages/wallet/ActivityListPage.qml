@@ -613,11 +613,6 @@ Page {
     PaymentRequestDeleteConfirmation {
         id: deleteRequestConfirmation
         objectName: "activityDeletePaymentRequestConfirmation"
-        onDeleted: function(requestId) {
-            for (const request of [root.wallet.currentPaymentRequest, root.wallet.detailPaymentRequest]) {
-                if (request && request.id === requestId) request.clear()
-            }
-        }
     }
 
     ContextMenu {

@@ -84,6 +84,8 @@ public:
 
     Q_INVOKABLE void clear();
     Q_INVOKABLE void edit();
+    void applyTemplate(const QString& label, const QString& message, const QString& note_self,
+                       qint64 amount_satoshi, const QString& address_type);
 
 Q_SIGNALS:
     void addressChanged();
@@ -100,9 +102,12 @@ Q_SIGNALS:
     void isEditingChanged();
     void paymentReceivedChanged();
     void receivedAmountChanged();
+    void templateApplied();
 
 private:
     static QString FormatAddress(const QString& address);
+    void resetDraft(const QString& label, const QString& message, const QString& note_self,
+                    qint64 amount_satoshi, const QString& address_type, bool emit_template_applied);
 
     CTxDestination m_destination;
     QString m_label;
