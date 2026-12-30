@@ -15,8 +15,11 @@ Page {
 
     property bool showHeader: true
     property bool showBackButton: true
-    property int selectedNodeId: -1
-    property PeerDetailsModel selectedDetails
+    readonly property int selectedNodeId: selectionController.selectedNodeId
+    readonly property PeerDetailsModel selectedDetails: selectionController.selectedNodeId >= 0
+        && selectionController.selectedRow >= 0
+        ? ApplicationModels.peerListModelProxy.peerDetailsAt(selectionController.selectedRow)
+        : null
 
     background: Rectangle { color: Theme.color.background }
 
@@ -26,32 +29,6 @@ Page {
         backButtonObjectName: "peersBackButton"
         onBackClicked: root.back()
         title: qsTr("Peers")
-    }
-
-    function selectPeer(peerDetails) {
-        if (!peerDetails) return
-        selectedDetails = peerDetails
-        selectedNodeId = peerDetails.nodeId
-        splitView.showDetail()
-    }
-
-    function reconcileSelection() {
-        if (selectedNodeId >= 0 && ApplicationModels.peerListModelProxy.indexOfNodeId(selectedNodeId) >= 0) return
-
-        selectedNodeId = -1
-        selectedDetails = null
-        if (!splitView.isCompact && ApplicationModels.peerListModelProxy.count > 0) {
-            selectPeer(ApplicationModels.peerListModelProxy.peerDetailsAt(0))
-        } else if (splitView.isCompact) {
-            splitView.showPrimary()
-        }
-    }
-
-    Component.onCompleted: Qt.callLater(root.reconcileSelection)
-
-    Connections {
-        target: ApplicationModels.peerListModelProxy
-        function onCountChanged() { Qt.callLater(root.reconcileSelection) }
     }
 
     NavigationSplitView {
@@ -65,17 +42,17 @@ Page {
         detailMinimumWidth: 280
         separatorColor: Theme.color.surfaceDivider
 
-        onIsCompactChanged: {
-            if (!isCompact) Qt.callLater(root.reconcileSelection)
-        }
-
         primaryComponent: Component {
             Peers {
                 compact: splitView.isCompact
                 showHeader: false
                 popupParent: root
                 selectedNodeId: root.selectedNodeId
-                onPeerSelected: (peerDetails) => root.selectPeer(peerDetails)
+                onPeerSelected: (nodeId) => {
+                    if (selectionController.selectNodeId(nodeId)) {
+                        splitView.showDetail()
+                    }
+                }
             }
         }
 
@@ -88,14 +65,7 @@ Page {
                     popupParent: root
                     details: root.selectedDetails
                     onBack: splitView.showPrimary()
-                    onPeerDisconnected: (nodeId) => {
-                        if (nodeId === root.selectedNodeId) {
-                            root.selectedNodeId = -1
-                            root.selectedDetails = null
-                            if (splitView.isCompact) splitView.showPrimary()
-                            Qt.callLater(root.reconcileSelection)
-                        }
-                    }
+                    onPeerDisconnected: (nodeId) => selectionController.handlePeerDisconnected(nodeId)
                 }
                 CoreText {
                     objectName: "noPeerDetailsLabel"
@@ -111,5 +81,13 @@ Page {
                 }
             }
         }
+    }
+
+    PeerSelectionController {
+        id: selectionController
+        objectName: "peerSelectionController"
+        model: ApplicationModels.peerListModelProxy
+        autoSelectFirst: !splitView.isCompact
+        onSelectionCleared: splitView.showPrimary()
     }
 }

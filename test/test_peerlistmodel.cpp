@@ -342,7 +342,13 @@ void PeerListModelTests::sortProxySortsByRoles()
     proxy.setDirectionFilters({});
     proxy.setConnectionTypeFilters({});
 
-    const int node_20_row = proxy.indexOfNodeId(20);
+    int node_20_row = -1;
+    for (int row = 0; row < proxy.rowCount(); ++row) {
+        if (proxy.data(proxy.index(row, 0), PeerListModel::NetNodeId).toLongLong() == 20LL) {
+            node_20_row = row;
+            break;
+        }
+    }
     QVERIFY(node_20_row >= 0);
     auto* details = proxy.peerDetailsAt(node_20_row);
     QVERIFY(details != nullptr);

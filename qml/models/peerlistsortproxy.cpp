@@ -117,16 +117,6 @@ PeerDetailsModel* PeerListSortProxy::peerDetailsAt(int row) const
     return details;
 }
 
-int PeerListSortProxy::indexOfNodeId(qint64 node_id) const
-{
-    for (int row = 0; row < rowCount(); ++row) {
-        if (QSortFilterProxyModel::data(index(row, 0), PeerListModel::NetNodeId).toLongLong() == node_id) {
-            return row;
-        }
-    }
-    return -1;
-}
-
 QString PeerListSortProxy::sortBy() const
 {
     return m_sort_by;

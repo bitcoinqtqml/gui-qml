@@ -60,6 +60,7 @@
 #include <qml/localeformat.h>
 #include <qml/motionpreference.h>
 #include <qml/controllers/paymenturicontroller.h>
+#include <qml/controllers/peerselectioncontroller.h>
 #include <qml/paymenturihandler.h>
 #include <qml/qmlcachepolicy.h>
 #include <qml/qrimageprovider.h>
@@ -4205,18 +4206,25 @@ public:
         Q_EMIT sortByChanged(m_sort_by);
     }
 
+    struct PeerEntry {
+        qint64 node_id{0};
+        QObject* details{nullptr};
+        QString address{QStringLiteral("127.0.0.1:8333")};
+    };
+
     int rowCount(const QModelIndex& parent = QModelIndex{}) const override
     {
         Q_UNUSED(parent);
-        return m_peer_count;
+        return static_cast<int>(m_entries.size());
     }
 
     QVariant data(const QModelIndex& index, int role) const override
     {
-        if (!index.isValid() || index.row() < 0 || index.row() >= m_peer_count) return {};
+        if (!index.isValid() || index.row() < 0 || index.row() >= rowCount()) return {};
+        const PeerEntry& entry = m_entries.at(static_cast<size_t>(index.row()));
         switch (role) {
-        case NodeIdRole: return index.row();
-        case AddressRole: return QStringLiteral("127.0.0.1:8333");
+        case NodeIdRole: return entry.node_id;
+        case AddressRole: return entry.address;
         case SubversionRole: return QStringLiteral("/Satoshi:test/");
         case DirectionRole: return QStringLiteral("Outbound");
         case ConnectionTypeRole: return QStringLiteral("Full relay");
@@ -4245,25 +4253,85 @@ public:
 
     Q_INVOKABLE void setPeerCountForTest(int count)
     {
-        if (m_peer_count == count) return;
+        const int target = std::max(0, count);
         beginResetModel();
-        m_peer_count = std::max(0, count);
+        m_entries.clear();
+        m_entries.reserve(static_cast<size_t>(target));
+        for (int i = 0; i < target; ++i) {
+            m_entries.push_back(PeerEntry{i, m_peer_details, QStringLiteral("127.0.0.1:8333")});
+        }
         endResetModel();
         Q_EMIT countChanged();
     }
 
+    Q_INVOKABLE void setPeersForTest(const QVariantList& peers)
+    {
+        beginResetModel();
+        m_entries.clear();
+        m_entries.reserve(static_cast<size_t>(peers.size()));
+        for (const QVariant& item : peers) {
+            const QVariantMap map = item.toMap();
+            PeerEntry entry;
+            entry.node_id = map.value(QStringLiteral("nodeId")).toLongLong();
+            entry.details = map.value(QStringLiteral("details")).value<QObject*>();
+            if (map.contains(QStringLiteral("address"))) {
+                entry.address = map.value(QStringLiteral("address")).toString();
+            }
+            m_entries.push_back(std::move(entry));
+        }
+        endResetModel();
+        Q_EMIT countChanged();
+    }
+
+    Q_INVOKABLE void removePeerAtForTest(int row)
+    {
+        if (row < 0 || row >= rowCount()) return;
+        beginRemoveRows({}, row, row);
+        m_entries.erase(m_entries.begin() + row);
+        endRemoveRows();
+        Q_EMIT countChanged();
+    }
+
+    Q_INVOKABLE void insertPeerAtForTest(int row, qint64 node_id, QObject* details,
+                                         const QString& address = QStringLiteral("127.0.0.1:8333"))
+    {
+        const int clamped = std::clamp(row, 0, rowCount());
+        beginInsertRows({}, clamped, clamped);
+        m_entries.insert(m_entries.begin() + clamped, PeerEntry{node_id, details, address});
+        endInsertRows();
+        Q_EMIT countChanged();
+    }
+
+    Q_INVOKABLE void swapPeerAtLayoutChangedForTest(int row, qint64 node_id, QObject* details,
+                                                    const QString& address = QStringLiteral("192.0.2.1:8333"))
+    {
+        if (row < 0 || row >= rowCount()) return;
+        Q_EMIT layoutAboutToBeChanged();
+        m_entries.at(static_cast<size_t>(row)) = PeerEntry{node_id, details, address};
+        Q_EMIT layoutChanged();
+    }
+
+    Q_INVOKABLE void reversePeersLayoutChangedForTest()
+    {
+        Q_EMIT layoutAboutToBeChanged();
+        const int count = rowCount();
+        const QModelIndexList persistent = persistentIndexList();
+        QModelIndexList updated;
+        updated.reserve(persistent.size());
+        for (const QModelIndex& idx : persistent) {
+            updated.push_back(index(count - 1 - idx.row(), idx.column()));
+        }
+        std::reverse(m_entries.begin(), m_entries.end());
+        changePersistentIndexList(persistent, updated);
+        Q_EMIT layoutChanged();
+    }
+
     Q_INVOKABLE QObject* peerDetailsAt(int row) const
     {
-        return row >= 0 && row < m_peer_count ? m_peer_details : nullptr;
+        return row >= 0 && row < rowCount() ? m_entries.at(static_cast<size_t>(row)).details : nullptr;
     }
 
     void setPeerDetailsForTest(QObject* peer_details) { m_peer_details = peer_details; }
-
-    Q_INVOKABLE int indexOfNodeId(qint64 node_id) const
-    {
-        Q_UNUSED(node_id);
-        return -1;
-    }
 
 Q_SIGNALS:
     void sortByChanged(const QString& roleName);
@@ -4274,10 +4342,9 @@ Q_SIGNALS:
     void networkFiltersChanged();
     void transportFiltersChanged();
     void countChanged();
-    void dataChanged(int startIndex, int endIndex);
 
 private:
-    int m_peer_count{0};
+    std::vector<PeerEntry> m_entries;
     QObject* m_peer_details{nullptr};
     QString m_sort_by{QStringLiteral("nodeId")};
     bool m_sort_ascending{true};
@@ -6100,6 +6167,7 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
             "Test stub type"
         );
         qmlRegisterType<PaymentUriController>("org.bitcoincore.qt", 1, 0, "PaymentUriController");
+        qmlRegisterType<PeerSelectionController>("org.bitcoincore.qt", 1, 0, "PeerSelectionController");
         qmlRegisterType<BitcoinAmount>("org.bitcoincore.qt", 1, 0, "BitcoinAmount");
         qmlRegisterType<MockBitcoinAddress>("org.bitcoincore.qt", 1, 0, "BitcoinAddress");
         qmlRegisterType<MockActivityFilterProxyModel>("org.bitcoincore.qt", 1, 0, "ActivityFilterProxyModel");

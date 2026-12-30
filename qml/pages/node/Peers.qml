@@ -14,7 +14,7 @@ Page {
     objectName: "peersList"
 
     signal back
-    signal peerSelected(PeerDetailsModel peerDetails)
+    signal peerSelected(int nodeId)
 
     property bool compact: SizeClass.isCompact(width)
     property bool showHeader: false
@@ -436,7 +436,7 @@ Page {
                         Accessible.description: root.joinedDetails([delegate.direction,
                             delegate.connectionType === delegate.direction ? "" : delegate.connectionType,
                             delegate.network, delegate.transport, delegate.subversion])
-                        onClicked: root.peerSelected(ApplicationModels.peerListModelProxy.peerDetailsAt(index))
+                        onClicked: root.peerSelected(delegate.nodeId)
                         MouseArea {
                             anchors.fill: parent
                             acceptedButtons: Qt.RightButton
