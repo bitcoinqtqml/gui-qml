@@ -34,6 +34,12 @@ TestCase {
         walletManager.setOpenWallets([testWalletModel, testSecondWalletModel])
         walletManager.setSelectedWalletObject(testWalletModel)
         walletListModel.reset()
+        testWalletModel.lastTemplateRequestId = ""
+        testWalletModel.usePaymentRequestAsTemplateResult = true
+        testWalletModel.usePaymentRequestAsTemplateCalls = 0
+        testSecondWalletModel.lastTemplateRequestId = ""
+        testSecondWalletModel.usePaymentRequestAsTemplateResult = true
+        testSecondWalletModel.usePaymentRequestAsTemplateCalls = 0
     }
 
     function cleanup() {
@@ -41,6 +47,8 @@ TestCase {
         walletManager.setSelectedWalletObject(testWalletModel)
         testWalletModel.currentPaymentRequest.label = ""
         testSecondWalletModel.currentPaymentRequest.label = ""
+        testWalletModel.usePaymentRequestAsTemplateResult = true
+        testSecondWalletModel.usePaymentRequestAsTemplateResult = true
     }
 
     function createShell() {
@@ -292,9 +300,46 @@ TestCase {
         wait(50)
         compare(backup.visible, false)
 
+        // Switching away and immediately back before backup runs does not revive it.
         walletManager.setSelectedWalletObject(testWalletModel)
         page.openSettingsRoute("backup")
+        walletManager.setSelectedWalletObject(testSecondWalletModel)
+        walletManager.setSelectedWalletObject(testWalletModel)
+        wait(50)
+        compare(backup.visible, false)
+
+        // Leaving settings before backup runs cancels it too.
+        page.openSettingsRoute("backup")
+        page.openNode()
+        wait(50)
+        compare(backup.visible, false)
+
+        page.openSettingsRoute("backup")
         tryCompare(backup, "visible", true)
+    }
+
+    function test_settings_section_routing_loads_and_switches_sections() {
+        const page = createShell()
+        const settingsLoader = findChild(page, "settingsLoader")
+        verify(settingsLoader !== null)
+        compare(settingsLoader.active, false)
+
+        // Cold load routes directly to the requested non-default section.
+        page.openSettings("rpc-console")
+        tryCompare(findChild(page, "desktopWalletSettingsTabButton"), "checked", true)
+        tryVerify(function() { return settingsLoader.item !== null })
+        tryCompare(settingsLoader.item, "selectedSectionId", "rpc-console")
+
+        // Warm route while settings is already active switches sections cleanly.
+        page.openSettings("display")
+        tryCompare(settingsLoader.item, "selectedSectionId", "display")
+
+        // Leaving settings and routing to wallet restores the wallet section.
+        page.openNode()
+        page.openSettingsRoute("wallet")
+        tryCompare(findChild(page, "desktopWalletSettingsTabButton"), "checked", true)
+        tryCompare(settingsLoader.item, "selectedSectionId", "wallet")
+        compare(page.navigationController.pendingSettingsSection, "")
     }
 
     function test_leaving_wallet_pages_closes_their_dialogs() {
@@ -384,36 +429,347 @@ TestCase {
         compare(note.text, "rent")
     }
 
-    function test_request_signals_reach_only_the_targeted_view() {
+    Component {
+        id: walletViewFixtureComponent
+
+        Item {
+            id: fixtureRoot
+            width: testCase.width
+            height: testCase.height
+            property WalletQmlModel activeWalletModel: testWalletModel
+            property bool tabActive: false
+            property bool viewReady: false
+            readonly property alias controller: navController
+            readonly property alias view: walletViewItem
+            readonly property alias settingsHostItem: settingsHostItem
+            property var selectedSections: []
+
+            WalletNavigationController {
+                id: navController
+                activeWallet: fixtureRoot.activeWalletModel
+                settingsTabActive: fixtureRoot.tabActive
+                settingsViewReady: fixtureRoot.viewReady
+                walletSettingsVisible: walletViewItem.settingsVisible
+                onOpenSettingsTabRequested: fixtureRoot.tabActive = true
+                onSelectSettingsSectionRequested: function(section) {
+                    fixtureRoot.selectedSections.push(section)
+                }
+            }
+
+            Item {
+                id: settingsHostItem
+                anchors.fill: parent
+                visible: fixtureRoot.tabActive && fixtureRoot.viewReady
+            }
+
+            WalletView {
+                id: walletViewItem
+                anchors.fill: parent
+                wallet: testWalletModel
+                navigationController: navController
+                active: fixtureRoot.activeWalletModel === wallet
+                visible: active && !fixtureRoot.tabActive
+                settingsHost: fixtureRoot.viewReady ? settingsHostItem : null
+                focusFallback: fixtureRoot
+            }
+        }
+    }
+
+    Component {
+        id: signalSpyComponent
+        SignalSpy {}
+    }
+
+    function test_repeat_payment_request_routes_locally_and_validates_wallet() {
         const page = createShell()
         const first = page.viewForWallet(testWalletModel)
         const second = page.viewForWallet(testSecondWalletModel)
         findChild(page, "activityTabButton").checked = true
-
-        walletManager.requestOpenReceive(testSecondWalletModel)
-        compare(second.currentTab, WalletView.Receive)
         compare(first.currentTab, WalletView.Activity)
-        // The shown wallet keeps its tab.
+        compare(second.currentTab, WalletView.Activity)
+
+        // 1. Mismatched originating wallet is ignored by WalletView.
+        first.activityPage.repeatPaymentRequestRequested(testSecondWalletModel, "req-mismatch")
+        compare(testWalletModel.usePaymentRequestAsTemplateCalls, 0)
+        compare(testSecondWalletModel.usePaymentRequestAsTemplateCalls, 0)
+        compare(first.currentTab, WalletView.Activity)
+        compare(second.currentTab, WalletView.Activity)
+
+        // 2. Failed template application keeps current tab and does not prepare Receive.
+        const ensureBeforeFailure = testWalletModel.ensureReceivingAddressCalls
+        testWalletModel.usePaymentRequestAsTemplateResult = false
+        first.activityPage.repeatPaymentRequestRequested(testWalletModel, "req-missing")
+        compare(testWalletModel.usePaymentRequestAsTemplateCalls, 1)
+        compare(first.currentTab, WalletView.Activity)
         compare(findChild(page, "activityTabButton").checked, true)
+        wait(0)
+        compare(testWalletModel.ensureReceivingAddressCalls, ensureBeforeFailure)
+        testWalletModel.usePaymentRequestAsTemplateResult = true
 
-        walletManager.requestOpenWalletSettings(testSecondWalletModel)
-        compare(findChild(page, "desktopWalletSettingsTabButton").checked, false)
+        // 3. Repeat from Activity modal applies template once, prepares Receive once,
+        //    and selects Receive only on the targeted wallet.
+        const activityModal = findChild(first.activityPage, "paymentRequestModal")
+        verify(activityModal !== null)
+        verify(activityModal.openRequest("req-activity"))
+        tryCompare(activityModal, "opened", true)
+        const templateCallsBeforeActivity = testWalletModel.usePaymentRequestAsTemplateCalls
+        const ensureBeforeActivity = testWalletModel.ensureReceivingAddressCalls
+        findChild(activityModal.card, "paymentRequestMoreButton").clicked()
+        tryCompare(findChild(activityModal.card, "paymentRequestMoreMenu"), "opened", true)
+        findChild(activityModal.card, "requestPaymentAgainMenuButton").clicked()
+        tryCompare(activityModal, "visible", false)
+        compare(testWalletModel.usePaymentRequestAsTemplateCalls, templateCallsBeforeActivity + 1)
+        compare(testWalletModel.lastTemplateRequestId, "req-activity")
+        compare(first.currentTab, WalletView.Receive)
+        compare(second.currentTab, WalletView.Activity)
+        compare(findChild(page, "receiveTabButton").checked, true)
+        tryCompare(testWalletModel, "ensureReceivingAddressCalls", ensureBeforeActivity + 1)
 
-        walletManager.requestOpenReceive(testWalletModel)
+        // 4a. Failed template lookup through the Receive modal resets presentation
+        //     bookkeeping without clearing the presented draft.
+        first.receivePage.draftCard.createRequest()
+        tryCompare(first.receivePage.requestModal, "opened", true)
+        compare(first.currentTab, WalletView.Activity)
+        const failedReceiveId = first.receivePage.requestModal.card.request.id
+        const failedReceiveLabel = testWalletModel.currentPaymentRequest.label
+        const templateCallsBeforeReceiveFail = testWalletModel.usePaymentRequestAsTemplateCalls
+        const ensureBeforeReceiveFail = testWalletModel.ensureReceivingAddressCalls
+        try {
+            testWalletModel.usePaymentRequestAsTemplateResult = false
+            findChild(first.receivePage.requestModal.card, "paymentRequestMoreButton").clicked()
+            tryCompare(findChild(first.receivePage.requestModal.card, "paymentRequestMoreMenu"), "opened", true)
+            findChild(first.receivePage.requestModal.card, "requestPaymentAgainMenuButton").clicked()
+            tryCompare(first.receivePage.requestModal, "visible", false)
+            compare(testWalletModel.usePaymentRequestAsTemplateCalls, templateCallsBeforeReceiveFail + 1)
+            compare(first.receivePage.presentedRequest, null)
+            compare(testWalletModel.currentPaymentRequest.id, failedReceiveId)
+            compare(testWalletModel.currentPaymentRequest.label, failedReceiveLabel)
+            compare(first.currentTab, WalletView.Activity)
+            compare(findChild(page, "activityTabButton").checked, true)
+            wait(0)
+            compare(testWalletModel.ensureReceivingAddressCalls, ensureBeforeReceiveFail)
+        } finally {
+            testWalletModel.usePaymentRequestAsTemplateResult = true
+        }
+
+        // 4b. Repeat from ReceivePage's own modal (which lands on Activity after creation)
+        //     also applies the template once and prepares Receive once without a controller round trip.
+        testWalletModel.currentPaymentRequest.clear()
+        first.receivePage.draftCard.resetFields()
+        first.requestTab(WalletView.Receive)
+        tryVerify(function() { return testWalletModel.receivingAddress.address.length > 0 })
+        first.receivePage.draftCard.createRequest()
+        tryCompare(first.receivePage.requestModal, "opened", true)
+        compare(first.currentTab, WalletView.Activity)
+        const createdId = first.receivePage.requestModal.card.request.id
+        const templateCallsBeforeReceive = testWalletModel.usePaymentRequestAsTemplateCalls
+        const ensureBeforeReceive = testWalletModel.ensureReceivingAddressCalls
+        findChild(first.receivePage.requestModal.card, "paymentRequestMoreButton").clicked()
+        tryCompare(findChild(first.receivePage.requestModal.card, "paymentRequestMoreMenu"), "opened", true)
+        findChild(first.receivePage.requestModal.card, "requestPaymentAgainMenuButton").clicked()
+        tryCompare(first.receivePage.requestModal, "visible", false)
+        compare(testWalletModel.usePaymentRequestAsTemplateCalls, templateCallsBeforeReceive + 1)
+        compare(testWalletModel.lastTemplateRequestId, createdId)
         compare(first.currentTab, WalletView.Receive)
         compare(findChild(page, "receiveTabButton").checked, true)
+        tryCompare(testWalletModel, "ensureReceivingAddressCalls", ensureBeforeReceive + 1)
 
-        const firstModal = findChild(first.activityPage, "paymentRequestModal")
-        const secondModal = findChild(second.activityPage, "paymentRequestModal")
-        verify(firstModal !== null)
-        verify(secondModal !== null)
-        firstModal.open()
-        tryCompare(firstModal, "opened", true)
-        walletManager.requestClosePaymentRequestDetail(testSecondWalletModel)
+        // 5. Repeat from a replaced TransactionDetail modal stays wired via ActivityList's
+        //    Connections on currentDetail and propagates to WalletView.
+        const detailTx = {
+            txid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            activityId: "tx:detail",
+            address: "bcrt1qreceiver",
+            requestId: "",
+            isPending: false,
+            isPendingRequest: false,
+            hasPaymentRequest: true,
+            paymentRequests: [{ requestId: "req-detail", noteSelf: "Rent" }],
+            type: Transaction.RecvWithAddress,
+            amount: "+0.50000000 BTC",
+            netAmountSat: 50000000,
+            label: "Rent",
+            timestamp: new Date(2026, 8, 16, 10, 3).getTime() / 1000,
+            activityType: TransactionActivityModel.Receive,
+            status: Transaction.Confirmed,
+            statusKnown: true,
+            depth: 2,
+            isInactive: false,
+            canBump: false,
+            canRebroadcast: false,
+            replacedByTxid: "",
+            feeKnown: true,
+            feeSat: 10000,
+            feeRateSatPerVb: 50,
+            virtualSize: 200,
+            signalsRbf: false,
+            size: 200,
+            weight: 800,
+            version: 2,
+            lockTime: 0,
+            blocksToMaturity: 0,
+            blockHeight: 100,
+            actions: [],
+            flow: {
+                inputs: [{
+                    id: "input:0", index: 0, kind: "input", amountSat: 50010000, amountKnown: true,
+                    address: "bcrt1qsender", amount: "0.50010000 BTC", ownership: "external",
+                    label: "", paymentRequests: []
+                }],
+                outputs: [{
+                    id: "output:0", index: 0, kind: "output", amountSat: 50000000, amountKnown: true,
+                    address: "bcrt1qreceiver", amount: "0.50000000 BTC", ownership: "wallet",
+                    label: "Rent", paymentRequests: [{ requestId: "req-detail", noteSelf: "Rent" }]
+                }],
+                complete: true, feeKnown: true, feeSat: 10000, feeAmount: "0.00010000 BTC",
+                inputCount: 1, outputCount: 1
+            }
+        }
+        const replacementTx = Object.assign({}, detailTx, {
+            txid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            activityId: "tx:detail-replacement",
+            paymentRequests: [{ requestId: "req-detail-replaced", noteSelf: "Utilities" }],
+            label: "Utilities"
+        })
+        try {
+            testTransactionActivityModel.setRows([detailTx, replacementTx])
+            first.navigateToTransaction(detailTx.txid, 0)
+            tryCompare(first.activityPage, "depth", 2)
+            first.activityPage.replaceTransaction(replacementTx.txid, 0)
+            tryCompare(first.activityPage.currentDetail, "txid", replacementTx.txid)
+            const detailPage = first.activityPage.currentDetail
+            detailPage.openPaymentRequestDetail("req-detail-replaced")
+            const detailModal = findChild(detailPage, "transactionPaymentRequestModal")
+            verify(detailModal !== null)
+            tryCompare(detailModal, "opened", true)
+            const templateCallsBeforeDetail = testWalletModel.usePaymentRequestAsTemplateCalls
+            findChild(detailModal.card, "paymentRequestMoreButton").clicked()
+            tryCompare(findChild(detailModal.card, "paymentRequestMoreMenu"), "opened", true)
+            findChild(detailModal.card, "requestPaymentAgainMenuButton").clicked()
+            tryCompare(detailModal, "visible", false)
+            compare(testWalletModel.usePaymentRequestAsTemplateCalls, templateCallsBeforeDetail + 1)
+            compare(testWalletModel.lastTemplateRequestId, "req-detail-replaced")
+            compare(first.currentTab, WalletView.Receive)
+            compare(findChild(page, "receiveTabButton").checked, true)
+        } finally {
+            testTransactionActivityModel.setRows([])
+        }
+
+        // 6. Late Repeat on an inactive retained WalletView (or unavailable wallet) leaves
+        //    both wallets' drafts and tabs unchanged.
+        first.requestTab(WalletView.Activity)
+        testWalletModel.currentPaymentRequest.label = "Wallet A draft"
+        walletManager.setSelectedWalletObject(testSecondWalletModel)
+        findChild(page, "sendTabButton").checked = true
+        testSecondWalletModel.currentPaymentRequest.label = "Wallet B draft"
+        compare(first.active, false)
+        compare(second.active, true)
+        const firstTemplatesBeforeLate = testWalletModel.usePaymentRequestAsTemplateCalls
+        const secondTemplatesBeforeLate = testSecondWalletModel.usePaymentRequestAsTemplateCalls
+        first.activityPage.repeatPaymentRequestRequested(testWalletModel, "req-late")
+        compare(testWalletModel.usePaymentRequestAsTemplateCalls, firstTemplatesBeforeLate)
+        compare(testSecondWalletModel.usePaymentRequestAsTemplateCalls, secondTemplatesBeforeLate)
+        compare(testWalletModel.currentPaymentRequest.label, "Wallet A draft")
+        compare(testSecondWalletModel.currentPaymentRequest.label, "Wallet B draft")
+        compare(first.currentTab, WalletView.Activity)
+        compare(second.currentTab, WalletView.Send)
+        compare(findChild(page, "sendTabButton").checked, true)
+
+        const unavailableFixture = createTemporaryObject(walletViewFixtureComponent, testCase)
+        verify(unavailableFixture !== null)
+        testWalletModel.currentPaymentRequest.label = "Unavailable wallet draft"
+        try {
+            testWalletModel.available = false
+            unavailableFixture.view.repeatPaymentRequest(testWalletModel, "req-unavailable")
+            compare(testWalletModel.usePaymentRequestAsTemplateCalls, firstTemplatesBeforeLate)
+            compare(testWalletModel.currentPaymentRequest.label, "Unavailable wallet draft")
+            compare(unavailableFixture.view.currentTab, WalletView.Activity)
+        } finally {
+            testWalletModel.available = true
+        }
+    }
+
+    function test_wallet_view_fixture_cancels_backup_section_on_switch_before_readiness() {
+        const fixture = createTemporaryObject(walletViewFixtureComponent, testCase)
+        verify(fixture !== null)
+        const backupSpy = createTemporaryObject(signalSpyComponent, testCase, {
+            target: fixture.controller,
+            signalName: "startBackupRequested"
+        })
+        verify(backupSpy !== null)
+
+        // Wallet A requests backup before the Settings loader is ready.
+        fixture.view.openSettingsRoute("backup")
+        compare(fixture.tabActive, true)
+        compare(fixture.controller.backupPending, true)
+        compare(fixture.controller.pendingSettingsSection, "wallet")
+        compare(fixture.selectedSections.length, 0)
+
+        // Switching to wallet B before readiness cancels both backup and its "wallet" section.
+        fixture.activeWalletModel = testSecondWalletModel
+        compare(fixture.controller.backupPending, false)
+        compare(fixture.controller.pendingSettingsSection, "")
+
+        fixture.viewReady = true
         wait(50)
-        compare(firstModal.visible, true)
-        walletManager.requestClosePaymentRequestDetail(testWalletModel)
-        tryCompare(firstModal, "visible", false)
+        compare(fixture.selectedSections.length, 0)
+        compare(backupSpy.count, 0)
+        compare(findChild(fixture.view.settingsStack, "backupWalletPopup").visible, false)
+
+        // Independent settings navigation still survives a wallet switch before readiness.
+        fixture.tabActive = false
+        fixture.viewReady = false
+        fixture.activeWalletModel = testWalletModel
+        fixture.controller.requestSettingsSection("display")
+        compare(fixture.tabActive, true)
+        compare(fixture.controller.pendingSettingsSection, "display")
+        fixture.activeWalletModel = testSecondWalletModel
+        compare(fixture.controller.pendingSettingsSection, "display")
+        fixture.viewReady = true
+        wait(50)
+        compare(fixture.selectedSections.length, 1)
+        compare(fixture.selectedSections[0], "display")
+        compare(backupSpy.count, 0)
+    }
+
+    function test_external_unload_preserves_unaffected_wallet_view_identity_and_drafts() {
+        const page = createShell()
+        const first = page.viewForWallet(testWalletModel)
+        const second = page.viewForWallet(testSecondWalletModel)
+        let firstDestroyed = false
+        let secondDestroyed = false
+        first.Component.destruction.connect(function() { firstDestroyed = true })
+        second.Component.destruction.connect(function() { secondDestroyed = true })
+
+        // Give the second wallet its own tab, Send draft, and pushed settings sub-page.
+        walletManager.setSelectedWalletObject(testSecondWalletModel)
+        findChild(page, "sendTabButton").checked = true
+        const secondNote = findChild(second.sendPage, "sendNoteInput")
+        verify(secondNote !== null)
+        secondNote.text = "preserve across unload"
+        page.openSettingsRoute("addresses")
+        tryCompare(second.settingsStack, "depth", 2)
+
+        // Switch back to the first wallet, then externally unload it.
+        walletManager.setSelectedWalletObject(testWalletModel)
+        findChild(page, "activityTabButton").checked = true
+        try {
+            testWalletModel.available = false
+            tryCompare(page.walletViews, "count", 1)
+            verify(firstDestroyed)
+            compare(secondDestroyed, false)
+            compare(page.viewForWallet(testSecondWalletModel), second)
+
+            walletManager.setSelectedWalletObject(testSecondWalletModel)
+            walletManager.setOpenWallets([testSecondWalletModel])
+            compare(page.activeView, second)
+            compare(second.currentTab, WalletView.Send)
+            compare(findChild(page, "sendTabButton").checked, true)
+            compare(secondNote.text, "preserve across unload")
+            compare(second.settingsStack.depth, 2)
+        } finally {
+            testWalletModel.available = true
+        }
     }
 
     function test_unloading_a_wallet_destroys_its_view() {

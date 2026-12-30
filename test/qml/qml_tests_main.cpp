@@ -62,6 +62,7 @@
 #include <qml/controllers/paymenturicontroller.h>
 #include <qml/controllers/peerselectioncontroller.h>
 #include <qml/controllers/postonboardingwalletroutecontroller.h>
+#include <qml/controllers/walletnavigationcontroller.h>
 #include <qml/paymenturihandler.h>
 #include <qml/qmlcachepolicy.h>
 #include <qml/qrimageprovider.h>
@@ -1641,6 +1642,8 @@ private:
     Q_PROPERTY(QString lastLoadedPaymentRequestId MEMBER m_last_loaded_payment_request_id NOTIFY lastLoadedPaymentRequestIdChanged)
     Q_PROPERTY(QString lastLoadedPaymentRequestDetailId MEMBER m_last_loaded_payment_request_detail_id NOTIFY lastLoadedPaymentRequestDetailIdChanged)
     Q_PROPERTY(QString lastTemplateRequestId MEMBER m_last_template_request_id NOTIFY lastTemplateRequestIdChanged)
+    Q_PROPERTY(bool usePaymentRequestAsTemplateResult MEMBER m_use_payment_request_as_template_result NOTIFY usePaymentRequestAsTemplateResultChanged)
+    Q_PROPERTY(int usePaymentRequestAsTemplateCalls MEMBER m_use_payment_request_as_template_calls NOTIFY usePaymentRequestAsTemplateCallsChanged)
     Q_PROPERTY(QString lastRemovedRequestId MEMBER m_last_removed_request_id NOTIFY lastRemovedRequestIdChanged)
     Q_PROPERTY(bool removeReceiveRequestResult MEMBER m_remove_receive_request_result NOTIFY removeReceiveRequestResultChanged)
     Q_PROPERTY(bool deferPaymentRequestUpdate MEMBER m_defer_payment_request_update)
@@ -1686,6 +1689,8 @@ public:
     QString m_last_loaded_payment_request_id;
     QString m_last_loaded_payment_request_detail_id;
     QString m_last_template_request_id;
+    bool m_use_payment_request_as_template_result{true};
+    int m_use_payment_request_as_template_calls{0};
     QString m_last_removed_request_id;
     bool m_remove_receive_request_result{true};
     bool m_defer_payment_request_update{false};
@@ -2150,13 +2155,16 @@ public:
         m_backup.setCanExportWatchOnly(false);
         Q_EMIT walletInfoChanged();
     }
-    Q_INVOKABLE void usePaymentRequestAsTemplate(const QString& request_id)
+    Q_INVOKABLE bool usePaymentRequestAsTemplate(const QString& request_id)
     {
+        ++m_use_payment_request_as_template_calls;
+        Q_EMIT usePaymentRequestAsTemplateCallsChanged();
+        if (!m_use_payment_request_as_template_result || request_id.isEmpty()) return false;
         m_receiving_address.clear();
         m_last_template_request_id = request_id;
         Q_EMIT lastTemplateRequestIdChanged();
         auto* request = qobject_cast<MockPaymentRequest*>(m_current_payment_request);
-        if (!request) return;
+        if (!request) return false;
         request->m_id.clear();
         request->m_label = m_saved_payment_request_label;
         request->m_message = m_saved_payment_request_message;
@@ -2173,6 +2181,7 @@ public:
         Q_EMIT request->addressTypeChanged();
         Q_EMIT request->isEditingChanged();
         Q_EMIT request->m_amount.displayChanged();
+        return true;
     }
     Q_INVOKABLE bool importPsbtFromFile(const QString&)
     {
@@ -2318,6 +2327,8 @@ Q_SIGNALS:
     void lastLoadedPaymentRequestIdChanged();
     void lastLoadedPaymentRequestDetailIdChanged();
     void lastTemplateRequestIdChanged();
+    void usePaymentRequestAsTemplateResultChanged();
+    void usePaymentRequestAsTemplateCallsChanged();
     void lastRemovedRequestIdChanged();
     void removeReceiveRequestResultChanged();
     void updatePaymentRequestResultChanged();
@@ -2702,8 +2713,6 @@ class MockWalletManager : public QObject
     Q_PROPERTY(QAbstractItemModel* openWalletsModel READ openWalletsModel CONSTANT)
     Q_PROPERTY(QObject* openedWallet MEMBER m_opened_wallet NOTIFY openWalletsChanged)
     Q_PROPERTY(QObject* lastLocationWallet MEMBER m_last_location_wallet NOTIFY openWalletLocationCallsChanged)
-    Q_PROPERTY(int closePaymentRequestDetailRequests MEMBER m_close_payment_request_detail_requests NOTIFY closePaymentRequestDetailRequestsChanged)
-    Q_PROPERTY(int openReceiveRequests MEMBER m_open_receive_requests NOTIFY openReceiveRequestsChanged)
     Q_PROPERTY(QString walletLocationOpenError READ walletLocationOpenError NOTIFY walletLocationOpenErrorChanged)
     Q_PROPERTY(int openWalletLocationCalls READ openWalletLocationCalls NOTIFY openWalletLocationCallsChanged)
     Q_PROPERTY(int retryHistoryRecoveryCalls MEMBER m_retry_history_recovery_calls)
@@ -2758,8 +2767,6 @@ public:
     QString m_last_selected_wallet_name;
     QString m_last_closed_wallet_name;
     int m_close_wallet_calls{0};
-    int m_close_payment_request_detail_requests{0};
-    int m_open_receive_requests{0};
     QString m_wallet_location_open_error;
     bool m_open_wallet_location_result{true};
     QString m_open_wallet_location_error;
@@ -2853,10 +2860,6 @@ public:
         clearWalletMigrationStatus();
         Q_EMIT walletMigrationSucceeded();
     }
-    Q_INVOKABLE void requestOpenWalletSettings(QObject* wallet)
-    {
-        if (wallet) Q_EMIT openWalletSettingsRequested(wallet);
-    }
     Q_INVOKABLE void setOpenWallets(const QList<QObject*>& wallets)
     {
         if (m_open_wallets == wallets) return;
@@ -2917,8 +2920,6 @@ public:
         m_last_selected_wallet_name.clear();
         m_last_closed_wallet_name.clear();
         m_close_wallet_calls = 0;
-        m_close_payment_request_detail_requests = 0;
-        m_open_receive_requests = 0;
         m_open_wallet_location_calls = 0;
         m_open_wallet_location_result = true;
         m_open_wallet_location_error.clear();
@@ -2949,22 +2950,8 @@ public:
         Q_EMIT lastSelectedWalletNameChanged();
         Q_EMIT lastClosedWalletNameChanged();
         Q_EMIT closeWalletCallsChanged();
-        Q_EMIT closePaymentRequestDetailRequestsChanged();
-        Q_EMIT openReceiveRequestsChanged();
         Q_EMIT openWalletLocationCallsChanged();
         Q_EMIT lastImportedWalletInfoChanged();
-    }
-    Q_INVOKABLE void requestClosePaymentRequestDetail(QObject* wallet)
-    {
-        ++m_close_payment_request_detail_requests;
-        Q_EMIT closePaymentRequestDetailRequestsChanged();
-        if (wallet) Q_EMIT closePaymentRequestDetailRequested(wallet);
-    }
-    Q_INVOKABLE void requestOpenReceive(QObject* wallet)
-    {
-        ++m_open_receive_requests;
-        Q_EMIT openReceiveRequestsChanged();
-        if (wallet) Q_EMIT openReceiveRequested(wallet);
     }
     Q_INVOKABLE QVariantMap describeViewOnlyImport(const QString& import_text, const QString& address_type = {}) const
     {
@@ -3050,11 +3037,6 @@ Q_SIGNALS:
     void closeWalletCallsChanged();
     void selectedWalletChanged();
     void openWalletsChanged();
-    void closePaymentRequestDetailRequestsChanged();
-    void closePaymentRequestDetailRequested(QObject* wallet);
-    void openReceiveRequestsChanged();
-    void openReceiveRequested(QObject* wallet);
-    void openWalletSettingsRequested(QObject* wallet);
     void walletCreateSucceeded(QObject* wallet);
     void walletLoadSucceeded(QObject* wallet);
     void walletImportSucceeded(QObject* wallet);
@@ -6340,6 +6322,7 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
         qmlRegisterType<PaymentUriController>("org.bitcoincore.qt", 1, 0, "PaymentUriController");
         qmlRegisterType<PeerSelectionController>("org.bitcoincore.qt", 1, 0, "PeerSelectionController");
         qmlRegisterType<PostOnboardingWalletRouteController>("org.bitcoincore.qt", 1, 0, "PostOnboardingWalletRouteController");
+        qmlRegisterType<WalletNavigationController>("org.bitcoincore.qt", 1, 0, "WalletNavigationController");
         qmlRegisterType<BitcoinAmount>("org.bitcoincore.qt", 1, 0, "BitcoinAmount");
         qmlRegisterType<MockBitcoinAddress>("org.bitcoincore.qt", 1, 0, "BitcoinAddress");
         qmlRegisterType<MockActivityFilterProxyModel>("org.bitcoincore.qt", 1, 0, "ActivityFilterProxyModel");

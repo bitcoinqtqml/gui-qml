@@ -170,7 +170,7 @@ public:
     Q_INVOKABLE bool loadPaymentRequest(const QString& request_id);
     Q_INVOKABLE bool loadPaymentRequestDetail(const QString& request_id);
     Q_INVOKABLE bool updatePaymentRequest(const QString& request_id, qint64 amount, const QString& label, const QString& message, const QString& note);
-    Q_INVOKABLE void usePaymentRequestAsTemplate(const QString& request_id);
+    Q_INVOKABLE bool usePaymentRequestAsTemplate(const QString& request_id);
 
     TransactionActivityModel* transactionActivityModel();
     AddressListModel* addressListModel() const { return m_address_list_model; }

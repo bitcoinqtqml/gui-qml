@@ -2570,11 +2570,11 @@ void WalletQmlModel::updateReceivedPaymentRequestAmounts()
     }
 }
 
-void WalletQmlModel::usePaymentRequestAsTemplate(const QString& request_id)
+bool WalletQmlModel::usePaymentRequestAsTemplate(const QString& request_id)
 {
-    if (m_stopping || !m_current_payment_request || !m_receive_requests) return;
+    if (m_stopping || !m_current_payment_request || !m_receive_requests) return false;
     const auto entry = m_receive_requests->entryById(request_id);
-    if (!entry) return;
+    if (!entry) return false;
     const CTxDestination destination = DecodeDestination(entry->recipient.address);
 
     // A repeated request starts with a fresh receiving address, allocated by
@@ -2591,6 +2591,7 @@ void WalletQmlModel::usePaymentRequestAsTemplate(const QString& request_id)
     // Toggle isEditing to re-trigger QML input sync with populated values
     m_current_payment_request->setIsEditing(false);
     m_current_payment_request->setIsEditing(true);
+    return true;
 }
 
 unsigned int WalletQmlModel::nextPaymentRequestId() const

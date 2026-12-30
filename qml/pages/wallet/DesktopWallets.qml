@@ -20,7 +20,7 @@ Page {
     property string pendingMigrationPath: ""
     // The wallet shown in the window. Wallet pages never look this up
     // themselves; each WalletView gets its wallet when it is created.
-    readonly property var activeWallet: ApplicationModels.walletManager.isWalletLoaded ? ApplicationModels.walletManager.selectedWallet : null
+    readonly property WalletQmlModel activeWallet: ApplicationModels.walletManager.isWalletLoaded ? ApplicationModels.walletManager.selectedWallet : null
     readonly property WalletView activeView: {
         walletViews.count
         return root.viewForWallet(root.activeWallet)
@@ -29,8 +29,24 @@ Page {
         && (navigationTabs.checkedButton as WalletNavigationTab).index <= 2
     readonly property Item walletSettingsHost: settingsLoader.item ? (settingsLoader.item as SettingsView).walletSettingsHost : null
     readonly property alias walletViews: walletViews
+    readonly property alias navigationController: navigationController
 
     ButtonGroup { id: navigationTabs }
+
+    WalletNavigationController {
+        id: navigationController
+        activeWallet: root.activeWallet
+        settingsTabActive: settingsTabButton.checked
+        settingsViewReady: settingsLoader.status === Loader.Ready && settingsLoader.item !== null
+        walletSettingsVisible: root.activeView !== null && root.activeView.settingsVisible
+
+        onOpenSettingsTabRequested: settingsTabButton.checked = true
+        onSelectSettingsSectionRequested: function(section) {
+            if (settingsLoader.item) {
+                (settingsLoader.item as SettingsView).selectSection(section)
+            }
+        }
+    }
 
     signal addWallet()
 
@@ -186,9 +202,7 @@ Page {
     }
 
     function showSettingsSection(section) {
-        settingsLoader.pendingRoute = section
-        settingsTabButton.checked = true
-        Qt.callLater(settingsLoader.applyPendingRoute)
+        navigationController.requestSettingsSection(section)
     }
 
     Connections {
@@ -429,6 +443,7 @@ Page {
                 WalletView {
                     id: walletView
                     anchors.fill: parent
+                    navigationController: root.navigationController
                     active: wallet === root.activeWallet
                     visible: active
                     settingsHost: root.walletSettingsHost
@@ -477,21 +492,11 @@ Page {
                     objectName: "settingsLoader"
                     anchors.fill: parent
                     property bool retainItem: false
-                    property string pendingRoute: ""
-
-                    function applyPendingRoute() {
-                        if (!item || pendingRoute.length === 0) return
-                        (item as SettingsView).selectSection(pendingRoute)
-                        pendingRoute = ""
-                    }
 
                     // Create Settings on first use, then retain its navigation
                     // stacks while the parent tab item is hidden.
                     active: settingsTabButton.checked || retainItem
-                    onLoaded: {
-                        retainItem = true
-                        Qt.callLater(applyPendingRoute)
-                    }
+                    onLoaded: retainItem = true
                     sourceComponent: SettingsView {
                         showDoneButton: false
                         walletSettingsProvided: root.activeView !== null

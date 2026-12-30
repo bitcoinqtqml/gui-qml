@@ -3,19 +3,29 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
-import org.bitcoincore.qt 1.0
 import QtQuick.Controls 2.15
+import org.bitcoincore.qt 1.0
 import "../controls"
 
 DialogPopup {
     id: root
     objectName: "paymentRequestModal"
-    property var wallet: null
-    property var openedWallet: null
+
+    enum Outcome {
+        Dismissed,
+        Deleted,
+        Repeat
+    }
+
+    property WalletQmlModel wallet: null
+    property WalletQmlModel openedWallet: null
     property real originY: -1
+    property int closeOutcome: PaymentRequestModal.Dismissed
     property string deletedRequestId: ""
     property string repeatRequestId: ""
     readonly property alias card: card
+
+    signal completed(int outcome, WalletQmlModel requestWallet, string requestId)
 
     property bool closeAfterUpdate: false
     busy: card.pendingUpdateId !== ""
@@ -73,6 +83,9 @@ DialogPopup {
         if (busy || (visible && card.modified)) return false
         if (!wallet || !wallet.loadPaymentRequestDetail(requestId)) return false
         originY = fromY === undefined ? -1 : fromY
+        closeOutcome = PaymentRequestModal.Dismissed
+        deletedRequestId = ""
+        repeatRequestId = ""
         card.resetFields()
         openedWallet = wallet
         open()
@@ -84,28 +97,38 @@ DialogPopup {
         closeAfterUpdate = false
     }
     onClosed: {
-        if (wallet && deletedRequestId) {
-            for (const request of [wallet.currentPaymentRequest, wallet.detailPaymentRequest]) {
-                if (request && request.id === deletedRequestId) request.clear()
-            }
-        }
+        const outcome = closeOutcome
+        const requestWallet = openedWallet
+        const deletedId = deletedRequestId
+        const requestId = outcome === PaymentRequestModal.Repeat ? repeatRequestId
+            : (outcome === PaymentRequestModal.Deleted ? deletedId : "")
+
+        closeOutcome = PaymentRequestModal.Dismissed
         deletedRequestId = ""
+        repeatRequestId = ""
         openedWallet = null
         card.resetFields()
-        if (repeatRequestId) {
-            const requestId = repeatRequestId
-            const requestWallet = wallet
-            repeatRequestId = ""
-            // Let the Receive page finish clearing its previous creation draft.
-            Qt.callLater(function() {
-                if (!root || !requestWallet || requestWallet !== root.wallet) return
-                requestWallet.usePaymentRequestAsTemplate(requestId)
-                ApplicationModels.walletManager.requestOpenReceive(requestWallet)
-            })
+
+        if (outcome === PaymentRequestModal.Deleted && requestWallet && requestWallet === wallet && deletedId) {
+            if (requestWallet.currentPaymentRequest && requestWallet.currentPaymentRequest.id === deletedId) {
+                requestWallet.currentPaymentRequest.clear()
+            }
+            if (requestWallet.detailPaymentRequest && requestWallet.detailPaymentRequest.id === deletedId) {
+                requestWallet.detailPaymentRequest.clear()
+            }
         }
+
+        if (outcome === PaymentRequestModal.Repeat && (!requestWallet || requestWallet !== wallet)) {
+            root.completed(PaymentRequestModal.Dismissed, requestWallet, "")
+            return
+        }
+
+        root.completed(outcome, requestWallet, requestId)
     }
     onWalletChanged: {
         if (openedWallet && wallet !== openedWallet) {
+            closeOutcome = PaymentRequestModal.Dismissed
+            deletedRequestId = ""
             repeatRequestId = ""
             card.pendingUpdateId = ""
             close()
@@ -138,10 +161,12 @@ DialogPopup {
                 if (success) root.close()
             }
             onRequestAgain: function(requestId) {
+                root.closeOutcome = PaymentRequestModal.Repeat
                 root.repeatRequestId = requestId
                 root.close()
             }
             onDeleted: function(requestId) {
+                root.closeOutcome = PaymentRequestModal.Deleted
                 root.deletedRequestId = requestId
                 root.close()
             }

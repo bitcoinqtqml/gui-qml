@@ -92,6 +92,8 @@ TestCase {
         testPaymentRequest.clear()
         testWalletModel.lastCommitAddressType = ""
         testWalletModel.lastTemplateRequestId = ""
+        testWalletModel.usePaymentRequestAsTemplateResult = true
+        testWalletModel.usePaymentRequestAsTemplateCalls = 0
         testWalletModel.lastRemovedRequestId = ""
         testWalletModel.removeReceiveRequestResult = true
         testWalletModel.deferPaymentRequestUpdate = false
@@ -100,7 +102,6 @@ TestCase {
         testWalletModel.receiveRequestReconciliationPending = false
         testWalletModel.historyRecovery = ""
         testWalletModel.historyRecoveryProgress = -1
-        walletManager.closePaymentRequestDetailRequests = 0
     }
 
     function test_new_addresses_pause_while_import_recovers() {
@@ -830,18 +831,33 @@ TestCase {
     function test_request_again_prefills_without_saving_data() {
         return [{tag: "unpaid", paid: false}, {tag: "paid", paid: true}]
     }
+    Component {
+        id: receiveSignalSpyComponent
+        SignalSpy {}
+    }
+
     function test_request_again_prefills_without_saving(data) {
         const page = createPage()
+        const repeatSpy = createTemporaryObject(receiveSignalSpyComponent, this, {
+            target: page,
+            signalName: "repeatPaymentRequestRequested"
+        })
+        verify(repeatSpy !== null)
         editField(page.draftCard, "requestPaymentNoteSelfInput", "Lunch with Hal")
         const card = createRequest(page)
         const id = card.request.id
         card.request.paymentReceived = data.paid
-        const opened = walletManager.openReceiveRequests
         findChild(card, "paymentRequestMoreButton").clicked()
         tryCompare(findChild(card, "paymentRequestMoreMenu"), "opened", true)
         findChild(card, "requestPaymentAgainMenuButton").clicked()
         tryCompare(page.requestModal, "visible", false)
-        tryCompare(walletManager, "openReceiveRequests", opened + 1)
+        tryCompare(repeatSpy, "count", 1)
+        compare(repeatSpy.signalArguments[0][0], testWalletModel)
+        compare(repeatSpy.signalArguments[0][1], id)
+        // Applying the template and preparing Receive belong to WalletView, not the modal.
+        compare(testWalletModel.usePaymentRequestAsTemplateCalls, 0)
+        verify(testWalletModel.usePaymentRequestAsTemplate(id))
+        page.prepareForReceive()
         compare(testWalletModel.lastTemplateRequestId, id)
         compare(testPaymentRequest.id, "")
         compare(testPaymentRequest.noteSelf, "Lunch with Hal")
@@ -867,6 +883,11 @@ TestCase {
 
     function test_request_again_reveals_populated_hidden_fields() {
         const page = createPage()
+        page.repeatPaymentRequestRequested.connect(function(requestWallet, repeatId) {
+            if (requestWallet === testWalletModel && testWalletModel.usePaymentRequestAsTemplate(repeatId)) {
+                page.prepareForReceive()
+            }
+        })
         editField(page.draftCard, "requestPaymentAmountInput", "0.001").editingFinished()
         editField(page.draftCard, "requestPaymentMessageInput", "Lunch split").editingFinished()
         editField(page.draftCard, "requestPaymentYourNameInput", "Hal").editingFinished()
@@ -889,7 +910,6 @@ TestCase {
         tryCompare(testWalletModel, "lastTemplateRequestId", requestId)
         tryCompare(findChild(page.draftCard, "requestPaymentGenerateButton"), "enabled", true)
 
-        // The template is applied after the modal has closed (Qt.callLater).
         tryCompare(findChild(page.draftCard, "requestPaymentMessageInput"), "text", "Lunch split")
         compare(testPaymentRequest.id, "")
         compare(findChild(page.draftCard, "requestPaymentAmountInput").text, "0.00100000")
