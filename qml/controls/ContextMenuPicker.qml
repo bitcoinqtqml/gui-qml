@@ -16,7 +16,9 @@ Item {
     property string subtitleRole: ""
     property string iconRole: ""
     property string objectNameRole: ""
+    property string objectNamePrefix: ""
     property string subtitleObjectNameRole: ""
+    property string subtitleObjectNamePrefix: ""
     property bool multiSelect: false
     property var selectedValues: []
     property var currentValue
@@ -67,12 +69,12 @@ Item {
     function _rowObjectName(item) {
         if (root.objectNameRole === "" || typeof item !== 'object' || item === null) return ""
         const v = item[root.objectNameRole]
-        return v === undefined || v === null ? "" : v
+        return v === undefined || v === null || v === "" ? "" : root.objectNamePrefix + v
     }
     function _rowSubtitleObjectName(item) {
         if (root.subtitleObjectNameRole === "" || typeof item !== 'object' || item === null) return ""
         const v = item[root.subtitleObjectNameRole]
-        return v === undefined || v === null ? "" : v
+        return v === undefined || v === null || v === "" ? "" : root.subtitleObjectNamePrefix + v
     }
 
     function itemAtIndex(index) {

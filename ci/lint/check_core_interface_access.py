@@ -68,6 +68,7 @@ WALLET_ALLOWED = {
     # Static wallet-strand helper declarations invoked inside WalletSession::run callbacks.
     "qml/models/psbtqmlmodel.h",
     "qml/models/psbtqmlmodel.cpp",
+    "qml/models/receiveaddressmodel.cpp",
     "qml/models/signverifymessagemodel.cpp",
     "qml/models/transactionactivitymodel.h",
     "qml/models/transactionactivitymodel.cpp",

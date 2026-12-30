@@ -53,8 +53,8 @@ Pane {
     // address is paid before the request is created, the user chooses what
     // happens next instead of the draft moving to another address.
     readonly property bool pickedAddressPaid: !modalView && !!request && !saved && request.address !== ""
-        && !!wallet && !!wallet.receivingAddress && wallet.receivingAddress.paymentReceived
-        && request.address === wallet.receivingAddress.address
+        && !!wallet && !!wallet.receiveAddress && wallet.receiveAddress.paymentReceived
+        && request.address === wallet.receiveAddress.address
     onShowAmountChanged: if (!showAmount) clearPublicField("amount", amountInput)
     onShowMessageChanged: if (!showMessage) clearPublicField("message", messageInput)
     onShowRecipientNameChanged: if (!showRecipientName) clearPublicField("label", labelInput)
@@ -170,7 +170,7 @@ Pane {
         if (!saved) saveField("amount", amountInput)
     }
     function createRequest() {
-        if (!wallet || !request || saved || !saveFields()) return
+        if (!wallet || !request || saved || (wallet.receiveAddress && wallet.receiveAddress.busy) || !saveFields()) return
         actionErrorText = ""
         pendingCreate = true
         if (!wallet.commitReceivingPaymentRequest()) {
@@ -744,8 +744,9 @@ Pane {
             onDismissClicked: root.pickedAddressCancelled()
         }
         LinkButton {
-            visible: !root.modalView && !root.pickedAddressPaid && !!root.wallet && !!root.wallet.receivingAddress
-                && (root.wallet.receivingAddress.address === "" || root.wallet.receivingAddress.paymentReceived)
+            visible: !root.modalView && !root.pickedAddressPaid && !!root.wallet && !!root.wallet.receiveAddress
+                && !root.wallet.receiveAddress.hasUsableAddress
+            enabled: !root.wallet || !root.wallet.receiveAddress || !root.wallet.receiveAddress.busy
             Layout.alignment: Qt.AlignHCenter
             //: Retry generating the receiving address after a failure.
             text: qsTr("Try again")
@@ -756,8 +757,9 @@ Pane {
             // The paid-address notice carries the next step instead.
             visible: !root.saved && !root.pickedAddressPaid
             Layout.topMargin: root.modalView ? 0 : 16
-            enabled: !!root.wallet && !!root.wallet.receivingAddress
-                && root.wallet.receivingAddress.address !== "" && !root.wallet.receivingAddress.paymentReceived
+            enabled: !!root.wallet && !!root.wallet.receiveAddress
+                && root.wallet.receiveAddress.hasUsableAddress
+                && !root.wallet.receiveAddress.busy
             Layout.fillWidth: true
             text: qsTr("Create payment request")
             onClicked: root.createRequest()

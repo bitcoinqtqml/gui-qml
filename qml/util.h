@@ -5,6 +5,7 @@
 #ifndef BITCOIN_QML_UTIL_H
 #define BITCOIN_QML_UTIL_H
 
+#include <addresstype.h>
 #include <support/allocators/secure.h>
 
 #include <QString>
@@ -34,6 +35,8 @@ void LogQtInfo();
 SecureString SecureStringFromQString(const QString& value);
 void ClearSecureString(SecureString& value);
 
+QString OutputTypeId(OutputType type);
+QString OutputTypeIdFromDestination(const CTxDestination& destination);
 QString OutputTypeLabel(OutputType type);
 
 } // namespace QmlUtil

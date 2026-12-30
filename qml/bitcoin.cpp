@@ -412,6 +412,8 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
 #ifdef ENABLE_WALLET
     qmlRegisterUncreatableType<BumpTransactionModel>("org.bitcoincore.qt", 1, 0, "BumpTransactionModel",
                                                       "BumpTransactionModel cannot be instantiated from QML");
+    qmlRegisterUncreatableType<ReceiveAddressModel>("org.bitcoincore.qt", 1, 0, "ReceiveAddressModel",
+                                                    "ReceiveAddressModel cannot be instantiated from QML");
     qmlRegisterUncreatableType<ExternalSignerModel>("org.bitcoincore.qt", 1, 0, "ExternalSignerModel",
                                                     "ExternalSignerModel cannot be instantiated from QML");
     qmlRegisterUncreatableType<WalletQmlModel>("org.bitcoincore.qt", 1, 0, "WalletQmlModel",

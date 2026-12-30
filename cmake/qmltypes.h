@@ -43,6 +43,7 @@
 #include <qml/models/peerlistmodel.h>
 #include <qml/models/peerlistsortproxy.h>
 #include <qml/models/psbtqmlmodel.h>
+#include <qml/models/receiveaddressmodel.h>
 #include <qml/models/receiverequesthistorymodel.h>
 #include <qml/models/rpcconsolemodel.h>
 #include <qml/models/sendrecipient.h>
@@ -245,6 +246,13 @@ struct BumpTransactionModelForeign {
     Q_GADGET
     QML_FOREIGN(BumpTransactionModel)
     QML_NAMED_ELEMENT(BumpTransactionModel)
+    QML_UNCREATABLE("Owned by the application")
+};
+
+struct ReceiveAddressModelForeign {
+    Q_GADGET
+    QML_FOREIGN(ReceiveAddressModel)
+    QML_NAMED_ELEMENT(ReceiveAddressModel)
     QML_UNCREATABLE("Owned by the application")
 };
 

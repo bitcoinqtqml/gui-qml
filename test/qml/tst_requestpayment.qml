@@ -90,6 +90,8 @@ TestCase {
     function init() {
         optionsModel.displayUnit = BitcoinAmount.BTC
         testPaymentRequest.clear()
+        testWalletModel.resetReceivingAddressTestState()
+        testSecondWalletModel.resetReceivingAddressTestState()
         testWalletModel.lastCommitAddressType = ""
         testWalletModel.lastTemplateRequestId = ""
         testWalletModel.usePaymentRequestAsTemplateResult = true
@@ -102,6 +104,8 @@ TestCase {
         testWalletModel.receiveRequestReconciliationPending = false
         testWalletModel.historyRecovery = ""
         testWalletModel.historyRecoveryProgress = -1
+        testSecondWalletModel.historyRecovery = ""
+        testSecondWalletModel.historyRecoveryProgress = -1
     }
 
     function test_new_addresses_pause_while_import_recovers() {
@@ -1426,5 +1430,295 @@ TestCase {
         } finally {
             optionsModel.hideAmounts = false
         }
+    }
+
+    function test_address_type_picker_binds_directly_with_object_names() {
+        const page = createPage()
+        mouseClick(findChild(page, "receiveAddressSettingsButton"))
+        const menu = findChild(page, "receiveAddressTypeMenu")
+        tryCompare(menu, "opened", true)
+        const picker = findChild(page, "receiveAddressTypePicker")
+        compare(picker.model.length, testWalletModel.availableReceiveAddressTypes.length)
+        tryVerify(function() { return picker.itemAtIndex(3) !== null })
+        for (let i = 0; i < picker.model.length; ++i) {
+            const typeId = testWalletModel.availableReceiveAddressTypes[i].id
+            compare(picker.itemAtIndex(i).objectName, "receiveAddressType_" + typeId)
+            compare(picker.itemAtIndex(i).subtitleObjectName, "receiveAddressTypeDescription_" + typeId)
+        }
+        menu.close()
+        tryCompare(menu, "visible", false)
+    }
+
+    function test_visibility_binding_keeps_generation_lazy_and_blocks_hidden_prompt() {
+        testWalletModel.ensureReceivingAddressResult = false
+        testWalletModel.ensureReceivingAddressNeedsUnlock = true
+        const page = createTemporaryObject(requestPaymentComponent, this, {
+            width: 900, height: 700, wallet: testWalletModel, visible: false
+        })
+        verify(page !== null)
+        const popup = findChild(page, "receivePassphrasePopup")
+        verify(popup !== null)
+        compare(testWalletModel.receiveAddress.active, false)
+        compare(testWalletModel.ensureReceivingAddressCalls, 0)
+        verify(!popup.visible)
+
+        // Making the page visible activates the wallet's ReceiveAddressModel and opens the prompt.
+        page.visible = true
+        compare(testWalletModel.receiveAddress.active, true)
+        compare(testWalletModel.ensureReceivingAddressCalls, 1)
+        tryCompare(popup, "opened", true)
+
+        // Hiding the page deactivates the model and closes the prompt without looping.
+        page.visible = false
+        compare(testWalletModel.receiveAddress.active, false)
+        tryCompare(popup, "visible", false)
+        compare(testWalletModel.receiveAddress.needsUnlock, false)
+    }
+
+    function test_wallet_switching_updates_active_binding_and_prompt_per_wallet() {
+        testWalletModel.ensureReceivingAddressResult = false
+        testWalletModel.ensureReceivingAddressNeedsUnlock = true
+        testSecondWalletModel.ensureReceivingAddressResult = true
+        testSecondWalletModel.ensureReceivingAddressNeedsUnlock = false
+
+        const page = createTemporaryObject(requestPaymentComponent, this, {
+            width: 900, height: 700, wallet: testWalletModel
+        })
+        verify(page !== null)
+        const popup = findChild(page, "receivePassphrasePopup")
+        verify(popup !== null)
+        compare(testWalletModel.receiveAddress.active, true)
+        compare(testSecondWalletModel.receiveAddress.active, false)
+        tryCompare(popup, "opened", true)
+
+        // Switching to a second wallet deactivates the first, closes its unlock prompt,
+        // and activates the second wallet's ReceiveAddressModel.
+        page.wallet = testSecondWalletModel
+        compare(testWalletModel.receiveAddress.active, false)
+        compare(testSecondWalletModel.receiveAddress.active, true)
+        tryCompare(popup, "visible", false)
+        verify(testSecondWalletModel.receiveAddress.hasUsableAddress)
+        compare(testSecondWalletModel.receiveAddress.status, ReceiveAddressModel.Ready)
+
+        // Switching back to a locked wallet opens the prompt for that wallet without cancelling it.
+        const cancelsBefore = testWalletModel.cancelReceivingAddressUnlockCalls
+        page.wallet = testWalletModel
+        compare(testSecondWalletModel.receiveAddress.active, false)
+        compare(testWalletModel.receiveAddress.active, true)
+        tryCompare(popup, "opened", true)
+        compare(testWalletModel.cancelReceivingAddressUnlockCalls, cancelsBefore)
+    }
+
+    function test_passphrase_unlock_retry_and_cancel_do_not_reopen_loop() {
+        testWalletModel.ensureReceivingAddressResult = false
+        testWalletModel.ensureReceivingAddressNeedsUnlock = true
+        testWalletModel.expectedReceivingPassphrase = "secret"
+        const page = createTemporaryObject(requestPaymentComponent, this, { width: 900, height: 700, wallet: testWalletModel })
+        verify(page !== null)
+        const popup = findChild(page, "receivePassphrasePopup")
+        verify(popup !== null)
+        tryCompare(popup, "opened", true)
+
+        // Wrong password keeps the popup open with an inline error.
+        const field = findChild(popup.contentItem, "receivePassphraseField")
+        verify(field !== null)
+        field.text = "wrong"
+        findChild(popup.contentItem, "receivePassphraseConfirmButton").clicked()
+        tryVerify(function() { return popup.errorText.indexOf("incorrect") >= 0 })
+        verify(popup.opened)
+
+        // Cancelling clears NeedsUnlock and must not immediately reopen the popup.
+        const cancelsBefore = testWalletModel.cancelReceivingAddressUnlockCalls
+        findChild(popup.contentItem, "receivePassphraseCancelButton").clicked()
+        tryCompare(popup, "visible", false)
+        verify(testWalletModel.cancelReceivingAddressUnlockCalls > cancelsBefore)
+        verify(!testWalletModel.receiveAddress.needsUnlock)
+        wait(20)
+        verify(!popup.visible)
+
+        // Returning to Receive retries and opens the unlock prompt again; correct password closes it.
+        page.visible = false
+        page.visible = true
+        tryCompare(popup, "opened", true)
+        compare(popup.errorText, "")
+        field.text = "secret"
+        findChild(popup.contentItem, "receivePassphraseConfirmButton").clicked()
+        tryCompare(popup, "visible", false)
+        compare(testWalletModel.receiveAddress.status, ReceiveAddressModel.Ready)
+        verify(testWalletModel.receiveAddress.address !== "")
+    }
+
+    function test_retry_preserves_explicit_next_and_address_type() {
+        const page = createPage()
+        const first = testWalletModel.receiveAddress.address
+        testWalletModel.ensureReceivingAddressResult = false
+        page.ensureReceivingAddress(true, "legacy")
+        verify(page.addressErrorText.length > 0)
+        compare(testWalletModel.receiveAddress.status, ReceiveAddressModel.Error)
+
+        testWalletModel.ensureReceivingAddressResult = true
+        page.draftCard.retryAddressRequested()
+        compare(testWalletModel.lastEnsureNext, true)
+        compare(testWalletModel.lastEnsureAddressType, "legacy")
+        compare(page.addressErrorText, "")
+        compare(testWalletModel.receiveAddress.addressType, "legacy")
+        verify(testWalletModel.receiveAddress.address !== first)
+    }
+
+    function test_paid_receiving_address_rotates_once_for_matching_address() {
+        const page = createPage()
+        const original = testWalletModel.receiveAddress.address
+        const callsBefore = testWalletModel.ensureReceivingAddressCalls
+        testWalletModel.receivingAddress.paymentReceived = true
+        tryVerify(function() { return testWalletModel.receiveAddress.address !== original })
+        compare(testWalletModel.ensureReceivingAddressCalls, callsBefore + 1)
+        verify(!testWalletModel.receiveAddress.paymentReceived)
+    }
+
+    function test_wallet_switch_preserves_both_wallets_drafts() {
+        const draftA = testWalletModel.currentPaymentRequest
+        const draftB = testSecondWalletModel.currentPaymentRequest
+        const page = createTemporaryObject(requestPaymentComponent, this, {
+            width: 900, height: 700, wallet: testWalletModel
+        })
+        verify(page !== null)
+        try {
+            draftA.clear()
+            draftB.clear()
+            draftA.amount.satoshi = 120000
+            draftA.label = "Alice"
+            draftA.message = "Invoice A"
+            draftA.noteSelf = "Note A"
+            draftB.amount.satoshi = 340000
+            draftB.label = "Bob"
+            draftB.message = "Invoice B"
+            draftB.noteSelf = "Note B"
+
+            page.wallet = testSecondWalletModel
+            compare(draftA.label, "Alice")
+            compare(draftA.message, "Invoice A")
+            compare(draftA.noteSelf, "Note A")
+            compare(draftA.amount.satoshi, 120000)
+            compare(draftB.label, "Bob")
+            compare(draftB.message, "Invoice B")
+            compare(draftB.noteSelf, "Note B")
+            compare(draftB.amount.satoshi, 340000)
+            compare(findChild(page.draftCard, "requestPaymentMessageInput").text, "Invoice B")
+            compare(findChild(page.draftCard, "requestPaymentNoteSelfInput").text, "Note B")
+
+            page.wallet = testWalletModel
+            compare(draftA.label, "Alice")
+            compare(draftA.message, "Invoice A")
+            compare(draftA.noteSelf, "Note A")
+            compare(draftA.amount.satoshi, 120000)
+            compare(draftB.label, "Bob")
+            compare(draftB.message, "Invoice B")
+            compare(draftB.noteSelf, "Note B")
+            compare(draftB.amount.satoshi, 340000)
+            compare(findChild(page.draftCard, "requestPaymentMessageInput").text, "Invoice A")
+            compare(findChild(page.draftCard, "requestPaymentNoteSelfInput").text, "Note A")
+        } finally {
+            draftA.clear()
+            draftB.clear()
+        }
+    }
+
+    function test_direct_switch_between_locked_wallets_with_full_motion() {
+        Theme.motion.mode = "full"
+        try {
+            testWalletModel.ensureReceivingAddressResult = false
+            testWalletModel.ensureReceivingAddressNeedsUnlock = true
+            testWalletModel.expectedReceivingPassphrase = "pass-a"
+            testSecondWalletModel.ensureReceivingAddressResult = false
+            testSecondWalletModel.ensureReceivingAddressNeedsUnlock = true
+            testSecondWalletModel.expectedReceivingPassphrase = "pass-b"
+
+            const page = createTemporaryObject(requestPaymentComponent, this, {
+                width: 900, height: 700, wallet: testWalletModel
+            })
+            verify(page !== null)
+            const popup = findChild(page, "receivePassphrasePopup")
+            verify(popup !== null)
+            tryCompare(popup, "opened", true)
+
+            page.wallet = testSecondWalletModel
+            tryCompare(popup, "opened", true)
+            compare(testWalletModel.cancelReceivingAddressUnlockCalls, 0)
+            compare(testSecondWalletModel.cancelReceivingAddressUnlockCalls, 0)
+
+            const field = findChild(popup.contentItem, "receivePassphraseField")
+            verify(field !== null)
+            field.text = "pass-b"
+            findChild(popup.contentItem, "receivePassphraseConfirmButton").clicked()
+            tryCompare(popup, "visible", false)
+            compare(testSecondWalletModel.receiveAddress.status, ReceiveAddressModel.Ready)
+            compare(testWalletModel.cancelReceivingAddressUnlockCalls, 0)
+            compare(testSecondWalletModel.cancelReceivingAddressUnlockCalls, 0)
+        } finally {
+            Theme.motion.resetMode()
+        }
+    }
+
+    function test_hide_and_show_during_fade_reopens_passphrase_prompt() {
+        Theme.motion.mode = "full"
+        try {
+            testWalletModel.ensureReceivingAddressResult = false
+            testWalletModel.ensureReceivingAddressNeedsUnlock = true
+            testWalletModel.expectedReceivingPassphrase = "secret"
+
+            const page = createTemporaryObject(requestPaymentComponent, this, {
+                width: 900, height: 700, wallet: testWalletModel
+            })
+            verify(page !== null)
+            const popup = findChild(page, "receivePassphrasePopup")
+            verify(popup !== null)
+            tryCompare(popup, "opened", true)
+
+            page.visible = false
+            wait(30)
+            verify(popup.visible)
+            verify(popup.exiting)
+            page.visible = true
+
+            tryCompare(popup, "opened", true)
+            compare(testWalletModel.cancelReceivingAddressUnlockCalls, 0)
+            compare(testWalletModel.receiveAddress.status, ReceiveAddressModel.NeedsUnlock)
+        } finally {
+            Theme.motion.resetMode()
+        }
+    }
+
+    function test_create_button_disabled_while_receive_address_busy() {
+        const page = createPage()
+        const button = findChild(page.draftCard, "requestPaymentGenerateButton")
+        verify(button !== null)
+        verify(button.enabled)
+
+        testWalletModel.receiveAddress.setBusyForTest(true)
+        compare(button.enabled, false)
+        page.draftCard.createRequest()
+        compare(testPaymentRequest.id, "")
+
+        testWalletModel.receiveAddress.setBusyForTest(false)
+        compare(button.enabled, true)
+    }
+
+    function test_stale_error_clears_when_returning_to_receive() {
+        const page = createPage()
+        verify(testWalletModel.receiveAddress.hasUsableAddress)
+        const usable = testWalletModel.receiveAddress.address
+        testWalletModel.ensureReceivingAddressResult = false
+        page.draftCard.newAddressRequested()
+        verify(page.addressErrorText.length > 0)
+        compare(testWalletModel.receiveAddress.status, ReceiveAddressModel.Error)
+
+        const callsAfterError = testWalletModel.ensureReceivingAddressCalls
+        testWalletModel.ensureReceivingAddressResult = true
+        page.visible = false
+        page.visible = true
+        compare(testWalletModel.receiveAddress.status, ReceiveAddressModel.Ready)
+        compare(page.addressErrorText, "")
+        compare(testWalletModel.receiveAddress.address, usable)
+        compare(testWalletModel.ensureReceivingAddressCalls, callsAfterError)
     }
 }

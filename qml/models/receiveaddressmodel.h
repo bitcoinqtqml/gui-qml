@@ -1,0 +1,205 @@
+// Copyright (c) 2026 The Bitcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef BITCOIN_QML_MODELS_RECEIVEADDRESSMODEL_H
+#define BITCOIN_QML_MODELS_RECEIVEADDRESSMODEL_H
+
+#include <qml/asynctask.h>
+#include <qml/models/paymentrequest.h>
+#include <qml/models/walletpreferences.h>
+#include <qml/walletsession.h>
+
+#include <addresstype.h>
+#include <outputtype.h>
+#include <support/allocators/secure.h>
+
+#include <functional>
+#include <memory>
+#include <optional>
+#include <vector>
+
+#include <QObject>
+#include <QPointer>
+#include <QString>
+#include <QVariantList>
+
+namespace interfaces {
+struct WalletTx;
+} // namespace interfaces
+
+class ReceiveAddressModel : public QObject
+{
+    Q_OBJECT
+
+public:
+    enum class Status {
+        Idle = 0,
+        Pending,
+        Ready,
+        NeedsUnlock,
+        Unlocking,
+        Error,
+    };
+    Q_ENUM(Status)
+
+private:
+    Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
+    Q_PROPERTY(ReceiveAddressModel::Status status READ status NOTIFY stateChanged)
+    Q_PROPERTY(QString address READ address NOTIFY addressChanged)
+    Q_PROPERTY(QString addressType READ addressType NOTIFY addressChanged)
+    Q_PROPERTY(bool paymentReceived READ paymentReceived NOTIFY addressChanged)
+    Q_PROPERTY(bool hasUsableAddress READ hasUsableAddress NOTIFY addressChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
+    Q_PROPERTY(bool unlocking READ unlocking NOTIFY stateChanged)
+    Q_PROPERTY(bool needsUnlock READ needsUnlock NOTIFY stateChanged)
+    Q_PROPERTY(QString error READ error NOTIFY stateChanged)
+    Q_PROPERTY(QString unlockError READ unlockError NOTIFY stateChanged)
+
+public:
+    explicit ReceiveAddressModel(std::shared_ptr<WalletSession> session,
+                                 WalletPreferences preferences,
+                                 PaymentRequest* receiving_address,
+                                 PaymentRequest* draft_request,
+                                 std::function<void()> on_security_changed = {},
+                                 QObject* parent = nullptr);
+    ~ReceiveAddressModel() override;
+
+    bool active() const { return m_active; }
+    void setActive(bool active);
+
+    Status status() const { return m_status; }
+    QString address() const { return m_receiving_address ? m_receiving_address->address() : QString{}; }
+    QString addressType() const { return m_receiving_address ? m_receiving_address->addressType() : QString{}; }
+    bool paymentReceived() const { return m_receiving_address && m_receiving_address->paymentReceived(); }
+    bool hasUsableAddress() const { return !address().isEmpty() && !paymentReceived(); }
+    bool busy() const { return m_status == Status::Pending || m_status == Status::Unlocking; }
+    bool unlocking() const { return m_status == Status::Unlocking; }
+    bool needsUnlock() const { return m_status == Status::NeedsUnlock || m_status == Status::Unlocking; }
+    QString error() const { return m_error; }
+    QString unlockError() const { return m_unlock_error; }
+
+    Q_INVOKABLE bool nextAddress(const QString& address_type = {});
+    Q_INVOKABLE bool selectAddressType(const QString& address_type);
+    Q_INVOKABLE bool ensureAddress(bool next = false, const QString& address_type = {});
+    Q_INVOKABLE bool ensureAddressWithPassphrase(const QString& passphrase, bool next = false, const QString& address_type = {});
+    Q_INVOKABLE bool retry();
+    Q_INVOKABLE bool unlock(const QString& passphrase);
+    Q_INVOKABLE void cancelUnlock();
+
+    void setSupportedAddressTypes(std::vector<OutputType> types);
+    const std::vector<OutputType>& supportedAddressTypes() const { return m_supported_types; }
+    QVariantList availableAddressTypes() const;
+    QString defaultAddressType() const;
+    void setDefaultAddressType(const QString& address_type);
+    QString addressTypeLabel(const QString& address_type) const;
+    bool isSupportedAddressType(const QString& address_type) const;
+
+    void setAvailable(bool available);
+    void setPaused(bool paused);
+    void setPickedAddress(const CTxDestination& destination);
+    void markAddressPaid(const QString& original_address);
+    void resetForTemplate();
+    void clearAfterCommit();
+    void setSuppressEvaluation(bool suppress);
+    void evaluate();
+    void stop();
+
+    static bool TxPaysAddress(const interfaces::WalletTx& tx, const QString& target_address);
+
+Q_SIGNALS:
+    void activeChanged();
+    void addressChanged();
+    void stateChanged();
+    void availableAddressTypesChanged();
+    void finished(bool success, bool needsUnlock, const QString& error);
+
+private:
+    struct PendingRequest {
+        std::optional<SecureString> passphrase;
+        bool next{false};
+        QString address_type;
+        bool is_explicit{false};
+        bool persist_preferred_type{false};
+    };
+
+    struct ActiveRun {
+        quint64 generation{0};
+        bool next{false};
+        QString explicit_address_type;
+        bool from_passphrase{false};
+        bool is_explicit{false};
+        bool persist_preferred_type{false};
+        bool was_active{false};
+        bool draft_used_receiving{false};
+        QString original_address;
+    };
+
+    struct RetryIntent {
+        bool next{false};
+        QString address_type;
+        bool persist_preferred_type{false};
+    };
+
+    struct EnsureResult {
+        bool ok{false};
+        bool generated{false};
+        bool restored{false};
+        bool paid{false};
+        bool needs_unlock{false};
+        bool security_changed{false};
+        QString unlock_error;
+        QString type;
+        std::optional<CTxDestination> destination;
+    };
+
+    bool submitRequest(PendingRequest request);
+    bool dispatchRequest(PendingRequest request);
+    bool isCoveredByActiveRequest(const PendingRequest& incoming) const;
+    bool isAvailable() const;
+    bool isPickedAddressDraft() const;
+    bool hasSavedDraft() const;
+    QString desiredTemplateAddressType() const;
+    bool needsAutomaticReservation() const;
+    void armPreferencesCallback();
+    void handleWorkerDone(ActiveRun run, EnsureResult out);
+    void handleWorkerFailure(ActiveRun run);
+    bool failRequest(bool from_passphrase, bool suppress_unlock_prompt,
+                     bool next, const QString& address_type, bool persist_preferred_type,
+                     const QString& error_override = {});
+    void setState(Status status, const QString& error, const QString& unlock_error);
+    void clearPendingRequests();
+    void invalidateReservation(Status status);
+    void resetReservedAddress();
+
+    static void ClearPassphrase(std::optional<SecureString>& passphrase);
+    static void MergeInto(PendingRequest& target, PendingRequest&& incoming);
+
+    std::shared_ptr<WalletSession> m_session;
+    WalletPreferences m_preferences;
+    QPointer<PaymentRequest> m_receiving_address;
+    QPointer<PaymentRequest> m_draft_request;
+    std::function<void()> m_on_security_changed;
+    std::unique_ptr<execution::AsyncTask> m_reservation_task;
+    std::vector<OutputType> m_supported_types;
+
+    std::optional<PendingRequest> m_waiting_prefs;
+    std::optional<PendingRequest> m_queued;
+    std::optional<ActiveRun> m_active_run;
+    std::optional<RetryIntent> m_retry;
+    quint64 m_generation{0};
+    bool m_task_running{false};
+    bool m_prefs_callback_armed{false};
+    bool m_active{false};
+    bool m_available{true};
+    bool m_paused{false};
+    bool m_needs_recheck{false};
+    bool m_awaiting_user_action{false};
+    bool m_suppress_evaluation{false};
+    bool m_stopping{false};
+    Status m_status{Status::Idle};
+    QString m_error;
+    QString m_unlock_error;
+};
+
+#endif // BITCOIN_QML_MODELS_RECEIVEADDRESSMODEL_H

@@ -372,7 +372,19 @@ public:
     }
     mutable std::mutex handler_mutex;
     ShowProgressFn progress_fn;
+    std::vector<UnloadFn> unload_fns;
     std::vector<TransactionChangedFn> transaction_changed_fns;
+    void notifyUnload()
+    {
+        std::vector<UnloadFn> fns;
+        {
+            std::lock_guard lock(handler_mutex);
+            fns = unload_fns;
+        }
+        for (const auto& fn : fns) {
+            if (fn) fn();
+        }
+    }
     bool hasTransactionChanged() const
     {
         std::lock_guard lock(handler_mutex);
@@ -685,7 +697,12 @@ public:
     OutputType getDefaultAddressType() override { return default_address_type; }
     CAmount getMaxTxFee() override { return COIN; }
     void remove() override {}
-    std::unique_ptr<interfaces::Handler> handleUnload(UnloadFn) override { return MakeNoopHandler(); }
+    std::unique_ptr<interfaces::Handler> handleUnload(UnloadFn fn) override
+    {
+        std::lock_guard lock(handler_mutex);
+        unload_fns.push_back(std::move(fn));
+        return MakeNoopHandler();
+    }
     std::unique_ptr<interfaces::Handler> handleShowProgress(ShowProgressFn fn) override
     {
         std::lock_guard lock(handler_mutex);
@@ -1069,6 +1086,12 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void receivingAddressIsStableUntilRotatedOrPaid();
     void receivingAddressCreationAndRequestPersistenceAreSeparate_data();
     void receivingAddressCreationAndRequestPersistenceAreSeparate();
+    void receiveDelayedPreferencesDeduplicatesAndPreservesNextAndType();
+    void receiveInFlightDeduplicatesAndSerializesFollowUpWithFreshState();
+    void receivePaymentReceivedValidationChecksOriginalAddress();
+    void receiveUnlockRetryAndCancelPreserveIntentAndRelock();
+    void receivePauseUnloadAndShutdownCancelPendingCleanly();
+    void repeatTemplateIgnoresLateAddressAndPreservesDefaultType();
     void removeReceiveRequestRemovesPendingActivityRow();
     void editedReceiveRequestNameShownInActivityMetadata();
     void editedRequestSyncsAddressBookLabel();
@@ -5961,6 +5984,670 @@ void WalletQmlModelTests::rebroadcastFeedbackQueuePreservesErrorsUntilDismissedA
     model.beginShutdown();
     executor.drain();
     QCoreApplication::processEvents();
+}
+
+void WalletQmlModelTests::receiveDelayedPreferencesDeduplicatesAndPreservesNextAndType()
+{
+    ReceiveAddressSettings fixture;
+    common::SettingsValue preferences{UniValue::VOBJ};
+    preferences.pushKV(TEST_WALLET_NAME, "bech32");
+    QmlCoreSettings::SetRwSetting(fixture.args, QString::fromLatin1(RECEIVE_ADDRESS_TYPES_SETTING), preferences);
+    QVERIFY(fixture.args.WriteSettingsFile());
+
+    const QString saved_key = QStringLiteral("receiveAddressReservations/w_%1")
+        .arg(QString::fromLatin1(QByteArray(TEST_WALLET_NAME).toHex()));
+    const QString saved_address = VALID_MAINNET_ADDRESS;
+    {
+        QSettings settings;
+        settings.setValue(saved_key, saved_address);
+        settings.sync();
+    }
+    const auto cleanup_key = qScopeGuard([&] {
+        QSettings s;
+        s.remove(saved_key);
+    });
+
+    auto make_dest = [](OutputType type, int seq) -> CTxDestination {
+        CKey key;
+        key.MakeNewKey(true);
+        const CPubKey pubkey = key.GetPubKey();
+        Q_UNUSED(seq);
+        if (type == OutputType::LEGACY) return PKHash(pubkey);
+        if (type == OutputType::P2SH_SEGWIT) return ScriptHash(GetScriptForDestination(WitnessV0KeyHash(pubkey)));
+        if (type == OutputType::BECH32) return WitnessV0KeyHash(pubkey);
+        return WitnessV1Taproot(XOnlyPubKey(pubkey));
+    };
+
+    // 1) Duplicate ensure calls while preferences are pending coalesce into one work item.
+    {
+        ManualExecutor wallet_executor;
+        ManualExecutor prefs_executor;
+        NodeSession node_session{wallet_executor, fixture.node};
+        PreferencesStore store{prefs_executor};
+        auto calls = std::make_shared<std::atomic_int>(0);
+        auto wallet = std::make_unique<FakePasswordWallet>();
+        wallet->get_address_result = true;
+        wallet->get_new_destination_fn = [calls, make_dest](OutputType type, const std::string&) -> util::Result<CTxDestination> {
+            return make_dest(type, ++(*calls));
+        };
+        auto session = WalletSession::Create(wallet_executor, std::move(wallet), &node_session);
+        WalletQmlModel model{session, WalletPreferences{session->walletName(), store, &fixture.args}};
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+        QVERIFY(prefs_executor.pending() > 0);
+
+        QSignalSpy finished{&model, &WalletQmlModel::receivingAddressFinished};
+        QVERIFY(model.ensureReceivingAddress());
+        QVERIFY(model.ensureReceivingAddress());
+        QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::Pending);
+        QVERIFY(model.receiveAddress()->busy());
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+        QVERIFY(finished.isEmpty());
+
+        prefs_executor.drain();
+        QCoreApplication::processEvents();
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(finished.size(), 1);
+        QVERIFY(finished.first().at(0).toBool());
+        QCOMPARE(calls->load(), 0);
+        QCOMPARE(model.receivingAddress()->address(), saved_address);
+        QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::Ready);
+
+        model.beginShutdown();
+        wallet_executor.drain();
+        prefs_executor.drain();
+        QCoreApplication::processEvents();
+    }
+
+    // 2) Explicit next=true and explicit address_type are preserved when a plain ensure follows while waiting.
+    {
+        ManualExecutor wallet_executor;
+        ManualExecutor prefs_executor;
+        NodeSession node_session{wallet_executor, fixture.node};
+        PreferencesStore store{prefs_executor};
+        auto types = std::make_shared<std::vector<OutputType>>();
+        auto wallet = std::make_unique<FakePasswordWallet>();
+        wallet->get_address_result = true;
+        wallet->get_new_destination_fn = [types, make_dest](OutputType type, const std::string&) -> util::Result<CTxDestination> {
+            types->push_back(type);
+            return make_dest(type, static_cast<int>(types->size()));
+        };
+        auto session = WalletSession::Create(wallet_executor, std::move(wallet), &node_session);
+        WalletQmlModel model{session, WalletPreferences{session->walletName(), store, &fixture.args}};
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+
+        QSignalSpy finished{&model, &WalletQmlModel::receivingAddressFinished};
+        QVERIFY(model.ensureReceivingAddress(/*next=*/true, QString{}));
+        QVERIFY(model.ensureReceivingAddress(/*next=*/false, QString{}));
+        prefs_executor.drain();
+        QCoreApplication::processEvents();
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(types->size(), size_t{1});
+        QCOMPARE(types->front(), OutputType::BECH32);
+        QVERIFY(model.receivingAddress()->address() != saved_address);
+
+        model.beginShutdown();
+        wallet_executor.drain();
+        prefs_executor.drain();
+        QCoreApplication::processEvents();
+    }
+
+    // 3) Explicit type survives a plain ensure while waiting, and a newer explicit type wins.
+    {
+        ManualExecutor wallet_executor;
+        ManualExecutor prefs_executor;
+        NodeSession node_session{wallet_executor, fixture.node};
+        PreferencesStore store{prefs_executor};
+        auto types = std::make_shared<std::vector<OutputType>>();
+        auto wallet = std::make_unique<FakePasswordWallet>();
+        wallet->get_address_result = true;
+        wallet->get_new_destination_fn = [types, make_dest](OutputType type, const std::string&) -> util::Result<CTxDestination> {
+            types->push_back(type);
+            return make_dest(type, static_cast<int>(types->size()));
+        };
+        auto session = WalletSession::Create(wallet_executor, std::move(wallet), &node_session);
+        WalletQmlModel model{session, WalletPreferences{session->walletName(), store, &fixture.args}};
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+
+        QSignalSpy finished{&model, &WalletQmlModel::receivingAddressFinished};
+        QVERIFY(model.ensureReceivingAddress(/*next=*/false, QStringLiteral("p2sh-segwit")));
+        QVERIFY(model.ensureReceivingAddress(/*next=*/false, QString{}));
+        QVERIFY(model.ensureReceivingAddress(/*next=*/false, QStringLiteral("legacy")));
+        QVERIFY(model.ensureReceivingAddress(/*next=*/false, QString{}));
+        prefs_executor.drain();
+        QCoreApplication::processEvents();
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(types->size(), size_t{1});
+        QCOMPARE(types->front(), OutputType::LEGACY);
+        QCOMPARE(model.defaultReceiveAddressType(), QStringLiteral("legacy"));
+
+        model.beginShutdown();
+        wallet_executor.drain();
+        prefs_executor.drain();
+        QCoreApplication::processEvents();
+    }
+
+    // 4) Explicit next + explicit type supersedes waiting-for-preferences immediately with no duplicate on prefs drain.
+    {
+        ManualExecutor wallet_executor;
+        ManualExecutor prefs_executor;
+        NodeSession node_session{wallet_executor, fixture.node};
+        PreferencesStore store{prefs_executor};
+        auto types = std::make_shared<std::vector<OutputType>>();
+        auto wallet = std::make_unique<FakePasswordWallet>();
+        wallet->get_address_result = true;
+        wallet->get_new_destination_fn = [types, make_dest](OutputType type, const std::string&) -> util::Result<CTxDestination> {
+            types->push_back(type);
+            return make_dest(type, static_cast<int>(types->size()));
+        };
+        auto session = WalletSession::Create(wallet_executor, std::move(wallet), &node_session);
+        WalletQmlModel model{session, WalletPreferences{session->walletName(), store, &fixture.args}};
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+
+        QSignalSpy finished{&model, &WalletQmlModel::receivingAddressFinished};
+        QVERIFY(model.ensureReceivingAddress(/*next=*/false, QString{}));
+        QVERIFY(model.ensureReceivingAddress(/*next=*/true, QStringLiteral("p2sh-segwit")));
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(types->size(), size_t{1});
+        QCOMPARE(types->front(), OutputType::P2SH_SEGWIT);
+
+        prefs_executor.drain();
+        QCoreApplication::processEvents();
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(types->size(), size_t{1});
+
+        model.beginShutdown();
+        wallet_executor.drain();
+        prefs_executor.drain();
+        QCoreApplication::processEvents();
+    }
+}
+
+void WalletQmlModelTests::receiveInFlightDeduplicatesAndSerializesFollowUpWithFreshState()
+{
+    ReceiveAddressSettings fixture;
+    ManualExecutor wallet_executor;
+    ManualExecutor prefs_executor;
+    NodeSession node_session{wallet_executor, fixture.node};
+    PreferencesStore store{prefs_executor};
+
+    auto types = std::make_shared<std::vector<OutputType>>();
+    auto wallet = std::make_unique<FakePasswordWallet>();
+    wallet->get_new_destination_fn = [types](OutputType type, const std::string&) -> util::Result<CTxDestination> {
+        types->push_back(type);
+        CKey key;
+        key.MakeNewKey(true);
+        const CPubKey pubkey = key.GetPubKey();
+        if (type == OutputType::BECH32) return CTxDestination{WitnessV0KeyHash(pubkey)};
+        if (type == OutputType::LEGACY) return CTxDestination{PKHash(pubkey)};
+        return CTxDestination{WitnessV1Taproot(XOnlyPubKey(pubkey))};
+    };
+    auto session = WalletSession::Create(wallet_executor, std::move(wallet), &node_session);
+    WalletQmlModel model{session, WalletPreferences{session->walletName(), store, &fixture.args}};
+    wallet_executor.drain();
+    prefs_executor.drain();
+    QCoreApplication::processEvents();
+
+    // Equivalent in-flight ensures deduplicate to a single wallet call.
+    QSignalSpy finished{&model, &WalletQmlModel::receivingAddressFinished};
+    QVERIFY(model.ensureReceivingAddress());
+    QVERIFY(model.ensureReceivingAddress());
+    QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::Pending);
+    wallet_executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(finished.size(), 1);
+    QCOMPARE(types->size(), size_t{1});
+    const QString first_address = model.receivingAddress()->address();
+    QVERIFY(!first_address.isEmpty());
+
+    // While an ensure is in flight, overlapping explicit next + type + plain ensure merge into one follow-up.
+    finished.clear();
+    QVERIFY(model.ensureReceivingAddress(/*next=*/true, QString{}));
+    QVERIFY(model.ensureReceivingAddress(/*next=*/false, QStringLiteral("bech32")));
+    QVERIFY(model.ensureReceivingAddress(/*next=*/true, QString{}));
+    QVERIFY(model.ensureReceivingAddress(/*next=*/false, QString{}));
+
+    // Step first worker only; completion must defer signal and immediately queue the merged follow-up.
+    QVERIFY(wallet_executor.step());
+    QCoreApplication::processEvents();
+    QCOMPARE(finished.size(), 0);
+    QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::Pending);
+    const QString intermediate_address = model.receivingAddress()->address();
+    QVERIFY(intermediate_address != first_address);
+
+    // Step merged follow-up; it re-reads updated state and settles once with bech32.
+    wallet_executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(finished.size(), 1);
+    QVERIFY(finished.first().at(0).toBool());
+    QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::Ready);
+    QCOMPARE(types->size(), size_t{3});
+    QCOMPARE(types->back(), OutputType::BECH32);
+    QVERIFY(model.receivingAddress()->address() != intermediate_address);
+    QCOMPARE(model.defaultReceiveAddressType(), QStringLiteral("bech32"));
+
+    model.beginShutdown();
+    wallet_executor.drain();
+    prefs_executor.drain();
+    QCoreApplication::processEvents();
+}
+
+void WalletQmlModelTests::receivePaymentReceivedValidationChecksOriginalAddress()
+{
+    ReceiveAddressSettings fixture;
+    ManualExecutor wallet_executor;
+    ManualExecutor prefs_executor;
+    NodeSession node_session{wallet_executor, fixture.node};
+    PreferencesStore store{prefs_executor};
+
+    auto wallet_ptr = std::make_unique<FakePasswordWallet>();
+    auto* wallet = wallet_ptr.get();
+    auto generated_count = std::make_shared<std::atomic_int>(0);
+    wallet->get_new_destination_fn = [generated_count](OutputType, const std::string&) -> util::Result<CTxDestination> {
+        ++(*generated_count);
+        CKey key;
+        key.MakeNewKey(true);
+        return CTxDestination{WitnessV0KeyHash(key.GetPubKey())};
+    };
+
+    auto session = WalletSession::Create(wallet_executor, std::move(wallet_ptr), &node_session);
+    WalletQmlModel model{session, WalletPreferences{session->walletName(), store, &fixture.args}};
+    wallet_executor.drain();
+    prefs_executor.drain();
+    QCoreApplication::processEvents();
+
+    QVERIFY(model.ensureReceivingAddress());
+    wallet_executor.drain();
+    QCoreApplication::processEvents();
+    const QString addr_a = model.receivingAddress()->address();
+    const CTxDestination dest_a = model.receivingAddress()->destination();
+    QVERIFY(!addr_a.isEmpty());
+
+    // A transaction notification paying addr_a arrives, but before it delivers we rotate to addr_b.
+    CMutableTransaction tx_paying_a;
+    tx_paying_a.vout.emplace_back(10'000, GetScriptForDestination(dest_a));
+    const auto payment_a = MakeIncomingPayment(tx_paying_a, {true});
+    wallet->setWalletTxsFn([payment_a] { return std::set<interfaces::WalletTx>{payment_a}; });
+    wallet->setTransactionDetails(payment_a);
+
+    QVERIFY(wallet->hasTransactionChanged());
+    wallet->notifyTransactionChanged(payment_a.tx->GetHash(), CT_NEW);
+    QCoreApplication::processEvents();
+    // Queue rotation to addr_b before the queued tx check delivers back to GUI.
+    QVERIFY(model.ensureReceivingAddress(/*next=*/true, QString{}));
+    wallet_executor.drain();
+    QCoreApplication::processEvents();
+
+    const QString addr_b = model.receivingAddress()->address();
+    QVERIFY(addr_b != addr_a);
+    // Stale payment for addr_a must never mark addr_b as paid.
+    QVERIFY(!model.receivingAddress()->paymentReceived());
+
+    // Stale markAddressPaid(addr_a) must be ignored when current address is addr_b.
+    model.receiveAddress()->setActive(true);
+    const int count_before = generated_count->load();
+    model.receiveAddress()->markAddressPaid(addr_a);
+    wallet_executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(generated_count->load(), count_before);
+    QVERIFY(!model.receivingAddress()->paymentReceived());
+
+    // Picked draft holds addr_b even when addr_b receives a payment.
+    model.currentPaymentRequest()->setDestination(model.receivingAddress()->destination());
+    model.receiveAddress()->markAddressPaid(addr_b);
+    wallet_executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(model.receivingAddress()->address(), addr_b);
+    QVERIFY(model.receivingAddress()->paymentReceived());
+    QCOMPARE(generated_count->load(), count_before);
+
+    // Clearing the picked draft allows automatic rotation once while active.
+    model.currentPaymentRequest()->clear();
+    wallet_executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(generated_count->load(), count_before + 1);
+    const QString addr_c = model.receivingAddress()->address();
+    QVERIFY(addr_c != addr_b);
+    QVERIFY(!model.receivingAddress()->paymentReceived());
+
+    // Payment arriving while a next-address request is in flight does not cause double generation.
+    QVERIFY(model.ensureReceivingAddress(/*next=*/true, QString{}));
+    model.receiveAddress()->markAddressPaid(addr_c);
+    wallet_executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(generated_count->load(), count_before + 2);
+    const QString addr_d = model.receivingAddress()->address();
+    QVERIFY(addr_d != addr_c);
+    QVERIFY(!model.receivingAddress()->paymentReceived());
+
+    // A same-type in-flight ensure started before payment arrives must recheck on completion
+    // and rotate addr_d cleanly once.
+    wallet->setWalletTxsFn([] { return std::set<interfaces::WalletTx>{}; });
+    const QString current_type = model.receivingAddress()->addressType().toLower();
+    QCOMPARE(current_type, QStringLiteral("bech32"));
+    QSignalSpy same_type_finished{&model, &WalletQmlModel::receivingAddressFinished};
+    QVERIFY(model.ensureReceivingAddress(/*next=*/false, current_type));
+    // Step the first worker while addr_d is still unpaid so it returns reuse of addr_d.
+    QVERIFY(wallet_executor.step());
+    // Payment arrives before GUI delivery of the same-type reuse.
+    model.receiveAddress()->markAddressPaid(addr_d);
+    QCoreApplication::processEvents();
+    // First worker finished with reuse of addr_d, so completion recheck queued rotation on wallet_executor.
+    QCOMPARE(same_type_finished.size(), 0);
+    QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::Pending);
+    wallet_executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(same_type_finished.size(), 1);
+    QVERIFY(same_type_finished.first().at(0).toBool());
+    QCOMPARE(generated_count->load(), count_before + 3);
+    QVERIFY(model.receivingAddress()->address() != addr_d);
+    QVERIFY(!model.receivingAddress()->paymentReceived());
+    QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::Ready);
+
+    model.beginShutdown();
+    wallet_executor.drain();
+    prefs_executor.drain();
+    QCoreApplication::processEvents();
+}
+
+void WalletQmlModelTests::receiveUnlockRetryAndCancelPreserveIntentAndRelock()
+{
+    ReceiveAddressSettings fixture;
+    ManualExecutor wallet_executor;
+    ManualExecutor prefs_executor;
+    NodeSession node_session{wallet_executor, fixture.node};
+    PreferencesStore store{prefs_executor};
+
+    auto wallet_ptr = std::make_unique<FakePasswordWallet>();
+    auto* wallet = wallet_ptr.get();
+    wallet->encrypted = true;
+    wallet->locked = true;
+    auto fail_when_unlocked = std::make_shared<std::atomic_bool>(false);
+    auto types = std::make_shared<std::vector<OutputType>>();
+    wallet->unlock_fn = [wallet](const SecureString& passphrase) -> util::Expected<void, wallet::WalletError> {
+        ++wallet->unlock_calls;
+        if (std::string(passphrase.begin(), passphrase.end()) != "correct-pass") {
+            return util::Unexpected{wallet::WalletError{wallet::WalletErrorCode::PassphraseIncorrect, Untranslated("Incorrect passphrase")}};
+        }
+        wallet->locked = false;
+        return {};
+    };
+    wallet->get_new_destination_fn = [wallet, fail_when_unlocked, types](OutputType type, const std::string&) -> util::Result<CTxDestination> {
+        ++wallet->get_new_destination_calls;
+        if (wallet->locked || fail_when_unlocked->load()) {
+            return util::Error{Untranslated("keypool empty")};
+        }
+        types->push_back(type);
+        CKey key;
+        key.MakeNewKey(true);
+        const CPubKey pubkey = key.GetPubKey();
+        if (type == OutputType::BECH32) return CTxDestination{WitnessV0KeyHash(pubkey)};
+        if (type == OutputType::LEGACY) return CTxDestination{PKHash(pubkey)};
+        return CTxDestination{WitnessV1Taproot(XOnlyPubKey(pubkey))};
+    };
+
+    auto session = WalletSession::Create(wallet_executor, std::move(wallet_ptr), &node_session);
+    WalletQmlModel model{session, WalletPreferences{session->walletName(), store, &fixture.args}};
+    wallet_executor.drain();
+    prefs_executor.drain();
+    QCoreApplication::processEvents();
+
+    // 1) Explicit next + bech32 hits exhausted keypool -> NeedsUnlock.
+    QSignalSpy finished{&model, &WalletQmlModel::receivingAddressFinished};
+    QVERIFY(model.ensureReceivingAddress(/*next=*/true, QStringLiteral("bech32")));
+    wallet_executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::NeedsUnlock);
+    QVERIFY(model.receiveAddress()->needsUnlock());
+    QVERIFY(model.receiveAddress()->unlockError().isEmpty());
+    QCOMPARE(finished.size(), 1);
+    QVERIFY(!finished.first().at(0).toBool());
+    QVERIFY(finished.first().at(1).toBool());
+
+    // 2) Wrong passphrase transitions Unlocking -> NeedsUnlock with unlock error.
+    QVERIFY(model.receiveAddress()->unlock(QStringLiteral("wrong-pass")));
+    QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::Unlocking);
+    QVERIFY(model.receiveAddress()->unlocking());
+    wallet_executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::NeedsUnlock);
+    QVERIFY(model.receiveAddress()->unlockError().contains(QStringLiteral("incorrect")));
+    QVERIFY(wallet->locked);
+
+    // 3) Correct passphrase unlocks, preserves explicit bech32 type, and relocks.
+    QVERIFY(model.receiveAddress()->unlock(QStringLiteral("correct-pass")));
+    QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::Unlocking);
+    wallet_executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::Ready);
+    QVERIFY(!model.receiveAddress()->needsUnlock());
+    QVERIFY(model.receiveAddress()->unlockError().isEmpty());
+    QVERIFY(wallet->locked);
+    QCOMPARE(types->size(), size_t{1});
+    QCOMPARE(types->back(), OutputType::BECH32);
+    const QString first_addr = model.receivingAddress()->address();
+    QVERIFY(!first_addr.isEmpty());
+
+    // 4) Cancelling unlock on a next-address request restores Ready and keeps the existing address.
+    QVERIFY(model.ensureReceivingAddress(/*next=*/true, QStringLiteral("legacy")));
+    wallet_executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::NeedsUnlock);
+    model.receiveAddress()->cancelUnlock();
+    QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::Ready);
+    QVERIFY(!model.receiveAddress()->needsUnlock());
+    QCOMPARE(model.receivingAddress()->address(), first_addr);
+
+    // 5) Non-unlock error remembers explicit next + legacy for retry().
+    wallet->locked = false;
+    wallet->encrypted = false;
+    fail_when_unlocked->store(true);
+    QVERIFY(model.ensureReceivingAddress(/*next=*/true, QStringLiteral("legacy")));
+    wallet_executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::Error);
+    QVERIFY(!model.receiveAddress()->error().isEmpty());
+    QVERIFY(!model.receiveAddress()->needsUnlock());
+
+    fail_when_unlocked->store(false);
+    QVERIFY(model.receiveAddress()->retry());
+    wallet_executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::Ready);
+    QVERIFY(model.receiveAddress()->error().isEmpty());
+    QCOMPARE(types->back(), OutputType::LEGACY);
+    QVERIFY(model.receivingAddress()->address() != first_addr);
+
+    model.beginShutdown();
+    wallet_executor.drain();
+    prefs_executor.drain();
+    QCoreApplication::processEvents();
+}
+
+void WalletQmlModelTests::receivePauseUnloadAndShutdownCancelPendingCleanly()
+{
+    ReceiveAddressSettings fixture;
+
+    // 1) External unload while waiting for preferences suppresses work and signals.
+    {
+        ManualExecutor wallet_executor;
+        ManualExecutor prefs_executor;
+        NodeSession node_session{wallet_executor, fixture.node};
+        PreferencesStore store{prefs_executor};
+        auto calls = std::make_shared<std::atomic_int>(0);
+        auto wallet_ptr = std::make_unique<FakePasswordWallet>();
+        auto* wallet = wallet_ptr.get();
+        wallet->get_new_destination_fn = [calls](OutputType, const std::string&) -> util::Result<CTxDestination> {
+            ++(*calls);
+            return DecodeDestination(VALID_MAINNET_ADDRESS.toStdString());
+        };
+        auto session = WalletSession::Create(wallet_executor, std::move(wallet_ptr), &node_session);
+        WalletQmlModel model{session, WalletPreferences{session->walletName(), store, &fixture.args}};
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+
+        QSignalSpy finished{&model, &WalletQmlModel::receivingAddressFinished};
+        QVERIFY(model.ensureReceivingAddress());
+        QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::Pending);
+
+        wallet->notifyUnload();
+        QCoreApplication::processEvents();
+        QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::Idle);
+        QVERIFY(!model.available());
+
+        prefs_executor.drain();
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(calls->load(), 0);
+        QCOMPARE(finished.size(), 0);
+
+        model.beginShutdown();
+        wallet_executor.drain();
+        prefs_executor.drain();
+        QCoreApplication::processEvents();
+    }
+
+    // 2) External unload while in flight suppresses GUI publication; pause clears NeedsUnlock/Error.
+    {
+        ManualExecutor wallet_executor;
+        ManualExecutor prefs_executor;
+        NodeSession node_session{wallet_executor, fixture.node};
+        PreferencesStore store{prefs_executor};
+        auto wallet_ptr = std::make_unique<FakePasswordWallet>();
+        auto* wallet = wallet_ptr.get();
+        wallet->encrypted = true;
+        wallet->locked = true;
+        wallet->get_new_destination_fn = [wallet](OutputType, const std::string&) -> util::Result<CTxDestination> {
+            if (wallet->locked) return util::Error{Untranslated("keypool empty")};
+            return DecodeDestination(VALID_MAINNET_ADDRESS.toStdString());
+        };
+        auto session = WalletSession::Create(wallet_executor, std::move(wallet_ptr), &node_session);
+        WalletQmlModel model{session, WalletPreferences{session->walletName(), store, &fixture.args}};
+        wallet_executor.drain();
+        prefs_executor.drain();
+        QCoreApplication::processEvents();
+
+        // Hit NeedsUnlock, then pause -> clears NeedsUnlock cleanly.
+        QVERIFY(model.ensureReceivingAddress());
+        wallet_executor.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::NeedsUnlock);
+
+        model.setHistoryRecovery(QStringLiteral("running"), 25);
+        QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::Idle);
+        QVERIFY(!model.receiveAddress()->needsUnlock());
+        QVERIFY(model.receiveAddress()->error().isEmpty());
+
+        // Unpause, start in-flight ensure, unload before GUI delivery -> ignored cleanly.
+        model.setHistoryRecovery(QString{}, -1);
+        wallet->locked = false;
+        QSignalSpy finished{&model, &WalletQmlModel::receivingAddressFinished};
+        QVERIFY(model.ensureReceivingAddress());
+        QVERIFY(wallet_executor.step());
+        wallet->notifyUnload();
+        QCoreApplication::processEvents();
+        QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::Idle);
+        QVERIFY(model.receivingAddress()->address().isEmpty());
+        QCOMPARE(finished.size(), 0);
+
+        model.beginShutdown();
+        wallet_executor.drain();
+        prefs_executor.drain();
+        QCoreApplication::processEvents();
+    }
+}
+
+void WalletQmlModelTests::repeatTemplateIgnoresLateAddressAndPreservesDefaultType()
+{
+    ReceiveAddressSettings fixture;
+    auto run_case = [&](bool active_during_repeat) {
+        ManualExecutor wallet_executor;
+        ManualExecutor prefs_executor;
+        NodeSession node_session{wallet_executor, fixture.node};
+        PreferencesStore store{prefs_executor};
+        auto wallet_ptr = std::make_unique<FakePasswordWallet>();
+        auto* wallet = wallet_ptr.get();
+        wallet->get_new_destination_fn = [wallet](OutputType type, const std::string& label) -> util::Result<CTxDestination> {
+            ++wallet->get_new_destination_calls;
+            wallet->new_destination_types.push_back(type);
+            wallet->new_destination_labels.push_back(label);
+            if (type == OutputType::P2SH_SEGWIT) return DecodeDestination(VALID_MAINNET_P2SH_ADDRESS.toStdString());
+            return DecodeDestination(VALID_MAINNET_ADDRESS.toStdString());
+        };
+        auto session = WalletSession::Create(wallet_executor, std::move(wallet_ptr), &node_session);
+        WalletQmlModel model{session, WalletPreferences{session->walletName(), store, &fixture.args}};
+        wallet_executor.drain();
+        prefs_executor.drain();
+        QCoreApplication::processEvents();
+
+        // Save a p2sh-segwit payment request while the wallet default type is legacy.
+        model.setDefaultReceiveAddressType(QStringLiteral("legacy"));
+        prefs_executor.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(model.defaultReceiveAddressType(), QStringLiteral("legacy"));
+
+        model.currentPaymentRequest()->setLabel(QStringLiteral("Repeat template"));
+        model.currentPaymentRequest()->setAddressType(QStringLiteral("p2sh-segwit"));
+        QVERIFY(model.commitPaymentRequest());
+        wallet_executor.drain();
+        prefs_executor.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(model.receiveRequests()->count(), 1);
+        model.currentPaymentRequest()->clear();
+
+        // Start an in-flight explicit address reservation and hold it before draining.
+        const int calls_before_inflight = wallet->get_new_destination_calls;
+        QVERIFY(model.receiveAddress()->ensureAddress(/*next=*/true, QString{}));
+        QVERIFY(wallet_executor.step()); // Execute old worker before GUI delivery.
+        QCOMPARE(wallet->get_new_destination_calls, calls_before_inflight + 1);
+
+        // Repeat the saved p2sh-segwit request while the old reservation is still in flight.
+        model.receiveAddress()->setActive(active_during_repeat);
+        const int calls_before_repeat = wallet->get_new_destination_calls;
+        QVERIFY(model.usePaymentRequestAsTemplate(QStringLiteral("1")));
+        QCOMPARE(model.currentPaymentRequest()->addressType(), QStringLiteral("p2sh-segwit"));
+
+        // Drain the stale worker's GUI delivery first; it must not overwrite address or default type.
+        QCoreApplication::processEvents();
+        if (!active_during_repeat) {
+            QCOMPARE(model.receivingAddress()->address(), QString{});
+            QCOMPARE(wallet->get_new_destination_calls, calls_before_repeat);
+            QCOMPARE(model.defaultReceiveAddressType(), QStringLiteral("legacy"));
+            model.receiveAddress()->setActive(true);
+        }
+
+        wallet_executor.drain();
+        prefs_executor.drain();
+        QCoreApplication::processEvents();
+
+        QCOMPARE(wallet->get_new_destination_calls, calls_before_repeat + 1);
+        QCOMPARE(wallet->new_destination_types.back(), OutputType::P2SH_SEGWIT);
+        QCOMPARE(model.receiveAddress()->status(), ReceiveAddressModel::Status::Ready);
+        QCOMPARE(model.receivingAddress()->address(), VALID_MAINNET_P2SH_ADDRESS);
+        QCOMPARE(model.receivingAddress()->addressType().toLower(), QStringLiteral("p2sh-segwit"));
+        QCOMPARE(model.defaultReceiveAddressType(), QStringLiteral("legacy"));
+
+        model.beginShutdown();
+        wallet_executor.drain();
+        prefs_executor.drain();
+        QCoreApplication::processEvents();
+    };
+
+    run_case(/*active_during_repeat=*/true);
+    run_case(/*active_during_repeat=*/false);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN
