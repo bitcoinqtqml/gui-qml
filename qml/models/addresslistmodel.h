@@ -22,6 +22,7 @@
 class WalletQmlModel;
 
 namespace listdiff { struct ModelAccess; }
+struct HistoryRecord;
 
 class AddressListModel : public QAbstractListModel
 {
@@ -164,7 +165,9 @@ private:
     void notifyLabelRolesChanged(const QString& address, const QList<int>& roles);
     void reconcileSelection();
     void rebuildVisible();
-    static Snapshot CollectSnapshot(interfaces::Wallet& wallet);
+    static Snapshot CollectSnapshot(interfaces::Wallet& wallet,
+                                    const QHash<QString, QStringList>& paid,
+                                    const QHash<QString, std::shared_ptr<const HistoryRecord>>& transactions);
 
     WalletQmlModel* m_wallet_model{nullptr};
     std::shared_ptr<WalletSession> m_session;

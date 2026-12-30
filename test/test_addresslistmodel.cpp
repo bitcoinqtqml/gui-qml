@@ -19,6 +19,7 @@
 #include <qml/models/addresslistmodel.h>
 #include <qml/models/receiverequesthistorymodel.h>
 #include <qml/models/walletqmlmodel.h>
+#include <qml/wallethistory.h>
 #include <uint256.h>
 #include <wallet/coincontrol.h>
 #include <wallet/types.h>
@@ -42,6 +43,7 @@ CTransactionRef TransactionWithOutputs(const std::vector<CTxDestination>& destin
 {
     CMutableTransaction tx;
     tx.version = 2;
+    tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
     for (size_t i{0}; i < destinations.size(); ++i) {
         tx.vout.emplace_back(amounts.at(i), GetScriptForDestination(destinations.at(i)));
     }
@@ -97,6 +99,13 @@ public:
         ++m_wallet_txs_calls;
         return m_txs;
     }
+    interfaces::WalletTx getWalletTxDetails(const Txid& txid, interfaces::WalletTxStatus&, std::vector<std::string>&, std::vector<std::string>&, bool&, int&) override
+    {
+        for (const auto& tx : m_txs) {
+            if (tx.tx->GetHash() == txid) return tx;
+        }
+        return {};
+    }
     interfaces::Wallet::CoinsList listCoins() override { return m_coins; }
     bool hdEnabled() override { return true; }
     bool canGetAddresses() override { return true; }
@@ -107,8 +116,10 @@ interfaces::WalletTx WalletTxFor(const std::vector<CTxDestination>& destinations
 {
     interfaces::WalletTx wallet_tx;
     wallet_tx.tx = TransactionWithOutputs(destinations, amounts);
+    wallet_tx.txin_is_mine = {false};
     wallet_tx.txout_address = destinations;
     wallet_tx.txout_address_is_mine.assign(destinations.size(), true);
+    wallet_tx.txout_is_mine.assign(destinations.size(), true);
     wallet_tx.txout_is_change = is_change;
     return wallet_tx;
 }
@@ -154,7 +165,7 @@ void AddressListModelTests::receiveAddressesHideUsedUntilEnabled()
     AddressListModel* model{wallet_model.addressListModel()};
     QTRY_COMPARE(model->rowCount(), 2);
     wallet_ptr->m_txs.insert(WalletTxFor({used}, {COIN}, {false}));
-    model->refresh();
+    wallet_model.history()->reload();
 
     QTRY_COMPARE(model->rowCount(), 1);
     QCOMPARE(model->data(model->index(0), AddressListModel::LabelRole).toString(), QStringLiteral("unused"));
@@ -194,7 +205,7 @@ void AddressListModelTests::entryForAddressIncludesHiddenUsedAddress()
     coin.txout = CTxOut{amount, GetScriptForDestination(dest)};
     wallet_ptr->m_txs.insert(payment);
     wallet_ptr->m_coins[dest].emplace_back(COutPoint{payment.tx->GetHash(), 0}, coin);
-    model->refresh();
+    wallet_model.history()->reload();
     QTRY_COMPARE(model->rowCount(), 0);
 
     // The details refresh after every rebuild, so the lookup reuses the
@@ -255,7 +266,7 @@ void AddressListModelTests::changeAddressesComeFromUnspentChangeOutputs()
     wallet_ptr->m_txs.insert(change_tx);
     wallet_ptr->m_coins[receive].emplace_back(COutPoint{txid, 1}, change_out);
     model->setCategory(AddressListModel::Change);
-    model->refresh();
+    wallet_model.history()->reload();
 
     QTRY_COMPARE(model->rowCount(), 1);
     QCOMPARE(model->data(model->index(0), AddressListModel::AddressRole).toString(), QString::fromStdString(EncodeDestination(change)));
@@ -367,7 +378,7 @@ void AddressListModelTests::selectionReconcilesAcrossRefreshAndPaidHide()
     coin.txout = CTxOut{amount, GetScriptForDestination(dest)};
     wallet_ptr->m_txs.insert(payment);
     wallet_ptr->m_coins[dest].emplace_back(COutPoint{payment.tx->GetHash(), 0}, coin);
-    model->refresh();
+    wallet_model.history()->reload();
     executor.drainWithGui();
     QCOMPARE(model->rowCount(), 0);
     QCOMPARE(model->hasSelection(), true);

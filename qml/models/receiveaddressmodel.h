@@ -8,6 +8,7 @@
 #include <qml/asynctask.h>
 #include <qml/models/paymentrequest.h>
 #include <qml/models/walletpreferences.h>
+#include <qml/wallethistory.h>
 #include <qml/walletsession.h>
 
 #include <addresstype.h>
@@ -23,10 +24,6 @@
 #include <QPointer>
 #include <QString>
 #include <QVariantList>
-
-namespace interfaces {
-struct WalletTx;
-} // namespace interfaces
 
 class ReceiveAddressModel : public QObject
 {
@@ -59,6 +56,7 @@ private:
 public:
     explicit ReceiveAddressModel(std::shared_ptr<WalletSession> session,
                                  WalletPreferences preferences,
+                                 WalletHistory* history,
                                  PaymentRequest* receiving_address,
                                  PaymentRequest* draft_request,
                                  std::function<void()> on_security_changed = {},
@@ -104,8 +102,6 @@ public:
     void setSuppressEvaluation(bool suppress);
     void evaluate();
     void stop();
-
-    static bool TxPaysAddress(const interfaces::WalletTx& tx, const QString& target_address);
 
 Q_SIGNALS:
     void activeChanged();
@@ -155,6 +151,7 @@ private:
 
     bool submitRequest(PendingRequest request);
     bool dispatchRequest(PendingRequest request);
+    void wait(PendingRequest request);
     bool isCoveredByActiveRequest(const PendingRequest& incoming) const;
     bool isAvailable() const;
     bool isPickedAddressDraft() const;
@@ -162,6 +159,7 @@ private:
     QString desiredTemplateAddressType() const;
     bool needsAutomaticReservation() const;
     void armPreferencesCallback();
+    void resumeWaiting();
     void handleWorkerDone(ActiveRun run, EnsureResult out);
     void handleWorkerFailure(ActiveRun run);
     bool failRequest(bool from_passphrase, bool suppress_unlock_prompt,
@@ -177,13 +175,14 @@ private:
 
     std::shared_ptr<WalletSession> m_session;
     WalletPreferences m_preferences;
+    WalletHistory* const m_history;
     QPointer<PaymentRequest> m_receiving_address;
     QPointer<PaymentRequest> m_draft_request;
     std::function<void()> m_on_security_changed;
     std::unique_ptr<execution::AsyncTask> m_reservation_task;
     std::vector<OutputType> m_supported_types;
 
-    std::optional<PendingRequest> m_waiting_prefs;
+    std::optional<PendingRequest> m_waiting; // for the preferences or the history
     std::optional<PendingRequest> m_queued;
     std::optional<ActiveRun> m_active_run;
     std::optional<RetryIntent> m_retry;

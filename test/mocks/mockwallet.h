@@ -252,6 +252,21 @@ public:
         return try_get_tx_status_fn ? try_get_tx_status_fn(txid, tx_status, num_blocks, block_time) : false;
     }
 
+    //! Follows from the functions above, and counts as a call to none of them.
+    interfaces::WalletTx getWalletTxDetails(const Txid& txid, interfaces::WalletTxStatus& tx_status, std::vector<std::string>&, std::vector<std::string>&,
+                                            bool& in_mempool, int& num_blocks) override
+    {
+        interfaces::WalletTx tx{};
+        if (get_wallet_tx_fn) tx = get_wallet_tx_fn(txid);
+        if (!tx.tx && get_wallet_txs_fn) {
+            for (const auto& known : get_wallet_txs_fn()) if (known.tx && known.tx->GetHash() == txid) tx = known;
+        }
+        int64_t block_time{0};
+        if (try_get_tx_status_fn) try_get_tx_status_fn(txid, tx_status, num_blocks, block_time);
+        in_mempool = tx_status.depth_in_main_chain == 0 && !tx_status.is_abandoned;
+        return tx;
+    }
+
     CAmount getBalance() override
     {
         ++calls.getBalance;

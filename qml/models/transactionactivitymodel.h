@@ -214,7 +214,6 @@ private:
     std::unique_ptr<execution::AsyncTask> m_read_task;
     quint64 m_generation{0};
     bool m_scheduled{false}, m_stopped{false}, m_loading{false};
-    bool m_request_rebuild_pending{false};
     QString m_load_error;
 };
 

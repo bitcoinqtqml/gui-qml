@@ -25,6 +25,7 @@
 #include <qml/models/sendrecipient.h>
 #include <qml/models/sendrecipientslistmodel.h>
 #include <qml/models/walletqmlmodel.h>
+#include <qml/wallethistory.h>
 #include <qml/models/walletqmlmodeltransaction.h>
 #include <script/descriptor.h>
 #include <script/signingprovider.h>
@@ -367,7 +368,10 @@ public:
             std::lock_guard lock{m_transaction_mutex};
             callback_snapshot = m_get_wallet_txs_fn;
         }
-        return callback_snapshot ? callback_snapshot() : std::set<interfaces::WalletTx>{};
+        auto txs = callback_snapshot ? callback_snapshot() : std::set<interfaces::WalletTx>{};
+        std::lock_guard lock{m_transaction_mutex};
+        for (const auto& tx : txs) m_transaction_details[tx.tx->GetHash()] = tx;
+        return txs;
     }
     void setTransactionDetails(const interfaces::WalletTx& tx)
     {
@@ -2092,6 +2096,8 @@ void WalletQmlModelTests::receivingAddressIsStableUntilRotatedOrPaid()
     incoming.vout.emplace_back(1, GetScriptForDestination(model->receivingAddress()->destination()));
     const auto payment = MakeIncomingPayment(incoming, {true});
     wallet->setWalletTxsFn([payment] { return std::set<interfaces::WalletTx>{payment}; });
+    wallet->setTransactionDetails(payment);
+    wallet->notifyTransactionChanged(payment.tx->GetHash(), CT_NEW);
     model->currentPaymentRequest()->setLabel("Too late");
     QVERIFY(!CommitReceivingPaymentRequestAndWait(*model));
     QVERIFY(model->receivingAddress()->paymentReceived());
@@ -3426,8 +3432,8 @@ void WalletQmlModelTests::paymentRequestTracksActualReceivedAmount()
         return std::set<interfaces::WalletTx>{first_payment, second_payment};
     });
 
-    model->reloadReceiveRequests();
-    QTRY_VERIFY(!model->receiveRequestReconciliationPending());
+    model->history()->reload();
+    QTRY_VERIFY(!model->history()->loading());
     QVERIFY(model->loadPaymentRequestDetail(id));
     QCOMPARE(model->detailPaymentRequest()->amount()->satoshi(), qint64{10000});
     QCOMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{341});
@@ -3438,8 +3444,8 @@ void WalletQmlModelTests::paymentRequestTracksActualReceivedAmount()
 
     // The receiving wallet has no replacement metadata on the original.
     wallet->setTransactionInMempool(first_payment.tx->GetHash(), false);
-    model->reloadReceiveRequests();
-    QTRY_VERIFY(!model->receiveRequestReconciliationPending());
+    model->history()->reload();
+    QTRY_VERIFY(!model->history()->loading());
     QVERIFY(model->loadPaymentRequestDetail(id));
     QCOMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{200});
 
@@ -3449,27 +3455,27 @@ void WalletQmlModelTests::paymentRequestTracksActualReceivedAmount()
     wallet->setWalletTxsFn([first_payment, second_payment] {
         return std::set<interfaces::WalletTx>{first_payment, second_payment};
     });
-    model->reloadReceiveRequests();
-    QTRY_VERIFY(!model->receiveRequestReconciliationPending());
+    model->history()->reload();
+    QTRY_VERIFY(!model->history()->loading());
     QVERIFY(model->loadPaymentRequestDetail(id));
     QCOMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{200});
     QCOMPARE(request->receivedAmountSatoshi(), qint64{200});
     QVERIFY(model->detailPaymentRequest()->paymentReceived());
     QVERIFY(model->detailPaymentRequest()->qrPayload().isEmpty());
     wallet->setTransactionDepth(first_payment.tx->GetHash(), 1);
-    model->reloadReceiveRequests();
-    QTRY_VERIFY(!model->receiveRequestReconciliationPending());
+    model->history()->reload();
+    QTRY_VERIFY(!model->history()->loading());
     QVERIFY(model->loadPaymentRequestDetail(id));
     QCOMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{341});
 
     wallet->setTransactionAbandoned(second_payment.tx->GetHash(), true);
-    model->reloadReceiveRequests();
-    QTRY_VERIFY(!model->receiveRequestReconciliationPending());
+    model->history()->reload();
+    QTRY_VERIFY(!model->history()->loading());
     QVERIFY(model->loadPaymentRequestDetail(id));
     QCOMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{141});
     wallet->setTransactionDepth(first_payment.tx->GetHash(), -1);
-    model->reloadReceiveRequests();
-    QTRY_VERIFY(!model->receiveRequestReconciliationPending());
+    model->history()->reload();
+    QTRY_VERIFY(!model->history()->loading());
     QVERIFY(model->loadPaymentRequestDetail(id));
     QCOMPARE(model->detailPaymentRequest()->receivedAmountSatoshi(), qint64{0});
     QVERIFY(model->detailPaymentRequest()->paymentReceived());
@@ -3554,21 +3560,20 @@ void WalletQmlModelTests::reconciliationBatchesActivityRebuilds()
     CMutableTransaction incoming;
     incoming.vout.emplace_back(100, GetScriptForDestination(DecodeDestination(VALID_MAINNET_ADDRESS.toStdString())));
     const auto payment = MakeIncomingPayment(incoming, {true});
-    wallet->setWalletTxsFn([payment] { return std::set<interfaces::WalletTx>{payment}; });
+    wallet->setTransactionDetails(payment);
     model.reloadReceiveRequests();
-    // Publish the saved entries, leaving their payment scan queued.
-    executor.drain();
-    QCoreApplication::sendPostedEvents();
     QVERIFY(model.receiveRequestReconciliationPending());
-    QVERIFY(executor.pending() > 0);
+    executor.drainWithGui();
+    QVERIFY(!model.receiveRequestReconciliationPending());
     QCOMPARE(activity->requestCount(), REQUEST_COUNT);
-    QVERIFY(activity->paymentRequestUri(QStringLiteral("1")).isEmpty());
+    QVERIFY(!activity->paymentRequestUri(QStringLiteral("1")).isEmpty());
     QSignalSpy rebuilt{activity, &TransactionActivityModel::detailSourceUpdated};
+    wallet->notifyTransactionChanged(payment.tx->GetHash(), CT_NEW);
     executor.drainWithGui();
     QVERIFY(!model.receiveRequestReconciliationPending());
     QVERIFY(model.receiveRequests()->entryById(QStringLiteral("1"))->payment_received);
-    QTRY_COMPARE(rebuilt.size(), 1);
-    QCOMPARE(activity->requestCount(), REQUEST_COUNT);
+    // Once for the transaction and once for all requests together.
+    QVERIFY(rebuilt.size() <= 2);
     QVERIFY(activity->index(0).data(TransactionActivityModel::PaymentRequestsRole)
         .toList().first().toMap().value("paymentReceived").toBool());
     QVERIFY(activity->paymentRequestUri(QStringLiteral("1")).isEmpty());
@@ -3597,13 +3602,13 @@ void WalletQmlModelTests::openingRequestRemainsResponsiveDuringLargeHistoryScan(
     }
     QSemaphore scan_gate;
     std::atomic<bool> scan_started{false};
+    std::atomic<int> history_reads{0};
     wallet->setWalletTxsFn([&] {
         scan_started = true;
+        ++history_reads;
         scan_gate.tryAcquire(1, 10'000);
         return history;
     });
-    std::atomic<int> history_reads{0};
-    auto* wallet_view = wallet.get();
     TestWalletSession ws{std::move(wallet)};
     WalletQmlModel model{ws.session};
     const auto drain_before_fixture_destruction = qScopeGuard([&] {
@@ -3622,14 +3627,13 @@ void WalletQmlModelTests::openingRequestRemainsResponsiveDuringLargeHistoryScan(
     QTRY_VERIFY_WITH_TIMEOUT(!model.receiveRequestReconciliationPending(), 20'000);
     QCOMPARE(model.detailPaymentRequest()->receivedAmountSatoshi(), qint64{HISTORY_SIZE});
 
-    wallet_view->setWalletTxsFn([&] {
-        ++history_reads;
-        return history;
-    });
     timer.restart();
     QVERIFY(UpdatePaymentRequestAndWait(model, QStringLiteral("1"), 0, {}, {}, QStringLiteral("Private note")));
     QVERIFY2(timer.elapsed() < 250, "Editing a saved request blocked on wallet history");
-    QCOMPARE(history_reads.load(), 0);
+    // Requests, Receive and Addresses share the one read.
+    model.receiveAddress()->setActive(true);
+    QTRY_VERIFY(!model.receivingAddress()->address().isEmpty());
+    QCOMPARE(history_reads.load(), 1);
 }
 
 void WalletQmlModelTests::requestDetailEditsPreserveReceiveDraft()
@@ -3740,6 +3744,9 @@ void WalletQmlModelTests::paidPickedAddressStaysWithItsDraft()
     tx.vout.emplace_back(100'000, GetScriptForDestination(picked));
     const interfaces::WalletTx payment{MakeIncomingPayment(tx, {true})};
     wallet->setWalletTxsFn([payment] { return std::set<interfaces::WalletTx>{payment}; });
+    wallet->setTransactionDetails(payment);
+    wallet->notifyTransactionChanged(payment.tx->GetHash(), CT_NEW);
+    QTRY_VERIFY(model->receivingAddress()->paymentReceived());
 
     // Refreshing Receive keeps the draft on the picked address, and the
     // paid address still cannot be saved as a new request.

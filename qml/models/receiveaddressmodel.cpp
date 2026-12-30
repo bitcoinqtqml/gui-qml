@@ -39,21 +39,9 @@ QString OutputTypeDescription(OutputType type)
 
 } // namespace
 
-bool ReceiveAddressModel::TxPaysAddress(const interfaces::WalletTx& tx, const QString& target_address)
-{
-    if (!tx.tx || target_address.isEmpty()) return false;
-    for (size_t i = 0; i < tx.tx->vout.size(); ++i) {
-        const auto& output = tx.tx->vout[i];
-        if (output.nValue <= 0 || i >= tx.txout_is_mine.size() || !tx.txout_is_mine[i]) continue;
-        CTxDestination destination;
-        if (!ExtractDestination(output.scriptPubKey, destination)) continue;
-        if (QString::fromStdString(EncodeDestination(destination)) == target_address) return true;
-    }
-    return false;
-}
-
 ReceiveAddressModel::ReceiveAddressModel(std::shared_ptr<WalletSession> session,
                                          WalletPreferences preferences,
+                                         WalletHistory* history,
                                          PaymentRequest* receiving_address,
                                          PaymentRequest* draft_request,
                                          std::function<void()> on_security_changed,
@@ -61,6 +49,7 @@ ReceiveAddressModel::ReceiveAddressModel(std::shared_ptr<WalletSession> session,
     : QObject(parent)
     , m_session(std::move(session))
     , m_preferences(std::move(preferences))
+    , m_history(history)
     , m_receiving_address(receiving_address)
     , m_draft_request(draft_request)
     , m_on_security_changed(std::move(on_security_changed))
@@ -74,6 +63,10 @@ ReceiveAddressModel::ReceiveAddressModel(std::shared_ptr<WalletSession> session,
     } else {
         m_available = false;
     }
+
+    connect(m_history, &WalletHistory::stateChanged, this, [this] {
+        if (m_waiting && !m_history->loading()) resumeWaiting();
+    });
 
     if (m_receiving_address) {
         connect(m_receiving_address, &PaymentRequest::addressChanged, this, &ReceiveAddressModel::addressChanged);
@@ -140,9 +133,9 @@ void ReceiveAddressModel::setActive(bool active)
 
     // A hidden page must not start a pending automatic reservation or keep an
     // unlock prompt active while hidden.
-    if (m_waiting_prefs && !m_waiting_prefs->is_explicit) {
-        ClearPassphrase(m_waiting_prefs->passphrase);
-        m_waiting_prefs.reset();
+    if (m_waiting && !m_waiting->is_explicit) {
+        ClearPassphrase(m_waiting->passphrase);
+        m_waiting.reset();
         if (!m_task_running) {
             setState(hasUsableAddress() ? Status::Ready : Status::Idle, {}, {});
         }
@@ -350,6 +343,7 @@ bool ReceiveAddressModel::ensureAddressWithPassphrase(const QString& passphrase,
 
 bool ReceiveAddressModel::retry()
 {
+    if (m_history->failed()) m_history->reload();
     m_awaiting_user_action = false;
     if (m_retry) {
         const RetryIntent intent = *m_retry;
@@ -450,7 +444,7 @@ bool ReceiveAddressModel::needsAutomaticReservation() const
 void ReceiveAddressModel::evaluate()
 {
     if (m_suppress_evaluation || !needsAutomaticReservation()) return;
-    if (m_task_running || m_waiting_prefs) return;
+    if (m_task_running || m_waiting) return;
     submitRequest(PendingRequest{
         std::nullopt,
         /*next=*/false,
@@ -462,9 +456,9 @@ void ReceiveAddressModel::evaluate()
 
 void ReceiveAddressModel::clearPendingRequests()
 {
-    if (m_waiting_prefs) {
-        ClearPassphrase(m_waiting_prefs->passphrase);
-        m_waiting_prefs.reset();
+    if (m_waiting) {
+        ClearPassphrase(m_waiting->passphrase);
+        m_waiting.reset();
     }
     if (m_queued) {
         ClearPassphrase(m_queued->passphrase);
@@ -572,10 +566,10 @@ bool ReceiveAddressModel::submitRequest(PendingRequest request)
         return true;
     }
 
-    if (m_waiting_prefs) {
-        MergeInto(*m_waiting_prefs, std::move(request));
-        PendingRequest merged = std::move(*m_waiting_prefs);
-        m_waiting_prefs.reset();
+    if (m_waiting) {
+        MergeInto(*m_waiting, std::move(request));
+        PendingRequest merged = std::move(*m_waiting);
+        m_waiting.reset();
         return dispatchRequest(std::move(merged));
     }
 
@@ -591,24 +585,36 @@ void ReceiveAddressModel::armPreferencesCallback()
     m_preferences.whenReady([guard, wait_gen] {
         if (!guard || wait_gen != guard->m_generation) return;
         guard->m_prefs_callback_armed = false;
-        if (guard->m_stopping || !guard->isAvailable() || guard->m_paused) {
-            return;
-        }
-        if (guard->m_waiting_prefs) {
-            PendingRequest pending = std::move(*guard->m_waiting_prefs);
-            guard->m_waiting_prefs.reset();
-            if (!pending.is_explicit && !guard->m_active) {
-                ClearPassphrase(pending.passphrase);
-                if (!guard->m_task_running) {
-                    guard->setState(guard->hasUsableAddress() ? Status::Ready : Status::Idle, {}, {});
-                }
-                return;
-            }
-            guard->dispatchRequest(std::move(pending));
-            return;
-        }
-        guard->evaluate();
+        guard->resumeWaiting();
     });
+}
+
+void ReceiveAddressModel::resumeWaiting()
+{
+    if (m_stopping || !isAvailable() || m_paused) {
+        return;
+    }
+    if (m_waiting) {
+        PendingRequest pending = std::move(*m_waiting);
+        m_waiting.reset();
+        if (!pending.is_explicit && !needsAutomaticReservation()) {
+            ClearPassphrase(pending.passphrase);
+            if (!m_task_running) {
+                setState(hasUsableAddress() ? Status::Ready : Status::Idle, {}, {});
+            }
+            return;
+        }
+        dispatchRequest(std::move(pending));
+        return;
+    }
+    evaluate();
+}
+
+void ReceiveAddressModel::wait(PendingRequest request)
+{
+    m_waiting = std::move(request);
+    m_retry = RetryIntent{m_waiting->next, m_waiting->address_type, m_waiting->persist_preferred_type};
+    setState(m_waiting->passphrase.has_value() ? Status::Unlocking : Status::Pending, {}, {});
 }
 
 bool ReceiveAddressModel::dispatchRequest(PendingRequest request)
@@ -635,11 +641,23 @@ bool ReceiveAddressModel::dispatchRequest(PendingRequest request)
     const bool needs_preferences = !m_preferences.isReady()
         && (request.address_type.isEmpty() || (current_address.isEmpty() && !request.next));
     if (needs_preferences) {
-        m_waiting_prefs = std::move(request);
-        m_retry = RetryIntent{m_waiting_prefs->next, m_waiting_prefs->address_type, m_waiting_prefs->persist_preferred_type};
-        setState(m_waiting_prefs->passphrase.has_value() ? Status::Unlocking : Status::Pending, {}, {});
+        wait(std::move(request));
         armPreferencesCallback();
         return true;
+    }
+
+    // An address that was paid is never shown again (#1042).
+    const QString kept_address = request.next ? QString{} : current_address.isEmpty() ? m_preferences.reservedReceiveAddress() : current_address;
+    // A saved one is only shown again when no announced payment is left to read.
+    const bool payments_known = current_address.isEmpty() ? m_history->settled() : m_history->loaded();
+    if (!kept_address.isEmpty() && !current_paid && !payments_known) {
+        if (!m_history->failed()) {
+            wait(std::move(request));
+            return true;
+        }
+        const RetryIntent retry{request.next, request.address_type, request.persist_preferred_type};
+        ClearPassphrase(request.passphrase);
+        return failRequest(from_passphrase, /*suppress_unlock_prompt=*/false, retry.next, retry.address_type, retry.persist_preferred_type);
     }
 
     const QString type = request.address_type.isEmpty() ? defaultAddressType() : request.address_type;
@@ -653,6 +671,8 @@ bool ReceiveAddressModel::dispatchRequest(PendingRequest request)
     }
 
     const QString persisted_address = m_preferences.reservedReceiveAddress();
+    const bool current_was_paid = current_paid || m_history->paid(current_address);
+    const bool persisted_was_paid = m_history->paid(persisted_address);
     const bool explicit_type = !request.address_type.isEmpty();
     const bool next = request.next;
     auto secure_pass = request.passphrase
@@ -681,8 +701,8 @@ bool ReceiveAddressModel::dispatchRequest(PendingRequest request)
     const bool started = m_session->run(
         *m_reservation_task,
         [secure_pass, next, type, explicit_type, output_type = *parsed,
-         current_address, current_dest, current_paid, draft_uses_receiving,
-         persisted_address](interfaces::Wallet& wallet) mutable -> EnsureResult {
+         current_address, current_dest, current_was_paid, draft_uses_receiving,
+         persisted_address, persisted_was_paid](interfaces::Wallet& wallet) mutable -> EnsureResult {
             EnsureResult out;
             out.type = type;
             bool relock{false};
@@ -712,16 +732,8 @@ bool ReceiveAddressModel::dispatchRequest(PendingRequest request)
                         out.restored = true;
                     }
                 }
-                bool paid = current_paid;
+                const bool paid = out.restored ? persisted_was_paid : current_was_paid;
                 if (!active_address.isEmpty()) {
-                    if (!paid) {
-                        for (const auto& tx : wallet.getWalletTxs()) {
-                            if (TxPaysAddress(tx, active_address)) {
-                                paid = true;
-                                break;
-                            }
-                        }
-                    }
                     const bool same_type = !explicit_type || QmlUtil::OutputTypeIdFromDestination(active_dest) == type;
                     if ((!next && !paid && same_type) || (!next && !explicit_type && draft_uses_receiving)) {
                         out.ok = true;
@@ -779,6 +791,17 @@ void ReceiveAddressModel::handleWorkerDone(ActiveRun run, EnsureResult out)
     }
 
     const bool stale = (run.generation != m_generation);
+    if (!stale && out.ok && out.restored && !out.generated
+        && (!m_history->settled() || m_history->paid(QString::fromStdString(EncodeDestination(*out.destination))))) {
+        // The saved address may have been paid while it was being restored. It
+        // isn't shown, and what asked for it starts over.
+        PendingRequest again{std::nullopt, run.next, run.explicit_address_type, run.is_explicit, run.persist_preferred_type};
+        if (m_queued) MergeInto(again, std::move(*m_queued));
+        m_queued.reset();
+        m_waiting = std::move(again);
+        resumeWaiting();
+        return;
+    }
     if (!stale) {
         const bool protect_picked = !run.is_explicit && isPickedAddressDraft();
         if (out.ok && out.generated && !protect_picked) {

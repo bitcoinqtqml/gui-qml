@@ -53,17 +53,7 @@ TransactionActivityModel::TransactionActivityModel(WalletQmlModel* wallet_model)
         schedule();
     });
     connect(wallet_model->receiveRequests(), &ReceiveRequestHistoryModel::entriesChanged, this, [this] {
-        if (m_stopped) return;
-        if (!m_wallet_model->receiveRequestReconciliationApplying()) {
-            if (!m_request_rebuild_pending) rebuildRows();
-            return;
-        }
-        if (m_request_rebuild_pending) return;
-        m_request_rebuild_pending = true;
-        QTimer::singleShot(0, this, [this] {
-            m_request_rebuild_pending = false;
-            if (!m_stopped) rebuildRows();
-        });
+        if (!m_stopped) rebuildRows();
     });
     connect(wallet_model, &WalletQmlModel::displayUnitChanged, this, &TransactionActivityModel::setDisplayUnit);
     connect(wallet_model, &WalletQmlModel::walletUnloaded, this, &TransactionActivityModel::stop);

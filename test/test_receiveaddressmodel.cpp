@@ -51,10 +51,16 @@ CTxDestination MakeDestination(OutputType type)
 interfaces::WalletTx MakePaymentTo(const CTxDestination& dest)
 {
     CMutableTransaction mtx;
+    mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
     mtx.vout.emplace_back(10'000, GetScriptForDestination(dest));
-    interfaces::WalletTx tx;
+    interfaces::WalletTx tx{};
     tx.tx = MakeTransactionRef(std::move(mtx));
     tx.txout_is_mine = {true};
+    tx.txout_address = {dest};
+    tx.txout_address_is_mine = {true};
+    tx.txout_is_change = {false};
+    tx.txin_is_mine = {false};
+    tx.credit = 10'000;
     return tx;
 }
 
@@ -66,6 +72,7 @@ public:
     bool fail_generation{false};
     bool throw_on_generation{false};
     bool has_saved_address{false};
+    bool fail_history{false};
     std::string expected_passphrase{"correct-pass"};
     std::atomic_int get_new_destination_calls{0};
     std::atomic_int unlock_calls{0};
@@ -102,7 +109,19 @@ public:
         if (purpose) *purpose = wallet::AddressPurpose::RECEIVE;
         return true;
     }
-    std::set<interfaces::WalletTx> getWalletTxs() override { return txs; }
+    std::set<interfaces::WalletTx> getWalletTxs() override
+    {
+        if (fail_history) throw std::runtime_error("wallet read failed");
+        return txs;
+    }
+    interfaces::WalletTx getWalletTxDetails(const Txid& txid, interfaces::WalletTxStatus&, std::vector<std::string>&,
+                                            std::vector<std::string>&, bool&, int&) override
+    {
+        for (const auto& tx : txs) {
+            if (tx.tx->GetHash() == txid) return tx;
+        }
+        return {};
+    }
     util::Result<CTxDestination> getNewDestination(const OutputType type, const std::string&) override
     {
         ++get_new_destination_calls;
@@ -178,7 +197,9 @@ private Q_SLOTS:
             auto session = WalletSession::Create(wallet_exec, std::move(fake));
             PaymentRequest receiving;
             PaymentRequest draft;
-            ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &receiving, &draft};
+            WalletHistory history{session};
+            history.start();
+            ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &history, &receiving, &draft};
             wallet_exec.drain();
             QCoreApplication::processEvents();
 
@@ -229,7 +250,9 @@ private Q_SLOTS:
             auto session = WalletSession::Create(wallet_exec, std::move(fake));
             PaymentRequest receiving;
             PaymentRequest draft;
-            ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &receiving, &draft};
+            WalletHistory history{session};
+            history.start();
+            ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &history, &receiving, &draft};
             wallet_exec.drain();
             prefs_exec.drain();
             QCoreApplication::processEvents();
@@ -268,7 +291,9 @@ private Q_SLOTS:
             auto session = WalletSession::Create(wallet_exec, std::move(fake));
             PaymentRequest receiving;
             PaymentRequest draft;
-            ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &receiving, &draft};
+            WalletHistory history{session};
+            history.start();
+            ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &history, &receiving, &draft};
             wallet_exec.drain();
             QCoreApplication::processEvents();
 
@@ -292,6 +317,145 @@ private Q_SLOTS:
         }
     }
 
+    void savedAddressWaitsForTheHistory()
+    {
+        TempReceiveSettings settings;
+        const CTxDestination saved_dest = MakeDestination(OutputType::BECH32);
+        const QString saved_addr = QString::fromStdString(EncodeDestination(saved_dest));
+        QSettings{}.setValue(settings.reservation_key, saved_addr);
+        ManualExecutor wallet_exec, prefs_exec;
+        PreferencesStore store{prefs_exec};
+        auto fake = std::make_unique<FakeReceiveWallet>();
+        auto* wallet = fake.get();
+        wallet->has_saved_address = true;
+        wallet->fail_history = true;
+        auto session = WalletSession::Create(wallet_exec, std::move(fake));
+        PaymentRequest receiving, draft;
+        WalletHistory history{session};
+        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &history, &receiving, &draft};
+        prefs_exec.drainWithGui();
+        wallet_exec.drainWithGui();
+        history.start();
+
+        // Whether the address was paid is not known yet, so it is not shown.
+        model.setActive(true);
+        QCOMPARE(model.status(), ReceiveAddressModel::Status::Pending);
+        QVERIFY(model.address().isEmpty());
+        wallet_exec.drainWithGui();
+        QCOMPARE(model.status(), ReceiveAddressModel::Status::Error);
+        QVERIFY(model.address().isEmpty());
+
+        wallet->fail_history = false;
+        QVERIFY(model.retry());
+        QCOMPARE(model.status(), ReceiveAddressModel::Status::Pending);
+        wallet_exec.drainWithGui();
+        QCOMPARE(model.address(), saved_addr);
+        QCOMPARE(wallet->get_new_destination_calls.load(), 0);
+
+        model.stop();
+        history.stop();
+        session->close();
+        wallet_exec.drainWithGui();
+        prefs_exec.drainWithGui();
+    }
+
+    void paymentWhileTheSavedAddressIsRestored_data()
+    {
+        QTest::addColumn<bool>("announced_first");
+        QTest::addColumn<QString>("meanwhile");
+        for (const bool first : {true, false}) {
+            for (const char* meanwhile : {"nothing else", "type chosen", "page left", "request opened", "address picked"}) {
+                QTest::addRow("announced %s, %s", first ? "before" : "during", meanwhile) << first << QString::fromLatin1(meanwhile);
+            }
+        }
+    }
+
+    void paymentWhileTheSavedAddressIsRestored()
+    {
+        QFETCH(bool, announced_first);
+        QFETCH(QString, meanwhile);
+        TempReceiveSettings settings;
+        const CTxDestination saved_dest = MakeDestination(OutputType::BECH32);
+        const QString saved_addr = QString::fromStdString(EncodeDestination(saved_dest));
+        QSettings{}.setValue(settings.reservation_key, saved_addr);
+        ManualExecutor wallet_exec, prefs_exec;
+        PreferencesStore store{prefs_exec};
+        auto fake = std::make_unique<FakeReceiveWallet>();
+        auto* wallet = fake.get();
+        wallet->has_saved_address = true;
+        auto session = WalletSession::Create(wallet_exec, std::move(fake));
+        PaymentRequest receiving, draft;
+        WalletHistory history{session};
+        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &history, &receiving, &draft};
+        // The wallet model does this for the address that Receive holds.
+        connect(&history, &WalletHistory::changed, &model, [&] {
+            if (history.paid(model.address())) model.markAddressPaid(model.address());
+        });
+        bool saved_shown{false};
+        connect(&model, &ReceiveAddressModel::addressChanged, &model, [&] { saved_shown |= model.address() == saved_addr; });
+        history.start();
+        prefs_exec.drainWithGui();
+        wallet_exec.drainWithGui();
+        QVERIFY(history.settled());
+        QVERIFY(!history.paid(saved_addr));
+
+        const auto payment = MakePaymentTo(saved_dest);
+        const auto announce = [&] {
+            wallet->txs.insert(payment);
+            history.transactionChanged(QString::fromStdString(payment.tx->GetHash().ToString()));
+        };
+        if (announced_first) announce();
+        if (meanwhile == "type chosen") {
+            QVERIFY(model.selectAddressType(QStringLiteral("bech32")));
+        } else {
+            model.setActive(true);
+        }
+        if (!announced_first) announce();
+        QCOMPARE(model.status(), ReceiveAddressModel::Status::Pending);
+        QVERIFY(wallet_exec.step());
+        QVERIFY(model.address().isEmpty());
+
+        const CTxDestination picked_dest = MakeDestination(OutputType::BECH32);
+        if (meanwhile == "page left") model.setActive(false);
+        if (meanwhile == "request opened") draft.setId(1);
+        if (meanwhile == "address picked") {
+            draft.setDestination(picked_dest);
+            model.setPickedAddress(picked_dest);
+        }
+        wallet_exec.drainWithGui();
+        QVERIFY(history.paid(saved_addr));
+        QVERIFY(!saved_shown);
+        QVERIFY(!model.busy());
+
+        if (meanwhile == "address picked") {
+            QCOMPARE(model.address(), QString::fromStdString(EncodeDestination(picked_dest)));
+            QCOMPARE(wallet->get_new_destination_calls.load(), 0);
+        } else {
+            if (meanwhile == "page left" || meanwhile == "request opened") {
+                // Nothing needs an address until Receive is back.
+                QCOMPARE(wallet->get_new_destination_calls.load(), 0);
+                QVERIFY(model.address().isEmpty());
+                model.setActive(true);
+                draft.clear();
+                wallet_exec.drainWithGui();
+            }
+            QCOMPARE(wallet->get_new_destination_calls.load(), 1);
+            QVERIFY(model.hasUsableAddress());
+            QVERIFY(!saved_shown);
+        }
+        if (meanwhile == "type chosen") {
+            QCOMPARE(wallet->generated_types, std::vector<OutputType>{OutputType::BECH32});
+            QCOMPARE(model.defaultAddressType(), QStringLiteral("bech32"));
+        }
+        QCOMPARE(model.status(), ReceiveAddressModel::Status::Ready);
+
+        model.stop();
+        history.stop();
+        session->close();
+        wallet_exec.drainWithGui();
+        prefs_exec.drainWithGui();
+    }
+
     void repeatedActivationDuringReservationGeneratesOnce()
     {
         TempReceiveSettings settings;
@@ -303,7 +467,9 @@ private Q_SLOTS:
         auto session = WalletSession::Create(wallet_exec, std::move(fake));
         PaymentRequest receiving;
         PaymentRequest draft;
-        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &receiving, &draft};
+        WalletHistory history{session};
+        history.start();
+        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &history, &receiving, &draft};
         wallet_exec.drain();
         prefs_exec.drain();
         QCoreApplication::processEvents();
@@ -354,7 +520,9 @@ private Q_SLOTS:
         auto session = WalletSession::Create(wallet_exec, std::move(fake));
         PaymentRequest receiving;
         PaymentRequest draft;
-        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &receiving, &draft};
+        WalletHistory history{session};
+        history.start();
+        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &history, &receiving, &draft};
         wallet_exec.drain();
         prefs_exec.drain();
         QCoreApplication::processEvents();
@@ -433,7 +601,9 @@ private Q_SLOTS:
         auto session = WalletSession::Create(wallet_exec, std::move(fake));
         PaymentRequest receiving;
         PaymentRequest draft;
-        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &receiving, &draft};
+        WalletHistory history{session};
+        history.start();
+        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &history, &receiving, &draft};
         wallet_exec.drain();
         prefs_exec.drain();
         QCoreApplication::processEvents();
@@ -515,7 +685,9 @@ private Q_SLOTS:
         auto session = WalletSession::Create(wallet_exec, std::move(fake));
         PaymentRequest receiving;
         PaymentRequest draft;
-        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &receiving, &draft};
+        WalletHistory history{session};
+        history.start();
+        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &history, &receiving, &draft};
         wallet_exec.drain();
         prefs_exec.drain();
         QCoreApplication::processEvents();
@@ -614,7 +786,9 @@ private Q_SLOTS:
         auto session = WalletSession::Create(wallet_exec, std::move(fake));
         PaymentRequest receiving;
         PaymentRequest draft;
-        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &receiving, &draft};
+        WalletHistory history{session};
+        history.start();
+        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &history, &receiving, &draft};
         wallet_exec.drain();
         prefs_exec.drain();
         QCoreApplication::processEvents();
@@ -699,7 +873,9 @@ private Q_SLOTS:
         auto session = WalletSession::Create(wallet_exec, std::move(fake));
         PaymentRequest receiving;
         PaymentRequest draft;
-        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &receiving, &draft};
+        WalletHistory history{session};
+        history.start();
+        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &history, &receiving, &draft};
         wallet_exec.drain();
         prefs_exec.drain();
         QCoreApplication::processEvents();
@@ -752,7 +928,9 @@ private Q_SLOTS:
         auto session = WalletSession::Create(wallet_exec, std::move(fake));
         PaymentRequest receiving;
         PaymentRequest draft;
-        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &receiving, &draft};
+        WalletHistory history{session};
+        history.start();
+        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &history, &receiving, &draft};
         wallet_exec.drain();
         prefs_exec.drain();
         QCoreApplication::processEvents();
@@ -795,7 +973,9 @@ private Q_SLOTS:
         auto session = WalletSession::Create(wallet_exec, std::move(fake));
         PaymentRequest receiving;
         PaymentRequest draft;
-        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &receiving, &draft};
+        WalletHistory history{session};
+        history.start();
+        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &history, &receiving, &draft};
         wallet_exec.drain();
         prefs_exec.drain();
         QCoreApplication::processEvents();

@@ -23,6 +23,7 @@
 #include <qml/models/walletsecuritymodel.h>
 #include <qml/nodesession.h>
 #include <qml/paymentdraft.h>
+#include <qml/wallethistory.h>
 #include <qml/walletsession.h>
 
 #include <consensus/amount.h>
@@ -171,9 +172,9 @@ public:
     Q_INVOKABLE bool ensureReceivingAddressWithPassphrase(const QString& passphrase, bool next = false, const QString& address_type = {});
     Q_INVOKABLE bool commitReceivingPaymentRequest();
     PaymentRequest* detailPaymentRequest() const { return m_detail_payment_request; }
+    WalletHistory* history() const { return m_history; }
     ReceiveRequestHistoryModel* receiveRequests() const { return m_receive_requests; }
-    bool receiveRequestReconciliationPending() const { return m_receive_reconciliation_pending || m_receive_reconciliation_applying; }
-    bool receiveRequestReconciliationApplying() const { return m_receive_reconciliation_applying; }
+    bool receiveRequestReconciliationPending() const { return m_receive_reconciliation_pending; }
     bool sendDraftSweepsWallet() const;
     bool hasSendDraft() const;
     Q_INVOKABLE bool editCurrentPsbtReplacesDraft() const;
@@ -331,14 +332,13 @@ private:
     void resetDraftFeeOverrides();
     WalletPayment::Request paymentRequest() const;
     bool commitPaymentRequestInternal(std::optional<SecureString> passphrase, bool from_receiving);
-    void refreshReceiveRequestPayments();
-    void removeReceiveRequestPayment(const Txid& txid);
-    void handleReceiveTransactionUpdate(const Txid& id, ChangeType change,
-                                        std::optional<quint64> notification_generation);
-    bool hasPendingTransactionNotifications() const;
-    void pollUnconfirmedReceiveRequestPayments();
-    void updateReceivePaymentPollTimer();
-    CAmount receivedPaymentRequestAmount(const QString& address) const;
+    void updateReceiveRequestReconciliationPending();
+    void historyChanged(const WalletHistory::Change& change);
+    void markPaidRequests(const QSet<QString>& addresses);
+    //! A payment may have arrived that is not in the history yet.
+    bool hasUnreadPayments() const;
+    void handleTransactionChanged(const Txid& id, ChangeType change,
+                                  std::optional<quint64> notification_generation);
     void updateReceivedPaymentRequestAmounts();
     void applyPersistedPaymentRequestNoteUpdates(const std::vector<QmlRecentRequestEntry>& updated_entries);
     void setSettingsError(const QString& error);
@@ -348,6 +348,7 @@ private:
 
     std::shared_ptr<WalletSession> m_session;
     WalletPreferences m_preferences;
+    WalletHistory* m_history{nullptr};
     std::unique_ptr<execution::AsyncTask> m_balance_task;
     std::unique_ptr<execution::AsyncTask> m_fee_estimate_task;
     std::unique_ptr<execution::AsyncTask> m_receive_reload_task;
@@ -382,19 +383,8 @@ private:
     ReceiveAddressModel* m_receive_address_model{nullptr};
     PaymentRequest* m_detail_payment_request{nullptr};
     ReceiveRequestHistoryModel* m_receive_requests{nullptr};
-    // Derived from wallet transactions, rebuilt on load and replaced per txid on updates.
-    std::map<Txid, std::map<QString, CAmount>> m_receive_request_payments;
-    std::map<QString, CAmount> m_receive_request_totals;
-    std::map<QString, std::set<Txid>> m_receive_request_txids_by_address;
-    std::set<Txid> m_receive_request_unconfirmed_txids;
-    QTimer m_receive_payment_poll_timer;
-    bool m_receive_payment_poll_pending{false};
-    quint64 m_receive_payment_revision{0};
-    QSet<QString> m_receive_request_addresses;
+    bool m_receive_requests_loading{false};
     bool m_receive_reconciliation_pending{false};
-    bool m_receive_reconciliation_applying{false};
-    bool m_receive_reconciliation_requested{false};
-    int m_pending_tx_reconciliations{0};
     wallet::CCoinControl m_coin_control;
     QPointer<SendRecipient> m_maximum_recipient;
     QMetaObject::Connection m_maximum_amount_connection;

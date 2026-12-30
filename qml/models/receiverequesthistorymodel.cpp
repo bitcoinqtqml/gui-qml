@@ -215,6 +215,21 @@ void ReceiveRequestHistoryModel::prependOrReplace(const QmlRecentRequestEntry& e
     Q_EMIT entriesChanged();
 }
 
+void ReceiveRequestHistoryModel::replace(const std::vector<QmlRecentRequestEntry>& entries)
+{
+    int first{count()}, last{-1};
+    for (const auto& entry : entries) {
+        const int row = indexOfId(entry.id);
+        if (row < 0) continue;
+        m_entries[row] = entry;
+        first = std::min(first, row);
+        last = std::max(last, row);
+    }
+    if (last < 0) return;
+    Q_EMIT dataChanged(index(first), index(last));
+    Q_EMIT entriesChanged();
+}
+
 bool ReceiveRequestHistoryModel::removeByRequestId(const QString& request_id)
 {
     bool ok{false};
