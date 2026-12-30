@@ -106,26 +106,39 @@ TestCase {
     }
 
     function test_file_import_holds_incoming_requests_until_completion() {
+        testSendRecipient.address.setAddress("")
         const page = makeVisibleSendPage()
         const sendPage = findChild(page, "walletSendPage")
+        const statusText = findChild(page, "sendPaymentRequestStatusText")
+        verify(statusText !== null)
         sendPage.applyPaymentRequestFromFile("request.txt")
         compare(page.paymentRequestReady, false)
-        compare(page.recipient.address.address, "bcrt1qsendtoaddress")
+        compare(statusText.visible, true)
+        compare(statusText.text, "Reading payment request…")
+        compare(page.recipient.address.address, "")
         page.fileImport.complete(BitcoinUri.parseBitcoinUri("bitcoin:bcrt1qfile"))
         compare(page.recipient.address.address, "bcrt1qfile")
+        compare(statusText.visible, false)
         compare(page.paymentRequestReady, true)
 
         sendPage.applyPaymentRequestFromFile("missing.txt")
+        compare(statusText.visible, true)
+        compare(statusText.text, "Reading payment request…")
         page.fileImport.complete({success: false, error: "Missing file"})
         compare(sendPage.paymentRequestStatus, "Missing file")
         compare(sendPage.paymentRequestIsError, true)
+        compare(statusText.visible, true)
+        compare(statusText.text, "Missing file")
         compare(page.recipient.address.address, "bcrt1qfile")
         compare(page.paymentRequestReady, true)
     }
 
     function test_file_import_cannot_overwrite_newer_input() {
+        testSendRecipient.address.setAddress("")
         const page = makeVisibleSendPage()
         const sendPage = findChild(page, "walletSendPage")
+        const statusText = findChild(page, "sendPaymentRequestStatusText")
+        const overwritePopup = findChild(page, "sendPaymentUriOverwritePopup")
         const staleResult = BitcoinUri.parseBitcoinUri("bitcoin:bcrt1qstale?amount=0.09&label=stale")
 
         // Unrelated coin list growth refreshes fee estimates without cancelling a pending file read.
@@ -133,6 +146,7 @@ TestCase {
         const draftRevisionBeforeCoinRefresh = page.draftRevision
         sendPage.applyPaymentRequestFromFile("survives-coin-refresh.txt")
         verify(page.fileImport.pending)
+        compare(statusText.visible, true)
         testCoinsListModel.prependCoinForTest()
         verify(testWalletModel.scheduleFeeEstimatesCalls > feeCallsBeforeCoinRefresh)
         compare(page.draftRevision, draftRevisionBeforeCoinRefresh)
@@ -141,11 +155,14 @@ TestCase {
         compare(page.recipient.address.address, "bcrt1qrefreshed")
         compare(page.recipient.amount.satoshi, 2000000)
 
-        // Genuine draft edits cancel the pending read and prevent stale results from overwriting them.
+        // Genuine draft edits cancel the pending read, hide the pending status,
+        // and prevent stale results from overwriting them.
         sendPage.applyPaymentRequestFromFile("note-edit.txt")
         verify(page.fileImport.pending)
+        compare(statusText.visible, true)
         page.recipient.label = "private note"
         verify(!page.fileImport.pending)
+        compare(statusText.visible, false)
         page.fileImport.complete(staleResult)
         compare(page.recipient.address.address, "bcrt1qrefreshed")
         compare(page.recipient.label, "private note")
@@ -177,6 +194,9 @@ TestCase {
         verify(page.fileImport.pending)
         sendPage.applyPaymentRequestFromText("bitcoin:bcrt1qnewer", "drag and drop")
         verify(!page.fileImport.pending)
+        tryCompare(overwritePopup, "opened", true)
+        findChild(overwritePopup.contentItem, "sendPaymentUriOverwriteConfirmButton").clicked()
+        tryCompare(overwritePopup, "opened", false)
         page.fileImport.complete(staleResult)
         compare(page.recipient.address.address, "bcrt1qnewer")
 
@@ -189,6 +209,104 @@ TestCase {
         verify(page.fileImport.pending)
         page.wallet = null
         verify(!page.fileImport.pending)
+    }
+
+    function test_drop_and_manual_import_confirm_before_overwriting() {
+        testSendRecipient.address.setAddress("bcrt1qexisting")
+        testSendRecipient.amount.satoshi = 70000000
+        testSendRecipient.label = "Existing note"
+        const page = makeVisibleSendPage()
+        const sendPage = findChild(page, "walletSendPage")
+        const overwritePopup = findChild(page, "sendPaymentUriOverwritePopup")
+        verify(overwritePopup !== null)
+
+        // Dropped payment file conflicts with populated address and amount.
+        sendPage.applyPaymentRequestFromFile("other.txt")
+        page.fileImport.complete(BitcoinUri.parseBitcoinUri("bitcoin:bcrt1qfileother?amount=0.01"))
+        tryCompare(overwritePopup, "opened", true)
+        compare(overwritePopup.isClipboardPaste, false)
+        compare(page.paymentRequestReady, false)
+        compare(testSendRecipient.address.address, "bcrt1qexisting")
+        compare(testSendRecipient.amount.satoshi, 70000000)
+        findChild(overwritePopup.contentItem, "sendPaymentUriOverwriteCancelButton").clicked()
+        tryCompare(overwritePopup, "visible", false)
+        compare(page.paymentRequestReady, true)
+        compare(testSendRecipient.address.address, "bcrt1qexisting")
+        compare(testSendRecipient.amount.satoshi, 70000000)
+        compare(testSendRecipient.label, "Existing note")
+
+        // Confirming applies the dropped file.
+        sendPage.applyPaymentRequestFromFile("other.txt")
+        page.fileImport.complete(BitcoinUri.parseBitcoinUri("bitcoin:bcrt1qfileother?amount=0.01"))
+        tryCompare(overwritePopup, "opened", true)
+        findChild(overwritePopup.contentItem, "sendPaymentUriOverwriteConfirmButton").clicked()
+        tryCompare(overwritePopup, "visible", false)
+        compare(testSendRecipient.address.address, "bcrt1qfileother")
+        compare(testSendRecipient.amount.satoshi, 1000000)
+        compare(sendPage.paymentRequestStatus, "Payment request imported from file")
+
+        // Open payment request (manual entry) also confirms before overwriting.
+        sendPage.openPaymentRequestImport()
+        const manualPopup = findChild(sendPage, "sendUriImportPopup")
+        tryCompare(manualPopup, "opened", true)
+        findChild(manualPopup.contentItem, "sendUriImportInput").text = "bitcoin:bcrt1qmanual?amount=0.02"
+        findChild(manualPopup.contentItem, "sendUriImportApplyButton").clicked()
+        tryCompare(manualPopup, "visible", false)
+        tryCompare(overwritePopup, "opened", true)
+        compare(overwritePopup.isClipboardPaste, false)
+        compare(testSendRecipient.address.address, "bcrt1qfileother")
+        findChild(overwritePopup.contentItem, "sendPaymentUriOverwriteConfirmButton").clicked()
+        tryCompare(overwritePopup, "visible", false)
+        compare(testSendRecipient.address.address, "bcrt1qmanual")
+        compare(testSendRecipient.amount.satoshi, 2000000)
+        compare(sendPage.paymentRequestStatus, "Payment request imported from manual entry")
+    }
+
+    function test_drop_area_is_disabled_while_modal_popup_is_open() {
+        testSendRecipient.address.setAddress("bcrt1qexisting")
+        const page = makeVisibleSendPage()
+        const sendPage = findChild(page, "walletSendPage")
+        const dropArea = findChild(page, "sendDropArea")
+        const review = findChild(page, "sendPaymentRequestReviewPopup")
+        const overwritePopup = findChild(page, "sendPaymentUriOverwritePopup")
+        const txReview = findChild(page, "transactionReviewPopup")
+        verify(dropArea !== null)
+        verify(review !== null)
+        verify(overwritePopup !== null)
+        verify(txReview !== null)
+
+        compare(dropArea.enabled, true)
+
+        // Another drop can replace a pending file read.
+        sendPage.applyPaymentRequestFromFile("slow.txt")
+        verify(page.fileImport.pending)
+        compare(page.paymentRequestReady, false)
+        compare(dropArea.enabled, true)
+        page.fileImport.cancel()
+        compare(page.paymentRequestReady, true)
+
+        // While an incoming payment link is under review, drops are disabled
+        // and cannot open the overwrite prompt or clear the reviewed request.
+        page.applyPaymentRequest("bitcoin:bcrt1qsecond?amount=0.01&label=Alice", "command line")
+        tryCompare(review, "opened", true)
+        compare(dropArea.enabled, false)
+        sendPage.applyPaymentRequestFromText("bitcoin:bcrt1qthird?amount=0.02&label=Bob", "drag and drop")
+        compare(overwritePopup.visible, false)
+        compare(review.opened, true)
+        findChild(review, "paymentRequestReviewApplyButton").clicked()
+        tryCompare(review, "opened", false)
+        compare(dropArea.enabled, true)
+        compare(testSendRecipient.address.address, "bcrt1qsecond")
+        compare(testSendRecipient.amount.satoshi, 1000000)
+        compare(testSendRecipient.paymentRequestLabel, "Alice")
+
+        // Drops are also disabled behind an open transaction review.
+        page.openTransactionReview()
+        tryCompare(txReview, "opened", true)
+        compare(dropArea.enabled, false)
+        txReview.close()
+        tryCompare(txReview, "visible", false)
+        compare(dropArea.enabled, true)
     }
 
     function test_incoming_payment_request_is_reviewed_before_it_is_applied() {
@@ -1127,6 +1245,7 @@ TestCase {
     }
 
     function test_send_uri_import_schedules_fee_estimate() {
+        testSendRecipient.address.setAddress("")
         const page = createTemporaryObject(sendComponent, this)
         verify(page !== null)
 
@@ -1152,6 +1271,7 @@ TestCase {
     }
 
     function test_send_uri_import_dialog_focuses_field_and_applies_on_return() {
+        testSendRecipient.address.setAddress("")
         const page = createTemporaryObject(sendComponent, this)
         verify(page !== null)
         const sendPage = findChild(page, "walletSendPage")
@@ -1251,7 +1371,8 @@ TestCase {
         verify(section !== null)
         compare(section.visible, false)
 
-        sendPage.applyPaymentRequestFromText("bitcoin:bcrt1qreplacement" + data.params, "clipboard")
+        sendPage.applyParsedPaymentRequest(
+            BitcoinUri.parseBitcoinUri("bitcoin:bcrt1qreplacement" + data.params), "clipboard")
         compare(testSendRecipient.hasPaymentRequest, true)
         compare(testSendRecipient.label, data.note)
         compare(findChild(page, "sendNoteInput").text, data.note)
@@ -1273,12 +1394,14 @@ TestCase {
         compare(testSendRecipient.paymentRequestLabel, data.payTo)
 
         // Importing another request without public details hides the section.
-        sendPage.applyPaymentRequestFromText("bitcoin:bcrt1qreplacement?amount=0.01", "clipboard")
+        sendPage.applyParsedPaymentRequest(
+            BitcoinUri.parseBitcoinUri("bitcoin:bcrt1qreplacement?amount=0.01"), "clipboard")
         compare(section.visible, false)
         compare(testSendRecipient.label, "My edited note")
     }
 
     function test_imported_payment_request_markup_is_shown_literally() {
+        testSendRecipient.address.setAddress("")
         const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem,
             {width: testCase.width, height: testCase.height, visible: true})
         verify(page !== null)

@@ -391,7 +391,7 @@ ApplicationWindow {
             if (Qt.platform.pluginName !== "minimal") appWindow.raise()
             appWindow.requestActivate()
         }
-        function onRequestedShutdown() {
+        function onShutdownStarted() {
             appWindow.shutdownInProgress = true
             quitDuringImportPopup.close()
             main.clear()

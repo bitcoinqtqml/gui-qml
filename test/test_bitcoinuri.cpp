@@ -10,6 +10,10 @@
 #include <test/mocks/manualexecutor.h>
 #include <util/chaintype.h>
 
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#endif
+
 // A known valid mainnet P2WPKH bech32 address used across most tests.
 static const QString TEST_ADDRESS = QStringLiteral("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
 // A known valid mainnet P2PKH (legacy) address (from bitcoin/src/test/util_tests.cpp).
@@ -336,6 +340,24 @@ void BitcoinUriTests::file_import_reports_errors()
     QCOMPARE(finished.size(), 1);
     QCOMPARE(finished.takeFirst().first().toMap().value("error").toString(),
              BitcoinUriModel::tr("File is too large to be a payment URI."));
+
+    importer.load(dir.path());
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(finished.size(), 1);
+    QCOMPARE(finished.takeFirst().first().toMap().value("error").toString(),
+             BitcoinUriModel::tr("Cannot read payment request: not a regular file."));
+
+#ifdef Q_OS_UNIX
+    const QString fifo_path = dir.filePath(QStringLiteral("payment.fifo"));
+    QCOMPARE(::mkfifo(QFile::encodeName(fifo_path).constData(), 0600), 0);
+    importer.load(fifo_path);
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(finished.size(), 1);
+    QCOMPARE(finished.takeFirst().first().toMap().value("error").toString(),
+             BitcoinUriModel::tr("Cannot read payment request: not a regular file."));
+#endif
 
     executor.close();
     importer.load(file.fileName());

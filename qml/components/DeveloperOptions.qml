@@ -11,8 +11,6 @@ ColumnLayout {
     id: root
     property bool showRestartNotice: false
     property int surfaceLevel: 0
-    property string dbcacheText: String(ApplicationModels.optionsModel.dbcacheSizeMiB)
-    property string scriptThreadsText: String(ApplicationModels.optionsModel.scriptThreads)
     property string dbcacheError: ""
     property string scriptThreadsError: ""
     readonly property var coreStatuses: ApplicationModels.optionsModel.coreSettingStatuses
@@ -40,21 +38,19 @@ ColumnLayout {
             errorText: root.dbcacheError
             fieldObjectName: "developerDbcacheField"
             fieldWidth: 88
-            text: root.dbcacheText
+            tracksValue: true
+            value: String(ApplicationModels.optionsModel.dbcacheSizeMiB)
             validator: IntegerInputValidator {
                 id: dbcacheValidator
                 bottom: ApplicationModels.optionsModel.minDbcacheSizeMiB
                 top: ApplicationModels.optionsModel.maxDbcacheSizeMiB
                 onInputRejected: dbcacheRow.editingFinished()
             }
-            onTextEdited: function(text) {
-                root.dbcacheText = text
-                root.dbcacheError = ""
-            }
+            onTextEdited: root.dbcacheError = ""
             onEditingFinished: {
                 root.dbcacheError = ApplicationModels.optionsModel.commitDbcacheSizeMiB(dbcacheRow.text, dbcacheValidator.locale)
                 if (root.dbcacheError.length === 0) {
-                    root.dbcacheText = String(ApplicationModels.optionsModel.dbcacheSizeMiB)
+                    dbcacheRow.reset()
                 }
             }
         }
@@ -69,21 +65,19 @@ ColumnLayout {
             errorText: root.scriptThreadsError
             fieldObjectName: "developerScriptThreadsField"
             fieldWidth: 88
-            text: root.scriptThreadsText
+            tracksValue: true
+            value: String(ApplicationModels.optionsModel.scriptThreads)
             validator: IntegerInputValidator {
                 id: scriptThreadsValidator
                 bottom: ApplicationModels.optionsModel.minScriptThreads
                 top: ApplicationModels.optionsModel.maxScriptThreads
                 onInputRejected: scriptThreadsRow.editingFinished()
             }
-            onTextEdited: function(text) {
-                root.scriptThreadsText = text
-                root.scriptThreadsError = ""
-            }
+            onTextEdited: root.scriptThreadsError = ""
             onEditingFinished: {
                 root.scriptThreadsError = ApplicationModels.optionsModel.commitScriptThreads(scriptThreadsRow.text, scriptThreadsValidator.locale)
                 if (root.scriptThreadsError.length === 0) {
-                    root.scriptThreadsText = String(ApplicationModels.optionsModel.scriptThreads)
+                    scriptThreadsRow.reset()
                 }
             }
         }

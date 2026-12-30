@@ -1,349 +1,308 @@
-# Bitcoin Core App architecture
+# Bitcoin Core App architecture and test plan
 
-How the Bitcoin Core App separates models, presentation workflows, views and
-background work. Read this before adding or refactoring C++ models, UI
-controllers, asynchronous tasks or QML wiring. It states principles, ownership
-boundaries and review standards; exact implementations live in code.
+Contributor guide for the repository root, `architecture.md`. Reviewed 29 December 2026 against [qt6 at ce75e2ebec07](https://github.com/bitcoinqtqml/gui-qml/tree/ce75e2ebec079df44bfba96b8aaf6e0164e2e9e2) with [unmodified Bitcoin Core at 0956e86333dd](https://github.com/bitcoin/bitcoin/tree/0956e86333dd4511b29854a9bfa5cb83a84a0700).
 
-## Sources of truth
+This guide sets project review standards. **Current** describes the reviewed tree. **Required** describes the standard for new or changed code. **Proposed** identifies unsettled work. A passing lint check, open PR or listed upstream idea does not establish that a guarantee exists.
 
-- [design.md](design.md) owns visual design, shared controls, layout,
-  accessibility, keyboard behavior and Qt 6.2 QML constraints.
-- [doc/qml-lint.md](doc/qml-lint.md) owns `qmllint` static analysis,
-  [cmake/qmltypes.h](cmake/qmltypes.h),
-  [ApplicationModels](qml/applicationmodels.h) and Qt 6.2 compatibility rules.
-- [doc/ci-checks.md](doc/ci-checks.md) owns repository lint, clang-tidy and
-  sanitizer CI entry points.
-- [doc/integration-testing.md](doc/integration-testing.md) owns integration
-  test stage boundaries and the split between integration and functional tests.
-- [doc/sanitizers.md](doc/sanitizers.md) owns sanitizer build configurations and
-  narrowly scoped Qt dependency exceptions.
-- [check_core_interface_access.py](ci/lint/check_core_interface_access.py)
-  statically enforces sole-owner gateways for Bitcoin Core interfaces and
-  `QSettings`.
-- [executor.h](qml/executor.h) defines the off-GUI execution boundary
-  (`execution::Executor`, `execution::DropOffGui`), paired with
-  [threadpool.h](qml/threadpool.h), [strand.h](qml/strand.h),
-  [asynctask.h](qml/asynctask.h), [guithread.h](qml/guithread.h) and
-  [listdiff.h](qml/models/listdiff.h).
-- [nodesession.h](qml/nodesession.h), [walletsession.h](qml/walletsession.h)
-  and [preferencesstore.h](qml/models/preferencesstore.h) own all access to
-  `interfaces::Node`, `interfaces::Wallet` and persistent `QSettings`.
+Use this file for design decisions and test ownership. Keep implementation details in [doc/architecture.md](doc/architecture.md), interaction rules in [design.md](design.md), and test inventories in [doc/integration-testing.md](doc/integration-testing.md). Update both architecture documents together when a lifecycle contract changes.
 
-This file owns architectural judgment: where state lives, which layer owns a
-workflow, how work crosses threads and which patterns to reject in review.
-Existing code is evidence of current behavior, not architectural authority.
-When older code disagrees with this file, follow this file for new work and do
-not expand legacy patterns.
+**Start here** · [Ownership](#2-put-state-where-it-belongs) · [Execution and shutdown](#3-execution-lifetime-and-shutdown) · [Settings and scale](#4-settings-startup-and-performance) · [Test setup](#5-test-pyramid-and-framework-setup) · [Acceptance plan](#6-feature-acceptance-plan) · [Open work](#7-remaining-declarative-qml-work) · [Upstream](#8-upstream-backlog-after-the-gui-works-and-merges)
 
-## Principles
+## 1. Compatibility and review contract
 
-- **One authoritative owner per piece of state.** Never mirror or duplicate
-  domain state in QML or across layers.
-- **Declarative views, imperative C++ state machines.** QML describes what the
-  interface looks like for the current state and forwards user intent; C++ owns
-  domain state transitions, off-GUI work and conditional workflows.
-- **Keep the GUI thread non-blocking.** All Bitcoin Core interface calls,
-  persistent `QSettings` access, disk I/O and worker thread joins stay off the
-  Qt GUI thread.
-- **Preserve static types.** Typed C++ interfaces and QML bindings let
-  `qmllint` catch errors at build time and allow ahead-of-time QML compilation
-  without runtime fallback.
-- **Test each layer at the cheapest deterministic boundary.** Cover domain and
-  state-machine logic in window-free C++ unit tests, view wiring in focused QML
-  tests, and real-node or process behavior in integration and functional
-  suites.
+**Required:** ship the GUI against Bitcoin Core as it exists today. The `bitcoin/` gitlink in the target checkout defines the build input. A fresh recursive checkout must work with that unmodified tree. No local Core patches, changes under `bitcoin/`, invented wallet interfaces, private test hooks in Core or dependence on an unmerged upstream PR. Keep adapters, tests, mocks and narrowly justified exceptions in this repository. Verify any newer upstream revision separately. Treat an upstream sync as an explicit reviewed change and repeat the compatibility checks below.
 
-## Three-layer responsibility model
+At runtime access live Core state through the existing session APIs and public `interfaces::Node`, `interfaces::Chain`, `interfaces::WalletLoader` and `interfaces::Wallet` contracts. The composition root owns the backend lifetime. Models may use a borrowed interface inside the appropriate gateway callback only. Never cache the reference or return a borrowed pointer to QML. Keep backend-specific translation in narrow helpers. Reuse Core types and validation for consensus and wallet rules. Do not duplicate those rules in JavaScript or use RPC to bypass an unavailable interface guarantee.
 
-| Layer | Directory | Responsibility |
+For every change, a reviewer should be able to answer five questions.
+
+1. Who owns the authoritative state, and what can invalidate it?
+2. What does the user authorize, which wallet and network does it affect, and what is actually known after each step?
+3. Where does work run, what happens on rejection or cancellation, and who drains it?
+4. How does the interface recover from slow, failed or interrupted work without losing edits or repeating an effect?
+5. Which smallest deterministic test demonstrates the rule, and what additional boundary needs a real application or process?
+
+Keep commits independently buildable and reviewable. Separate mechanical moves from policy changes, preserve attribution on ports, and attach a regression test to the behavior it protects. Avoid unrelated abstractions or cleanup. Introduce a new owner only for an identifiable lifetime, invariant or independently testable policy.
+
+## 2. Put state where it belongs
+
+| Owner | Responsibility | Boundary |
 | --- | --- | --- |
-| **Models** | [qml/models](qml/models) | Application data, domain and business operations, `QAbstractListModel`s and off-GUI async work through sole-owner gateways. Strictly independent of view and presentation state. |
-| **Controllers** | [qml/controllers](qml/controllers) | Qt-only (Bitcoin Core–free) presentation state, navigation policy, interaction sequencing, interruption and retry rules, and cross-page workflow coordination (for example, [PaymentUriController](qml/controllers/paymenturicontroller.h)). |
-| **Views and controls** | [qml/pages](qml/pages), [qml/components](qml/components), [qml/controls](qml/controls) | Declarative property bindings, layout, focus, design-system tokens, visual transitions and forwarding user intent. |
+| Models and domain helpers, `qml/models/` | Wallet and node facts, operations, capability checks, validation, persistence through gateways, typed properties and observable collections | No page names, visual items, popup logic or knowledge of which tab is visible |
+| Presentation controllers, `qml/controllers/` | Multi-step routing, competing intents, readiness, interruption, acknowledgment and retry across views | Qt-only, free of Core headers and visual item pointers. Accept typed facts and emit actions. Test without a window |
+| Pages, components and controls | Bindings, layout, visual transitions, focus, input and simple local navigation | Forward intent. Do not own backend pending flags, business rules, duplicate collections or ordering protocols |
+| Composition and resource owners | Construct dependencies, register types, provide execution domains and enforce teardown | Inject the narrow dependency needed. Keep application-wide lookup out of worker code |
 
-Boundary rules:
+A simple control can call a model directly. Add a controller when a workflow needs coordination. Prefer one controller per independent presentation lifetime. Rebuilding a view must not repeat a command or lose its result. Avoid pass-through controllers, parallel caches and generic job frameworks. A selection that belongs to one window or form must not leak into another through a process-wide singleton.
 
-- **Models never depend on view state.** A model in `qml/models/` does not know
-  about item visibility, active tabs or pages, popups, animations or window
-  chrome, and does not depend on `QtQuick` visual items.
-- **UI controllers are Qt-only and view-agnostic.** A controller under
-  [qml/controllers](qml/controllers) never includes Bitcoin Core headers
-  (`<interfaces/node.h>`, `<interfaces/wallet.h>`, and so on) and never holds
-  pointers to QML views. It accepts typed inputs through `Q_PROPERTY` bindings,
-  evaluates presentation policy and state transitions in C++, and emits intent
-  or action signals.
-- **Views supply typed inputs and carry out visual actions.** QML binds view
-  readiness and visibility into controllers, responds to controller signals by
-  opening a page or dialog, and forwards user actions back to models or
-  controllers. See [design.md](design.md#file-structure) for the split between
-  `controls`, `components` and `pages`.
+**Reference flow (Current).** [PaymentUriHandler](qml/paymenturihandler.h) owns queued requests and in-flight delivery. [PaymentUriController](qml/controllers/paymenturicontroller.cpp) combines window readiness, wallet availability, overlays and Send readiness. [MainWindow](qml/pages/MainWindow.qml) binds those inputs and performs navigation and delivery. Only resolution of the delivered item may advance the queue. An interruption must preserve the request, and an unrelated clipboard action must never acknowledge it. Test the real controller in C++ and exercise the QML wiring with that same type.
 
-### Reference controller pattern
+### State transitions and QML
 
-When a feature has both domain ownership and cross-page presentation rules,
-keep domain state in a model/handler and place presentation coordination in a
-dedicated Core-free controller under [qml/controllers](qml/controllers).
+**Required** for new and changed code:
 
-For example, [PaymentUriHandler](qml/paymenturihandler.h) owns the payment-URI
-queue and delivery-in-flight state, while
-[PaymentUriController](qml/controllers/paymenturicontroller.h) coordinates
-window-scoped presentation policy and navigation declaratively in
-[MainWindow.qml](qml/pages/MainWindow.qml):
+- Expose typed read-only facts, explicit user commands and a single source for each value. Use a small status enum for mutually exclusive states. Derive `busy`, enabled actions and messages from that state. Distinguish a property change from a repeated event such as a failed attempt.
+- Set all related fields to a consistent state before emitting signals. Notify only on an effective change. An unchanged refresh must not invalidate a draft. Avoid toggling unrelated properties, assigning over bindings or copying arbitrary maps into a page.
+- Bind visual readiness to a presentation controller where necessary. Keep the domain API expressed as intent, such as ensuring a usable address. A model must remain usable in a headless test.
+- Guard delegate and child bindings against teardown order (for example, `visible && item ? ... : ""`). `QObject::~QObject()` destroys children in declaration order, and `QQuickItem::~QQuickItem()` reparenting can flip `effectiveVisible` and emit `visibleChanged()` while sibling references are already null.
+- Treat `Qt.callLater` as a review smell. No timer, event pumping or queued invocation may substitute for a missing state transition. Allow a named, lifetime-safe deferral for unavoidable layout, scroll or focus timing with a reason and a test. An explicitly coalesced controller evaluation may re-read current inputs after a burst. Its correctness must survive repeated, reordered or stale notifications.
+- Treat `revision` counters exposed in QML or public model APIs (for example, `detailRevision`, `draftRevision`, or monotonic tick properties read inside bindings to force re-evaluation) as a review smell. A public `revision` property usually signals missing typed properties, missing change notifications, or an unmodeled state transition. Prefer typed properties with accurate `NOTIFY` signals, a `QAbstractListModel`, or an explicit state/identity model; keep internal C++ sequence numbers private to async request staleness checks where genuinely required.
+- Use stable identifiers for selection and incremental Qt model notifications for changing collections. Use direct insert/remove for known changes or [SyncRows](qml/models/listdiff.h) for snapshots. Preserve persistent indexes, unaffected delegates, focus and drafts. Justify resets with a genuine replacement of identity. Test the model with `QAbstractItemModelTester` and view identity in QML.
+- Keep `ApplicationModels`, runtime registration, [cmake/qmltypes.h](cmake/qmltypes.h) and test registrations consistent. Prefer required typed properties. Use dynamic values only at a real dynamic boundary, then validate or translate once.
 
-```qml
-PaymentUriController {
-    id: paymentRoute
+### User experience is part of the contract
 
-    handler: ApplicationModels.paymentUriHandler
-    enabled: appWindow.menuNavigationEnabled && !appWindow.shutdownInProgress
-    walletAvailable: appWindow.walletAvailableForUi
-    noWallet: shellReady && !ApplicationModels.walletManager.isWalletLoaded
-        && !ApplicationModels.walletManager.walletLoadInProgress
-        && !appWindow.activeDesktopShell.walletSelectionOpen
-    modalOverlayActive: appWindow.modalOverlayActive
-        || (appWindow.activeDesktopShell !== null && appWindow.activeDesktopShell.walletSelectionOpen)
-    openWallets: appWindow.desktopWalletMode ? ApplicationModels.walletManager.openWallets : []
-    sendVisible: page !== null && page.visible
-    sendReady: page !== null && page.paymentRequestReady
+**Required.** Follow [design.md](design.md), the [icon policy](doc/icon-policy.md) and [translator guidance](doc/translator-comments.md). Reuse controls and tokens. Check keyboard-only operation, visible focus and restoration, accessible names/roles, Escape and back behavior, pointer and touch targets, compact and wide layouts, RTL, long translations, text scaling, palette, reduced motion and hidden amounts. The same control should behave consistently across flows.
 
-    onShowWalletDisabled: paymentUriWalletDisabledPopup.open()
-    onShowNoWallet: paymentUriNoWalletPopup.open()
-    onHideNoWallet: paymentUriNoWalletPopup.close()
-    onNavigateToSend: appWindow.activeDesktopShell.openSend()
-    onDeliver: (uri) => paymentRoute.page.applyPaymentRequest(uri, qsTr("command line"))
-}
+- Distinguish initial loading, empty, refreshing, stale, unavailable, failure and retry when those states require different user action. Keep usable data visible during refresh. A background operation must remain discoverable after its dialog closes. Surface failures in the originating context.
+- Preserve non-secret work on recoverable failure. Protect unsaved edits on close, navigation, wallet change and external input. Closing a popup does not establish that an operation succeeded, stopped or was authorized. Do not reopen a dismissed prompt on an unrelated refresh.
+- Treat files, URIs, clipboard text, RPC replies, labels and signer output as untrusted. Bound input while reading, validate against the current network and capabilities, render plain text or deliberately escaped markup, and never fetch resources from untrusted content. Use the existing file-path helpers and `UrlOpener`. Keep local path opening in validated C++ paths, and retain the web scheme allowlist. Test Unicode, spaces, native paths, file URLs, network paths where supported, rejection and partial I/O.
+- Use integer satoshis and the project parsers and formatters. Show wallet, recipients, amount, fee, change and consequences before submission. Make full verification values available. Keep editing separate from review. If a relevant input changes, invalidate the reviewed operation and require fresh review. Never silently retarget an action to a newly selected wallet.
+- Separate prepared, signed, committed to wallet, accepted by mempool, relay attempted and confirmed. Display only supported facts. An ambiguous result requires reconciliation before retry. Never automatically resubmit a possibly completed payment. Preserve PSBT metadata and privacy. Keep locally recovered parent data out of exports and signer requests unless explicitly required and authorized.
+- Minimize secret lifetime. Clear passphrases on success, error, cancellation and teardown. No secrets in persistent settings, console history, diagnostics, fixtures captured from users or CI artifacts. Use synthetic regtest data. Console recall fills the input. Execution requires explicit submission, and a wallet change requires renewed confirmation.
+
+## 3. Execution, lifetime and shutdown
+
+The GUI thread owns Qt models and publishes results. Keep runtime Core calls, blocking I/O, filesystem probes, settings persistence, subprocesses, unbounded computation and large releases off it. A GUI getter must be cheap, deterministic and free of I/O. A method declared asynchronous still needs review of input copying, result application and destruction.
+
+### Choose an execution domain
+
+**Current** execution domains in the reviewed tree. [ThreadPool](qml/threadpool.cpp) is the shared elastic worker pool. A [Strand](qml/strand.h) serializes accepted jobs in FIFO order without dedicating a thread. It provides no ordering against another strand, RPC or wallet user. Pool growth cannot unblock a Core lock, stuck device, filesystem call or dependency cycle. **Required:** bound producers and queued memory, and do not create a thread, strand or shutdown participant for each model.
+
+| Domain | Owner and use |
+| --- | --- |
+| Lifecycle | [QmlInitExecutor](qml/initexecutor.cpp) serializes initialization, block-clock subscription and final shutdown. Interruption uses the pool so it can run while initialization is blocked |
+| Normal node | [NodeSession](qml/nodesession.h) owns node status, peers, bans, normal queries and matching console scan aborts |
+| Console | Ordinary synchronous console RPC and command listing have a dedicated serialized domain |
+| Wallet lifecycle | NodeSession owns loader subscription, wallet directory access, load/create/restore/migrate serialization. WalletManager reconciles results on the GUI thread |
+| Signer discovery | NodeSession isolates enumeration from ordinary queries. Signing stays with the wallet. A second strand cannot bypass Core's wallet lock |
+| Per open wallet | [WalletSession](qml/walletsession.h) owns one wallet handle, its serialized work, notifications and retirement. Tracked recovery rescans use `runBackground()` with an abort and drain contract |
+| Preferences | [PreferencesStore](qml/models/preferencesstore.h) serializes work for a settings identity. Node-affecting settings use `NodeSession::postOnPreferences` so shutdown accounts for them |
+| Independent work | Use the shared executor for isolated jobs with value inputs or exclusively owned worker state. DebugLogReader owns a cursor behind one coalesced read task. Activity CSV export uses a captured snapshot and `QSaveFile` |
+
+### Choose by effect, then by scheduling policy
+
+**Required** scheduling policy for async work:
+
+| Semantics | Mechanism | Required behavior |
+| --- | --- | --- |
+| One accepted action, such as signing or export | `AsyncTask::run` with `SingleFlightPolicy::RejectIfBusy` | Reject overlap visibly. Accepted work can finish after the UI stops listening. Do not imply rollback |
+| Only the newest query matters | `CancelPrevious` | Cooperatively stop obsolete work, suppress its result and retain the latest queued input. Never use this to discard a wallet mutation |
+| Notification burst | `Coalesce` | Allow current work to publish and run at most one trailing refresh. Merge invalidations so a full reload cannot be lost |
+| Every accepted change matters | Owning FIFO executor with checked admission | Run all writes in order. Separate operation completion from the revision allowed to update the display. Do not squeeze a write queue into a single-flight task |
+
+For every async operation define admission, inputs, effects, completion, invalidation and teardown. Capture values and the relevant resource identity, draft revision or request ID. Reject before promising success. On submission failure restore editability and resolve pending state exactly once. On delivery check lifetime **and** relevance. A live receiver can refer to a different wallet, address or transaction. Distinguish an operation that failed from one whose result was superseded. Capture transient notification facts when Core emits them.
+
+[AsyncTask](qml/asynctask.h) is controlled on the GUI thread. `cancel()` allows reuse and `stop()` ends admission. Neither waits for a worker. Cooperative cancellation requires checkpoints, and blocking calls may return later. `RejectIfBusy` preserves accepted work. Use session closure and explicit drain callbacks for resource safety. [DropOffGui](qml/executor.h) is best effort and can destroy inline after rejection. It cannot guarantee thread-affine teardown.
+
+### Session and wallet ownership
+
+Session QObjects live on the GUI thread. Worker state can outlive a view. Capture session-owned shared state or value inputs, never an owning reference that can destroy a GUI QObject on a worker. Use receiver-bound delivery or a guarded GUI callback. Do not dereference a guarded GUI object on a worker. A drain callback may execute on the underlying executor or inline during shutdown. Marshal GUI changes explicitly. Never hold app locks while disconnecting Core handlers, calling user-controlled code or emitting reentrant callbacks.
+
+[WalletManager](qml/walletmanager.cpp) owns membership, selection, display names, pending handoffs and retirement. `OpenWalletsModel` provides incremental rows for live views. `openWallets` is a compatibility projection. `WalletListModel` includes discoverable closed wallets. `WalletPreferences` owns wallet-scoped preferences independently of WalletSession.
+
+1. Subscribe before enumeration. Reconcile loader callbacks, initial handles and command results by wallet identity. A notification alone does not prove completion of an import or successful membership.
+2. Install unload observation promptly. Keep loader callbacks short under Core locks. Prepare pending state on the wallet's own strand. A migration rollback can wait for release of the last handle. Never queue that release behind the migration itself.
+3. Before adoption recheck setup success, unload and closing state. Retire duplicates, failed imports and unadopted handles off-GUI. Account for pending GUI handoffs until adopted or drained. Preserve the current selection on unrelated external loads.
+4. Fence new actions on observed unload. Select a valid fallback before removing the selected row. Keep retiring objects private until drained. Tie completion to the correct wallet instance even if its name is reused. Abort and await active recovery rescans before removal and handle destruction.
+
+### Shutdown and failure
+
+Follow [shutdowncoordinator.cpp](qml/shutdowncoordinator.cpp) and [bitcoin.cpp](qml/bitcoin.cpp). Each phase completes through an explicit acknowledgment. Repeated quit is harmless.
+
+1. Close admission, stop polling, timers and watchers, resolve outstanding interactive Core questions and stop producers. Before-interrupt participants finish accepted settings and port-mapping work.
+2. Interrupt via `node.startShutdown()` on the pool. A blocked ordinary RPC must not prevent initiation of shutdown.
+3. When wallets are enabled, close the wallet lifecycle domain, disconnect the loader off-GUI and drain early and late handoffs, pending sessions, open and retiring wallets, background recovery and wallet preference work.
+4. Close remaining NodeSession domains and handlers. Wait for tracked settings calls. Only after session closure may the lifecycle owner retire its subscription and call `appShutdown()` on the normal path.
+5. Keep Core objects and executors alive until dependent work and destruction finish. Final pool joining belongs to application teardown outside interactive event handling. A fatal exception follows the separate fatal reporting and failure-exit path. Do not assume ordinary shutdown or destructors ran.
+
+Standalone console `stop` and `stop()` request coordinated quit without history or output. Calls with arguments follow normal RPC handling. The normal node domain may run the matching standalone abort for an active console scan. Pair `rescanblockchain` with `abortrescan`, `scantxoutset start` with `scantxoutset abort`, and `scanblocks start` with `scanblocks abort`. Recheck liveness and the original wallet endpoint. Refuse ambiguous targets. Account for both completions. Do not generalize this into unrestricted priority RPC execution.
+
+## 4. Settings, startup and performance
+
+### Settings have different authorities
+
+| Scope | Current responsibility | Required invariant |
+| --- | --- | --- |
+| Appearance across networks | [GlobalPreferences](qml/models/globalpreferences.h) and [PreferencesStore](qml/models/preferencesstore.h). Normal startup reads initial values synchronously before main QML engine startup and queues missing-key migration on the global strand; early startup error dialogs in [bitcoin.cpp](qml/bitcoin.cpp) still construct a default-initialized `GlobalPreferences` and do not yet apply saved appearance preferences | Preserve palette, scale and motion across networks from the first frame (including early startup dialogs once wired). Migrate only missing keys. Never promote a wallet preference to global scope |
+| Network and display | [NetworkPreferences](qml/models/networkpreferences.h) through PreferencesStore | Preserve network identity, language fallback, display unit, privacy and existing keys. Do not silently change a user's network defaults |
+| Wallet | `WalletPreferences` | Use stable wallet identity including the unnamed wallet and network scope. Reject late replies for a retired or reopened instance |
+| Runtime node | `RuntimeNodeSettings`, `CoreSettingsModel` and `OptionsQmlModel` | Respect Core precedence. Distinguish effective startup value, user draft, accepted write, verified readback and restart needed |
+
+**Current:** `OptionsQmlModel` derives restart requirements directly from current versus startup values and combines each Core settings save and readback into one ordered unit on the preferences strand via `NodeSession::postOnPreferences`. **Required:** account for every write even when only the latest matching revision may update visible values. A single FIFO job does not create a transaction across Core and QSettings. Test partial failure, submission rejection, failed readback and close between steps. Never clear a newer edit or hide a persistence failure behind a stale success.
+
+**Required:** onboarding discovers existing directories, configuration and settings without committing a proposed change. Show what is inherited or overridden. Check the chosen directory on selection and revalidate at final apply. Cancel must preserve existing data. Preserve backup and recovery behavior when settings are unreadable. Apply once after consent. Model readiness, error, retry and quit explicitly. A directory probe does not reserve a future lock.
+
+### Existing exceptions and the rule for new work
+
+**Required:** [Interface lint](ci/lint/check_core_interface_access.py) checks source patterns and allowlists. It cannot prove thread affinity, safe lock ordering or lifetime. A file on the allowlist has no general permission to bypass a gateway. Document any exception at the call site with scope, rationale, failure behavior, test and removal trigger.
+
+**Current exceptions:**
+
+- `QmlInitExecutor` polls `shutdownRequested()` every 200 ms on the GUI thread for the pinned in-process atomic implementation. Recheck the call chain at each Core sync. Require tracked async access for any blocking or IPC implementation. Do not copy this exception.
+- [Onboarding](qml/onboarding_settings.cpp) probes an inactive wallet directory through read-only `wallet::ListDatabases`. Keep this narrow until a path-scoped public interface exists. Never switch global arguments just to inspect another path.
+- [NodeModel::showRuntimeQuestion()](qml/models/nodemodel.cpp) runs a local `QEventLoop` when a synchronous Core `ThreadSafeQuestion` arrives on the GUI thread, waiting until the queued runtime dialog resolves or shutdown cancels it (worker-thread callers block on a `std::future`). Keep this narrow to the existing synchronous Core callback contract; do not introduce new nested loops for app-owned dialogs.
+- [Bootstrap](qml/bitcoin.cpp) and [startupdialog.h](qml/startupdialog.h) perform early settings and language work and contain local event loops for existing startup, dialog, preparation and early shutdown paths. These are migration constraints. Do not introduce nested loops, `processEvents()` waits or new blocking cross-thread calls to make asynchronous initialization look synchronous. Prefer a ready signal plus readable state, continuation and explicit quit handling before showing the first dependent view.
+
+### Qt and scale
+
+**Current:** Qt 6.2 is the compatibility floor. The matrix builds and tests Qt 6.2, 6.4 and 6.10. **Required:** run strict [QML static analysis](doc/qml-lint.md) on Qt 6.10+, keep explicit `PropertyChanges` targets, avoid casts to inline component types on older Qt, and avoid `pragma ComponentBehavior: Bound` while 6.2 is supported.
+
+[Application QML packaging](cmake/BitcoinQml.cmake) already uses `qt6_add_qml_module()` for the application and test executables. Resource collections also remain in use. Keep resource aliases and compatibility variants aligned. Static typing improves compiler coverage without guaranteeing native compilation of every expression. Apply [cache policy](qml/qmlcachepolicy.cpp) before application or engine creation. Qt 6.6+ selects embedded AOT units, and older versions disable disk cache. Test against stale host caches.
+
+For history, peers, logs and console output, virtualize visible rows, cap previews, reset pooled delegates and preserve keyboard position across diffs. Keep expensive delegates lazy. Bound reads and temporary allocations as well as the final result. [Activity export](qml/models/activityfilterproxymodel.cpp) still snapshots visible model data on the GUI side before worker formatting and writing. Measure that step separately. Never read a live proxy on a worker. Preserve CSV quoting and formula guards.
+
+For performance-sensitive changes include a repeatable workload, Qt version, renderer, build mode, hardware and before/after measurements. Exercise an empty wallet and a large history such as 20,000 transactions, sustained notifications, a long console reply and a blocked worker as relevant. Record time to first usable state, input or frame stalls, peak memory, queued work and close time. Compare like for like. A smooth average can hide a long blocking frame.
+
+## 5. Test pyramid and framework setup
+
+Every bug fix should identify the invariant that failed and the lowest layer that can reproduce it. Put most cases at the lowest deterministic layer. Add fewer tests as dependencies increase. A new high-level scenario must identify a failure invisible to a cheaper test. Avoid quotas and repeated copies of the same matrix. Static analysis, sanitizers, accessibility reviews and performance measurements complement every layer.
+
+| Layer, broadest first | Harness and real boundary | What to prove |
+| --- | --- | --- |
+| 1. Domain, controller and concurrency | [CTest registration](test/CMakeLists.txt), Qt Test, `bitcoinqml_unit_tests`, `bitcoinqml_bootstrap_tests`, test helpers under `test/mocks/` | Pure transforms, state tables, invalid inputs, signals, model diffs, settings scope, stale replies, cancellation, conflict and shutdown. No running node required. Use real threads only when concurrency is the claim |
+| 2. Component and view | `bitcoinqml_qmltests`, Qt Quick Test, [engine setup](test/qml/qml_tests_main.cpp), real controls and Core-free controllers with narrow fakes | Bindings, one intent per action, error presentation, keyboard, accessibility, responsive layout, focus and destruction. Exercise a few representative states rather than reimplementing a controller in a mock |
+| 3. In-process integration | [bitcoinqml_integration_tests](test/integration/CMakeLists.txt), production application and a real regtest node per test function or data row | Actual QML → model → session → Core behavior and notifications. Arrange or verify through RPC. Exercise the user action through the UI. No automation bridge needed |
+| 4. Process and compatibility | [Python functional workflow](.github/workflows/gui-functional-tests.yml), isolated processes, local test bridge and selected real binaries | CLI, startup, restart and persistence, process signals, native or external boundaries, multi-node behavior, migrations, existing-instance handoff, external signers and exit status |
+
+**Example test plan for payment files.** Cover parsers, size limits, error mapping, superseded reads and submission rejection with unit cases. Use a focused QML test for disabled review and draft preservation while pending. Use one real drop with an actual file for integration. Add a process case only for command-line delivery or another distinct process boundary. Keep adverse-order cases in the deterministic suite.
+
+### Register a test where it belongs
+
+**C++.** Follow a neighboring `test/test_*.cpp` suite and register it in the target and Qt Test registry. The [unit runner](test/test_unit_tests_main.cpp) selects regtest and an isolated datadir. Keep settings and fixtures isolated too. Use data rows for transitions. Verify signal counts, observable values and absence of unintended effects. Use `QSignalSpy` before the action. Replaying a change notification is different from replaying an action.
+
+**QML.** Add `tst_feature.qml` to [bitcoin_qmltests.qrc](test/qml/bitcoin_qmltests.qrc). CMake creates one `bitcoinqml_qmltests_feature` CTest process per listed suite. The default timeout is 120 seconds, with 300 for DesignSystem at this snapshot. The combined executable is useful for cross-engine diagnosis but bypasses CTest output checks. Qt 6.3+ fails unexpected warnings and critical messages, including setup and teardown. On 6.2 suites run with that enforcement disabled. [bitcoinqml_qmlwarning_tests](test/qml/test_warnings.py) is a separate harness self-test with deliberate probes. Never count it as feature coverage.
+
+**Integration.** Register the module source and case in the [runner](test/integration/runner/test_cases.cpp), keep shared helpers in the integration fixture and assign the latest stage needed. CTest names use `bitcoinqml_integration_<group>` with labels `integration` and the group. Stages 1–3 exercise both wallet modes except the foundation fixture self-test. Stages 4–9 use wallets. Stages are ownership boundaries, not evidence of independently buildable intermediate ports.
+
+| Stage | Group | Primary responsibility |
+| --- | --- | --- |
+| 1 | `foundation` | Lifecycle, shutdown, fixture behavior |
+| 2 | `node_setup` | Shell, navigation, settings, block clock |
+| 3 | `node_tools` | Console, peers, debug log, node tools |
+| 4 | `wallet_management` | Open, select, close, import, backup, migration |
+| 5 | `wallet_activity` | History, receive, requests and paid-state changes |
+| 6 | `wallet_sending` | Draft, fee, selection, review and submission |
+| 7 | `psbt` | PSBT handling and replacement |
+| 8 | `signers` | Watch-only and external signer flows |
+| 9 | `payment_import` | URI import, paste, drag and drop, conflicts and review |
+
+**Functional.** Add a named scenario with stage metadata to the closest `interface_qml_*.py` suite. Keep one isolated profile per scenario. The 11 feature suites and decimal-comma check are separate from integration CTest. Select exact stages or named cases. Use [QmlDriver and the test bridge](doc/test-bridge.md) only where a process boundary requires it. Prefer stable `objectName`s and natural input. Keep automation-only behavior out of production builds. Compile automation only in dedicated builds and activate it explicitly with a private local socket. Keep it out of releases. Do not add or modify Bitcoin Core tests.
+
+### Run locally
+
+From a clean project root with [build dependencies](README.md) available, including the Qt private headers needed by older distributions, start with a normal non-automation build. These are POSIX examples. Use a suitable display or the CI platform wrapper for the host.
+
+```sh
+git submodule update --init --recursive
+git submodule status -- bitcoin
+git -C bitcoin status --porcelain
+cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DBUILD_APP_TESTS=ON -DENABLE_TEST_AUTOMATION=OFF -DENABLE_IPC=OFF
+cmake --build build --parallel 2
+ctest --test-dir build -N
+ctest --test-dir build -L '^unit$' --output-on-failure
+ctest --test-dir build -L '^qml$' -j 2 --output-on-failure
+ctest --test-dir build -L '^integration$' --output-on-failure
 ```
 
-This split keeps QML free of imperative routing functions, multi-object signal
-chains and `Qt.callLater` state-sync loops; allows every routing transition,
-interruption and retry edge case to be tested deterministically in C++ without
-constructing a `QQuickWindow`; and gives `qmllint` and the QML compiler exact
-static types.
+Check the submodule status for the expected gitlink with no divergence and the second status for no local modifications. Check discovery before accepting a filtered run. Focus a C++ class, a flaky QML suite or an integration stage as follows.
 
-## Concurrency and off-GUI ownership
+```sh
+BITCOIN_QML_TEST_CLASSES=PaymentUriControllerTests \
+  ctest --test-dir build -R '^bitcoinqml_unit_tests$' --output-on-failure
+ctest --test-dir build -R '^bitcoinqml_qmltests_mainrouting$' \
+  --repeat until-fail:20 --output-on-failure
+ctest --test-dir build -L '^wallet_activity$' --output-on-failure
+ctest --test-dir build --output-on-failure
+```
 
-All Bitcoin Core interface calls (`interfaces::Node`, `interfaces::Chain`,
-`interfaces::Wallet`, `interfaces::WalletLoader`) and persistent `QSettings` /
-file I/O run off the Qt GUI thread.
+The unfiltered run also catches checks outside the selected labels. Some startup and datadir checks require UNIX, app tests and automation together. Use a separate build for process tests. Set the binary explicitly to avoid accidentally exercising the non-automation build.
 
-### Execution primitives
+```sh
+cmake -S . -B build-functional -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DENABLE_TEST_AUTOMATION=ON -DBUILD_DAEMON=ON -DBUILD_APP_TESTS=OFF -DENABLE_IPC=OFF
+cmake --build build-functional --parallel 2
+export BITCOIN_CORE_APP="$PWD/build-functional/bin/bitcoin-core-app"
+export QT_QUICK_BACKEND=software
+python3 test/functional/interface_qml_startup.py --list
+python3 test/functional/interface_qml_startup.py --case bridge-protocol
+python3 test/functional/interface_qml_shutdown.py --case 'onboarding-*'
+```
 
-- **`execution::Executor`** ([qml/executor.h](qml/executor.h)): minimal
-  abstract posting interface (`bool post(std::function<void()> task)`).
-  Decouples models and tests (`ManualExecutor` in
-  [test/mocks/manualexecutor.h](test/mocks/manualexecutor.h)) from concrete
-  threading. Also provides `execution::DropOffGui(Executor&, T)` for
-  fire-and-forget off-GUI destruction of large UI buffers whose teardown would
-  hitch the GUI thread.
-- **`execution::ThreadPool`** ([qml/threadpool.h](qml/threadpool.h),
-  [qml/threadpool.cpp](qml/threadpool.cpp)): single application-owned elastic
-  thread pool constructed in [qml/bitcoin.cpp](qml/bitcoin.cpp) after
-  `interfaces::Init`/`Node`/`Chain`, so reverse-order RAII destruction always
-  drains and joins worker threads while Core objects remain alive. Grows on
-  demand when workers block (external signer, rescan, disk I/O), reaps idle
-  threads on worker threads or during `stopAndJoin()` (never `join()` on the
-  GUI thread) and configures an 8 MiB stack on macOS.
-- **`execution::Strand`** ([qml/strand.h](qml/strand.h),
-  [qml/strand.cpp](qml/strand.cpp)): FIFO serialized `Executor` adapter layered
-  over `ThreadPool`. Provides non-blocking `post()`, `close()`,
-  `whenDrained()` and `onCurrentThread()` for single-writer invariants.
-- **`execution::AsyncTask`** ([qml/asynctask.h](qml/asynctask.h)):
-  GUI-thread-only single-flight async task controller with three explicit
-  policies:
-  - `SingleFlightPolicy::RejectIfBusy`: one-shot user mutations (wallet
-    load/create/migrate, encrypt, backup, bump, sign, external signer
-    approval).
-  - `SingleFlightPolicy::CancelPrevious`: latest-wins queries and previews (fee
-    estimation, PSBT refresh, external signer probe).
-  - `SingleFlightPolicy::Coalesce`: backend notification refreshes (node
-    status, peers, bans, balance, addresses, coins, wallet list).
-  Discarded results from `cancel()` or `stop()` are destroyed on the worker
-  thread so heavy or Core-owning values never tear down on the GUI thread.
-- **`guithread::PostToGui`** ([qml/guithread.h](qml/guithread.h)): single
-  shared `QCoreApplication::instance()` bridge (no per-task `QObject`
-  allocations).
-- **`listdiff::SyncRows`** ([qml/models/listdiff.h](qml/models/listdiff.h)):
-  incremental `QAbstractListModel` diffing (`beginInsertRows`,
-  `beginRemoveRows`, `layoutChanged` with `changePersistentIndexList`,
-  `dataChanged`), replacing full `beginResetModel()` resets so QML views keep
-  delegates, scroll position and inline editor focus.
+For the full matrix reproduce the workflow's binary locations, compatible release fixtures, daemon and display setup. An isolated bridge smoke test covers none of those additional boundaries. Use a separate Qt 6.10+ configure with `-DENABLE_QML_LINT=ON` and build target `qml_lint`. Run [app and Core lint, clang-tidy and sanitizers](doc/ci-checks.md) with the pinned toolchain. The sanitizer job uses Core's generated `with_sanitizer_env.py` wrapper, CTest and the onboarding and wallet-loading shutdown cases. Do not substitute an assumed `interface_gui.py` target. See [sanitizers.md](doc/sanitizers.md) for the exact LSan setup and negative controls.
 
-### Sole-owner gateways
+### Determinism and failure diagnosis
 
-QML models do not own raw `interfaces::Node&`, `interfaces::Chain&`,
-`interfaces::Wallet*`, `interfaces::WalletLoader*` or direct `QSettings`
-handles:
+1. Use [ManualExecutor](test/mocks/manualexecutor.h) to separate submission, worker execution, queued GUI delivery and follow-up work. `step()` runs one job. `drain()` empties the manual executor only. Test cancellation or wallet change between work and delivery. Neither manual execution nor an empty queue proves thread affinity, timer completion or resource drain.
+2. Use real threads for lock contention, actual affinity, responsiveness, abort and concurrent teardown. Gate an exact operation and install unconditional release via a scope guard before any failing assertion. Never block a GUI thread that must deliver the condition. Use bounded `QTRY_*` with observable predicates. Drain and check success before changing mock functions or reading worker counters. Async barriers must outlive timeout paths.
+3. Register types once and create engine-owned fixtures per engine. Keep QObject ownership unambiguous. Never share stale engine-specific objects. Restore theme, focus, scroll, popups, locale, environment and mutable controls even on failure. Share expensive immutable setup only after each test passes alone and in the suite. Probe accessibility support before shared controls where activation mutates roles. Keep the Qt 6.8+ test GC workaround scoped to its test environment.
+4. Wait for observable delegate existence, sizing, focus or operation completion. Flush explicit deferred destruction only where needed. Avoid arbitrary waits, log-line timing windows and optimistic retries. Test fatal exceptions and interrupted work in controlled C++ cases. Reserve process tests for actual exit, signal and startup boundaries.
+5. Preserve failing seed or data row, exact build, logs, renderer, test order and symbolized all-thread stack traces. Compare the base and PR under the same conditions. A cancelled job is unverified. A shared failure merits investigation even if unrelated to a PR. Never hide a defect by widening a suppression, extending a timeout or deleting an assertion without equivalent coverage.
 
-- **`NodeSession`** ([qml/nodesession.h](qml/nodesession.h),
-  [qml/nodesession.cpp](qml/nodesession.cpp)): sole owner of
-  `interfaces::Node&` access for QML models. Owns the serialized `strand()` for
-  node queries and mutations and a separate strand for `requestRpcStop()` so a
-  blocked query cannot delay the console stop command.
-  [QmlInitExecutor](qml/initexecutor.h) waits for `close()` to disconnect
-  registered handlers and drain both strands before calling `appShutdown()`.
-- **`WalletSession`** ([qml/walletsession.h](qml/walletsession.h),
-  [qml/walletsession.cpp](qml/walletsession.cpp)): sole owner of one open
-  `std::unique_ptr<interfaces::Wallet>`. Serializes all Core wallet access FIFO
-  on `strand()` and caches immutable startup capabilities off-GUI at creation
-  time. During `close(remove_wallet, on_closed)`, disconnects registered
-  handlers, optionally calls `wallet->remove()`, and destroys
-  `interfaces::Wallet` on `strand()` before notifying the GUI thread.
-- **`PreferencesStore`** ([qml/models/preferencesstore.h](qml/models/preferencesstore.h),
-  [qml/models/preferencesstore.cpp](qml/models/preferencesstore.cpp)):
-  each store serializes access to one settings identity on its own strand
-  using the application pool. [GlobalPreferences](qml/models/globalpreferences.h)
-  loads the shared palette, text scale and reduced motion before onboarding.
-  These survive network switches and per-chain resets.
-  [NetworkPreferences](qml/models/networkpreferences.h) owns the active
-  chain's display unit, money font, amount privacy, explorer URLs and GUI
-  language fallback. [WalletPreferences](qml/models/walletpreferences.h)
-  scopes wallet-specific keys within the chain store.
-  [RuntimeNodeSettings](qml/models/runtimenodesettings.h) coordinates Core
-  commands and readback on the chain preferences strand.
+## 6. Feature acceptance plan
 
-Static ownership rules — prohibiting raw Core interface member fields outside
-gateways, direct `QSettings` outside `PreferencesStore` and startup helpers,
-and transitional or unsafe raw accessors — are enforced by
-[ci/lint/check_core_interface_access.py](ci/lint/check_core_interface_access.py).
+**Required** minimum risk analysis for future work. Choose the relevant rows and add cases where behavior changes. The examples are test obligations, not claims that every case already passes.
 
-## Declarative QML, static typing and AOT compilation
+| Change | Broad deterministic coverage | Focused UI or boundary evidence |
+| --- | --- | --- |
+| Receive and repeat | Delay preferences, deduplicate equivalent ensures, preserve explicit next and type choice, validate payment against the original address, retry unlock, cancel, unload | Repeat from Receive and Activity, preserve metadata and type, allocate one fresh address, prevent a later close from clearing the draft |
+| Open wallets and recovery | Notification before enumeration, duplicate handle, failed adoption, migration rollback, external unload, close and reopen with the same name, delayed rescan abort | Unaffected views retain identity and drafts. Check selected-wallet fallback and shutdown with an active recovery |
+| Activity, selection and files | A → B → clear with a late A result, filtered selection at unchanged count, same-ID replacement, missing data, stale import, size limit and rejected export | No wrong transaction during transitions. Check actual paste/drop, preserved scroll, file contents, display units and failure without partial replacement |
+| Send, PSBT and RPC | Fee and amount boundaries, edited inputs after review, locked/watch-only/external signer cases, missing prevouts, repeated submit, ambiguous commit, recalled command switching A → B → C | Confirm the wallet and reviewed bytes, no extra metadata in exports, no accidental execution, correct post-commit status. Verify representative outcomes against regtest |
+| Settings and startup | Both readiness orders, already-ready values, precedence, permission loss, partial write, superseded readback, repeat finish, shutdown during save | Restart verifies scope, first frame, preserved config and cancelled onboarding. Empty directory prompts once. A queued URI waits through modal dismissal |
+| Shell and accessibility | Filter removes the selected peer, disconnect, compact fallback, dialog cancel, error and retry | One reachable tab stop per segmented control where intended, arrow navigation, screen-reader role/name, focus after close, scale and translated layouts |
+| Lifecycle and performance | Reject after close, no GUI delivery after destruction, accepted commands drain, subscriptions retired once, controlled blocked workers | Real quit during loading, slow RPC, signer or rescan. Verify responsiveness, exit and datadir release. Record behavior of dependencies that cannot be interrupted |
 
-- **Prefer typed properties and declarative bindings** over untyped properties
-  and imperative signal-handler chains.
-- **Keep conditional workflows and state machines in C++ controllers**
-  (`qml/controllers/`), not in QML JavaScript.
-- **Avoid JavaScript closures, dynamic property lookups and `property var`**
-  wherever a concrete QML or C++ type can be used.
-- **Do not mirror C++ collections in QML JavaScript.** Never copy a C++ list
-  into a QML `ListModel` via `.append()` or `.remove()`. Expose a C++
-  `QAbstractListModel` with incremental row notifications (`listdiff::SyncRows`)
-  instead.
-- **Reserve `Qt.callLater` for genuine Qt Quick layout, focus or scroll timing**
-  that has no declarative equivalent. Never use `Qt.callLater` or a
-  zero-interval `Timer` to synchronize model or controller state, coalesce
-  backend requests or paper over handler ordering — fix the C++ model or
-  controller interface instead. Never pass unguarded anonymous closures
-  (`Qt.callLater(function() { ... })`), which are not deduplicated and can fire
-  after item destruction on Qt 6.2.
-- **Keep C++ QML type metadata in sync.** Register C++ types cleanly and keep
-  [cmake/qmltypes.h](cmake/qmltypes.h) and
-  [ApplicationModels](qml/applicationmodels.h) aligned with `RegisterQmlTypes()`
-  as documented in [doc/qml-lint.md](doc/qml-lint.md).
-- **Write QML ready for ahead-of-time (AOT) compilation.** Qt's QML compiler
-  (`qmlcachegen` via `qt6_add_qml_module()`) compiles bindings and functions to
-  native C++ only when every involved type is statically known; otherwise it
-  falls back to bytecode interpretation or runtime JIT compilation. Application
-  QML is compiled ahead-of-time via `qt6_add_qml_module()` in
-  [cmake/BitcoinQml.cmake](cmake/BitcoinQml.cmake) with runtime cache policy
-  configured by `ConfigureQmlCachePolicy()`
-  ([qml/qmlcachepolicy.h](qml/qmlcachepolicy.h)), while `qmllint` enforces
-  static type checks on Qt 6.10. Preserve strict type discipline so `qmllint`
-  stays clean across Qt 6.2, 6.4 and 6.10+ and bindings remain AOT-compilable.
+### Before merge
 
-## Testing strategy by layer
+- Declare ownership, trust boundaries, risks and acceptance criteria in the PR. Name the existing primitive reused or explain the missing invariant. Split unrelated concerns. Include reproduction instructions and evidence that a regression case fails before the fix when practical.
+- Run affected classes and components first, then relevant integration stages and process scenarios. Record exact commit, Core gitlink, build options, platform, Qt version and results. Confirm test discovery, wallet modes and stage selection. A skipped test or unbuilt target is not a pass.
+- Review the CI matrix, dependency builds and packaged artifacts separately. Include a supported macOS run for focus, shortcuts, paths and native dialogs. Exercise IPC-enabled and disabled configurations where relevant. Run sanitizer and lint jobs on the final integrated revision. Triage failures and document any explicit residual risk. Do not infer correctness from mergeability.
+- For UI changes provide reproducible states and screenshots where useful. Include error, empty, busy, cancellation and recovery paths. Verify keyboard and accessibility behavior in addition to pixels. Keep evidence free of personal data.
+- For each new dependency exception record the smallest reproducer, affected versions, precise scope, negative control and removal trigger. Review the exception at dependency upgrades. Keep the stock Core tree clean after verification.
 
-Match the test target to the layer under change:
+### Core sync checklist
 
-- **Models (`qml/models/`)**: deterministic C++ unit tests in
-  `bitcoinqml_unit_tests` ([test/CMakeLists.txt](test/CMakeLists.txt)) using
-  `ManualExecutor` and mock Core interfaces. Verify off-GUI execution,
-  `AsyncTask` single-flight policies, error handling, incremental list diffing
-  and clean shutdown draining without sleeps or a running node.
-- **UI controllers (`qml/controllers/`)**:
-  - Keep UI controllers Qt-only (Bitcoin Core–free) so exhaustive state-machine
-    coverage — every transition, sequencing rule, interruption and retry — runs
-    deterministically and window-free in `bitcoinqml_unit_tests`.
-  - Compile and register the real C++ controller directly into
-    `bitcoinqml_qmltests` (as
-    [qml/controllers/paymenturicontroller.cpp](qml/controllers/paymenturicontroller.cpp)
-    and [qml/paymenturihandler.cpp](qml/paymenturihandler.cpp) already do in
-    [test/CMakeLists.txt](test/CMakeLists.txt)) rather than maintaining
-    duplicate mock controllers. Keep controller QML tests thin (typed wiring
-    and smoke coverage only) and keep page-level QML tests decoupled from
-    controllers.
-- **Views and controls (`qml/pages/`, `qml/components/`, `qml/controls/`)**:
-  focused `tst_*.qml` suites in `bitcoinqml_qmltests` covering visual bindings,
-  keyboard and focus behavior, responsive layout and design-system checks.
-  Isolate singletons and mock fixtures per `QQmlEngine`, guard bindings against
-  child-destruction order, and keep QML tests warning-free on Qt 6.3+.
-- **End-to-end wiring and process boundaries**: C++ real-node integration tests
-  (`bitcoinqml_integration_tests` under `test/integration/`) own live
-  UI-to-model-to-Core behavior. Python functional tests (`test/functional/`)
-  are reserved for process boundaries (startup, restart, onboarding, multi-node,
-  legacy compatibility, external signers, native dialogs, command-line
-  arguments and shutdown). See
-  [doc/integration-testing.md](doc/integration-testing.md).
+1. Record the previous and proposed gitlinks and inspect the upstream range for changed interfaces, callback locks, wallet ownership, shutdown and argument semantics. Revalidate every documented exception against the new source.
+2. Build from clean submodules with matching upstream tools and unmodified headers. Check application compilation, mocks, lint, Qt compatibility, IPC variants and normal and wallet-disabled startup. Exercise existing wallet and settings data only through disposable fixtures.
+3. Run affected model and integration matrices, process compatibility cases and sanitizer checks. Report remaining limits before adopting the pin. Keep unrelated feature changes out of the sync. If the contract is insufficient, retain the safe behavior or defer the capability.
 
-## Naming and lifecycle boundaries (`WalletManager`)
+## 7. Remaining declarative QML work
 
-[WalletManager](qml/walletmanager.h) (formerly `WalletQmlController`, named
-after Bitcoin Core Qt Widgets' `WalletController`) owns the open-wallet
-registry and serialized multi-wallet lifecycle: `openWallets` (backed by the
-incremental `QAbstractListModel` `OpenWalletsModel` in
-[qml/walletmanager.h](qml/walletmanager.h)), `selectedWallet`, load, create,
-import, migrate, close, unload, `beginShutdown()`/`walletsDrained()`, display
-names and `WalletListModel` status publishing — all serialized on one
-`m_lifecycle_strand`.
+**Proposed** post-batch declarative QML follow-ups.
 
-Naming and boundary conventions:
+| Area | Next small change |
+| --- | --- |
+| Repeat | Give [the modal](qml/components/PaymentRequestModal.qml) one explicit completion outcome. Apply the existing template operation once and guard wallet identity. Remove the competing Receive cleanup and synthetic editing toggles |
+| Receive | Preserve the existing wallet-preferences readiness gate. Add one owner for address reservation and retry. Serialize effects, merge equivalent queries and re-read state before follow-up. Keep page visibility out of the domain. Extract a model only if it owns that complete operation |
+| Wallet views | `OpenWalletsModel` already exists. Test identity through external unload. Move the remaining wallet settings, Receive and detail-close navigation relays out of WalletManager when touching the flow |
+| Peers | Reconcile selection by node ID after membership changes. Scope selection to the view unless explicitly shared. Leave compact navigation and focus in the split view |
+| Activity | Reuse the detail generation and cache in TransactionActivityModel. Bind the correct transaction by stable ID. Give replacement and back navigation distinct intents, eliminating deferred cleanup and arbitrary property copying |
+| Onboarding | Combine model and shell readiness with one consumed outcome. Handle inputs ready before construction. Keep payment delivery blocked through the handoff to the creation modal. Closing the final wallet later must never restart onboarding |
 
-- **`WalletManager` naming:** reflects its multi-wallet lifecycle and registry
-  domain role, separates it cleanly from single-wallet
-  [WalletQmlModel](qml/models/walletqmlmodel.h), and reserves the `Controller`
-  suffix and `qml/controllers/` exclusively for Qt-only (Bitcoin Core–free) UI
-  controllers.
-- **Keep the serialized core together:** open, close, load, import, migrate and
-  unload share one `m_lifecycle_strand` and must remain under one owner rather
-  than splitting lifecycle state across competing objects. Keep stateless
-  parsers and I/O helpers (such as [backupio.h](qml/models/backupio.h)) outside
-  it.
-- **Move UI navigation relays into UI controllers:** the three UI navigation
-  relay methods and signals currently on `WalletManager`
-  (`requestOpenWalletSettings`, `requestOpenReceive`,
-  `requestClosePaymentRequestDetail`) belong in Core-free UI controllers under
-  `qml/controllers/` so the wallet manager stays completely independent of view
-  navigation.
+## 8. Upstream backlog after the GUI works and merges
 
-## What to reject in review
+**Proposed** candidate upstream work. First land a functioning, tested app on unmodified Core. For any unmet guarantee, tell the user what can be verified and fail safely where necessary. After merge, reproduce each candidate on then-current upstream, open a focused issue or PR with compatibility and test rationale, and wait for adoption. Retire a workaround only after a reviewed pin update, passing regression coverage and removal of the corresponding exception.
 
-Reject changes that introduce:
+| Topic | Current limit and app responsibility | Candidate upstream change |
+| --- | --- | --- |
+| Shutdown notification | The in-process poll is a narrow temporary exception. Account for shutdown requested before subscription | Level-aware notification for internal, RPC and OS-triggered shutdown, dispatched outside the signal handler |
+| Wallet loader callbacks | Early wallet callbacks can precede committed membership. Reconcile snapshots, late callbacks and retirement without blocking under loader locks | Document callback locks, ordering and disconnect completion. Offer committed-membership observation |
+| Empty legacy migration | Migration can have no primary wallet. Distinguish this case from an ordinary loaded wallet and handle missing results safely | Explicit migration outcome for an empty legacy wallet |
+| Scoped wallet unlock | Local temporary unlock guards cannot preserve a newer concurrent RPC deadline with unconditional lock. Relock only when this operation actually unlocked | Scoped authorization or conditional release respecting RPC deadlines, explicit locks and passphrase changes |
+| Concurrent metadata writes | Serialized local metadata edits cannot prevent a simultaneous RPC label update. Preserve drafts and surface detected conflicts | Conditional writes with an expected base and explicit conflict, missing and error results |
+| Wallet close boundary | Local unload observation cannot establish the backend's exact close boundary | Shared close/admission rule for protected mutations and draining admitted effects |
+| Transaction commit outcome | Commit returns void. Subsequent wallet and mempool observations lack causal rejection details. Avoid blind retry | Structured commit and submission outcomes plus scoped input preconditions, with no promise of atomic network propagation |
+| External signer I/O & cancellation | Hardware operations may hold wallet locks across device I/O. A stuck child can outlive UI cancellation | Capture immutable signer inputs under lock, run device I/O outside it and revalidate. Add bounded cancellation and cleanup for signer subprocesses |
+| Fee and sweep preview | App fee and sweep previews can become stale. Revalidate before commitment | Read-only preparation result for fees, sweep and insufficient funds using Core rules |
+| Multi-key signing capabilities | Avoid inferring unsupported signing capabilities from a coarse wallet category | Typed multi-key capability queries if a concrete UX needs them |
+| Incremental history reads | Full history reads and incomplete replacement hints increase refresh cost. Bound presentation work and reconcile affected rows | Consistent paged or incremental reads with cancellation and explicit replacement identity |
+| Path-scoped wallet discovery | The proposed datadir cannot be inspected through a loader tied to the active configuration | Read-only directory inspection with explicit path and network |
+| Chain-attachment locking | Catch-up scans may delay validation callbacks and other wallets. An extra GUI worker cannot resolve shared lock contention | Narrow locking during chain attachment with upstream ordering and recovery tests |
+| Backup & export destinations | A path check cannot exclude every externally open wallet database or a concurrent replacement. Refuse unsafe destinations | Lock-aware backup and watch-only export destination checks or protected replacement |
+| Mixed-input PSBT prevouts | Missing parent data on finalized inputs can impede mixed-input signing. Validate wallet-known parents and contain temporary data | Recover known prevouts for local signing while preserving export and external-signer privacy |
 
-- Direct `interfaces::Node`, `interfaces::Chain`, `interfaces::Wallet`,
-  `interfaces::WalletLoader` or `QSettings` calls on the GUI thread, or raw
-  Core interface members outside `NodeSession`, `WalletSession` and
-  `PreferencesStore`.
-- Worker thread joins, synchronous disk/IPC waits, or Core-owning/heavy object
-  destruction on the GUI thread.
-- Models in `qml/models/` that depend on view state (visibility, active page,
-  popups, animations, window chrome) or `QtQuick` visual items.
-- UI controllers in `qml/controllers/` that include Bitcoin Core headers or
-  hold references to QML view items instead of binding typed inputs and
-  emitting signals.
-- Multi-step conditional workflows, state machines or imperative routing chains
-  implemented in QML JavaScript instead of a C++ controller.
-- Untyped `property var`, dynamic property lookups, JavaScript closures or QML
-  `ListModel` mirrors of C++ collections where typed properties and a C++
-  `QAbstractListModel` with `listdiff::SyncRows` belong.
-- `Qt.callLater` or zero-interval `Timer`s used to synchronize model/controller
-  state or coalesce backend work, or unguarded anonymous
-  `Qt.callLater(function() { ... })` closures.
-- Full `beginResetModel()` resets where incremental `listdiff::SyncRows`
-  updates preserve delegates, scroll position and focus.
-- Duplicate mock controllers in `bitcoinqml_qmltests` when the real Core-free
-  C++ controller can compile directly into the test target.
-- C++ QML registrations or context properties out of sync with
-  `cmake/qmltypes.h` and `ApplicationModels`, or QML that breaks `qmllint` or
-  Qt 6.2 compatibility.
+For Core review start with the pinned [wallet interface](https://github.com/bitcoin/bitcoin/blob/0956e86333dd4511b29854a9bfa5cb83a84a0700/src/interfaces/wallet.h), [node interface](https://github.com/bitcoin/bitcoin/blob/0956e86333dd4511b29854a9bfa5cb83a84a0700/src/interfaces/node.h) and [wallet implementation](https://github.com/bitcoin/bitcoin/blob/0956e86333dd4511b29854a9bfa5cb83a84a0700/src/wallet/wallet.cpp). Recheck implementation-specific hypotheses before filing them.
 
-## Keeping this file current
-
-- Add a rule when an architectural decision settles or the same review
-  correction comes up twice. Write it as something a reviewer can check.
-- Prefer automated enforcement in
-  [check_core_interface_access.py](ci/lint/check_core_interface_access.py),
-  `qmllint`, or unit tests over prose alone.
-- Keep one-off exceptions next to the code that needs them, with a comment
-  explaining why.
-- When code and this file disagree on a settled rule, fix whichever is wrong in
-  the same change.
+**Qt follow-ups (Proposed).** Keep the native file-dialog race report as a reproduction task on stock Qt and avoid blanket TSan exclusions. Keep the narrow Qt hash-mixing exception and Qt software texture-cache suppression under the documented negative controls. Re-test the minimum-version workarounds, GC setting, accessibility probe and warning gate on each Qt update. Remove a workaround only when the affected supported configurations pass without it. **Current:** AOT packaging is already implemented; future work should measure compilation coverage and startup behavior.

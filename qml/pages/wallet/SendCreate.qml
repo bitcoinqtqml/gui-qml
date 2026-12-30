@@ -772,9 +772,10 @@ PageStack {
             paymentRequestReviewPopup.open()
         }
 
-        function handlePaymentUriPaste(text, sourceField) {
-            const source = qsTr("clipboard")
-            const result = BitcoinUri.parseBitcoinUri(text)
+        function confirmOrApplyPaymentRequest(result, text, source, sourceField) {
+            // The request under review owns the form until it is applied or discarded.
+            if (paymentRequestReviewPopup.visible) return
+            if (root.fileImport && root.fileImport.pending) root.fileImport.cancel()
             if (!result.success) {
                 applyParsedPaymentRequest(result, source)
                 return
@@ -784,10 +785,15 @@ PageStack {
                 m_pendingPastedPaymentRequestText = text
                 m_pendingPastedPaymentRequestSource = source
                 m_pendingPastedRecipient = root.recipient
+                paymentUriOverwritePopup.isClipboardPaste = sourceField.length > 0
                 paymentUriOverwritePopup.open()
                 return
             }
             applyPaymentRequestResult(result, text, source)
+        }
+
+        function handlePaymentUriPaste(text, sourceField) {
+            confirmOrApplyPaymentRequest(BitcoinUri.parseBitcoinUri(text), text, qsTr("clipboard"), sourceField)
         }
 
         function handleClipboardPaste(field, editor) {
@@ -873,21 +879,25 @@ PageStack {
             paymentRequestIsError = false
         }
 
-        // Parse a URI from text and apply to form.
+        // Parse a URI from text and apply to form, confirming before overwriting.
         function applyPaymentRequestFromText(text, source) {
-            applyPaymentRequestResult(BitcoinUri.parseBitcoinUri(text), text, source)
+            confirmOrApplyPaymentRequest(BitcoinUri.parseBitcoinUri(text), text, source, "")
         }
 
         // Parse a URI from a file path and apply to form.
         function applyPaymentRequestFromFile(path) {
-            if (root.visible && root.paymentFormFree && root.fileImport) root.fileImport.load(path)
+            if (root.visible && root.paymentFormFree && root.fileImport) {
+                paymentRequestStatus = ""
+                paymentRequestIsError = false
+                root.fileImport.load(path)
+            }
         }
 
         Connections {
             target: root.fileImport
             function onFinished(result) {
                 if (root.visible && root.paymentFormFree) {
-                    sendPage.applyParsedPaymentRequest(result, qsTr("file"))
+                    sendPage.confirmOrApplyPaymentRequest(result, "", qsTr("file"), "")
                 }
             }
         }
@@ -915,8 +925,11 @@ PageStack {
             id: paymentUriOverwritePopup
             objectName: "sendPaymentUriOverwritePopup"
             parent: Overlay.overlay
-            title: qsTr("Confirm paste?")
-            message: qsTr("The payment request from the clipboard contains information that differs from the currently populated values. Pasting will replace the values.")
+            property bool isClipboardPaste: true
+            title: isClipboardPaste ? qsTr("Confirm paste?") : qsTr("Replace payment details?")
+            message: isClipboardPaste
+                ? qsTr("The payment request from the clipboard contains information that differs from the currently populated values. Pasting will replace the values.")
+                : qsTr("This payment request contains information that differs from the currently populated values. Applying it will replace the values.")
             messageObjectName: "sendPaymentUriOverwriteMessage"
 
             onClosed: sendPage.clearPendingPaymentUriPaste()
@@ -930,7 +943,7 @@ PageStack {
             }
 
             AlertAction {
-                text: qsTr("Paste")
+                text: paymentUriOverwritePopup.isClipboardPaste ? qsTr("Paste") : qsTr("Replace")
                 buttonObjectName: "sendPaymentUriOverwriteConfirmButton"
                 closesPopup: false
                 onTriggered: {
@@ -1026,6 +1039,7 @@ PageStack {
         DropArea {
             objectName: "sendDropArea"
             anchors.fill: parent
+            enabled: root.paymentFormFree
             keys: ["text/uri-list", "text/plain"]
             onDropped: (drop) => {
                 if (drop.hasUrls && drop.urls.length > 0) {
@@ -1193,9 +1207,15 @@ PageStack {
                             }
                             CoreText {
                                 objectName: "sendPaymentRequestStatusText"
-                                visible: sendPage.paymentRequestIsError && sendPage.paymentRequestStatus.length > 0
+                                readonly property bool readingFile: root.fileImport !== null && root.fileImport.pending
+                                visible: readingFile || (sendPage.paymentRequestIsError && sendPage.paymentRequestStatus.length > 0)
                                 Layout.leftMargin: 16; Layout.rightMargin: 16
-                                Layout.fillWidth: true; text: sendPage.paymentRequestStatus; horizontalAlignment: Text.AlignLeft; color: Theme.color.dangerText; textStyle: Theme.text.description
+                                Layout.fillWidth: true
+                                //: Status below the Send recipient form while a dropped payment request file is being read.
+                                text: readingFile ? qsTr("Reading payment request…") : sendPage.paymentRequestStatus
+                                horizontalAlignment: Text.AlignLeft
+                                color: readingFile ? Theme.color.neutral7 : Theme.color.dangerText
+                                textStyle: Theme.text.description
                             }
 
                             NeutralButton {

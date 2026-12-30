@@ -174,6 +174,7 @@ void NodeModel::beginShutdown()
     m_mempool_task.stop();
     m_network_action_task.stop();
     m_peer_action_task.stop();
+    Q_EMIT shutdownStarted();
 }
 
 void NodeModel::applyNotifications(const NodeSession::NotificationBatch& batch)

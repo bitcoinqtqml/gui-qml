@@ -4,6 +4,7 @@
 
 #include <test/integration/runner/test_cases.h>
 #include <test/integration/fixture/test_wallet.h>
+#include <qml/paymenturihandler.h>
 
 #include <QClipboard>
 #include <QFile>
@@ -88,9 +89,62 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "sendOptionsOpenPaymentRequestButton"));
         QVERIFY(qmltest::SetText(m_app, "sendUriImportInput", "bitcoin:" + m_address + "?amount=0.02&label=manual"));
         QVERIFY(qmltest::Click(m_app, "sendUriImportApplyButton"));
+        auto* overwrite = qmltest::Find(m_app, "sendPaymentUriOverwritePopup");
+        QVERIFY(overwrite);
+        QTRY_VERIFY(overwrite->property("opened").toBool());
+        QCOMPARE(recipient->amount()->satoshi(), 10'000);
+        QVERIFY(qmltest::Click(m_app, "sendPaymentUriOverwriteCancelButton"));
+        QTRY_VERIFY(!overwrite->property("visible").toBool());
+        QCOMPARE(recipient->amount()->satoshi(), 10'000);
+        QVERIFY(qmltest::Click(m_app, "sendOptionsButton"));
+        QVERIFY(qmltest::Click(m_app, "sendOptionsOpenPaymentRequestButton"));
+        QVERIFY(qmltest::SetText(m_app, "sendUriImportInput", "bitcoin:" + m_address + "?amount=0.02&label=manual"));
+        QVERIFY(qmltest::Click(m_app, "sendUriImportApplyButton"));
+        QTRY_VERIFY(overwrite->property("opened").toBool());
+        QVERIFY(qmltest::Click(m_app, "sendPaymentUriOverwriteConfirmButton"));
+        QTRY_VERIFY(!overwrite->property("visible").toBool());
         QTRY_COMPARE(recipient->amount()->satoshi(), 2'000'000);
         QCOMPARE(recipient->paymentRequestLabel(), QStringLiteral("manual"));
         QTRY_VERIFY(status->property("text").toString().contains(QStringLiteral("manual entry")));
+    }
+
+    void droppedFileRequiresConfirmationBeforeOverwriting()
+    {
+        const QString other_address = qmltest::NewAddress(m_app, m_wallet->name());
+        auto* recipient = m_wallet->sendRecipientList()->currentRecipient();
+        recipient->setAddress(m_address);
+        recipient->amount()->setSatoshi(70'000'000);
+        recipient->setLabel(QStringLiteral("Existing note"));
+
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QFile file{directory.filePath(QStringLiteral("replace.txt"))};
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const auto uri = ("bitcoin:" + other_address + "?amount=0.01").toUtf8();
+        QCOMPARE(file.write(uri), uri.size());
+        file.close();
+
+        auto* page = qmltest::FindVisible(m_app, "walletSendPage");
+        QVERIFY(page);
+        auto* overwrite = qmltest::Find(m_app, "sendPaymentUriOverwritePopup");
+        QVERIFY(overwrite);
+
+        QVERIFY(QMetaObject::invokeMethod(page, "applyPaymentRequestFromFile", Q_ARG(QVariant, file.fileName())));
+        QTRY_VERIFY(overwrite->property("opened").toBool());
+        QCOMPARE(recipient->address()->address(), m_address);
+        QCOMPARE(recipient->amount()->satoshi(), 70'000'000);
+        QVERIFY(qmltest::Click(m_app, "sendPaymentUriOverwriteCancelButton"));
+        QTRY_VERIFY(!overwrite->property("visible").toBool());
+        QCOMPARE(recipient->address()->address(), m_address);
+        QCOMPARE(recipient->amount()->satoshi(), 70'000'000);
+        QCOMPARE(recipient->label(), QStringLiteral("Existing note"));
+
+        QVERIFY(QMetaObject::invokeMethod(page, "applyPaymentRequestFromFile", Q_ARG(QVariant, file.fileName())));
+        QTRY_VERIFY(overwrite->property("opened").toBool());
+        QVERIFY(qmltest::Click(m_app, "sendPaymentUriOverwriteConfirmButton"));
+        QTRY_VERIFY(!overwrite->property("visible").toBool());
+        QTRY_COMPARE(recipient->address()->address(), other_address);
+        QCOMPARE(recipient->amount()->satoshi(), 1'000'000);
     }
 
     void localFilesAndFileUrlsReachTheSendModel_data()
@@ -226,6 +280,55 @@ private Q_SLOTS:
         QTRY_COMPARE(recipient->amount()->satoshi(), 5'000'000);
         QCOMPARE(recipient->paymentRequestLabel(), QStringLiteral("refresh-safe"));
         QCOMPARE(selected_spy.count(), 0);
+    }
+
+    void dropIsRejectedWhileIncomingPaymentReviewIsOpen()
+    {
+        const QString second_address = qmltest::NewAddress(m_app, m_wallet->name());
+        const QString third_address = qmltest::NewAddress(m_app, m_wallet->name());
+        auto* recipient = m_wallet->sendRecipientList()->currentRecipient();
+        recipient->setAddress(m_address);
+
+        auto* handler = qmltest::Model<PaymentUriHandler>(m_app, "paymentUriHandler");
+        QVERIFY(handler);
+        handler->queueRequest(QStringLiteral("bitcoin:%1?amount=0.01&label=incoming").arg(second_address));
+
+        auto* review = qmltest::Find(m_app, "sendPaymentRequestReviewPopup");
+        QVERIFY(review);
+        QTRY_VERIFY(review->property("opened").toBool());
+
+        auto* target = qobject_cast<QQuickItem*>(qmltest::Find(m_app, "sendDropArea"));
+        QVERIFY(target);
+        QCOMPARE(target->isEnabled(), false);
+        const auto position = target->mapToScene(target->boundingRect().center());
+
+        QMimeData text_mime;
+        text_mime.setText(QStringLiteral("bitcoin:%1?amount=0.02&label=dropped").arg(third_address));
+        QDragEnterEvent enter{position.toPoint(), Qt::CopyAction, &text_mime, Qt::LeftButton, Qt::NoModifier};
+        QCoreApplication::sendEvent(m_app.window(), &enter);
+        QVERIFY(!enter.isAccepted());
+        QDropEvent drop{position, Qt::CopyAction, &text_mime, Qt::LeftButton, Qt::NoModifier};
+        QCoreApplication::sendEvent(m_app.window(), &drop);
+        QVERIFY(!drop.isAccepted());
+
+        QMimeData url_mime;
+        url_mime.setUrls({QUrl{QStringLiteral("bitcoin:%1?amount=0.02&label=dropped-url").arg(third_address)}});
+        QDragEnterEvent url_enter{position.toPoint(), Qt::CopyAction, &url_mime, Qt::LeftButton, Qt::NoModifier};
+        QCoreApplication::sendEvent(m_app.window(), &url_enter);
+        QVERIFY(!url_enter.isAccepted());
+
+        auto* overwrite = qmltest::Find(m_app, "sendPaymentUriOverwritePopup");
+        QVERIFY(overwrite);
+        QCOMPARE(overwrite->property("visible").toBool(), false);
+        QCOMPARE(review->property("opened").toBool(), true);
+
+        QVERIFY(qmltest::Click(m_app, "paymentRequestReviewApplyButton"));
+        QTRY_VERIFY(!review->property("visible").toBool());
+        QTRY_COMPARE(recipient->address()->address(), second_address);
+        QCOMPARE(recipient->amount()->satoshi(), 1'000'000);
+        QCOMPARE(recipient->paymentRequestLabel(), QStringLiteral("incoming"));
+        QVERIFY(!handler->hasPendingRequest());
+        QTRY_VERIFY(target->isEnabled());
     }
 };
 

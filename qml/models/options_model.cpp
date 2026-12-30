@@ -547,7 +547,6 @@ void OptionsQmlModel::requestExternalSignerPathValidation(const QString& path)
 {
     if (m_stopping) return;
     const QString normalized = NormalizeCommandPath(path);
-    m_requested_signer_path = normalized;
     m_signer_validation_pending = true;
     m_signer_validation_error.clear();
     Q_EMIT signerPathValidationChanged();

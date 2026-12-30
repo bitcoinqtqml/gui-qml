@@ -16,7 +16,6 @@ SettingsPage {
     showBackButton: false
 
     readonly property var maxMempoolStatus: (ApplicationModels.optionsModel.coreSettingStatuses || ({})).maxmempool || ({})
-    property string mempoolSizeText: String(ApplicationModels.optionsModel.maxMempoolSizeMB)
     property string mempoolSizeError: ""
 
     function formatMegabytes(valueMb) {
@@ -61,7 +60,8 @@ SettingsPage {
                 && root.maxMempoolStatus.canEdit !== false
             fieldObjectName: "mempoolSizeLimitInput"
             fieldWidth: 80
-            text: root.mempoolSizeText
+            tracksValue: true
+            value: String(ApplicationModels.optionsModel.maxMempoolSizeMB)
             validator: IntegerInputValidator {
                 id: mempoolSizeValidator
                 bottom: ApplicationModels.optionsModel.minMaxMempoolSizeMB
@@ -74,15 +74,12 @@ SettingsPage {
                 ? root.maxMempoolStatus.infoText || ""
                 : ""
             showDivider: false
-            onTextEdited: function(text) {
-                root.mempoolSizeText = text
-                root.mempoolSizeError = ""
-            }
+            onTextEdited: root.mempoolSizeError = ""
             onEditingFinished: {
                 root.mempoolSizeError = ApplicationModels.optionsModel.commitMaxMempoolSizeMB(
                     mempoolSizeRow.text, mempoolSizeValidator.locale)
                 if (root.mempoolSizeError.length === 0) {
-                    root.mempoolSizeText = String(ApplicationModels.optionsModel.maxMempoolSizeMB)
+                    mempoolSizeRow.reset()
                 }
             }
         }

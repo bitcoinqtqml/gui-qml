@@ -265,9 +265,6 @@ private:
     bool m_stopping{false};
     bool m_validation_pending{false};
     bool m_signer_validation_pending{false};
-    bool m_signer_validation_in_flight{false};
-    QString m_requested_signer_path;
-    quint64 m_signer_validation_revision{0};
     QString m_error;
     QString m_default_data_dir;
     QString m_validated_data_dir;

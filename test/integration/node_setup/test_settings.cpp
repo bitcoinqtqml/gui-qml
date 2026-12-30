@@ -7,9 +7,15 @@
 #include <test/integration/fixture/test_util.h>
 #include <qml/models/core_settings_model.h>
 #include <qml/models/desktopwindowbehaviormodel.h>
+#include <qml/models/options_model.h>
 
 #include <QDesktopServices>
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QScopeGuard>
+#include <QSignalSpy>
 #include <QUrl>
 
 #include <tuple>
@@ -249,6 +255,49 @@ private Q_SLOTS:
         QVERIFY(minimize_on_close->property("checked").toBool());
         // Leave normal window-close semantics for the fixture's shutdown.
         QVERIFY(qmltest::Click(m_app, "minimizeOnCloseSwitch"));
+    }
+
+    void quittingDiscardsUnconfirmedNumberDraft()
+    {
+        auto* options = qmltest::Model<OptionsQmlModel>(m_app, "optionsModel");
+        QVERIFY(options);
+        QTRY_VERIFY(options->settingsReady() && !options->settingsPending());
+        QVERIFY(qmltest::SelectSettings(m_app, "storage"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "storageSettingsPage"));
+        options->setPrune(true);
+        QTRY_VERIFY(options->prune() && !options->settingsPending());
+
+        auto* input = qobject_cast<QQuickItem*>(qmltest::WaitForVisible(m_app, "pruneTargetInput"));
+        QVERIFY(input);
+        QTRY_VERIFY(input->isEnabled());
+        QVERIFY(qmltest::SetText(m_app, "pruneTargetInput", QStringLiteral("10")));
+        QTest::keyClick(m_app.window(), Qt::Key_Return, Qt::NoModifier, 1);
+        QTRY_COMPARE(options->pruneSizeGB(), 10);
+        QTRY_VERIFY(!options->settingsPending());
+
+        const auto persisted_prune = [&] {
+            const auto value = qmltest::Call(m_app, &interfaces::Node::getPersistentSetting, "prune");
+            return value.isStr() ? QString::fromStdString(value.get_str()) : QString{};
+        };
+        QTRY_COMPARE(persisted_prune(), QStringLiteral("9536"));
+
+        // Edit the field without confirming, then close the window. Shutdown
+        // must stop settings persistence before the page is disabled or cleared.
+        QVERIFY(qmltest::SetText(m_app, "pruneTargetInput", QStringLiteral("2")));
+        QVERIFY(input->hasActiveFocus());
+        QCOMPARE(input->property("text").toString(), QStringLiteral("2"));
+
+        const QString settings_path = QDir(options->dataDir()).filePath(QStringLiteral("regtest/settings.json"));
+        QSignalSpy options_shutdown{options, &OptionsQmlModel::shutdownFinished};
+        m_app.window()->close();
+        QTRY_VERIFY(m_app.window()->property("shutdownInProgress").toBool());
+        QTRY_COMPARE(options_shutdown.count(), 1);
+        QCOMPARE(options->pruneSizeGB(), 10);
+
+        QFile settings_file{settings_path};
+        QVERIFY(settings_file.open(QIODevice::ReadOnly));
+        const QJsonObject saved = QJsonDocument::fromJson(settings_file.readAll()).object();
+        QCOMPARE(saved.value(QStringLiteral("prune")).toString(), QStringLiteral("9536"));
     }
 };
 
