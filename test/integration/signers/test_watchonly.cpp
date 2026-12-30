@@ -194,9 +194,9 @@ private Q_SLOTS:
         QTRY_VERIFY(review_popup->property("opened").toBool());
         QVERIFY(!send_button->property("visible").toBool());
         QVERIFY(save_button->property("visible").toBool());
-        QVERIFY(wallet->currentTransaction());
-        QVERIFY(!wallet->currentTransactionCanSend());
-        QVERIFY(!wallet->currentTransactionCanBroadcast());
+        QVERIFY(wallet->payment()->currentTransaction());
+        QVERIFY(!wallet->payment()->currentTransactionCanSend());
+        QVERIFY(!wallet->payment()->currentTransactionCanBroadcast());
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const auto path = directory.filePath("watchonly.psbt");
@@ -204,8 +204,8 @@ private Q_SLOTS:
         QVERIFY(save_path && save_path->setProperty("text", path));
         QVERIFY(qmltest::Click(m_app, "sendTransactionReviewSaveButton"));
         QTRY_VERIFY(QFileInfo{path}.size() > 0);
-        QVERIFY(!wallet->sendTransaction());
-        QVERIFY(!wallet->broadcastCurrentTransaction());
+        QVERIFY(!wallet->payment()->sendTransaction());
+        QVERIFY(!wallet->payment()->broadcastCurrentTransaction());
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
         PartiallySignedTransaction psbt{CMutableTransaction{}, /*version=*/2};
         QCOMPARE(PsbtQmlModel::LoadPsbtFromFile(path, psbt), QString{});

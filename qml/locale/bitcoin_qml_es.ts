@@ -8807,6 +8807,188 @@ A secure password consists of ten or more random characters, or eight or more wo
     </message>
 </context>
 <context>
+    <name>WalletPayment</name>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="1012"/>
+        <location filename="../models/walletpayment.cpp" line="1040"/>
+        <location filename="../models/walletpayment.cpp" line="1074"/>
+        <location filename="../models/walletpayment.cpp" line="2308"/>
+        <location filename="../models/walletpayment.cpp" line="2524"/>
+        <location filename="../models/walletpayment.cpp" line="2578"/>
+        <location filename="../models/walletpayment.cpp" line="2711"/>
+        <location filename="../models/walletpayment.cpp" line="2749"/>
+        <source>This wallet is closing.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="1263"/>
+        <location filename="../models/walletpayment.cpp" line="1443"/>
+        <location filename="../models/walletpayment.cpp" line="3300"/>
+        <source>The wallet password you entered was incorrect.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2316"/>
+        <location filename="../models/walletpayment.cpp" line="2335"/>
+        <source>Enter at least one valid recipient to continue.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2341"/>
+        <source>Enter your wallet password to prepare this transaction.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2378"/>
+        <source>Selected inputs do not cover the amount plus fee</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2379"/>
+        <source>The wallet does not have enough balance for this transaction.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2411"/>
+        <source>Unable to match the prepared transaction&apos;s recipients.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2434"/>
+        <source>External signer not available.</source>
+        <translation type="unfinished">Firmante externo no disponible.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2440"/>
+        <source>Couldn&apos;t prepare transaction for external signing.</source>
+        <translation type="unfinished">No se pudo preparar la transacción para firma externa.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2473"/>
+        <source>External signer not found. Connect one device and try again.</source>
+        <translation type="unfinished">Firmante externo no encontrado. Conecta un dispositivo e inténtalo de nuevo.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2476"/>
+        <source>External signer failed to sign. Try again.</source>
+        <translation type="unfinished">El firmante externo no pudo firmar. Inténtalo de nuevo.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2492"/>
+        <source>Signed on external signer. More signatures are required.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2528"/>
+        <source>This transaction is not ready to broadcast.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2554"/>
+        <source>Transaction broadcast failed: %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2586"/>
+        <location filename="../models/walletpayment.cpp" line="2665"/>
+        <source>Review a transaction before sending it.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2597"/>
+        <source>This transaction cannot be sent from this wallet.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2613"/>
+        <location filename="../models/walletpayment.cpp" line="2670"/>
+        <source>This wallet cannot sign transactions.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2617"/>
+        <source>Enter your wallet password to send this transaction.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2635"/>
+        <source>Only PSBTs this wallet can fully sign are supported right now.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2742"/>
+        <source>This PSBT is not supported yet.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2752"/>
+        <location filename="../models/walletpayment.cpp" line="2756"/>
+        <source>No transaction is prepared.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2792"/>
+        <source>No wallet is loaded.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2797"/>
+        <location filename="../models/walletpayment.cpp" line="2825"/>
+        <source>The PSBT does not contain an unsigned transaction.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2801"/>
+        <source>The PSBT has no inputs or outputs.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2805"/>
+        <source>The PSBT is malformed.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2846"/>
+        <source>The transaction fee is missing or invalid. Add valid input information before broadcasting.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2848"/>
+        <source>This transaction requires %1 of %2 signatures.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2851"/>
+        <source>This wallet does not have the keys to sign this transaction.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2866"/>
+        <source>Only PSBTs with standard address outputs are supported right now.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2878"/>
+        <source>The PSBT does not have any recipient outputs to review.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2882"/>
+        <source>The PSBT has more recipients than this send flow supports.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2886"/>
+        <source>The PSBT does not send a positive amount.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2911"/>
+        <source>Unable to match the imported transaction&apos;s recipients.</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
     <name>WalletQmlModel</name>
     <message>
         <location filename="../models/walletqmlmodel.cpp" line="972"/>
@@ -8909,56 +9091,6 @@ A secure password consists of ten or more random characters, or eight or more wo
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2341"/>
-        <source>Enter your wallet password to prepare this transaction.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2378"/>
-        <source>Selected inputs do not cover the amount plus fee</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2379"/>
-        <source>The wallet does not have enough balance for this transaction.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2411"/>
-        <source>Unable to match the prepared transaction&apos;s recipients.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2434"/>
-        <source>External signer not available.</source>
-        <translation type="unfinished">Firmante externo no disponible.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2440"/>
-        <source>Couldn&apos;t prepare transaction for external signing.</source>
-        <translation type="unfinished">No se pudo preparar la transacción para firma externa.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2473"/>
-        <source>External signer not found. Connect one device and try again.</source>
-        <translation type="unfinished">Firmante externo no encontrado. Conecta un dispositivo e inténtalo de nuevo.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2476"/>
-        <source>External signer failed to sign. Try again.</source>
-        <translation type="unfinished">El firmante externo no pudo firmar. Inténtalo de nuevo.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2492"/>
-        <source>Signed on external signer. More signatures are required.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2528"/>
-        <source>This transaction is not ready to broadcast.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <location filename="../models/walletqmlmodel.cpp" line="2535"/>
         <source>The transaction fee is missing or invalid.</source>
         <translation type="unfinished"></translation>
@@ -8966,110 +9098,6 @@ A secure password consists of ten or more random characters, or eight or more wo
     <message>
         <location filename="../models/walletqmlmodel.cpp" line="2541"/>
         <source>This transaction is not fully signed.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2554"/>
-        <source>Transaction broadcast failed: %1</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2586"/>
-        <location filename="../models/walletqmlmodel.cpp" line="2665"/>
-        <source>Review a transaction before sending it.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2597"/>
-        <source>This transaction cannot be sent from this wallet.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2613"/>
-        <location filename="../models/walletqmlmodel.cpp" line="2670"/>
-        <source>This wallet cannot sign transactions.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2617"/>
-        <source>Enter your wallet password to send this transaction.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2635"/>
-        <source>Only PSBTs this wallet can fully sign are supported right now.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2742"/>
-        <source>This PSBT is not supported yet.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2752"/>
-        <location filename="../models/walletqmlmodel.cpp" line="2756"/>
-        <source>No transaction is prepared.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2792"/>
-        <source>No wallet is loaded.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2797"/>
-        <location filename="../models/walletqmlmodel.cpp" line="2825"/>
-        <source>The PSBT does not contain an unsigned transaction.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2801"/>
-        <source>The PSBT has no inputs or outputs.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2805"/>
-        <source>The PSBT is malformed.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2846"/>
-        <source>The transaction fee is missing or invalid. Add valid input information before broadcasting.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2848"/>
-        <source>This transaction requires %1 of %2 signatures.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2851"/>
-        <source>This wallet does not have the keys to sign this transaction.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2866"/>
-        <source>Only PSBTs with standard address outputs are supported right now.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2878"/>
-        <source>The PSBT does not have any recipient outputs to review.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2882"/>
-        <source>The PSBT has more recipients than this send flow supports.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2886"/>
-        <source>The PSBT does not send a positive amount.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2911"/>
-        <source>Unable to match the imported transaction&apos;s recipients.</source>
         <translation type="unfinished"></translation>
     </message>
 </context>

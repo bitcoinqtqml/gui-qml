@@ -935,7 +935,7 @@ TestCase {
 
         // Dialog closed, but the async PSBT import has not finished yet.
         compare(testWalletModel.importPsbtCalls, 1)
-        compare(testWalletModel.transactionOperation, WalletQmlModel.ImportingPsbt)
+        compare(testWalletModel.transactionOperation, WalletPayment.ImportingPsbt)
         compare(sendPage.psbtImportPending, true)
         compare(sendPage.paymentRequestReady, false)
         wait(50)
@@ -949,7 +949,7 @@ TestCase {
         wait(50)
         compare(testWalletModel.importPsbtCalls, 1)
         compare(psbtOpen.visible, false)
-        compare(testWalletModel.transactionOperation, WalletQmlModel.ImportingPsbt)
+        compare(testWalletModel.transactionOperation, WalletPayment.ImportingPsbt)
         compare(sendPage.psbtImportPending, true)
         compare(sendPage.paymentRequestReady, false)
         compare(review.visible, false)
@@ -957,8 +957,8 @@ TestCase {
 
         // When the PSBT import finishes and opens transaction review, the URI
         // continues waiting until transaction review closes.
-        testWalletModel.psbtImportFinished(WalletQmlModel.WalletCanSign)
-        compare(testWalletModel.transactionOperation, WalletQmlModel.Idle)
+        testWalletModel.psbtImportFinished(WalletPayment.WalletCanSign)
+        compare(testWalletModel.transactionOperation, WalletPayment.Idle)
         compare(sendPage.psbtImportPending, false)
         tryCompare(txReview, "opened", true)
         wait(50)

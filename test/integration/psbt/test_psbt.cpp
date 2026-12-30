@@ -86,7 +86,7 @@ private Q_SLOTS:
         QVERIFY(error_message && review_popup && address_input && amount_input);
         QVERIFY(error_message->property("text").toString().contains(expected_error));
         QVERIFY(!review_popup->property("visible").toBool());
-        QVERIFY(!wallet->currentTransaction());
+        QVERIFY(!wallet->payment()->currentTransaction());
         QCOMPARE(draft->address()->address(), address);
         QCOMPARE(draft->amount()->satoshi(), COIN / 4);
         QCOMPARE(address_input->property("text").toString(), draft->address()->formattedAddress());
@@ -101,11 +101,11 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "sendImportPsbtFromFileButton"));
         QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
         QTRY_VERIFY(review_popup->property("opened").toBool());
-        QVERIFY(wallet->currentTransaction());
-        QVERIFY(wallet->currentTransactionIsImportedPsbt());
-        QVERIFY(wallet->currentTransactionCanSend());
-        QVERIFY(!wallet->currentTransactionCanBroadcast());
-        QVERIFY(wallet->importedPsbt()->error().isEmpty());
+        QVERIFY(wallet->payment()->currentTransaction());
+        QVERIFY(wallet->payment()->currentTransactionIsImportedPsbt());
+        QVERIFY(wallet->payment()->currentTransactionCanSend());
+        QVERIFY(!wallet->payment()->currentTransactionCanBroadcast());
+        QVERIFY(wallet->payment()->importedPsbt()->error().isEmpty());
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
     }
 
@@ -132,10 +132,10 @@ private Q_SLOTS:
         auto* review_popup = qmltest::Find(m_app, "transactionReviewPopup");
         QVERIFY(review_popup);
         QTRY_VERIFY(review_popup->property("opened").toBool());
-        QVERIFY(wallet->currentTransaction());
-        QVERIFY(wallet->currentTransactionIsImportedPsbt());
-        QVERIFY(wallet->currentTransactionCanSend());
-        QVERIFY(!wallet->currentTransactionCanBroadcast());
+        QVERIFY(wallet->payment()->currentTransaction());
+        QVERIFY(wallet->payment()->currentTransactionIsImportedPsbt());
+        QVERIFY(wallet->payment()->currentTransactionCanSend());
+        QVERIFY(!wallet->payment()->currentTransactionCanBroadcast());
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
 
         const auto exported_path = directory.filePath("exported.psbt");
@@ -200,11 +200,11 @@ private Q_SLOTS:
         QCOMPARE(warning->property("message").toString(), QStringLiteral("This wallet does not have the keys to sign this transaction."));
         QVERIFY(!send_button->property("visible").toBool());
         QVERIFY(save_button->property("visible").toBool());
-        QVERIFY(reviewer->currentTransaction());
-        QVERIFY(reviewer->currentTransactionIsImportedPsbt());
-        QVERIFY(!reviewer->currentTransactionCanSend());
-        QVERIFY(!reviewer->currentTransactionCanBroadcast());
-        QVERIFY(!reviewer->sendTransaction());
+        QVERIFY(reviewer->payment()->currentTransaction());
+        QVERIFY(reviewer->payment()->currentTransactionIsImportedPsbt());
+        QVERIFY(!reviewer->payment()->currentTransactionCanSend());
+        QVERIFY(!reviewer->payment()->currentTransactionCanBroadcast());
+        QVERIFY(!reviewer->payment()->sendTransaction());
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
         QVERIFY(qmltest::Click(m_app, "sendTransactionReviewCloseButton"));
         QTRY_VERIFY(!review_popup->property("visible").toBool());
@@ -226,14 +226,14 @@ private Q_SLOTS:
         recipient->amount()->setSatoshi(COIN);
         wallet->setCustomFeeEnabled(true);
         wallet->setCustomFeeRate("1");
-        QSignalSpy prepared{wallet, &WalletQmlModel::prepareTransactionFinished};
-        QVERIFY2(wallet->prepareTransaction(), qPrintable(wallet->transactionError()));
+        QSignalSpy prepared{wallet->payment(), &WalletPayment::prepareTransactionFinished};
+        QVERIFY2(wallet->payment()->prepareTransaction(), qPrintable(wallet->payment()->transactionError()));
         QTRY_COMPARE_WITH_TIMEOUT(prepared.count(), 1, 30'000);
-        QVERIFY2(prepared.at(0).at(0).toBool(), qPrintable(wallet->transactionError()));
-        QSignalSpy sent{wallet, &WalletQmlModel::sendTransactionFinished};
-        QVERIFY2(wallet->sendTransaction(), qPrintable(wallet->transactionError()));
+        QVERIFY2(prepared.at(0).at(0).toBool(), qPrintable(wallet->payment()->transactionError()));
+        QSignalSpy sent{wallet->payment(), &WalletPayment::sendTransactionFinished};
+        QVERIFY2(wallet->payment()->sendTransaction(), qPrintable(wallet->payment()->transactionError()));
         QTRY_COMPARE_WITH_TIMEOUT(sent.count(), 1, 30'000);
-        QVERIFY2(sent.at(0).at(0).toBool(), qPrintable(wallet->transactionError()));
+        QVERIFY2(sent.at(0).at(0).toBool(), qPrintable(wallet->payment()->transactionError()));
         const auto txid = sent.at(0).at(1).toString();
         QVERIFY(!txid.isEmpty());
         auto* bump = wallet->bumpModel();
