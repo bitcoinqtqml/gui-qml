@@ -129,8 +129,6 @@ QVariant AddressListModel::data(const QModelIndex& index, int role) const
         return BitcoinAddress::ellipsesAddress(entry.address);
     case LabelRole:
         return entry.label;
-    case SubmittedLabelRole:
-        return submittedOrSavedLabel(entry);
     case PendingLabelRole: {
         const auto it = m_pending_notes.constFind(entry.address);
         return it != m_pending_notes.constEnd() ? it.value().text : submittedOrSavedLabel(entry);
@@ -162,7 +160,6 @@ QHash<int, QByteArray> AddressListModel::roleNames() const
     roles[FormattedAddressRole] = "formattedAddress";
     roles[EllipsesAddressRole] = "ellipsesAddress";
     roles[LabelRole] = "label";
-    roles[SubmittedLabelRole] = "submittedLabel";
     roles[PendingLabelRole] = "pendingLabel";
     roles[CategoryRole] = "category";
     roles[UsedRole] = "isUsed";
@@ -230,20 +227,41 @@ bool AddressListModel::setAddressLabel(const QString& address, const QString& la
         if (!m_stopped && !address.isEmpty()) Q_EMIT labelSaveFailed(address);
         return false;
     }
+
+    // The model owns edit/submission policy: skip redundant commits that match
+    // the in-flight save or (when nothing is in flight) the saved label.
+    if (const AddressEntry* existing = findEntry(address)) {
+        const auto flight_it = m_in_flight_labels.constFind(address);
+        if (flight_it != m_in_flight_labels.constEnd()) {
+            if (flight_it.value().label == label) return true;
+        } else if (existing->label == label) {
+            clearPendingNote(address);
+            return true;
+        }
+    }
+
     const CTxDestination dest = DecodeDestination(address.toStdString());
     if (!IsValidDestination(dest)) {
         Q_EMIT labelSaveFailed(address);
         return false;
     }
 
-    const auto pending_it = m_pending_notes.constFind(address);
-    const uint64_t submitted_revision = pending_it != m_pending_notes.constEnd() ? pending_it.value().revision : 0;
+    const auto existing_pending = m_pending_notes.constFind(address);
+    uint64_t submitted_revision = 0;
+    if (existing_pending != m_pending_notes.constEnd() && existing_pending.value().text == label) {
+        submitted_revision = existing_pending.value().revision;
+    } else {
+        submitted_revision = m_next_note_revision++;
+        m_pending_notes.insert(address, PendingNote{.text = label, .revision = submitted_revision});
+        notifyLabelRolesChanged(address, {PendingLabelRole});
+        Q_EMIT pendingNotesChanged();
+    }
     const uint64_t request_id = m_next_label_save_id++;
     const auto previous_in_flight = m_in_flight_labels.constFind(address);
     const std::optional<InFlightLabelSave> prev_save =
         previous_in_flight != m_in_flight_labels.constEnd() ? std::optional<InFlightLabelSave>{previous_in_flight.value()} : std::nullopt;
     m_in_flight_labels.insert(address, InFlightLabelSave{.label = label, .request_id = request_id});
-    notifyLabelRolesChanged(address, {SubmittedLabelRole, PendingLabelRole});
+    notifyLabelRolesChanged(address, {PendingLabelRole});
     if (m_selected_address == address) reconcileSelection();
 
     const QPointer<AddressListModel> guard{this};
@@ -259,7 +277,7 @@ bool AddressListModel::setAddressLabel(const QString& address, const QString& la
                     flight_it != guard->m_in_flight_labels.constEnd()) {
                     if (flight_it.value().request_id == request_id) {
                         guard->m_in_flight_labels.erase(flight_it);
-                        guard->notifyLabelRolesChanged(address, {SubmittedLabelRole, PendingLabelRole});
+                        guard->notifyLabelRolesChanged(address, {PendingLabelRole});
                         if (guard->m_selected_address == address) guard->reconcileSelection();
                     } else {
                         superseded = true;
@@ -278,7 +296,7 @@ bool AddressListModel::setAddressLabel(const QString& address, const QString& la
             if (const auto flight_it = guard->m_in_flight_labels.constFind(address);
                 flight_it != guard->m_in_flight_labels.constEnd() && flight_it.value().request_id == request_id) {
                 guard->m_in_flight_labels.erase(flight_it);
-                guard->notifyLabelRolesChanged(address, {SubmittedLabelRole, PendingLabelRole});
+                guard->notifyLabelRolesChanged(address, {PendingLabelRole});
             }
             const auto it = guard->m_pending_notes.constFind(address);
             if (it != guard->m_pending_notes.constEnd() && it.value().revision == submitted_revision) {
@@ -296,7 +314,7 @@ bool AddressListModel::setAddressLabel(const QString& address, const QString& la
         } else {
             m_in_flight_labels.remove(address);
         }
-        notifyLabelRolesChanged(address, {SubmittedLabelRole, PendingLabelRole});
+        notifyLabelRolesChanged(address, {PendingLabelRole});
         if (m_selected_address == address) reconcileSelection();
         Q_EMIT labelSaveFailed(address);
     }

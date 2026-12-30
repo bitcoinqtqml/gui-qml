@@ -53,7 +53,6 @@ public:
         FormattedAddressRole,
         EllipsesAddressRole,
         LabelRole,
-        SubmittedLabelRole,
         PendingLabelRole,
         CategoryRole,
         UsedRole,

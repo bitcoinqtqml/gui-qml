@@ -76,7 +76,6 @@ TestCase {
             width: 520
             address: "bcrt1qexampleaddress"
             label: ""
-            submittedLabel: ""
             pendingLabel: ""
             category: "single-use"
             displayAmount: "₿ 0"
@@ -779,7 +778,7 @@ TestCase {
         keyClick(Qt.Key_Return)
         tryCompare(noteField, "activeFocus", false)
         compare(page.addressModel.pendingLabelSaveCount(), 1)
-        compare(row.submittedLabel, "Bob")
+        compare(row.pendingLabel, "Bob")
         compare(page.addressModel.labelAt(0), originalLabel)
 
         // Before "Bob" completes, revert back to the original label and finish editing.
@@ -791,7 +790,7 @@ TestCase {
         keyClick(Qt.Key_Return)
         tryCompare(noteField, "activeFocus", false)
         compare(page.addressModel.pendingLabelSaveCount(), 2)
-        compare(row.submittedLabel, originalLabel)
+        compare(row.pendingLabel, originalLabel)
 
         // Drain both saves in FIFO order: "Bob" commits first, then the revert commits last.
         verify(page.addressModel.completeNextLabelSave(true))
@@ -805,6 +804,48 @@ TestCase {
         compare(noteField.text, originalLabel)
         compare(page.addressModel.pendingNote(address, "cleared"), "cleared")
 
+        page.addressModel.resetForTest()
+    }
+
+    function test_addressList_retriesFailedSaveFromDetailsWithoutChangingText() {
+        const page = createTemporaryObject(addressListComponent, host)
+        verify(page !== null)
+        page.addressModel.resetForTest()
+        page.addressModel.setAddressLabelSucceeds = true
+        page.addressModel.holdLabelSaves = true
+
+        const list = findObject(page, "addressListView")
+        tryVerify(function() { return list.itemAtIndex(0) !== null })
+        const address = page.addressModel.addressAt(0)
+        const detailsButton = findObject(list.itemAtIndex(0), "addressRowDetailsButton")
+        mouseClick(detailsButton, detailsButton.width / 2, detailsButton.height / 2)
+        const popup = findChild(page, "addressDetailsPopup")
+        tryCompare(popup, "opened", true)
+        const details = findObject(popup, "addressDetails")
+        const noteField = findObject(details, "addressDetailsNoteField")
+        verify(noteField !== null)
+
+        // Fail an async save from AddressDetails; draft stays preserved in selectedLabel.
+        noteField.forceActiveFocus()
+        noteField.text = "Retry me"
+        keyClick(Qt.Key_Return)
+        tryCompare(noteField, "activeFocus", false)
+        compare(page.addressModel.pendingLabelSaveCount(), 1)
+        verify(page.addressModel.completeNextLabelSave(false))
+        compare(details.noteErrorText, "Could not save the label. Please try again.")
+        compare(noteField.text, "Retry me")
+
+        // Pressing Return again without changing text retries through the model.
+        noteField.forceActiveFocus()
+        keyClick(Qt.Key_Return)
+        tryCompare(noteField, "activeFocus", false)
+        compare(page.addressModel.pendingLabelSaveCount(), 1)
+        verify(page.addressModel.completeNextLabelSave(true))
+        compare(page.addressModel.labelAt(0), "Retry me")
+        compare(details.noteErrorText, "")
+
+        popup.close()
+        tryCompare(popup, "visible", false)
         page.addressModel.resetForTest()
     }
 

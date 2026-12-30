@@ -511,33 +511,39 @@ void AddressListModelTests::revertedNoteWhileSaveInFlightSubmitsBehindFirstSave(
     const QString address{QString::fromStdString(EncodeDestination(dest))};
     QVERIFY(model->selectAddress(address));
     QCOMPARE(model->data(model->index(0), AddressListModel::LabelRole).toString(), QStringLiteral("Alice"));
-    QCOMPARE(model->data(model->index(0), AddressListModel::SubmittedLabelRole).toString(), QStringLiteral("Alice"));
+    QCOMPARE(model->data(model->index(0), AddressListModel::PendingLabelRole).toString(), QStringLiteral("Alice"));
+
+    // Committing the unchanged saved label with nothing in flight is a no-op.
+    QVERIFY(model->setAddressLabel(address, QStringLiteral("Alice")));
+    QCOMPARE(executor.pending(), size_t{0});
 
     // Submit "Bob" and hold its worker completion on the manual executor.
     model->setPendingNote(address, QStringLiteral("Bob"));
     QVERIFY(model->setAddressLabel(address, QStringLiteral("Bob")));
-    QCOMPARE(model->data(model->index(0), AddressListModel::SubmittedLabelRole).toString(), QStringLiteral("Bob"));
+    QCOMPARE(executor.pending(), size_t{1});
     QCOMPARE(model->data(model->index(0), AddressListModel::PendingLabelRole).toString(), QStringLiteral("Bob"));
     QCOMPARE(model->selectedLabel(), QStringLiteral("Bob"));
 
-    // A refresh returning the stale saved label while "Bob" is in flight must not revert submittedLabel.
+    // Committing the exact in-flight label again is a no-op.
+    QVERIFY(model->setAddressLabel(address, QStringLiteral("Bob")));
+    QCOMPARE(executor.pending(), size_t{1});
+
+    // A refresh returning the stale saved label while "Bob" is in flight must not revert pendingLabel.
     model->refresh();
     // Run only the queued "Bob" task later; first edit back to "Alice" while "Bob" is still pending.
     model->setPendingNote(address, QStringLiteral("Alice"));
     QCOMPARE(model->pendingNote(address, QStringLiteral("cleared")), QStringLiteral("Alice"));
     QCOMPARE(model->data(model->index(0), AddressListModel::PendingLabelRole).toString(), QStringLiteral("Alice"));
-    QCOMPARE(model->data(model->index(0), AddressListModel::SubmittedLabelRole).toString(), QStringLiteral("Bob"));
     QCOMPARE(model->selectedLabel(), QStringLiteral("Alice"));
 
     // Submit "Alice" behind "Bob" on the FIFO strand.
     QVERIFY(model->setAddressLabel(address, QStringLiteral("Alice")));
-    QCOMPARE(model->data(model->index(0), AddressListModel::SubmittedLabelRole).toString(), QStringLiteral("Alice"));
+    QCOMPARE(model->selectedLabel(), QStringLiteral("Alice"));
 
     // Step through the worker tasks in FIFO order and deliver GUI callbacks between them.
     executor.drainWithGui();
     QCOMPARE(wallet_ptr->m_labels.at(dest), std::string{"Alice"});
     QCOMPARE(model->data(model->index(0), AddressListModel::LabelRole).toString(), QStringLiteral("Alice"));
-    QCOMPARE(model->data(model->index(0), AddressListModel::SubmittedLabelRole).toString(), QStringLiteral("Alice"));
     QCOMPARE(model->data(model->index(0), AddressListModel::PendingLabelRole).toString(), QStringLiteral("Alice"));
     QCOMPARE(model->selectedLabel(), QStringLiteral("Alice"));
     QCOMPARE(model->pendingNote(address, QStringLiteral("cleared")), QStringLiteral("cleared"));
@@ -553,12 +559,12 @@ void AddressListModelTests::revertedNoteWhileSaveInFlightSubmitsBehindFirstSave(
     QVERIFY(executor.step());
     QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
     QCOMPARE(fail_spy.count(), 0);
-    QCOMPARE(model->data(model->index(0), AddressListModel::SubmittedLabelRole).toString(), QStringLiteral("Dave"));
+    QCOMPARE(model->data(model->index(0), AddressListModel::PendingLabelRole).toString(), QStringLiteral("Dave"));
     wallet_ptr->m_fail_set_address_book = false;
     executor.drainWithGui();
     QCOMPARE(fail_spy.count(), 0);
     QCOMPARE(model->data(model->index(0), AddressListModel::LabelRole).toString(), QStringLiteral("Dave"));
-    QCOMPARE(model->data(model->index(0), AddressListModel::SubmittedLabelRole).toString(), QStringLiteral("Dave"));
+    QCOMPARE(model->data(model->index(0), AddressListModel::PendingLabelRole).toString(), QStringLiteral("Dave"));
     QCOMPARE(model->pendingNote(address, QStringLiteral("cleared")), QStringLiteral("cleared"));
 }
 

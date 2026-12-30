@@ -138,7 +138,6 @@ TestCase {
             width: 520
             address: "bcrt1qexampleaddress"
             label: ""
-            submittedLabel: ""
             pendingLabel: ""
             category: "single-use"
             displayAmount: "0 BTC"
