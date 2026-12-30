@@ -7318,8 +7318,11 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{20'000});
     QCOMPARE(model.listSelectedCoins().size(), size_t{1});
 
-    // 3. Importing a broadcastable PSBT replaces the previous draft, preserves unrelated selected coins,
-    //    and clears the paid PSBT recipient on broadcast completion (including after discard).
+    // 3. Importing a broadcastable PSBT replaces the previous draft (clearing maximumRecipient
+    //    synchronously), preserves unrelated selected coins, and clears the paid PSBT recipient
+    //    on broadcast completion (including after discard).
+    model.useMaximum();
+    QVERIFY(model.maximumRecipient() != nullptr);
     QString psbt_path;
     make_psbt_file(psbt_path, QStringLiteral("complete.psbt"), 1'500, 1, /*sign_complete=*/true);
     QVERIFY(!psbt_path.isEmpty());
@@ -7327,6 +7330,7 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     QVERIFY(model.importPsbtFromFile(psbt_path));
     executor.drainWithGui();
     QCOMPARE(imported.count(), 1);
+    QVERIFY(model.maximumRecipient() == nullptr);
     QVERIFY(model.currentTransactionCanBroadcast());
     QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
     QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{1'500});
