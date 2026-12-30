@@ -27,57 +27,51 @@ ColumnLayout {
         Layout.preferredHeight: 64
         Layout.alignment: Qt.AlignHCenter
     }
-    Item {
-        Layout.fillWidth: true
-        implicitHeight: amountRow.implicitHeight
+    RowLayout {
+        id: amountRow
+        Layout.alignment: Qt.AlignHCenter
+        Layout.maximumWidth: root.width > 0 ? root.width : Infinity
+        // Keep the numeric amount before its unit in RTL layouts.
+        LayoutMirroring.enabled: false
+        LayoutMirroring.childrenInherit: true
+        spacing: Theme.space.ml
 
-        RowLayout {
-            id: amountRow
-            // Keep the numeric amount before its unit in RTL layouts.
-            LayoutMirroring.enabled: false
-            LayoutMirroring.childrenInherit: true
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: Math.min(parent.width, amountText.implicitWidth
-                + (amountUnit.visible ? spacing + amountUnit.implicitWidth : 0))
-            spacing: Theme.space.ml
-
-            BitcoinAmountDisplayLabel {
-                id: amountText
-                objectName: "transactionSummaryAmount"
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                Layout.alignment: Qt.AlignBaseline
-                // Amounts being reviewed or confirmed never roll through other digits.
-                animateUnitChanges: false
-                hidesAmount: root.hidesAmount
-                // The row shrinks to the mask while amounts are hidden; give the
-                // reveal the room the digits will take.
-                animationAvailableWidth: Math.max(0, amountRow.parent.width
-                    - (amountUnit.visible ? amountRow.spacing + amountUnit.implicitWidth : 0))
-                text: root.amountValue
-                color: root.amountColor
-                textStyle: Theme.text.amountLead
-                font.pixelSize: 48
-                font.letterSpacing: -1.5
-                // The role's fixed line height is for its own 24 px size; at 48 px
-                // it puts the baseline the unit aligns to below the digits.
-                lineHeightMode: Text.ProportionalHeight
-                lineHeight: 1
-                fontSizeMode: Text.HorizontalFit
-                minimumPixelSize: 22
-                wrap: false
-            }
-            BitcoinAmountDisplayLabel {
-                id: amountUnit
-                objectName: "transactionSummaryUnit"
-                visible: root.amountUnit.length > 0
-                animateUnitChanges: false
-                Layout.alignment: Qt.AlignBaseline
-                text: root.amountUnit
-                color: Theme.color.neutral7
-                textStyle: root.width < 500 ? Theme.text.body : Theme.text.bodyLarge
-                wrap: false
-            }
+        BitcoinAmountDisplayLabel {
+            id: amountText
+            objectName: "transactionSummaryAmount"
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Layout.alignment: Qt.AlignBaseline
+            // Amounts being reviewed or confirmed never roll through other digits.
+            animateUnitChanges: false
+            hidesAmount: root.hidesAmount
+            // The row shrinks to the mask while amounts are hidden; give the
+            // reveal the room the digits will take.
+            animationAvailableWidth: Math.max(0, root.width
+                - (amountUnit.visible ? amountRow.spacing + amountUnit.implicitWidth : 0))
+            text: root.amountValue
+            color: root.amountColor
+            textStyle: Theme.text.amountLead
+            font.pixelSize: 48
+            font.letterSpacing: -1.5
+            // The role's fixed line height is for its own 24 px size; at 48 px
+            // it puts the baseline the unit aligns to below the digits.
+            lineHeightMode: Text.ProportionalHeight
+            lineHeight: 1
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: 22
+            wrap: false
+        }
+        BitcoinAmountDisplayLabel {
+            id: amountUnit
+            objectName: "transactionSummaryUnit"
+            visible: root.amountUnit.length > 0
+            animateUnitChanges: false
+            Layout.alignment: Qt.AlignBaseline
+            text: root.amountUnit
+            color: Theme.color.neutral7
+            textStyle: root.width < 500 ? Theme.text.body : Theme.text.bodyLarge
+            wrap: false
         }
     }
     CoreText {

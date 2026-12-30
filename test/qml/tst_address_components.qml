@@ -292,6 +292,46 @@ TestCase {
         }
     }
 
+    function test_summary_fits_narrow_width_and_stays_centered() {
+        const summary = createTemporaryObject(animatedSummaryComponent, host, {
+            amount: "21000000.12345678 BTC",
+            hidesAmount: true
+        })
+        verify(summary !== null)
+        verify(waitForItemPolished(summary))
+        const amount = findObject(summary, "transactionSummaryAmount")
+        const unit = findObject(summary, "transactionSummaryUnit")
+        verify(amount !== null && unit !== null)
+
+        const checkCentered = function() {
+            const left = amount.mapToItem(summary, 0, 0).x
+            const right = unit.mapToItem(summary, unit.width, 0).x
+            verify(left >= -0.5, "left=" + left)
+            verify(right <= summary.width + 0.5, "right=" + right + " width=" + summary.width)
+            verify(left < unit.mapToItem(summary, 0, 0).x)
+            verify(Math.abs((left + right) / 2 - summary.width / 2) < 2)
+        }
+
+        checkCentered()
+        verify(amount.animationAvailableWidth > summary.width - unit.width - 64)
+
+        summary.width = 220
+        verify(waitForItemPolished(summary))
+        checkCentered()
+        compare(amount.fontSizeMode, Text.HorizontalFit)
+        verify(amount.animationAvailableWidth <= summary.width - unit.width)
+        verify(amount.animationAvailableWidth >= 0)
+
+        summary.LayoutMirroring.enabled = true
+        summary.LayoutMirroring.childrenInherit = true
+        verify(waitForItemPolished(summary))
+        checkCentered()
+
+        summary.width = 600
+        verify(waitForItemPolished(summary))
+        checkCentered()
+    }
+
     function test_amountDisplayLabel_preserves_old_text_until_animation_start() {
         optionsModel.displayUnit = BitcoinAmount.BTC
         const label = createTemporaryObject(amountDisplayComponent, host)
