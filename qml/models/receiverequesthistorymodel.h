@@ -20,6 +20,10 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+namespace listdiff {
+struct ModelAccess;
+} // namespace listdiff
+
 class ReceiveRequestHistoryModel : public QAbstractListModel
 {
     Q_OBJECT
@@ -68,16 +72,24 @@ public:
 
 Q_SIGNALS:
     void countChanged();
+    void entriesChanged();
 
 private:
-    void rebuildIndex();
-    QHash<int64_t, int> m_row_by_id;
-    QHash<QString, std::vector<int64_t>> m_ids_by_address;
+    friend class ReceiveRequestHistoryModelTests;
+    friend struct listdiff::ModelAccess;
+    void ensureIndex() const;
+    void rebuildIndex() const;
+    mutable QHash<int64_t, int> m_row_by_id;
+    mutable QHash<QString, std::vector<int64_t>> m_ids_by_address;
+    mutable bool m_index_dirty{false};
+    mutable size_t m_index_rebuild_count{0};
     int indexOfId(int64_t id) const;
     QVariant dataForEntry(const QmlRecentRequestEntry& entry, int role) const;
     QVariantMap entryMap(const QmlRecentRequestEntry& entry) const;
 
     std::vector<QmlRecentRequestEntry> m_entries;
+    bool m_in_sync{false};
+    bool m_sync_mutated{false};
 };
 
 #endif // BITCOIN_QML_MODELS_RECEIVEREQUESTHISTORYMODEL_H

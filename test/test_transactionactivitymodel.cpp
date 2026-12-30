@@ -347,6 +347,7 @@ private Q_SLOTS:
     void unchangedInactiveTransactionPollsDoNotRebuildRows();
     void feeBumpEligibilityRefreshesDuringUnchangedPolls();
     void previewActionsCapInlineRowsWhilePreservingFullActionsAndSearch();
+    void coalescesFragmentedReceiveRequestSyncIntoSingleRebuild();
 };
 
 void TransactionActivityModelTests::formatsDisplayAmountsForLocale()
@@ -2311,6 +2312,66 @@ void TransactionActivityModelTests::previewActionsCapInlineRowsWhilePreservingFu
     QVERIFY(small_row.isValid());
     QCOMPARE(small_row.data(Model::ActionCountRole).toInt(), 2);
     QCOMPARE(small_row.data(Model::PreviewActionsRole).toList(), small_row.data(Model::ActionsRole).toList());
+}
+
+void TransactionActivityModelTests::coalescesFragmentedReceiveRequestSyncIntoSingleRebuild()
+{
+    Fixture f;
+    const auto tx = MakeTx({{100'000, false}}, {{50'000, true}});
+    f.state->put(tx);
+    auto* requests = f.wallet->receiveRequests();
+
+    const QString tx_addr = Address(tx);
+    auto r1 = Request(1, tx_addr, "r1", 100);
+    r1.date = QDateTime::fromSecsSinceEpoch(1'700'000'001);
+    auto r2 = Request(2, "addr-2", "r2", 200);
+    r2.date = QDateTime::fromSecsSinceEpoch(1'700'000'002);
+    auto r3 = Request(3, "addr-3", "r3", 300);
+    r3.date = QDateTime::fromSecsSinceEpoch(1'700'000'003);
+    auto r4 = Request(4, "addr-4", "r4", 400);
+    r4.date = QDateTime::fromSecsSinceEpoch(1'700'000'004);
+    auto r5 = Request(5, "addr-5", "r5", 500);
+    r5.date = QDateTime::fromSecsSinceEpoch(1'700'000'005);
+    requests->setEntries({r1, r2, r3, r4, r5});
+
+    auto* source = f.model();
+    QVERIFY(Find(*source, Id(tx)).data(Model::HasPaymentRequestRole).toBool());
+
+    QSignalSpy remove_spy{requests, &QAbstractItemModel::rowsRemoved};
+    QSignalSpy insert_spy{requests, &QAbstractItemModel::rowsInserted};
+    QSignalSpy layout_spy{requests, &QAbstractItemModel::layoutChanged};
+    QSignalSpy changed_spy{requests, &QAbstractItemModel::dataChanged};
+    QSignalSpy rebuild_spy{source, &Model::transactionDetailsChanged};
+
+    // Scattered removals (2, 4), reorder (r3 before r5), update (r1 detached from tx_addr),
+    // and scattered inserts (6, 7).
+    auto r1_upd = Request(1, "addr-1-moved", "r1-upd", 111);
+    r1_upd.date = QDateTime::fromSecsSinceEpoch(1'700'000'050);
+    auto r3_keep = r3;
+    r3_keep.date = QDateTime::fromSecsSinceEpoch(1'700'000'040);
+    auto r5_keep = r5;
+    r5_keep.date = QDateTime::fromSecsSinceEpoch(1'700'000'010);
+    auto r6_new = Request(6, "addr-6", "r6", 600);
+    r6_new.date = QDateTime::fromSecsSinceEpoch(1'700'000'060);
+    auto r7_new = Request(7, tx_addr, "r7-tx", 700);
+    r7_new.date = QDateTime::fromSecsSinceEpoch(1'700'000'025);
+
+    requests->setEntries({r1_upd, r3_keep, r5_keep, r6_new, r7_new});
+
+    QVERIFY(remove_spy.count() >= 2);
+    QCOMPARE(layout_spy.count(), 1);
+    QVERIFY(insert_spy.count() >= 2);
+    QVERIFY(changed_spy.count() >= 1);
+    QCOMPARE(rebuild_spy.count(), 1);
+    QVERIFY(Find(*source, Id(tx)).data(Model::HasPaymentRequestRole).toBool());
+    QCOMPARE(source->transactionDetails(Id(tx)).value("paymentRequests").toList().size(), 1);
+    QCOMPARE(source->transactionDetails(Id(tx)).value("paymentRequests").toList().first().toMap().value("requestId").toString(),
+             QStringLiteral("7"));
+
+    // Identical reload triggers zero rebuilds.
+    rebuild_spy.clear();
+    requests->setEntries({r1_upd, r3_keep, r5_keep, r6_new, r7_new});
+    QCOMPARE(rebuild_spy.count(), 0);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

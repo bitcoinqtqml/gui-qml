@@ -242,4 +242,14 @@ TestCase {
         compare(confirmEntry.errorText, "")
         pageLoader.sourceComponent = undefined
     }
+
+    function test_destroyDuringPendingInitialFocusDoesNotWarn() {
+        if (typeof failOnWarning === "function") failOnWarning(/WalletPasswordSettings\.qml/)
+        const page = setPasswordComponent.createObject(testRoot)
+        verify(page !== null)
+        page.visible = false
+        page.visible = true
+        page.destroy()
+        wait(0)
+    }
 }

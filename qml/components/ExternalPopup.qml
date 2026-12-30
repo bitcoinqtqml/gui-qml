@@ -79,10 +79,11 @@ AlertPopup {
         if (opened && openFailed && !linkCopied) focusAction(copyLinkAction)
     }
 
-    // Entering the error state replaces the button the user just activated, so
-    // move focus onto its replacement: otherwise a keyboard user is left with
-    // no focused control and no signal that anything changed.
-    onOpenFailedChanged: if (openFailed) Qt.callLater(focusCopyAction)
+    // Entering the error state replaces the button the user just activated via
+    // actionList -> visibleActions. Focus the replacement once visibleActions
+    // reflects the new state (no timer needed: both action lists share the same
+    // two-delegate Repeater).
+    onVisibleActionsChanged: if (openFailed) focusCopyAction()
 
     Timer {
         id: copiedResetTimer

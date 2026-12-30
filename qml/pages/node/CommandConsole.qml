@@ -65,18 +65,26 @@ Page {
     // pushed onto a StackView, where visible is already true at completion. The
     // deferral lets a StackLayout apply its hidden-tab visibility first, so an
     // inactive tab cannot steal focus at startup.
+    // Wait one event-loop turn so a StackLayout host can hide inactive tabs
+    // before checking visibility; a child Timer dies with the console on Qt 6.2.
+    Timer {
+        id: initialFocusTimer
+        interval: 0
+        repeat: false
+        onTriggered: root.focusInputIfVisible()
+    }
     function focusInput() {
-        if (AppMode.isDesktop)
+        if (AppMode.isDesktop && inputField)
             inputField.forceActiveFocus()
     }
     function focusInputIfVisible() {
-        if (root && root.visible) root.focusInput()
+        if (root && root.visible && root.tabActive) root.focusInput()
     }
     onVisibleChanged: if (visible) focusInput()
 
     Component.onCompleted: {
         _pushPalette()
-        Qt.callLater(root.focusInputIfVisible)
+        if (initialFocusTimer) initialFocusTimer.restart()
     }
     Connections {
         target: Theme

@@ -50,11 +50,8 @@ TransactionActivityModel::TransactionActivityModel(WalletQmlModel* wallet_model)
         m_pending.labels = true;
         schedule();
     });
-    auto* requests = wallet_model->receiveRequests();
-    connect(requests, &QAbstractItemModel::modelReset, this, &TransactionActivityModel::rebuildRows);
-    connect(requests, &QAbstractItemModel::rowsInserted, this, &TransactionActivityModel::rebuildRows);
-    connect(requests, &QAbstractItemModel::rowsRemoved, this, &TransactionActivityModel::rebuildRows);
-    connect(requests, &QAbstractItemModel::dataChanged, this, [this] {
+    connect(wallet_model->receiveRequests(), &ReceiveRequestHistoryModel::entriesChanged, this, [this] {
+        if (m_stopped) return;
         if (!m_wallet_model->receiveRequestReconciliationApplying()) {
             if (!m_request_rebuild_pending) rebuildRows();
             return;

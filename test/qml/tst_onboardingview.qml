@@ -253,4 +253,16 @@ TestCase {
         verify(flickable.contentHeight > flickable.height)
         compare(flickable.contentY, 0)
     }
+
+    function test_destroyDuringPendingScrollAdjustmentDoesNotWarn() {
+        if (typeof failOnWarning === "function") failOnWarning(/OnboardingView\.qml/)
+        const page = clippedTextAreaPage.createObject(testCase)
+        verify(page !== null)
+        const input = findChild(page, "watchOnlyAreaInput")
+        verify(input !== null)
+        input.forceActiveFocus()
+        page.height = 480
+        page.destroy()
+        wait(0)
+    }
 }

@@ -16,7 +16,10 @@
 #include <string>
 #include <vector>
 
+#include <QAbstractItemModelTester>
 #include <QDateTime>
+#include <QPersistentModelIndex>
+#include <QSignalSpy>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -89,6 +92,8 @@ private Q_SLOTS:
     void deserializeSkipsMalformed();
     void modelRolesMatchEntry();
     void setEntriesOrdersSameSecondRequestsById();
+    void setEntriesSyncsIncrementallyWithModelTester();
+    void setEntriesBatchesIndexRebuildsOnFragmentedUpdate();
     void prependInsertsNewRow();
     void removeByRequestIdRemovesRow();
     void entryByIdLookup();
@@ -271,6 +276,245 @@ void ReceiveRequestHistoryModelTests::setEntriesOrdersSameSecondRequestsById()
     QCOMPARE(model.rowCount(), 2);
     QCOMPARE(model.data(model.index(0), ReceiveRequestHistoryModel::IdRole).toString(), QString{"10"});
     QCOMPARE(model.data(model.index(1), ReceiveRequestHistoryModel::IdRole).toString(), QString{"9"});
+}
+
+void ReceiveRequestHistoryModelTests::setEntriesSyncsIncrementallyWithModelTester()
+{
+    ReceiveRequestHistoryModel model;
+    QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+    QSignalSpy reset_spy{&model, &QAbstractItemModel::modelReset};
+    QSignalSpy insert_spy{&model, &QAbstractItemModel::rowsInserted};
+    QSignalSpy remove_spy{&model, &QAbstractItemModel::rowsRemoved};
+    QSignalSpy layout_spy{&model, &QAbstractItemModel::layoutChanged};
+    QSignalSpy changed_spy{&model, &QAbstractItemModel::dataChanged};
+    QSignalSpy count_spy{&model, &ReceiveRequestHistoryModel::countChanged};
+
+    // Every listener invoked during incremental signals must see consistent lookup indexes.
+    int signal_checks = 0;
+    const auto verify_indexes = [&] {
+        for (int row = 0; row < model.rowCount(); ++row) {
+            const QString id = model.data(model.index(row), ReceiveRequestHistoryModel::IdRole).toString();
+            const QString addr = model.data(model.index(row), ReceiveRequestHistoryModel::AddressRole).toString();
+            const auto entry = model.entryById(id);
+            QVERIFY(entry.has_value());
+            QCOMPARE(QString::fromStdString(entry->recipient.address), addr);
+            const QVariantList matches = model.matchingEntriesForAddress(addr);
+            bool found = false;
+            for (const QVariant& item : matches) {
+                if (item.toMap().value(QStringLiteral("requestId")).toString() == id) found = true;
+            }
+            QVERIFY(found);
+        }
+        ++signal_checks;
+    };
+    connect(&model, &QAbstractItemModel::rowsInserted, &model, verify_indexes);
+    connect(&model, &QAbstractItemModel::rowsRemoved, &model, verify_indexes);
+    connect(&model, &QAbstractItemModel::layoutChanged, &model, verify_indexes);
+    connect(&model, &QAbstractItemModel::dataChanged, &model, verify_indexes);
+
+    // Empty -> empty emits nothing.
+    model.setEntries({});
+    QCOMPARE(reset_spy.count(), 0);
+    QCOMPARE(insert_spy.count(), 0);
+    QCOMPARE(remove_spy.count(), 0);
+    QCOMPARE(count_spy.count(), 0);
+
+    // Empty -> populated inserts incrementally without reset.
+    const std::string addr1 = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2";
+    const std::string addr2 = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
+    const std::string addr3 = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+    model.setEntries({
+        MakeEntry(1, addr1, 1000, "one"),
+        MakeEntry(2, addr2, 2000, "two"),
+        MakeEntry(3, addr3, 3000, "three"),
+    });
+    QCOMPARE(reset_spy.count(), 0);
+    QCOMPARE(insert_spy.count(), 1);
+    QCOMPARE(count_spy.count(), 1);
+    QCOMPARE(model.rowCount(), 3);
+    QCOMPARE(model.data(model.index(0), ReceiveRequestHistoryModel::IdRole).toString(), QStringLiteral("3"));
+    QCOMPARE(model.data(model.index(1), ReceiveRequestHistoryModel::IdRole).toString(), QStringLiteral("2"));
+    QCOMPARE(model.data(model.index(2), ReceiveRequestHistoryModel::IdRole).toString(), QStringLiteral("1"));
+
+    // Identical reload emits no signals.
+    insert_spy.clear();
+    remove_spy.clear();
+    layout_spy.clear();
+    changed_spy.clear();
+    count_spy.clear();
+    model.setEntries({
+        MakeEntry(1, addr1, 1000, "one"),
+        MakeEntry(2, addr2, 2000, "two"),
+        MakeEntry(3, addr3, 3000, "three"),
+    });
+    QCOMPARE(reset_spy.count(), 0);
+    QCOMPARE(insert_spy.count(), 0);
+    QCOMPARE(remove_spy.count(), 0);
+    QCOMPARE(layout_spy.count(), 0);
+    QCOMPARE(changed_spy.count(), 0);
+    QCOMPARE(count_spy.count(), 0);
+
+    // Update address and payment_received on an existing entry: lookup indexes must be fresh inside dataChanged.
+    auto updated2 = MakeEntry(2, addr3, 2500, "two-updated");
+    updated2.payment_received = true;
+    model.setEntries({
+        MakeEntry(1, addr1, 1000, "one"),
+        updated2,
+        MakeEntry(3, addr3, 3000, "three"),
+    });
+    QCOMPARE(reset_spy.count(), 0);
+    QCOMPARE(changed_spy.count(), 1);
+    QCOMPARE(count_spy.count(), 0);
+    QCOMPARE(model.matchingEntriesForAddress(QString::fromStdString(addr2)).size(), 0);
+    QCOMPARE(model.matchingEntriesForAddress(QString::fromStdString(addr3)).size(), 2);
+    QVERIFY(model.data(model.index(1), ReceiveRequestHistoryModel::UriRole).toString().isEmpty());
+
+    // Remove row 3, insert row 4, reorder row 1 ahead of row 2: persistent index for row 2 must track id "2".
+    const QPersistentModelIndex idx_two = model.index(1);
+    auto reordered1 = MakeEntry(1, addr1, 1000, "one");
+    reordered1.date = QDateTime::fromSecsSinceEpoch(1'700'000'100);
+    auto inserted4 = MakeEntry(4, addr2, 4000, "four");
+    inserted4.date = QDateTime::fromSecsSinceEpoch(1'700'000'200);
+    // Include a duplicate id 2 with an older date; newest entry must win.
+    auto dup2_older = MakeEntry(2, addr1, 999, "stale-dup");
+    dup2_older.date = QDateTime::fromSecsSinceEpoch(1'600'000'000);
+    insert_spy.clear();
+    remove_spy.clear();
+    layout_spy.clear();
+    changed_spy.clear();
+    count_spy.clear();
+    model.setEntries({updated2, dup2_older, reordered1, inserted4});
+    QCOMPARE(reset_spy.count(), 0);
+    QCOMPARE(remove_spy.count(), 1);
+    QCOMPARE(layout_spy.count(), 1);
+    QCOMPARE(insert_spy.count(), 1);
+    QCOMPARE(count_spy.count(), 0);
+    QCOMPARE(model.rowCount(), 3);
+    QVERIFY(idx_two.isValid());
+    QCOMPARE(idx_two.data(ReceiveRequestHistoryModel::IdRole).toString(), QStringLiteral("2"));
+    QCOMPARE(idx_two.data(ReceiveRequestHistoryModel::LabelRole).toString(), QStringLiteral("two-updated"));
+    QCOMPARE(idx_two.row(), 2);
+    QCOMPARE(model.data(model.index(0), ReceiveRequestHistoryModel::IdRole).toString(), QStringLiteral("4"));
+    QCOMPARE(model.data(model.index(1), ReceiveRequestHistoryModel::IdRole).toString(), QStringLiteral("1"));
+    QCOMPARE(model.data(model.index(2), ReceiveRequestHistoryModel::IdRole).toString(), QStringLiteral("2"));
+
+    // Clear emits rowsRemoved and countChanged without reset.
+    remove_spy.clear();
+    count_spy.clear();
+    model.setEntries({});
+    QCOMPARE(reset_spy.count(), 0);
+    QCOMPARE(remove_spy.count(), 1);
+    QCOMPARE(count_spy.count(), 1);
+    QCOMPARE(model.rowCount(), 0);
+    QVERIFY(signal_checks >= 5);
+}
+
+void ReceiveRequestHistoryModelTests::setEntriesBatchesIndexRebuildsOnFragmentedUpdate()
+{
+    ReceiveRequestHistoryModel model;
+    QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+    QSignalSpy insert_spy{&model, &QAbstractItemModel::rowsInserted};
+    QSignalSpy remove_spy{&model, &QAbstractItemModel::rowsRemoved};
+    QSignalSpy layout_spy{&model, &QAbstractItemModel::layoutChanged};
+    QSignalSpy changed_spy{&model, &QAbstractItemModel::dataChanged};
+    QSignalSpy entries_changed_spy{&model, &ReceiveRequestHistoryModel::entriesChanged};
+
+    const std::string addr1 = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2";
+    const std::string addr2 = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
+    const std::string addr3 = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+
+    model.setEntries({
+        MakeEntry(1, addr1, 1000, "r1"),
+        MakeEntry(2, addr2, 2000, "r2"),
+        MakeEntry(3, addr3, 3000, "r3"),
+        MakeEntry(4, addr1, 4000, "r4"),
+        MakeEntry(5, addr2, 5000, "r5"),
+        MakeEntry(6, addr3, 6000, "r6"),
+    });
+    QCOMPARE(model.rowCount(), 6);
+
+    // Phase 1: no synchronous observer queries lookup indexes during SyncRows.
+    // Even with scattered removals (2, 5), reorder, scattered inserts (7, 8),
+    // and scattered updates (1, 4), the index must rebuild exactly once.
+    auto r1 = MakeEntry(1, addr2, 1111, "r1-upd");
+    r1.date = QDateTime::fromSecsSinceEpoch(1'700'000'500);
+    auto r3 = MakeEntry(3, addr3, 3000, "r3");
+    r3.date = QDateTime::fromSecsSinceEpoch(1'700'000'300);
+    auto r4 = MakeEntry(4, addr1, 4444, "r4-upd");
+    r4.date = QDateTime::fromSecsSinceEpoch(1'700'000'100);
+    auto r6 = MakeEntry(6, addr3, 6000, "r6");
+    r6.date = QDateTime::fromSecsSinceEpoch(1'700'000'200);
+    auto r7 = MakeEntry(7, addr2, 7000, "r7-new");
+    r7.date = QDateTime::fromSecsSinceEpoch(1'700'000'600);
+    auto r8 = MakeEntry(8, addr1, 8000, "r8-new");
+    r8.date = QDateTime::fromSecsSinceEpoch(1'700'000'250);
+
+    insert_spy.clear();
+    remove_spy.clear();
+    layout_spy.clear();
+    changed_spy.clear();
+    entries_changed_spy.clear();
+    const size_t rebuilds_before = model.m_index_rebuild_count;
+    model.setEntries({r1, r3, r4, r6, r7, r8});
+
+    QVERIFY(remove_spy.count() >= 2);
+    QCOMPARE(layout_spy.count(), 1);
+    QVERIFY(insert_spy.count() >= 2);
+    QVERIFY(changed_spy.count() >= 1);
+    QCOMPARE(entries_changed_spy.count(), 1);
+    QCOMPARE(model.m_index_rebuild_count - rebuilds_before, size_t{1});
+    QCOMPARE(model.entryById(QStringLiteral("1"))->recipient.label, std::string{"r1-upd"});
+    QCOMPARE(model.entryById(QStringLiteral("4"))->recipient.label, std::string{"r4-upd"});
+    QVERIFY(!model.entryById(QStringLiteral("2")).has_value());
+    QVERIFY(!model.entryById(QStringLiteral("5")).has_value());
+
+    // Identical reload emits no entriesChanged.
+    entries_changed_spy.clear();
+    model.setEntries({r1, r3, r4, r6, r7, r8});
+    QCOMPARE(entries_changed_spy.count(), 0);
+
+    // Phase 2: attach a synchronous observer that queries indexes inside every
+    // signal; lazy rebuild must still return exact lookups on each callback.
+    int observer_calls = 0;
+    const auto verify_live = [&] {
+        for (int row = 0; row < model.rowCount(); ++row) {
+            const QString id = model.data(model.index(row), ReceiveRequestHistoryModel::IdRole).toString();
+            const QString addr = model.data(model.index(row), ReceiveRequestHistoryModel::AddressRole).toString();
+            const auto hit = model.entryById(id);
+            QVERIFY(hit.has_value());
+            QCOMPARE(QString::fromStdString(hit->recipient.address), addr);
+        }
+        ++observer_calls;
+    };
+    connect(&model, &QAbstractItemModel::rowsInserted, &model, verify_live);
+    connect(&model, &QAbstractItemModel::rowsRemoved, &model, verify_live);
+    connect(&model, &QAbstractItemModel::layoutChanged, &model, verify_live);
+    connect(&model, &QAbstractItemModel::dataChanged, &model, verify_live);
+
+    auto r9 = MakeEntry(9, addr1, 9000, "r9-new");
+    r9.date = QDateTime::fromSecsSinceEpoch(1'700'000'700);
+    auto r10 = MakeEntry(10, addr3, 10000, "r10-new");
+    r10.date = QDateTime::fromSecsSinceEpoch(1'700'000'150);
+    r1.recipient.address = addr3;
+    entries_changed_spy.clear();
+    model.setEntries({r1, r4, r7, r9, r10});
+    QCOMPARE(entries_changed_spy.count(), 1);
+    QVERIFY(observer_calls >= 3);
+    QCOMPARE(model.matchingEntriesForAddress(QString::fromStdString(addr3)).size(), 2);
+
+    // Single-row mutations also emit entriesChanged once each.
+    entries_changed_spy.clear();
+    model.prependOrReplace(MakeEntry(11, addr2, 11000, "r11-new"));
+    QCOMPARE(entries_changed_spy.count(), 1);
+    entries_changed_spy.clear();
+    model.prependOrReplace(MakeEntry(11, addr2, 11500, "r11-upd"));
+    QCOMPARE(entries_changed_spy.count(), 1);
+    entries_changed_spy.clear();
+    QVERIFY(model.removeByRequestId(QStringLiteral("11")));
+    QCOMPARE(entries_changed_spy.count(), 1);
+    entries_changed_spy.clear();
+    QVERIFY(!model.removeByRequestId(QStringLiteral("9999")));
+    QCOMPARE(entries_changed_spy.count(), 0);
 }
 
 void ReceiveRequestHistoryModelTests::prependInsertsNewRow()

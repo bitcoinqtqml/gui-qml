@@ -210,4 +210,14 @@ TestCase {
         verify(!popup.openFailed)
         verify(!popup.linkCopied)
     }
+
+    function test_destroyAfterOpenFailedDoesNotWarn() {
+        if (typeof failOnWarning === "function") failOnWarning(/ExternalPopup\.qml/)
+        const popup = popupComponent.createObject(this)
+        verify(popup !== null)
+        popup.open()
+        popup.openFailed = true
+        popup.destroy()
+        wait(0)
+    }
 }
