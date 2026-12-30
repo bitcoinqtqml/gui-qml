@@ -54,7 +54,6 @@ PageStack {
         if (!root.wallet || root.transactionOperationBusy) return
         if (root.wallet.sendDraftSweepsWallet) {
             reviewSweepAlert.targetWallet = root.wallet
-            reviewSweepAlert.validForCurrentDraft = true
             reviewSweepAlert.open()
         }
         else root.prepareTransactionForReview()
@@ -234,12 +233,10 @@ PageStack {
         }
     }
 
-    function resetSendForm() {
+    function clearSendFormPresentation() {
         if (!root.wallet) return
-        root.wallet.recipients.clear()
-        root.wallet.clearSelectedCoins()
         root.wallet.coinsListModel.update()
-        root.manualCoinSelection = false
+        root.manualCoinSelection = root.selectedInputsActive
         root.clearPrepareTransactionError()
         sendPage.expandedRecipient = 0
         sendPage.paymentRequestStatus = ""
@@ -250,6 +247,13 @@ PageStack {
         sendPage.m_dismissedUri = ""
         sendPage.showClipboardUriBanner = false
         sendPage.clearPendingPaymentUriPaste()
+    }
+
+    function resetSendForm() {
+        if (!root.wallet) return
+        root.wallet.recipients.clear()
+        root.wallet.clearSelectedCoins()
+        root.clearSendFormPresentation()
     }
 
     function displayTransactionError(error) {
@@ -523,7 +527,7 @@ PageStack {
             function clearSentForm() {
                 if (!sent) return
                 sent = false
-                if (reviewWallet === root.wallet) root.resetSendForm()
+                if (reviewWallet === root.wallet) root.clearSendFormPresentation()
             }
             // Qt 6.5 and older do not give focus back when a popup closes.
             property Item returnFocusItem: null
@@ -1353,11 +1357,7 @@ PageStack {
         objectName: "sendReviewSweepAlert"
         parent: Overlay.overlay
         property WalletQmlModel targetWallet: null
-        property bool validForCurrentDraft: false
-        function clear() {
-            validForCurrentDraft = false
-            targetWallet = null
-        }
+        function clear() { targetWallet = null }
         function invalidate() {
             clear()
             close()
@@ -1378,8 +1378,7 @@ PageStack {
             text: qsTr("Use maximum")
             buttonObjectName: "sendReviewSweepConfirmButton"
             onTriggered: {
-                const isValid = reviewSweepAlert.validForCurrentDraft
-                    && reviewSweepAlert.targetWallet !== null
+                const isValid = reviewSweepAlert.targetWallet !== null
                     && reviewSweepAlert.targetWallet === root.wallet
                 reviewSweepAlert.clear()
                 if (isValid) root.prepareTransactionForReview()

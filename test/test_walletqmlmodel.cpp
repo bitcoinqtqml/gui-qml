@@ -7247,7 +7247,8 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{20'000});
     QCOMPARE(model.listSelectedCoins().size(), size_t{1});
 
-    // 3. Broadcasting an imported PSBT does not wipe recipients.
+    // 3. Broadcasting an imported PSBT does not wipe recipients or unrelated selected coins,
+    //    and closing the completed review (discardCurrentTransaction) preserves them too.
     CKey key1;
     CKey key2;
     key1.MakeNewKey(true);
@@ -7281,6 +7282,7 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     executor.drainWithGui();
     QCOMPARE(imported.count(), 1);
     QVERIFY(model.currentTransactionCanBroadcast());
+    model.selectCoin(selected_coin);
 
     node.broadcast_transaction_fn = [](CTransactionRef, CAmount, CFeeRate, std::string&) { return node::TransactionError::OK; };
     QSignalSpy broadcast{&model, &WalletQmlModel::broadcastTransactionFinished};
@@ -7290,6 +7292,12 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     QVERIFY(broadcast.last().at(0).toBool());
     QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
     QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{1'500});
+    QCOMPARE(model.listSelectedCoins().size(), size_t{1});
+
+    model.discardCurrentTransaction();
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{1'500});
+    QCOMPARE(model.listSelectedCoins().size(), size_t{1});
 
     model.beginShutdown();
     executor.drainWithGui();

@@ -1166,9 +1166,7 @@ void WalletQmlModel::clearCompletedSendDraft()
             clearSelectedCoins();
         }
         m_prepared_send_draft.reset();
-        return;
     }
-    clearSelectedCoins();
 }
 
 void WalletQmlModel::useMaximum()
@@ -3781,6 +3779,7 @@ void WalletQmlModel::discardCurrentTransaction()
         m_broadcast_tx ||
         !m_current_transaction_review_message.isEmpty()};
 
+    const bool was_active_transaction{m_current_transaction_source != CurrentTransactionSource::None};
     delete m_current_transaction;
     m_current_transaction = nullptr;
     m_current_psbt.reset();
@@ -3791,7 +3790,9 @@ void WalletQmlModel::discardCurrentTransaction()
     m_broadcast_tx.reset();
     m_current_transaction_review_message.clear();
     clearTransactionStatus();
-    m_send_recipients->clear();
+    if (was_active_transaction && m_send_recipients) {
+        m_send_recipients->clear();
+    }
 
     if (had_transaction_state) {
         Q_EMIT currentTransactionChanged();

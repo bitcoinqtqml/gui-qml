@@ -2792,6 +2792,12 @@ public:
         setTransactionOperation(TransactionOperation::Sending);
         if (m_send_transaction_result) {
             setTransactionStatus({}, false);
+            if (!m_current_transaction_is_imported_psbt) {
+                if (m_recipients) {
+                    QMetaObject::invokeMethod(m_recipients, "clearToFront");
+                }
+                clearSelectedCoins();
+            }
         }
         const QString txid = m_current_transaction ? m_current_transaction->property("txid").toString() : QString{};
         setTransactionOperation(TransactionOperation::Idle);
@@ -2828,9 +2834,15 @@ public:
         }
         setTransactionOperation(TransactionOperation::Broadcasting);
         const QString txid = m_current_transaction ? m_current_transaction->property("txid").toString() : QString{};
+        const bool ok = m_current_transaction_can_broadcast;
+        if (ok) {
+            m_current_transaction_can_broadcast = false;
+            m_current_transaction_can_send = false;
+            Q_EMIT currentTransactionChanged();
+        }
         setTransactionOperation(TransactionOperation::Idle);
-        Q_EMIT broadcastTransactionFinished(m_current_transaction_can_broadcast, txid, {});
-        return m_current_transaction_can_broadcast;
+        Q_EMIT broadcastTransactionFinished(ok, txid, {});
+        return ok;
     }
     Q_INVOKABLE bool saveCurrentTransactionAsPsbt(const QString& path)
     {
@@ -2842,10 +2854,11 @@ public:
     Q_INVOKABLE void discardCurrentTransaction()
     {
         ++m_discard_current_transaction_calls;
+        const bool was_active{m_current_transaction_can_send || m_current_transaction_can_broadcast};
         m_current_transaction_can_send = false;
         m_current_transaction_can_broadcast = false;
         m_current_transaction_review_message.clear();
-        if (m_recipients) {
+        if (was_active && m_recipients) {
             QMetaObject::invokeMethod(m_recipients, "clearToFront");
         }
         Q_EMIT currentTransactionChanged();

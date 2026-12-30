@@ -909,6 +909,8 @@ TestCase {
         compare(sendButton.visible, true)
         compare(sendButton.text, "Send transaction")
         const callsBefore = testWalletModel.sendTransactionCalls
+        page.manualCoinSelection = true
+        testCoinsListModel.toggleCoinSelection(0)
         sendButton.clicked()
         tryCompare(reviewStack, "depth", 2)
         compare(popup.opened, true)
@@ -918,8 +920,6 @@ TestCase {
         compare(completePage.targetBlocks, 6)
         verify(completePage.descriptionText.indexOf("6 blocks") >= 0)
         compare(testWalletModel.sendTransactionCalls, callsBefore + 1)
-        page.manualCoinSelection = true
-        testCoinsListModel.toggleCoinSelection(0)
         findChild(reviewStack, "sendResultDoneButton").clicked()
         tryCompare(popup, "opened", false)
         compare(page.manualCoinSelection, false)
@@ -1819,23 +1819,60 @@ TestCase {
             compare(popup.opened, true)
             compare(reviewStack.depth, 1)
 
-            // Completing the operation pushes SendComplete and Done clears the draft.
+            // Completing the operation pushes SendComplete; Done preserves unrelated
+            // imported-PSBT drafts and finishes with a clean form for matching sends.
             testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
             if (data.imported) {
+                testWalletModel.currentTransactionCanBroadcast = false
                 testWalletModel.broadcastTransactionFinished(true, testWalletTransaction.txid, "")
             } else {
+                testRecipientsModel.clearToFront()
+                testWalletModel.clearSelectedCoins()
                 testWalletModel.sendTransactionFinished(true, testWalletTransaction.txid, false, "")
             }
             tryCompare(reviewStack, "depth", 2)
             compare(popup.opened, true)
             findChild(reviewStack, "sendResultDoneButton").clicked()
             tryCompare(popup, "opened", false)
-            compare(page.manualCoinSelection, false)
-            compare(testCoinsListModel.selectedCoinsCount, 0)
+            compare(page.manualCoinSelection, data.imported)
+            compare(testCoinsListModel.selectedCoinsCount, data.imported ? 1 : 0)
         } finally {
             testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
             if (popup.opened) popup.close()
         }
+    }
+
+    function test_broadcasting_imported_psbt_preserves_unrelated_draft_through_done() {
+        const page = makeVisibleSendPage()
+        page.width = testCase.width
+        page.height = testCase.height
+        const popup = findChild(page, "transactionReviewPopup")
+        const reviewStack = findChild(popup, "sendTransactionReviewStack")
+        verify(popup !== null)
+        verify(reviewStack !== null)
+        testSendRecipient.address.setAddress("bcrt1qkeepdraft")
+        testSendRecipient.amount.satoshi = 50000000
+        page.manualCoinSelection = true
+        testCoinsListModel.toggleCoinSelection(0)
+        testWalletModel.currentTransactionIsImportedPsbt = true
+        testWalletModel.currentTransactionCanBroadcast = true
+        testWalletModel.currentTransactionCanSend = false
+        popup.reviewWallet = testWalletModel
+        popup.importedReview = true
+        popup.open()
+        tryCompare(popup, "opened", true)
+
+        const broadcastButton = findChild(popup, "sendTransactionReviewSendButton")
+        verify(broadcastButton !== null)
+        broadcastButton.clicked()
+        tryCompare(reviewStack, "depth", 2)
+
+        findChild(reviewStack, "sendResultDoneButton").clicked()
+        tryCompare(popup, "opened", false)
+        compare(page.recipient.address.address, "bcrt1qkeepdraft")
+        compare(page.recipient.amount.satoshi, 50000000)
+        compare(page.manualCoinSelection, true)
+        compare(testCoinsListModel.selectedCoinsCount, 1)
     }
 
     function test_wallet_switch_during_send_clears_form_on_return() {
