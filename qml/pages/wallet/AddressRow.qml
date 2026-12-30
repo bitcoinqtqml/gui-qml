@@ -15,6 +15,7 @@ AbstractButton {
 
     required property string address
     required property string label
+    required property string pendingLabel
     required property string category
     required property string displayAmount
     required property bool hasAmount
@@ -24,16 +25,14 @@ AbstractButton {
     required property int index
 
     property bool showDivider: true
-    property string pendingLabel: root.label
 
     signal noteDraftEdited(string address, string label)
     signal noteDraftDiscarded(string address)
     signal editLabelRequested(string address, string label)
-    signal detailsRequested(string address, string label, string amount, bool hasAmount, string category, string scriptType, bool used)
+    signal detailsRequested(string address)
 
     function openDetails() {
-        root.detailsRequested(root.address, noteField.text, root.displayAmount, root.hasAmount,
-            root.category, root.scriptType, root.isUsed)
+        root.detailsRequested(root.address)
     }
 
     hoverEnabled: AppMode.isDesktop
@@ -82,7 +81,7 @@ AbstractButton {
             TextField {
                 id: noteField
                 objectName: "addressRowNoteField"
-                property string submittedText: root.label
+                property bool editingHandled: false
                 anchors.left: parent.left
                 width: Math.min(350, parent.width)
                 implicitHeight: 30
@@ -118,20 +117,21 @@ AbstractButton {
                 }
 
                 onActiveFocusChanged: {
-                    if (noteField.activeFocus) noteField.submittedText = root.label
+                    if (noteField.activeFocus) noteField.editingHandled = false
                 }
                 onTextEdited: root.noteDraftEdited(root.address, noteField.text)
                 onAccepted: noteField.focus = false
                 onEditingFinished: {
-                    if (noteField.text !== root.label
-                            && noteField.text !== noteField.submittedText) {
-                        noteField.submittedText = noteField.text
+                    if (noteField.editingHandled) return
+                    noteField.editingHandled = true
+                    if (root.canEditLabel) {
                         root.editLabelRequested(root.address, noteField.text)
                     }
                 }
                 Keys.onEscapePressed: function(event) {
+                    noteField.editingHandled = true
                     root.noteDraftDiscarded(root.address)
-                    noteField.text = root.label
+                    noteField.text = root.pendingLabel
                     noteField.focus = false
                     event.accepted = true
                 }

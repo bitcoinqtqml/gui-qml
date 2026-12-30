@@ -103,7 +103,7 @@ ColumnLayout {
             errorText: root.noteErrorText
             dividerColor: Theme.color.surfaceDivider
             onEditingFinished: {
-                if (text !== root.label) {
+                if (root.canEditLabel) {
                     root.editLabelRequested(root.address, text)
                 }
             }

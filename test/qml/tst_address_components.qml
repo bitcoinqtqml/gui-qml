@@ -76,6 +76,7 @@ TestCase {
             width: 520
             address: "bcrt1qexampleaddress"
             label: ""
+            pendingLabel: ""
             category: "single-use"
             displayAmount: "₿ 0"
             hasAmount: false
@@ -690,22 +691,14 @@ TestCase {
         compare(requestedLabel, "Pizza")
 
         let detailsRequested = false
-        let detailsLabel = ""
-        row.detailsRequested.connect(function(address, label, amount, hasAmount, category, scriptType, used) {
+        row.detailsRequested.connect(function(address) {
             detailsRequested = address === "bcrt1qexampleaddress"
-                && amount === "₿ 0"
-                && hasAmount === false
-                && category === "single-use"
-                && scriptType === "P2WPKH"
-                && used === false
-            detailsLabel = label
         })
 
         const detailsButton = findObject(row, "addressRowDetailsButton")
         verify(detailsButton !== null)
         mouseClick(detailsButton, detailsButton.width / 2, detailsButton.height / 2)
         verify(detailsRequested)
-        compare(detailsLabel, "Pizza")
 
         noteField.forceActiveFocus()
         noteField.text = "Discard this"
@@ -725,23 +718,135 @@ TestCase {
     function test_addressList_preservesPendingNotesAcrossRefresh() {
         const page = createTemporaryObject(addressListComponent, host)
         verify(page !== null)
+        page.addressModel.resetForTest()
 
         const list = findObject(page, "addressListView")
         verify(list !== null)
         compare(list.clip, true)
+        tryVerify(function() { return list.itemAtIndex(0) !== null })
 
-        page.updatePendingNote("bcrt1qdraftaddress", "Draft note")
-        compare(page.pendingNote("bcrt1qdraftaddress", "Saved note"), "Draft note")
+        const address = page.addressModel.addressAt(0)
+        const savedLabel = page.addressModel.labelAt(0)
+        page.addressModel.setPendingNote(address, "Draft note")
+        compare(page.addressModel.pendingNote(address, savedLabel), "Draft note")
+        compare(list.itemAtIndex(0).pendingLabel, "Draft note")
         page.addressModel.refresh()
-        compare(page.pendingNote("bcrt1qdraftaddress", "Saved note"), "Draft note")
+        compare(page.addressModel.pendingNote(address, savedLabel), "Draft note")
+        compare(list.itemAtIndex(0).pendingLabel, "Draft note")
 
-        page.selectedAddress = "bcrt1qdraftaddress"
-        page.selectedLabel = "Saved note"
-        page.addressModel.setAddressLabelSucceeds = true
-        verify(page.updateAddressLabel("bcrt1qdraftaddress", "Draft note"))
-        compare(page.selectedLabel, "Draft note")
-        compare(page.pendingNote("bcrt1qdraftaddress", "Saved note"), "Saved note")
+        verify(page.addressModel.selectAddress(address))
+        compare(page.addressModel.selectedLabel, "Draft note")
+
+        // Failed save preserves the pending draft and surfaces the save error copy.
         page.addressModel.setAddressLabelSucceeds = false
+        verify(!page.updateAddressLabel(address, "Draft note"))
+        compare(page.addressModel.pendingNote(address, savedLabel), "Draft note")
+        compare(page.addressModel.selectedLabel, "Draft note")
+        compare(page.errorText, "Could not save the label. Please try again.")
+
+        // Successful save updates the saved label and clears the matching pending note.
+        page.addressModel.setAddressLabelSucceeds = true
+        verify(page.updateAddressLabel(address, "Draft note"))
+        compare(page.errorText, "")
+        compare(page.addressModel.labelAt(0), "Draft note")
+        compare(page.addressModel.selectedLabel, "Draft note")
+        compare(page.addressModel.pendingNote(address, "Fallback"), "Fallback")
+        page.addressModel.setAddressLabelSucceeds = false
+        page.addressModel.resetForTest()
+    }
+
+    function test_addressList_revertedNoteWhileSaveInFlightWins() {
+        const page = createTemporaryObject(addressListComponent, host)
+        verify(page !== null)
+        page.addressModel.resetForTest()
+        page.addressModel.setAddressLabelSucceeds = true
+        page.addressModel.holdLabelSaves = true
+
+        const list = findObject(page, "addressListView")
+        tryVerify(function() { return list.itemAtIndex(0) !== null })
+        const address = page.addressModel.addressAt(0)
+        const originalLabel = page.addressModel.labelAt(0)
+        const row = list.itemAtIndex(0)
+        const noteField = findObject(row, "addressRowNoteField")
+        verify(noteField !== null)
+
+        // Submit "Bob" and hold its completion in flight.
+        noteField.forceActiveFocus()
+        tryCompare(noteField, "activeFocus", true)
+        noteField.text = "Bob"
+        noteField.textEdited()
+        keyClick(Qt.Key_Return)
+        tryCompare(noteField, "activeFocus", false)
+        compare(page.addressModel.pendingLabelSaveCount(), 1)
+        compare(row.pendingLabel, "Bob")
+        compare(page.addressModel.labelAt(0), originalLabel)
+
+        // Before "Bob" completes, revert back to the original label and finish editing.
+        noteField.forceActiveFocus()
+        tryCompare(noteField, "activeFocus", true)
+        noteField.text = originalLabel
+        noteField.textEdited()
+        compare(page.addressModel.pendingNote(address, "missing"), originalLabel)
+        keyClick(Qt.Key_Return)
+        tryCompare(noteField, "activeFocus", false)
+        compare(page.addressModel.pendingLabelSaveCount(), 2)
+        compare(row.pendingLabel, originalLabel)
+
+        // Drain both saves in FIFO order: "Bob" commits first, then the revert commits last.
+        verify(page.addressModel.completeNextLabelSave(true))
+        compare(page.addressModel.labelAt(0), "Bob")
+        compare(row.pendingLabel, originalLabel)
+        compare(noteField.text, originalLabel)
+
+        verify(page.addressModel.completeNextLabelSave(true))
+        compare(page.addressModel.labelAt(0), originalLabel)
+        compare(row.pendingLabel, originalLabel)
+        compare(noteField.text, originalLabel)
+        compare(page.addressModel.pendingNote(address, "cleared"), "cleared")
+
+        page.addressModel.resetForTest()
+    }
+
+    function test_addressList_retriesFailedSaveFromDetailsWithoutChangingText() {
+        const page = createTemporaryObject(addressListComponent, host)
+        verify(page !== null)
+        page.addressModel.resetForTest()
+        page.addressModel.setAddressLabelSucceeds = true
+        page.addressModel.holdLabelSaves = true
+
+        const list = findObject(page, "addressListView")
+        tryVerify(function() { return list.itemAtIndex(0) !== null })
+        const address = page.addressModel.addressAt(0)
+        const detailsButton = findObject(list.itemAtIndex(0), "addressRowDetailsButton")
+        mouseClick(detailsButton, detailsButton.width / 2, detailsButton.height / 2)
+        const popup = findChild(page, "addressDetailsPopup")
+        tryCompare(popup, "opened", true)
+        const details = findObject(popup, "addressDetails")
+        const noteField = findObject(details, "addressDetailsNoteField")
+        verify(noteField !== null)
+
+        // Fail an async save from AddressDetails; draft stays preserved in selectedLabel.
+        noteField.forceActiveFocus()
+        noteField.text = "Retry me"
+        keyClick(Qt.Key_Return)
+        tryCompare(noteField, "activeFocus", false)
+        compare(page.addressModel.pendingLabelSaveCount(), 1)
+        verify(page.addressModel.completeNextLabelSave(false))
+        compare(details.noteErrorText, "Could not save the label. Please try again.")
+        compare(noteField.text, "Retry me")
+
+        // Pressing Return again without changing text retries through the model.
+        noteField.forceActiveFocus()
+        keyClick(Qt.Key_Return)
+        tryCompare(noteField, "activeFocus", false)
+        compare(page.addressModel.pendingLabelSaveCount(), 1)
+        verify(page.addressModel.completeNextLabelSave(true))
+        compare(page.addressModel.labelAt(0), "Retry me")
+        compare(details.noteErrorText, "")
+
+        popup.close()
+        tryCompare(popup, "visible", false)
+        page.addressModel.resetForTest()
     }
 
     function test_addressList_detailsFollowPaymentToOpenAddress() {
@@ -762,7 +867,13 @@ TestCase {
         compare(details.address, address)
         compare(details.used, false)
         compare(details.amount, "₿ 0")
+        compare(details.hasPaymentRequest, false)
         verify(requestButton.visible)
+
+        // Payment request added while details are open updates declaratively.
+        page.addressModel.setHasPaymentRequestForTest(address, true)
+        compare(details.hasPaymentRequest, true)
+        compare(requestButton.text, "View payment request")
 
         // The payment hides the row behind the popup; the popup must follow
         // the address rather than keep offering it for a new request.
@@ -774,7 +885,10 @@ TestCase {
         compare(details.amount, "₿ 0.002")
         verify(!requestButton.visible)
 
-        popup.close()
+        // If the address disappears completely, selection clears and the popup closes.
+        page.addressModel.removeEntryForTest(address)
+        compare(page.addressModel.hasSelection, false)
+        compare(page.addressModel.selectedAddress, "")
         tryCompare(popup, "visible", false)
         page.addressModel.resetForTest()
     }
@@ -823,6 +937,39 @@ TestCase {
         tryCompare(list, "reuseItems", true)
         page.addressModel.category = AddressListModel.SingleUse
         page.addressModel.setAddressLabelSucceeds = false
+    }
+
+    function test_addressList_categoryPickerSwitchesCategory() {
+        const page = createTemporaryObject(addressListComponent, host)
+        verify(page !== null)
+        page.addressModel.resetForTest()
+        page.addressModel.category = AddressListModel.SingleUse
+
+        function findSegmentedPicker(node) {
+            if (!node) return null
+            if (node.Accessible && node.Accessible.name === "Addresses" && node.selected !== undefined) return node
+            const children = node.children || []
+            for (let i = 0; i < children.length; ++i) {
+                const match = findSegmentedPicker(children[i])
+                if (match) return match
+            }
+            const items = node.childItems || []
+            for (let j = 0; j < items.length; ++j) {
+                const match = findSegmentedPicker(items[j])
+                if (match) return match
+            }
+            return null
+        }
+
+        const picker = findSegmentedPicker(page)
+        verify(picker !== null)
+        compare(picker.currentIndex, 0)
+        picker.selected(1, picker.model[1])
+        compare(page.addressModel.category, AddressListModel.Change)
+        compare(picker.currentIndex, 1)
+        picker.selected(0, picker.model[0])
+        compare(page.addressModel.category, AddressListModel.SingleUse)
+        compare(picker.currentIndex, 0)
     }
 
     function test_details_has_no_status_row_and_emits_actions() {
