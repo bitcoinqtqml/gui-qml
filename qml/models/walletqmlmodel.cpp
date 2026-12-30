@@ -1495,8 +1495,6 @@ bool WalletQmlModel::setCurrentPaymentRequestAddress(QString address)
     if (m_receive_address_model) m_receive_address_model->setSuppressEvaluation(true);
     m_current_payment_request->clear();
     m_current_payment_request->setDestination(destination);
-    m_current_payment_request->setIsEditing(false);
-    m_current_payment_request->setIsEditing(true);
     // The explicit Receive action in Addresses must keep the chosen address.
     if (m_receive_address_model) {
         m_receive_address_model->setPickedAddress(destination);
@@ -1857,10 +1855,15 @@ bool WalletQmlModel::removeReceiveRequest(const QString& request_id)
         const bool removed = wallet.setAddressReceiveRequest(destination, request_id.toStdString(), std::string{});
         guithread::PostToGui([guard, request_id, removed] {
             if (!guard || guard->m_stopping) return;
-            if (removed && guard->m_receive_requests) {
-                guard->m_receive_requests->removeByRequestId(request_id);
-                guard->m_receive_request_addresses = guard->m_receive_requests->requestAddresses();
-                guard->refreshReceiveRequestPayments();
+            if (removed) {
+                if (guard->m_receive_requests) {
+                    guard->m_receive_requests->removeByRequestId(request_id);
+                    guard->m_receive_request_addresses = guard->m_receive_requests->requestAddresses();
+                    guard->refreshReceiveRequestPayments();
+                }
+                if (guard->m_current_payment_request && guard->m_current_payment_request->id() == request_id) {
+                    guard->m_current_payment_request->clear();
+                }
             }
             Q_EMIT guard->paymentRequestRemoved(request_id, removed);
         });
@@ -2316,23 +2319,19 @@ bool WalletQmlModel::usePaymentRequestAsTemplate(const QString& request_id)
     const CTxDestination destination = DecodeDestination(entry->recipient.address);
 
     // Suppress evaluation while invalidating the previous reservation and
-    // publishing the template draft so a single fresh reservation runs
-    // once the template address type is set (immediately if active, or
+    // publishing the template draft atomically so a single fresh reservation
+    // runs once the template address type is set (immediately if active, or
     // when Receive becomes active).
     if (m_receive_address_model) {
         m_receive_address_model->setSuppressEvaluation(true);
         m_receive_address_model->resetForTemplate();
     }
-    m_current_payment_request->clear();
-    m_current_payment_request->setLabel(QString::fromStdString(entry->recipient.label));
-    m_current_payment_request->setMessage(QString::fromStdString(entry->recipient.message));
-    m_current_payment_request->setNoteSelf(QString::fromStdString(entry->recipient.noteSelf));
-    m_current_payment_request->amount()->setSatoshi(entry->recipient.amount);
-    m_current_payment_request->setAddressType(QmlUtil::OutputTypeIdFromDestination(destination));
-
-    // Toggle isEditing to re-trigger QML input sync with populated values
-    m_current_payment_request->setIsEditing(false);
-    m_current_payment_request->setIsEditing(true);
+    m_current_payment_request->applyTemplate(
+        QString::fromStdString(entry->recipient.label),
+        QString::fromStdString(entry->recipient.message),
+        QString::fromStdString(entry->recipient.noteSelf),
+        entry->recipient.amount,
+        QmlUtil::OutputTypeIdFromDestination(destination));
     if (m_receive_address_model) {
         m_receive_address_model->setSuppressEvaluation(false);
     }

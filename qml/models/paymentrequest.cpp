@@ -218,32 +218,7 @@ void PaymentRequest::setIsEditing(bool editing)
 
 void PaymentRequest::clear()
 {
-    m_payment_received = false;
-    setReceivedAmountSatoshi(0);
-    m_destination = CNoDestination();
-    m_label.clear();
-    m_message.clear();
-    m_address_type.clear();
-    m_noteSelf.clear();
-    m_amount->clear();
-    m_amountError.clear();
-    m_id.clear();
-    m_needs_unlock = false;
-    m_unlock_error.clear();
-    m_created = QDateTime();
-    m_is_editing = true;
-    Q_EMIT addressChanged();
-    Q_EMIT labelChanged();
-    Q_EMIT messageChanged();
-    Q_EMIT addressTypeChanged();
-    Q_EMIT noteSelfChanged();
-    Q_EMIT amountErrorChanged();
-    Q_EMIT idChanged();
-    Q_EMIT needsUnlockChanged();
-    Q_EMIT unlockErrorChanged();
-    Q_EMIT createdIsoChanged();
-    Q_EMIT isEditingChanged();
-    Q_EMIT paymentReceivedChanged();
+    resetDraft({}, {}, {}, 0, {}, /*emit_template_applied=*/false);
 }
 
 void PaymentRequest::setPaymentReceived(bool received)
@@ -259,6 +234,67 @@ void PaymentRequest::setReceivedAmountSatoshi(qint64 amount)
     if (m_received_amount == amount) return;
     m_received_amount = amount;
     Q_EMIT receivedAmountChanged();
+}
+
+void PaymentRequest::applyTemplate(const QString& label, const QString& message, const QString& note_self,
+                                   qint64 amount_satoshi, const QString& address_type)
+{
+    resetDraft(label, message, note_self, amount_satoshi, address_type, /*emit_template_applied=*/true);
+}
+
+void PaymentRequest::resetDraft(const QString& label, const QString& message, const QString& note_self,
+                                qint64 amount_satoshi, const QString& address_type, bool emit_template_applied)
+{
+    const bool payment_received_changed = m_payment_received;
+    const bool received_amount_changed = m_received_amount != 0;
+    const bool address_changed = !std::holds_alternative<CNoDestination>(m_destination);
+    const QString old_address_type = addressType();
+    const bool label_changed = m_label != label;
+    const bool message_changed = m_message != message;
+    const bool note_changed = m_noteSelf != note_self;
+    const bool amount_error_changed = !m_amountError.isEmpty();
+    const bool id_changed = !m_id.isEmpty();
+    const bool needs_unlock_changed = m_needs_unlock;
+    const bool unlock_error_changed = !m_unlock_error.isEmpty();
+    const bool created_changed = m_created.isValid();
+    const bool editing_changed = !m_is_editing;
+
+    m_payment_received = false;
+    m_received_amount = 0;
+    m_destination = CNoDestination();
+    m_label = label;
+    m_message = message;
+    m_address_type = address_type;
+    m_noteSelf = note_self;
+    m_amountError.clear();
+    m_id.clear();
+    m_needs_unlock = false;
+    m_unlock_error.clear();
+    m_created = QDateTime();
+    m_is_editing = true;
+
+    const bool address_type_changed = old_address_type != addressType();
+
+    if (amount_satoshi > 0) {
+        m_amount->setSatoshi(amount_satoshi);
+    } else {
+        m_amount->clear();
+    }
+
+    if (received_amount_changed) Q_EMIT receivedAmountChanged();
+    if (payment_received_changed) Q_EMIT paymentReceivedChanged();
+    if (address_changed) Q_EMIT addressChanged();
+    if (label_changed) Q_EMIT labelChanged();
+    if (message_changed) Q_EMIT messageChanged();
+    if (address_type_changed) Q_EMIT addressTypeChanged();
+    if (note_changed) Q_EMIT noteSelfChanged();
+    if (amount_error_changed) Q_EMIT amountErrorChanged();
+    if (!emit_template_applied || id_changed) Q_EMIT idChanged();
+    if (needs_unlock_changed) Q_EMIT needsUnlockChanged();
+    if (unlock_error_changed) Q_EMIT unlockErrorChanged();
+    if (created_changed) Q_EMIT createdIsoChanged();
+    if (editing_changed) Q_EMIT isEditingChanged();
+    if (emit_template_applied) Q_EMIT templateApplied();
 }
 
 void PaymentRequest::edit()

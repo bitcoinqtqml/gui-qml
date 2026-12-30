@@ -222,6 +222,21 @@ TestCase {
         tryCompare(modal, "visible", false)
         compare(stack.depth, 2)
         tryCompare(stack.currentItem, "depth", 6)
+
+        // Repeating from the transaction detail modal forwards the typed intent through ActivityList.
+        const repeatIntents = []
+        stack.repeatPaymentRequestRequested.connect(function(requestWallet, requestId) {
+            repeatIntents.push({ wallet: requestWallet, requestId: requestId })
+        })
+        findChild(page, "transactionDetailFlow").paymentRequestRequested("paid")
+        tryCompare(modal, "opened", true)
+        findChild(modal.card, "paymentRequestMoreButton").clicked()
+        tryCompare(findChild(modal.card, "paymentRequestMoreMenu"), "opened", true)
+        findChild(modal.card, "requestPaymentAgainMenuButton").clicked()
+        tryCompare(modal, "visible", false)
+        compare(repeatIntents.length, 1)
+        compare(repeatIntents[0].wallet, testWalletModel)
+        compare(repeatIntents[0].requestId, "paid")
     }
     function test_fee_bump_opens_existing_review() {
         const page = createDetail()

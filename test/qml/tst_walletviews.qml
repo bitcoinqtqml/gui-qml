@@ -7,6 +7,7 @@ import QtQuick.Controls 2.15
 import QtTest 1.2
 import org.bitcoincore.qt 1.0
 import "../../qml/controls"
+import "../../qml/components"
 import "../../qml/pages/wallet"
 
 TestCase {
@@ -34,21 +35,34 @@ TestCase {
         walletManager.setOpenWallets([testWalletModel, testSecondWalletModel])
         walletManager.setSelectedWalletObject(testWalletModel)
         walletListModel.reset()
+        testWalletModel.available = true
         testWalletModel.lastTemplateRequestId = ""
         testWalletModel.usePaymentRequestAsTemplateResult = true
         testWalletModel.usePaymentRequestAsTemplateCalls = 0
+        testWalletModel.templateApplicationCalls = 0
+        testSecondWalletModel.available = true
         testSecondWalletModel.lastTemplateRequestId = ""
         testSecondWalletModel.usePaymentRequestAsTemplateResult = true
         testSecondWalletModel.usePaymentRequestAsTemplateCalls = 0
+        testSecondWalletModel.templateApplicationCalls = 0
     }
 
     function cleanup() {
+        Theme.motion.resetMode()
         walletManager.setOpenWallets([testWalletModel])
         walletManager.setSelectedWalletObject(testWalletModel)
-        testWalletModel.currentPaymentRequest.label = ""
-        testSecondWalletModel.currentPaymentRequest.label = ""
+        testWalletModel.available = true
         testWalletModel.usePaymentRequestAsTemplateResult = true
+        testWalletModel.usePaymentRequestAsTemplateCalls = 0
+        testWalletModel.templateApplicationCalls = 0
+        testWalletModel.lastTemplateRequestId = ""
+        testWalletModel.currentPaymentRequest.clear()
+        testSecondWalletModel.available = true
         testSecondWalletModel.usePaymentRequestAsTemplateResult = true
+        testSecondWalletModel.usePaymentRequestAsTemplateCalls = 0
+        testSecondWalletModel.templateApplicationCalls = 0
+        testSecondWalletModel.lastTemplateRequestId = ""
+        testSecondWalletModel.currentPaymentRequest.clear()
     }
 
     function createShell() {
@@ -541,7 +555,8 @@ TestCase {
             findChild(first.receivePage.requestModal.card, "requestPaymentAgainMenuButton").clicked()
             tryCompare(first.receivePage.requestModal, "visible", false)
             compare(testWalletModel.usePaymentRequestAsTemplateCalls, templateCallsBeforeReceiveFail + 1)
-            compare(first.receivePage.presentedRequest, null)
+            compare(first.receivePage.presentedWallet, null)
+            compare(first.receivePage.presentedRequestId, "")
             compare(testWalletModel.currentPaymentRequest.id, failedReceiveId)
             compare(testWalletModel.currentPaymentRequest.label, failedReceiveLabel)
             compare(first.currentTab, WalletView.Activity)
@@ -1350,5 +1365,343 @@ TestCase {
         } finally {
             closeBackup(popup)
         }
+    }
+
+    function test_repeat_from_activity_prefills_receive_and_allocates_one_fresh_address() {
+        const page = createShell()
+        const first = page.viewForWallet(testWalletModel)
+        const second = page.viewForWallet(testSecondWalletModel)
+
+        // Create a saved p2sh-segwit request on wallet 1 so its metadata and type are stored.
+        findChild(page, "receiveTabButton").checked = true
+        tryVerify(function() { return testWalletModel.receivingAddress.address !== "" })
+        first.receivePage.ensureReceivingAddress(false, "p2sh-segwit")
+        const originalAddress = testWalletModel.receivingAddress.address
+        testWalletModel.currentPaymentRequest.amount.satoshi = 250000
+        testWalletModel.currentPaymentRequest.label = "Alice"
+        testWalletModel.currentPaymentRequest.message = "Coffee"
+        testWalletModel.currentPaymentRequest.noteSelf = "Counter"
+        first.receivePage.draftCard.createRequest()
+        tryCompare(first.receivePage.requestModal, "opened", true)
+        const requestId = first.receivePage.requestModal.card.request.id
+        compare(first.currentTab, WalletView.Activity)
+        first.receivePage.requestModal.close()
+        tryCompare(first.receivePage.requestModal, "visible", false)
+
+        // Switch receive address type away and hide fields on Receive before repeating from Activity.
+        testWalletModel.ensureReceivingAddress(false, "bech32")
+        first.receivePage.draftCard.showAmount = false
+        first.receivePage.draftCard.showMessage = false
+        first.receivePage.draftCard.showRecipientName = false
+        testSecondWalletModel.currentPaymentRequest.label = "Second wallet draft"
+
+        first.openPaymentRequest(requestId)
+        const activityModal = findChild(first.activityPage, "paymentRequestModal")
+        verify(activityModal !== null)
+        tryCompare(activityModal, "opened", true)
+
+        const ensureCallsBefore = testWalletModel.ensureReceivingAddressCalls
+        const sequenceBefore = testWalletModel.receivingAddressSequence
+        const outcomes = []
+        activityModal.closedWithOutcome.connect(function(outcome, completedWallet, closedRequestId) {
+            outcomes.push({ outcome: outcome, wallet: completedWallet, requestId: closedRequestId })
+        })
+
+        findChild(activityModal.card, "paymentRequestMoreButton").clicked()
+        tryCompare(findChild(activityModal.card, "paymentRequestMoreMenu"), "opened", true)
+        findChild(activityModal.card, "requestPaymentAgainMenuButton").clicked()
+        tryCompare(activityModal, "visible", false)
+
+        compare(outcomes.length, 1)
+        compare(outcomes[0].outcome, PaymentRequestModal.Outcome.Repeat)
+        compare(outcomes[0].wallet, testWalletModel)
+        compare(outcomes[0].requestId, requestId)
+        compare(first.currentTab, WalletView.Receive)
+        compare(findChild(page, "receiveTabButton").checked, true)
+        compare(testWalletModel.templateApplicationCalls, 1)
+        compare(testWalletModel.currentPaymentRequest.id, "")
+        compare(findChild(first.receivePage.draftCard, "requestPaymentAmountInput").text, "0.00250000")
+        compare(findChild(first.receivePage.draftCard, "requestPaymentYourNameInput").text, "Alice")
+        compare(findChild(first.receivePage.draftCard, "requestPaymentMessageInput").text, "Coffee")
+        compare(findChild(first.receivePage.draftCard, "requestPaymentNoteSelfInput").text, "Counter")
+        verify(findChild(first.receivePage.draftCard, "requestPaymentAmountField").visible)
+        verify(findChild(first.receivePage.draftCard, "requestPaymentMessageRow").visible)
+        verify(findChild(first.receivePage.draftCard, "requestPaymentLabelRow").visible)
+        tryCompare(findChild(first.receivePage.draftCard, "requestPaymentGenerateButton"), "enabled", true)
+        compare(testWalletModel.ensureReceivingAddressCalls, ensureCallsBefore + 1)
+        compare(testWalletModel.receivingAddressSequence, sequenceBefore + 1)
+        compare(testWalletModel.receivingAddress.addressType, "p2sh-segwit")
+        compare(testWalletModel.defaultReceiveAddressType(), "bech32")
+        verify(testWalletModel.receivingAddress.address !== originalAddress)
+
+        // A later modal close must not clobber the repeated draft or touch the other wallet.
+        const repeatedAddress = testWalletModel.receivingAddress.address
+        verify(first.receivePage.requestModal.openRequest(requestId))
+        tryCompare(first.receivePage.requestModal, "opened", true)
+        first.receivePage.requestModal.close()
+        tryCompare(first.receivePage.requestModal, "visible", false)
+        compare(testWalletModel.currentPaymentRequest.label, "Alice")
+        compare(testWalletModel.currentPaymentRequest.message, "Coffee")
+        compare(testWalletModel.receivingAddress.address, repeatedAddress)
+        compare(testSecondWalletModel.currentPaymentRequest.label, "Second wallet draft")
+        compare(second.currentTab, WalletView.Activity)
+    }
+
+    function test_repeat_from_already_visible_receive_allocates_one_fresh_address() {
+        const page = createShell()
+        const first = page.viewForWallet(testWalletModel)
+
+        findChild(page, "receiveTabButton").checked = true
+        tryVerify(function() { return testWalletModel.receivingAddress.address !== "" })
+        first.receivePage.ensureReceivingAddress(false, "p2sh-segwit")
+        const originalAddress = testWalletModel.receivingAddress.address
+        testWalletModel.currentPaymentRequest.amount.satoshi = 150000
+        testWalletModel.currentPaymentRequest.label = "Bob"
+        testWalletModel.currentPaymentRequest.message = "Tea"
+        testWalletModel.currentPaymentRequest.noteSelf = "Table 3"
+        first.receivePage.draftCard.createRequest()
+        tryCompare(first.receivePage.requestModal, "opened", true)
+        const requestId = first.receivePage.requestModal.card.request.id
+        first.receivePage.requestModal.close()
+        tryCompare(first.receivePage.requestModal, "visible", false)
+
+        // Return to Receive so the page is already visible when repeating.
+        findChild(page, "receiveTabButton").checked = true
+        compare(first.currentTab, WalletView.Receive)
+        tryVerify(function() { return first.receivePage.visible && testWalletModel.receivingAddress.address !== "" })
+        first.receivePage.ensureReceivingAddress(false, "bech32")
+        compare(testWalletModel.receivingAddress.addressType, "bech32")
+        const addressBeforeRepeat = testWalletModel.receivingAddress.address
+        first.receivePage.draftCard.showAmount = false
+        first.receivePage.draftCard.showMessage = false
+        first.receivePage.draftCard.showRecipientName = false
+
+        verify(first.receivePage.requestModal.openRequest(requestId))
+        tryCompare(first.receivePage.requestModal, "opened", true)
+
+        const ensureCallsBefore = testWalletModel.ensureReceivingAddressCalls
+        const sequenceBefore = testWalletModel.receivingAddressSequence
+
+        findChild(first.receivePage.requestModal.card, "paymentRequestMoreButton").clicked()
+        tryCompare(findChild(first.receivePage.requestModal.card, "paymentRequestMoreMenu"), "opened", true)
+        findChild(first.receivePage.requestModal.card, "requestPaymentAgainMenuButton").clicked()
+        tryCompare(first.receivePage.requestModal, "visible", false)
+
+        compare(first.currentTab, WalletView.Receive)
+        verify(first.receivePage.visible)
+        compare(testWalletModel.templateApplicationCalls, 1)
+        compare(testWalletModel.currentPaymentRequest.id, "")
+        compare(findChild(first.receivePage.draftCard, "requestPaymentAmountInput").text, "0.00150000")
+        compare(findChild(first.receivePage.draftCard, "requestPaymentYourNameInput").text, "Bob")
+        compare(findChild(first.receivePage.draftCard, "requestPaymentMessageInput").text, "Tea")
+        compare(findChild(first.receivePage.draftCard, "requestPaymentNoteSelfInput").text, "Table 3")
+        verify(findChild(first.receivePage.draftCard, "requestPaymentAmountField").visible)
+        verify(findChild(first.receivePage.draftCard, "requestPaymentMessageRow").visible)
+        verify(findChild(first.receivePage.draftCard, "requestPaymentLabelRow").visible)
+        tryCompare(findChild(first.receivePage.draftCard, "requestPaymentGenerateButton"), "enabled", true)
+        compare(testWalletModel.ensureReceivingAddressCalls, ensureCallsBefore + 1)
+        compare(testWalletModel.receivingAddressSequence, sequenceBefore + 1)
+        compare(testWalletModel.receivingAddress.addressType, "p2sh-segwit")
+        compare(testWalletModel.defaultReceiveAddressType(), "bech32")
+        verify(testWalletModel.receivingAddress.address !== originalAddress)
+        verify(testWalletModel.receivingAddress.address !== addressBeforeRepeat)
+    }
+
+    function test_repeat_from_transaction_detail_switches_to_receive() {
+        const page = createShell()
+        const first = page.viewForWallet(testWalletModel)
+        const tx = {
+            txid: "27c8263f6b9a0000000000000000000000000000000000000000419b4d41c441",
+            activityId: "tx:repeat-detail",
+            address: "bcrt1qtestaddress",
+            requestId: "",
+            isPending: false,
+            isPendingRequest: false,
+            hasPaymentRequest: true,
+            paymentRequests: [{ requestId: "2", noteSelf: "Rent" }],
+            type: Transaction.RecvWithAddress,
+            amount: "+0.00100000 BTC",
+            netAmountSat: 100000,
+            label: "Rent",
+            timestamp: 1700000000,
+            activityType: TransactionActivityModel.Receive,
+            status: Transaction.Confirmed,
+            statusKnown: true,
+            depth: 6,
+            isInactive: false,
+            canBump: false,
+            replacedByTxid: "",
+            feeKnown: false,
+            feeSat: null,
+            feeRateSatPerVb: null,
+            virtualSize: 141,
+            signalsRbf: false,
+            size: 222,
+            weight: 561,
+            version: 2,
+            lockTime: 0,
+            blocksToMaturity: 0,
+            blockHeight: 100,
+            actions: [],
+            flow: {
+                inputs: [{ id: "input:0", index: 0, kind: "input", amountSat: null, amountKnown: false, amount: "", address: "", ownership: "external", label: "", paymentRequests: [] }],
+                outputs: [{ id: "output:0", index: 0, kind: "output", amountSat: 100000, amountKnown: true, amount: "0.00100000 BTC", address: "bcrt1qtestaddress", ownership: "wallet", label: "Rent", paymentRequests: [{ requestId: "2", noteSelf: "Rent" }] }],
+                complete: false,
+                feeKnown: false,
+                feeSat: null,
+                feeAmount: "",
+                inputCount: 1,
+                outputCount: 1
+            }
+        }
+        testTransactionActivityModel.setRows([tx])
+        first.navigateToTransaction(tx.txid, 0)
+        tryCompare(first.activityPage, "depth", 2)
+
+        const detailPage = first.activityPage.currentItem
+        verify(detailPage !== null)
+        detailPage.openPaymentRequestDetail("2")
+        const detailModal = findChild(detailPage, "transactionPaymentRequestModal")
+        verify(detailModal !== null)
+        tryCompare(detailModal, "opened", true)
+
+        const ensureCallsBefore = testWalletModel.ensureReceivingAddressCalls
+        const sequenceBefore = testWalletModel.receivingAddressSequence
+
+        findChild(detailModal.card, "paymentRequestMoreButton").clicked()
+        tryCompare(findChild(detailModal.card, "paymentRequestMoreMenu"), "opened", true)
+        findChild(detailModal.card, "requestPaymentAgainMenuButton").clicked()
+        tryCompare(detailModal, "visible", false)
+
+        compare(first.currentTab, WalletView.Receive)
+        compare(findChild(page, "receiveTabButton").checked, true)
+        compare(testWalletModel.templateApplicationCalls, 1)
+        compare(testWalletModel.lastTemplateRequestId, "2")
+        tryCompare(findChild(first.receivePage.draftCard, "requestPaymentGenerateButton"), "enabled", true)
+        compare(testWalletModel.ensureReceivingAddressCalls, ensureCallsBefore + 1)
+        compare(testWalletModel.receivingAddressSequence, sequenceBefore + 1)
+    }
+
+    function test_repeat_failed_template_lookup_stays_on_activity_and_preserves_draft() {
+        const page = createShell()
+        const first = page.viewForWallet(testWalletModel)
+
+        findChild(page, "receiveTabButton").checked = true
+        tryVerify(function() { return testWalletModel.receivingAddress.address !== "" })
+        const reservedAddress = testWalletModel.receivingAddress.address
+        testWalletModel.currentPaymentRequest.label = "Unrelated draft"
+        testWalletModel.currentPaymentRequest.message = "Keep me"
+
+        findChild(page, "activityTabButton").checked = true
+        compare(first.currentTab, WalletView.Activity)
+        testWalletModel.usePaymentRequestAsTemplateResult = false
+        try {
+            first.openPaymentRequest("2")
+            const activityModal = findChild(first.activityPage, "paymentRequestModal")
+            verify(activityModal !== null)
+            tryCompare(activityModal, "opened", true)
+
+            const ensureCallsBefore = testWalletModel.ensureReceivingAddressCalls
+
+            findChild(activityModal.card, "paymentRequestMoreButton").clicked()
+            tryCompare(findChild(activityModal.card, "paymentRequestMoreMenu"), "opened", true)
+            findChild(activityModal.card, "requestPaymentAgainMenuButton").clicked()
+            tryCompare(activityModal, "visible", false)
+
+            compare(first.currentTab, WalletView.Activity)
+            compare(findChild(page, "activityTabButton").checked, true)
+            compare(testWalletModel.templateApplicationCalls, 0)
+            compare(testWalletModel.currentPaymentRequest.label, "Unrelated draft")
+            compare(testWalletModel.currentPaymentRequest.message, "Keep me")
+            compare(testWalletModel.receivingAddress.address, reservedAddress)
+            compare(testWalletModel.ensureReceivingAddressCalls, ensureCallsBefore)
+        } finally {
+            testWalletModel.usePaymentRequestAsTemplateResult = true
+        }
+    }
+
+    function test_repeat_ignored_on_inactive_wallet_view() {
+        const page = createShell()
+        const first = page.viewForWallet(testWalletModel)
+        const second = page.viewForWallet(testSecondWalletModel)
+        verify(first.active)
+        verify(!second.active)
+        testSecondWalletModel.currentPaymentRequest.label = "Inactive wallet draft"
+
+        verify(!second.repeatPaymentRequest(testSecondWalletModel, "2"))
+        compare(testSecondWalletModel.templateApplicationCalls, 0)
+        compare(second.currentTab, WalletView.Activity)
+        compare(first.currentTab, WalletView.Activity)
+        compare(testSecondWalletModel.currentPaymentRequest.label, "Inactive wallet draft")
+    }
+
+    function test_repeat_cancelled_when_selected_wallet_switches_during_close() {
+        const page = createShell()
+        const first = page.viewForWallet(testWalletModel)
+        const second = page.viewForWallet(testSecondWalletModel)
+
+        testWalletModel.currentPaymentRequest.label = "Wallet 1 draft"
+        testSecondWalletModel.currentPaymentRequest.label = "Wallet 2 draft"
+
+        first.openPaymentRequest("2")
+        const activityModal = findChild(first.activityPage, "paymentRequestModal")
+        verify(activityModal !== null)
+        tryCompare(activityModal, "opened", true)
+
+        const outcomes = []
+        activityModal.closedWithOutcome.connect(function(outcome, completedWallet, closedRequestId) {
+            outcomes.push({ outcome: outcome, wallet: completedWallet, requestId: closedRequestId })
+        })
+
+        Theme.motion.mode = "full"
+        try {
+            findChild(activityModal.card, "paymentRequestMoreButton").clicked()
+            tryCompare(findChild(activityModal.card, "paymentRequestMoreMenu"), "opened", true)
+            findChild(activityModal.card, "requestPaymentAgainMenuButton").clicked()
+            walletManager.setSelectedWalletObject(testSecondWalletModel)
+            tryCompare(activityModal, "visible", false)
+
+            compare(outcomes.length, 1)
+            compare(outcomes[0].outcome, PaymentRequestModal.Outcome.Repeat)
+            compare(outcomes[0].wallet, testWalletModel)
+            compare(outcomes[0].requestId, "2")
+            compare(testWalletModel.templateApplicationCalls, 0)
+            compare(testSecondWalletModel.templateApplicationCalls, 0)
+            compare(first.currentTab, WalletView.Activity)
+            compare(second.currentTab, WalletView.Activity)
+            compare(testWalletModel.currentPaymentRequest.label, "Wallet 1 draft")
+            compare(testSecondWalletModel.currentPaymentRequest.label, "Wallet 2 draft")
+        } finally {
+            Theme.motion.resetMode()
+        }
+    }
+
+    function test_new_request_modal_dismissed_on_wallet_switch_clears_request_and_prepares_fresh_address() {
+        const page = createShell()
+        const first = page.viewForWallet(testWalletModel)
+        findChild(page, "receiveTabButton").checked = true
+        compare(first.currentTab, WalletView.Receive)
+        tryCompare(testWalletModel.receiveAddress, "hasUsableAddress", true)
+
+        first.receivePage.draftCard.createRequest()
+        const modal = first.receivePage.requestModal
+        tryCompare(modal, "opened", true)
+        const savedAddress = testWalletModel.currentPaymentRequest.address
+        verify(testWalletModel.currentPaymentRequest.id !== "")
+        verify(!testWalletModel.receiveAddress.hasUsableAddress)
+
+        // Switching wallets closes the modal; returning to the first wallet must show
+        // a fresh empty draft instead of reopening the old request modal.
+        walletManager.setSelectedWalletObject(testSecondWalletModel)
+        tryCompare(modal, "visible", false)
+        compare(testWalletModel.currentPaymentRequest.id, "")
+
+        walletManager.setSelectedWalletObject(testWalletModel)
+        findChild(page, "receiveTabButton").checked = true
+        compare(first.currentTab, WalletView.Receive)
+        verify(!modal.visible)
+        compare(testWalletModel.currentPaymentRequest.id, "")
+        tryCompare(testWalletModel.receiveAddress, "hasUsableAddress", true)
+        verify(testWalletModel.receiveAddress.address !== "" && testWalletModel.receiveAddress.address !== savedAddress)
     }
 }
