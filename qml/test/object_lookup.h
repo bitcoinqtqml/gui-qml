@@ -25,6 +25,19 @@ struct NamedObject {
     QString error;
 };
 
+inline bool IsPooledDelegate(const QObject* object)
+{
+    for (const QObject* current = object; current;) {
+        if (current->property("pooled").toBool()) return true;
+        if (const auto* item = qobject_cast<const QQuickItem*>(current); item && item->parentItem()) {
+            current = item->parentItem();
+        } else {
+            current = current->parent();
+        }
+    }
+    return false;
+}
+
 //! Choose one of the objects sharing a name, or explain why the name is ambiguous.
 //! Retained pages, per-wallet views and declared-but-closed popups reuse names, so
 //! prefer exactly one visible match, then exactly one match inside a visible item.
@@ -32,6 +45,11 @@ struct NamedObject {
 //! copy. Narrow the lookup scope when this reports an ambiguity.
 inline NamedObject SelectNamedObject(const QList<QObject*>& matches, const QString& name, bool visible_only = false)
 {
+    QList<QObject*> active_matches;
+    active_matches.reserve(matches.size());
+    for (auto* object : matches) {
+        if (!IsPooledDelegate(object)) active_matches.append(object);
+    }
     const auto choose = [&](const QList<QObject*>& candidates, const char* kind) -> std::optional<NamedObject> {
         if (candidates.size() == 1) return NamedObject{candidates.first(), {}};
         if (candidates.size() > 1) {
@@ -42,7 +60,7 @@ inline NamedObject SelectNamedObject(const QList<QObject*>& matches, const QStri
     };
     QList<QObject*> visible_items;
     QList<QObject*> visible_objects;
-    for (auto* object : matches) {
+    for (auto* object : active_matches) {
         if (auto* item = qobject_cast<QQuickItem*>(object)) {
             if (item->isVisible()) visible_items.append(object);
         } else if (object->property("visible").toBool()) {
@@ -53,11 +71,11 @@ inline NamedObject SelectNamedObject(const QList<QObject*>& matches, const QStri
     if (auto chosen = choose(visible_items, "visible objects")) return *chosen;
     if (auto chosen = choose(visible_objects, "visible objects")) return *chosen;
     if (visible_only) return {};
-    if (matches.size() == 1) return {matches.first(), {}};
+    if (active_matches.size() == 1) return {active_matches.first(), {}};
     // Closed popups and nonvisual objects declared inside the shown page belong
     // to it; copies declared inside hidden retained pages do not.
     QList<QObject*> in_visible_item;
-    for (auto* object : matches) {
+    for (auto* object : active_matches) {
         for (auto* parent = object->parent(); parent; parent = parent->parent()) {
             if (auto* item = qobject_cast<QQuickItem*>(parent)) {
                 if (item->isVisible()) in_visible_item.append(object);
@@ -66,8 +84,8 @@ inline NamedObject SelectNamedObject(const QList<QObject*>& matches, const QStri
         }
     }
     if (auto chosen = choose(in_visible_item, "hidden objects inside visible items")) return *chosen;
-    if (matches.isEmpty()) return {};
-    return {nullptr, QStringLiteral("%1 hidden objects are named %2").arg(matches.size()).arg(name)};
+    if (active_matches.isEmpty()) return {};
+    return {nullptr, QStringLiteral("%1 hidden objects are named %2").arg(active_matches.size()).arg(name)};
 }
 
 inline NamedObject FindNamedObject(const QList<QObject*>& roots, const QString& name, bool visible_only = false)
@@ -126,7 +144,7 @@ inline QStringList VisibleRenderedTextLocations(QObject* root, const QString& ne
     if (needle.isEmpty()) return locations;
     VisitObjectTree(root, [&](QObject* object) {
         auto* item = qobject_cast<QQuickItem*>(object);
-        if (!item || !item->isVisible()) return;
+        if (!item || !item->isVisible() || IsPooledDelegate(item)) return;
         for (auto* p = item; p; p = p->parentItem()) {
             if (p->opacity() <= 0.0) return;
         }

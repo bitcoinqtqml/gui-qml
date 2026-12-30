@@ -197,6 +197,82 @@ TestCase {
         }
     }
 
+    Component {
+        id: deferredSummaryColumnComponent
+        ColumnLayout {
+            id: summaryColumn
+            property string summaryAmount: ""
+            width: 600
+            TransactionSummary {
+                id: summaryItem
+                objectName: "deferredTransactionSummary"
+                visible: summaryColumn.summaryAmount.length > 0
+                Layout.fillWidth: true
+                amount: summaryColumn.summaryAmount
+                subtitle: "Sent · Today"
+            }
+        }
+    }
+
+    function test_summary_populated_from_hidden_avoids_binding_loop_and_clamps_narrow_width() {
+        const container = createTemporaryObject(deferredSummaryColumnComponent, host)
+        verify(container !== null)
+        const summary = findObject(container, "deferredTransactionSummary")
+        verify(summary !== null)
+        compare(summary.visible, false)
+        verify(waitForItemPolished(container))
+
+        // Dynamically populating the amount from hidden must not trigger a Qt 6.2
+        // implicitHeight binding loop and must center the amount row within root.
+        container.summaryAmount = "-1.00001410 BTC"
+        tryCompare(summary, "visible", true)
+        verify(waitForItemPolished(container))
+        verify(waitForItemPolished(summary))
+        const amountLabel = findObject(summary, "transactionSummaryAmount")
+        const unitLabel = findObject(summary, "transactionSummaryUnit")
+        verify(amountLabel !== null && unitLabel !== null)
+        tryCompare(amountLabel, "displayText", "-1.00001410")
+        tryCompare(unitLabel, "displayText", "BTC")
+        verify(waitForItemPolished(amountLabel.parent))
+        const verifyCenteredWithinSummary = function() {
+            tryVerify(function() {
+                if (amountLabel.width <= 0 || unitLabel.width <= 0) {
+                    return false
+                }
+                const left = amountLabel.mapToItem(summary, 0, 0).x
+                const unitLeft = unitLabel.mapToItem(summary, 0, 0).x
+                const right = unitLabel.mapToItem(summary, unitLabel.width, 0).x
+                return left >= -0.5 && right <= summary.width + 0.5
+                    && left < unitLeft
+                    && Math.abs((left + right) / 2 - summary.width / 2) <= 2
+            })
+        }
+
+        verifyCenteredWithinSummary()
+        compare(amountLabel.fontSizeMode, Text.HorizontalFit)
+        verify(amountLabel.animationAvailableWidth > summary.width - unitLabel.width - 64)
+
+        // Narrow widths must clamp the row inside the summary without overflowing.
+        container.width = 220
+        tryCompare(summary, "width", 220)
+        verify(waitForItemPolished(amountLabel.parent))
+        verifyCenteredWithinSummary()
+        verify(amountLabel.animationAvailableWidth >= 0)
+        verify(amountLabel.animationAvailableWidth <= summary.width - unitLabel.width)
+
+        // RTL mirroring must keep the numeric amount before its unit and centered.
+        summary.LayoutMirroring.enabled = true
+        summary.LayoutMirroring.childrenInherit = true
+        verify(waitForItemPolished(summary))
+        verify(waitForItemPolished(amountLabel.parent))
+        verifyCenteredWithinSummary()
+
+        container.width = 600
+        tryCompare(summary, "width", 600)
+        verify(waitForItemPolished(amountLabel.parent))
+        verifyCenteredWithinSummary()
+    }
+
     function test_summary_shows_new_unit_without_rolling() {
         optionsModel.displayUnit = BitcoinAmount.SAT
         const summary = createTemporaryObject(animatedSummaryComponent, host)

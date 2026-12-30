@@ -458,6 +458,8 @@ Page {
                     height: activityRow.implicitHeight
                     ActivityRow {
                         id: activityRow
+                        visible: !activityDelegate.pooled
+                        pooled: activityDelegate.pooled
                         isCompact: activitySettings.activityDisplayDensity === "compact"
                         x: root.activitySideInset
                         width: root.activityContentWidth

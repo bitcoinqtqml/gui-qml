@@ -1912,4 +1912,37 @@ TestCase {
         compare(page.depth, 1)
         compare(testTransactionActivityModel.detailTxid, "")
     }
+
+    function test_pooled_activity_rows_clear_object_name_and_visibility() {
+        const page = createPage()
+        const list = findChild(page, "activityListView")
+        const searchField = findChild(page, "activitySearchField")
+        verify(list !== null && searchField !== null)
+        settleActivityList(page)
+
+        // Narrow to one row so the other instantiated rows enter the reuseItems pool,
+        // then switch to a previously pooled txid.
+        searchField.text = "single"
+        tryCompare(list, "count", 1)
+        settleActivityList(page)
+
+        searchField.text = "receive"
+        tryCompare(list, "count", 1)
+        settleActivityList(page)
+
+        let activeMatches = 0
+        let pooledViolations = 0
+        const walk = function(obj) {
+            if (!obj) return
+            if (obj.objectName === "activityItem_receive" && obj.visible) ++activeMatches
+            if (obj.activityId !== undefined && obj.pooled === true && (obj.visible || obj.objectName !== "")) {
+                ++pooledViolations
+            }
+            const kids = obj.children || []
+            for (let i = 0; i < kids.length; ++i) walk(kids[i])
+        }
+        walk(list.contentItem)
+        compare(activeMatches, 1)
+        compare(pooledViolations, 0)
+    }
 }

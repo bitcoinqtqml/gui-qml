@@ -33,6 +33,7 @@ Item {
     property bool firstInSection: true
     property bool lastInSection: true
     property bool isCompact: false
+    property bool pooled: false
     readonly property bool compact: width < 560
     readonly property int previewActionCount: actions ? actions.length : 0
     readonly property int totalActionCount: Math.max(actionCount, previewActionCount)
@@ -90,7 +91,7 @@ Item {
         onClicked: function(mouse) { root.contextMenuRequested(mouse.x, mouse.y) }
     }
 
-    objectName: isPendingRequest ? "activityRequest_" + requestId : "activityItem_" + txid
+    objectName: root.pooled ? "" : (root.isPendingRequest ? "activityRequest_" + root.requestId : "activityItem_" + root.txid)
     implicitHeight: parentContent.height + childrenColumn.height + (showChildren ? 12 : 0)
     height: implicitHeight
 

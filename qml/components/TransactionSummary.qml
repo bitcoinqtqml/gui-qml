@@ -27,9 +27,13 @@ ColumnLayout {
         Layout.preferredHeight: 64
         Layout.alignment: Qt.AlignHCenter
     }
+    FontMetrics {
+        id: amountMetrics
+        font: amountText.font
+    }
     Item {
         Layout.fillWidth: true
-        implicitHeight: amountRow.implicitHeight
+        implicitHeight: Math.max(Math.ceil(amountMetrics.height), amountUnit.visible ? amountUnit.implicitHeight : 0)
 
         RowLayout {
             id: amountRow
@@ -37,6 +41,7 @@ ColumnLayout {
             LayoutMirroring.enabled: false
             LayoutMirroring.childrenInherit: true
             anchors.horizontalCenter: parent.horizontalCenter
+            anchors.verticalCenter: parent.verticalCenter
             width: Math.min(parent.width, amountText.implicitWidth
                 + (amountUnit.visible ? spacing + amountUnit.implicitWidth : 0))
             spacing: Theme.space.ml

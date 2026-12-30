@@ -191,7 +191,10 @@ ColumnLayout {
             required property bool groupFirst
             required property bool groupLast
             property int surfaceLevel: root.selectionMode ? 1 : 0
-            objectName: "coinSelectionItem_" + index
+            property bool pooled: false
+            ListView.onPooled: coinRow.pooled = true
+            ListView.onReused: coinRow.pooled = false
+            objectName: coinRow.pooled ? "" : "coinSelectionItem_" + coinRow.index
             readonly property bool marked: root.selectionMode ? selected : root.markedIds.indexOf(coinId) >= 0
             width: list.width
             implicitHeight: Math.max(implicitContentHeight + 2 * Theme.space.ml,

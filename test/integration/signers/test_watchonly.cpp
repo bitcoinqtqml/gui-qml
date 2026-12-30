@@ -37,9 +37,25 @@ QString WithKeyVersion(const QString& key, const std::array<unsigned char, 4>& v
 bool CreateViewOnlyViaUi(BitcoinQmlApplication& app, const QString& name, const QString& import_text,
                          const QString& birth_choice = {}, const QString& address_type = {})
 {
+    auto* manager = qmltest::Model<WalletManager>(app, "walletManager");
+    if (!manager) {
+        qWarning() << "CreateViewOnlyViaUi missing walletManager for" << name;
+        return false;
+    }
     if (!qmltest::Click(app, "walletBadge")) return false;
-    if (qmltest::FindVisible(app, "walletSelectAddWalletButton")) {
-        if (!qmltest::Click(app, "walletSelectAddWalletButton")) return false;
+    QObject* add_button{nullptr};
+    QObject* type_page{nullptr};
+    if (!QTest::qWaitFor([&] {
+            if (!qmltest::TransitionsFinished(app.window())) return false;
+            add_button = qmltest::FindVisible(app, "walletSelectAddWalletButton");
+            type_page = qmltest::FindVisible(app, "walletCreationTypePage");
+            return add_button || type_page;
+        }, 10'000)) {
+        qWarning() << "CreateViewOnlyViaUi did not open wallet selector or creation page for" << name;
+        return false;
+    }
+    if (add_button) {
+        if (!qmltest::Click(add_button)) return false;
     }
     if (!qmltest::WaitForVisible(app, "walletCreationTypePage")) return false;
     if (!qmltest::Click(app, "walletTypeViewOnly")) return false;
@@ -49,25 +65,63 @@ bool CreateViewOnlyViaUi(BitcoinQmlApplication& app, const QString& name, const 
 
     auto* address_type_section = qmltest::Find(app, "watchOnlyAddressType");
     auto* birth_date_section = qmltest::Find(app, "watchOnlyBirthDate");
-    if (!address_type_section || !birth_date_section) return false;
+    if (!address_type_section || !birth_date_section) {
+        qWarning() << "CreateViewOnlyViaUi missing watch-only option sections for" << name;
+        return false;
+    }
     if (address_type.isEmpty()) {
-        if (address_type_section->property("visible").toBool()) return false;
+        if (address_type_section->property("visible").toBool()) {
+            qWarning() << "CreateViewOnlyViaUi unexpectedly showed address type section for" << name;
+            return false;
+        }
     } else {
-        if (!QTest::qWaitFor([&] { return address_type_section->property("visible").toBool(); }, 5000)) return false;
+        if (!QTest::qWaitFor([&] { return address_type_section->property("visible").toBool(); }, 10'000)) {
+            qWarning() << "CreateViewOnlyViaUi address type section did not become visible for" << name;
+            return false;
+        }
         const QByteArray type_name = (QStringLiteral("watchOnlyAddressType_") + address_type).toUtf8();
         if (!qmltest::Click(app, type_name.constData())) return false;
     }
     if (birth_choice.isEmpty()) {
-        if (birth_date_section->property("visible").toBool()) return false;
+        if (birth_date_section->property("visible").toBool()) {
+            qWarning() << "CreateViewOnlyViaUi unexpectedly showed birth date section for" << name;
+            return false;
+        }
     } else {
-        if (!QTest::qWaitFor([&] { return birth_date_section->property("visible").toBool(); }, 5000)) return false;
+        if (!QTest::qWaitFor([&] { return birth_date_section->property("visible").toBool(); }, 10'000)) {
+            qWarning() << "CreateViewOnlyViaUi birth date section did not become visible for" << name;
+            return false;
+        }
         const QByteArray birth_name = (QStringLiteral("watchOnlyBirth_") + birth_choice).toUtf8();
         if (!qmltest::Click(app, birth_name.constData())) return false;
     }
     auto* create_button = qmltest::FindVisible(app, "createWalletFormCreateButton");
-    if (!create_button || !QTest::qWaitFor([&] { return create_button->property("enabled").toBool(); }, 5000)) return false;
+    if (!create_button || !QTest::qWaitFor([&] { return create_button->property("enabled").toBool(); }, 10'000)) {
+        qWarning() << "CreateViewOnlyViaUi create button did not become enabled for" << name;
+        return false;
+    }
     if (!qmltest::Click(app, "createWalletFormCreateButton")) return false;
-    if (!qmltest::WaitForVisible(app, "walletCreationReadyPage")) return false;
+    // Descriptor import with an "unknown" birth date runs a full rescan before
+    // emitting walletCreateSucceeded and pushing walletCreationReadyPage.
+    bool create_failed{false};
+    const bool ready = QTest::qWaitFor([&] {
+        if (!manager->walletLoadError().isEmpty() || !manager->walletCreateError().isEmpty()) {
+            create_failed = true;
+            return true;
+        }
+        return qmltest::FindVisible(app, "walletCreationReadyPage") && qmltest::TransitionsFinished(app.window());
+    }, 30'000);
+    if (create_failed) {
+        qWarning() << "CreateViewOnlyViaUi failed for" << name
+                   << "loadError:" << manager->walletLoadError()
+                   << "createError:" << manager->walletCreateError();
+        return false;
+    }
+    if (!ready) {
+        qWarning() << "CreateViewOnlyViaUi timed out waiting for walletCreationReadyPage for" << name
+                   << "loadInProgress:" << manager->walletLoadInProgress();
+        return false;
+    }
     if (!qmltest::Click(app, "createWalletReadyDoneButton")) return false;
     return qmltest::WaitForWallet(app, name) != nullptr;
 }

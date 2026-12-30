@@ -588,8 +588,9 @@ Item {
                                                             ? root.requestTimestampColor
                                                             : root.timestampColor
             property alias contentEditor: contentTextEditor
+            property bool pooled: false
 
-            objectName: root.objectName.length > 0 ? root.objectName + "_row_" + index : ""
+            objectName: !rowRoot.pooled && root.objectName.length > 0 ? root.objectName + "_row_" + rowRoot.index : ""
             x: root.horizontalPadding
             width: listView.width - (root.horizontalPadding * 2)
             spacing: root.columnSpacing
@@ -605,7 +606,11 @@ Item {
             onSelectionRangeChanged: rowRoot.syncSelection()
             onCurrentMatchChanged: rowRoot.syncSelection()
             Component.onCompleted: rowRoot.syncSelection()
-            ListView.onReused: rowRoot.syncSelection()
+            ListView.onPooled: rowRoot.pooled = true
+            ListView.onReused: {
+                rowRoot.pooled = false
+                rowRoot.syncSelection()
+            }
 
             // On Qt 6.4, select() on rich text emits textChanged, which calls
             // back in here.
@@ -647,7 +652,7 @@ Item {
             // desktop the view's pointer layer decides what is selected.
             SelectableText {
                 id: contentTextEditor
-                objectName: root.objectName.length > 0 ? root.objectName + "_content_" + rowRoot.index : ""
+                objectName: !rowRoot.pooled && root.objectName.length > 0 ? root.objectName + "_content_" + rowRoot.index : ""
                 text: rowRoot.rowContent
                 textStyle: null
                 selectByMouse: !root._pointerSelection
