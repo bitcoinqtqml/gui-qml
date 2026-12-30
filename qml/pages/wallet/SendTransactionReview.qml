@@ -17,19 +17,19 @@ Page {
     title: qsTr("Review transaction")
 
     property WalletQmlModel wallet: null
-    readonly property WalletQmlModelTransaction transaction: wallet ? wallet.currentTransaction : null
-    readonly property bool importedPsbt: wallet && wallet.currentTransactionIsImportedPsbt === true
-    readonly property bool canSend: wallet && wallet.currentTransactionCanSend && wallet.keySchemeKind !== WalletQmlModel.WatchOnly
-    readonly property bool canBroadcast: wallet && wallet.currentTransactionCanBroadcast
+    readonly property WalletQmlModelTransaction transaction: wallet ? wallet.payment.currentTransaction : null
+    readonly property bool importedPsbt: wallet && wallet.payment.currentTransactionIsImportedPsbt === true
+    readonly property bool canSend: wallet && wallet.payment.currentTransactionCanSend && wallet.keySchemeKind !== WalletQmlModel.WatchOnly
+    readonly property bool canBroadcast: wallet && wallet.payment.currentTransactionCanBroadcast
     readonly property bool showBroadcast: importedPsbt && canBroadcast
     readonly property bool showSend: !showBroadcast && canSend
-    readonly property string reviewMessage: wallet ? wallet.currentTransactionReviewMessage : ""
+    readonly property string reviewMessage: wallet ? wallet.payment.currentTransactionReviewMessage : ""
     readonly property bool showWarning: reviewMessage.length > 0
         || (wallet && wallet.keySchemeKind === WalletQmlModel.WatchOnly && !canBroadcast)
     readonly property real sidePadding: SizeClass.isCompact(width) ? Theme.space.pageCompact : Theme.space.pageRegular
     readonly property real reviewContentWidth: Math.max(0, Math.min(1100, width - sidePadding * 2))
-    readonly property bool operationBusy: wallet !== null && wallet.transactionOperationBusy
-    readonly property bool sendingWithPassphrase: wallet !== null && wallet.transactionOperation === WalletQmlModel.SendingWithPassphrase
+    readonly property bool operationBusy: wallet !== null && wallet.payment.transactionOperationBusy
+    readonly property bool sendingWithPassphrase: wallet !== null && wallet.payment.transactionOperation === WalletPayment.SendingWithPassphrase
     readonly property bool busy: paymentCompleted || operationBusy
     property bool paymentCompleted: false
     property string saveStatus: ""
@@ -84,8 +84,8 @@ Page {
 
     function requestSend() {
         if (busy || !wallet) return
-        if (wallet.currentTransactionSweepsWallet) {
-            sweepAlert.reviewedTransaction = wallet.currentTransaction
+        if (wallet.payment.currentTransactionSweepsWallet) {
+            sweepAlert.reviewedTransaction = wallet.payment.currentTransaction
             sweepAlert.open()
         } else {
             commitSend()
@@ -94,7 +94,7 @@ Page {
 
     function commitSend() {
         if (busy || !wallet) return
-        wallet.sendTransaction()
+        wallet.payment.sendTransaction()
     }
 
     // The send confirmations authorize the transaction that was shown when
@@ -102,7 +102,7 @@ Page {
     // object, which closes them and makes a pending submit stale; signing
     // updates the same object.
     function isCurrentTransaction(reviewed) {
-        return wallet !== null && reviewed !== null && reviewed === wallet.currentTransaction
+        return wallet !== null && reviewed !== null && reviewed === wallet.payment.currentTransaction
     }
 
     function finishPayment(txid) {
@@ -111,7 +111,7 @@ Page {
     }
 
     Connections {
-        target: root.wallet
+        target: root.wallet ? root.wallet.payment : null
         function onCurrentTransactionChanged() {
             if (!root.isCurrentTransaction(sweepAlert.reviewedTransaction)) sweepAlert.close()
             if (!root.isCurrentTransaction(sendPassphrasePopup.reviewedTransaction)) sendPassphrasePopup.close()
@@ -130,7 +130,7 @@ Page {
             if (success) {
                 root.finishPayment(txid)
             } else if (needsUnlock) {
-                sendPassphrasePopup.reviewedTransaction = root.wallet.currentTransaction
+                sendPassphrasePopup.reviewedTransaction = root.wallet.payment.currentTransaction
                 sendPassphrasePopup.errorText = ""
                 sendPassphrasePopup.open()
             }
@@ -149,7 +149,7 @@ Page {
 
     function commitBroadcast() {
         if (busy || !wallet) return
-        wallet.broadcastCurrentTransaction()
+        wallet.payment.broadcastCurrentTransaction()
     }
 
     function defaultSavePsbtFileUrl() {
@@ -159,7 +159,7 @@ Page {
 
     function savePsbt(path) {
         if (!wallet || !String(path).length) return
-        wallet.saveCurrentTransactionAsPsbt(String(path))
+        wallet.payment.saveCurrentTransactionAsPsbt(String(path))
     }
 
     function startSavePsbt() {
@@ -350,7 +350,7 @@ Page {
             TransactionFlow {
                 objectName: "sendTransactionReviewFlow"
                 Layout.fillWidth: true
-                flow: root.wallet && root.wallet.currentTransactionFlow ? root.wallet.currentTransactionFlow : ({})
+                flow: root.wallet && root.wallet.payment.currentTransactionFlow ? root.wallet.payment.currentTransactionFlow : ({})
                 transactionId: root.transaction ? root.transaction.txid : ""
                 displayUnit: ApplicationModels.optionsModel.displayUnit
                 walletName: root.wallet && root.wallet.name ? root.wallet.name : qsTr("Your wallet")
@@ -408,7 +408,7 @@ Page {
                 shown: text.length > 0
                 Layout.fillWidth: true
                 tone: ToastBanner.Error
-                text: root.wallet ? root.wallet.transactionError : ""
+                text: root.wallet ? root.wallet.payment.transactionError : ""
             }
 
             Item { Layout.preferredHeight: 24 }
@@ -457,7 +457,7 @@ Page {
                 close()
                 return
             }
-            root.wallet.sendTransactionWithPassphrase(passphrase)
+            root.wallet.payment.sendTransactionWithPassphrase(passphrase)
         }
     }
 }

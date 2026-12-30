@@ -2481,6 +2481,8 @@ private:
     Q_PROPERTY(int ensureReceivingAddressCalls MEMBER m_ensure_receiving_address_calls)
     Q_PROPERTY(int receivingAddressSequence MEMBER m_receiving_sequence NOTIFY receivingAddressSequenceChanged)
     Q_PROPERTY(QObject* bumpModel READ bumpModel CONSTANT)
+    // Stands in for the payment as well, which the pages reach through it.
+    Q_PROPERTY(QObject* payment READ payment CONSTANT)
     Q_PROPERTY(QObject* importedPsbt READ importedPsbt CONSTANT)
     Q_PROPERTY(QObject* recipients READ recipients CONSTANT)
     Q_PROPERTY(QObject* coinsListModel READ coinsListModel CONSTANT)
@@ -2648,6 +2650,7 @@ public:
 
     QObject* transactionActivityModel() const { return m_transaction_activity_model; }
     QObject* bumpModel() const { return m_bump_model; }
+    QObject* payment() { return this; }
     QObject* importedPsbt() const { return m_imported_psbt; }
     QObject* recipients() const { return m_recipients; }
     QObject* coinsListModel() const { return m_coins_list_model; }
@@ -7639,6 +7642,7 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
         qmlRegisterUncreatableType<MockReceiveAddressModel>("org.bitcoincore.qt", 1, 0, "ReceiveAddressModel", "Test stub type");
         qmlRegisterUncreatableType<MockExternalSignerModel>("org.bitcoincore.qt", 1, 0, "ExternalSignerModel", "Test stub type");
         qmlRegisterUncreatableType<MockWalletQmlModel>("org.bitcoincore.qt", 1, 0, "WalletQmlModel", "Test stub type");
+        qmlRegisterUncreatableType<MockWalletQmlModel>("org.bitcoincore.qt", 1, 0, "WalletPayment", "Test stub type");
         qmlRegisterUncreatableType<MockWalletListModel>("org.bitcoincore.qt", 1, 0, "WalletListModel", "Test stub type");
         qmlRegisterUncreatableType<MockWalletQmlModelTransaction>(
             "org.bitcoincore.qt",

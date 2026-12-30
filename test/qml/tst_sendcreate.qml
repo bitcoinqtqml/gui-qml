@@ -58,7 +58,7 @@ TestCase {
         paymentUriHandler.clearForTest()
         walletManager.setSelectedWallet("send-create-test-wallet")
         testWalletModel.sendDraftSweepsWallet = false
-        testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+        testWalletModel.setTransactionOperationForTest(WalletPayment.Idle)
         testWalletModel.currentTransactionSweepsWallet = false
         testWalletModel.useMaximumCalls = 0
         testWalletModel.clearMaximum()
@@ -1732,15 +1732,15 @@ TestCase {
             compare(reviewButton.enabled, true)
             compare(page.paymentRequestReady, false)
 
-            testWalletModel.setTransactionOperationForTest(WalletQmlModel.PreparingWithPassphrase)
+            testWalletModel.setTransactionOperationForTest(WalletPayment.PreparingWithPassphrase)
             compare(prompt.busy, true)
             compare(reviewButton.enabled, false)
 
-            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            testWalletModel.setTransactionOperationForTest(WalletPayment.Idle)
             compare(prompt.busy, false)
             compare(reviewButton.enabled, true)
         } finally {
-            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            testWalletModel.setTransactionOperationForTest(WalletPayment.Idle)
             prompt.close()
         }
     }
@@ -1758,28 +1758,28 @@ TestCase {
             compare(saveButton.enabled, true)
             compare(prompt.busy, false)
 
-            testWalletModel.setTransactionOperationForTest(WalletQmlModel.SendingWithPassphrase)
+            testWalletModel.setTransactionOperationForTest(WalletPayment.SendingWithPassphrase)
             compare(prompt.busy, true)
             compare(sendButton.enabled, false)
             compare(saveButton.enabled, false)
 
-            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Broadcasting)
+            testWalletModel.setTransactionOperationForTest(WalletPayment.Broadcasting)
             compare(prompt.busy, false)
             compare(sendButton.enabled, false)
             compare(saveButton.enabled, false)
 
-            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            testWalletModel.setTransactionOperationForTest(WalletPayment.Idle)
             compare(sendButton.enabled, true)
             compare(saveButton.enabled, true)
         } finally {
-            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            testWalletModel.setTransactionOperationForTest(WalletPayment.Idle)
         }
     }
 
     function test_review_cannot_close_during_send_or_broadcast_and_completes_data() {
         return [
-            { tag: "sending", operation: WalletQmlModel.Sending, imported: false },
-            { tag: "broadcasting", operation: WalletQmlModel.Broadcasting, imported: true },
+            { tag: "sending", operation: WalletPayment.Sending, imported: false },
+            { tag: "broadcasting", operation: WalletPayment.Broadcasting, imported: true },
         ]
     }
 
@@ -1822,7 +1822,7 @@ TestCase {
 
             // Completing the operation pushes SendComplete; Done preserves unrelated
             // imported-PSBT drafts and finishes with a clean form for matching sends.
-            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            testWalletModel.setTransactionOperationForTest(WalletPayment.Idle)
             if (data.imported) {
                 testWalletModel.currentTransactionCanBroadcast = false
                 testWalletModel.broadcastTransactionFinished(true, testWalletTransaction.txid, "")
@@ -1838,7 +1838,7 @@ TestCase {
             compare(page.manualCoinSelection, data.imported)
             compare(testCoinsListModel.selectedCoinsCount, data.imported ? 1 : 0)
         } finally {
-            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            testWalletModel.setTransactionOperationForTest(WalletPayment.Idle)
             if (popup.opened) popup.close()
         }
     }
@@ -2012,7 +2012,7 @@ TestCase {
 
             page.openTransactionReview()
             tryCompare(popup, "opened", true)
-            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Sending)
+            testWalletModel.setTransactionOperationForTest(WalletPayment.Sending)
 
             // Switching to another wallet closes the review.
             page.wallet = testSecondWalletModel
@@ -2024,7 +2024,7 @@ TestCase {
             testSendRecipient.address.setAddress("")
             testSendRecipient.amount.satoshi = 0
             testWalletModel.clearSelectedCoins()
-            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            testWalletModel.setTransactionOperationForTest(WalletPayment.Idle)
             testWalletModel.sendTransactionFinished(true, testWalletTransaction.txid, false, "")
 
             // Returning to wallet A shows a cleared form ready for a new payment.
@@ -2034,7 +2034,7 @@ TestCase {
             compare(page.manualCoinSelection, false)
             compare(testCoinsListModel.selectedCoinsCount, 0)
         } finally {
-            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            testWalletModel.setTransactionOperationForTest(WalletPayment.Idle)
             page.wallet = testWalletModel
             if (popup.opened) popup.close()
         }
@@ -2547,12 +2547,12 @@ TestCase {
 
         psbtDialog.selectAndAccept("file:///tmp/delayed.psbt")
         tryCompare(psbtDialog, "visible", false)
-        compare(testWalletModel.transactionOperation, WalletQmlModel.ImportingPsbt)
+        compare(testWalletModel.transactionOperation, WalletPayment.ImportingPsbt)
         compare(page.psbtImportPending, true)
         compare(page.paymentRequestReady, false)
 
-        testWalletModel.psbtImportFinished(WalletQmlModel.WalletCanSign)
-        compare(testWalletModel.transactionOperation, WalletQmlModel.Idle)
+        testWalletModel.psbtImportFinished(WalletPayment.WalletCanSign)
+        compare(testWalletModel.transactionOperation, WalletPayment.Idle)
         compare(page.psbtImportPending, false)
         tryCompare(transactionReview, "opened", true)
         compare(page.paymentRequestReady, false)

@@ -17,6 +17,8 @@ TestCase {
         id: walletComponent
 
         QtObject {
+            id: walletDouble
+            readonly property var payment: walletDouble
             property int approveCalls: 0
             property string currentTransactionReviewMessage: ""
 

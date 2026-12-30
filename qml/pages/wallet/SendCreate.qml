@@ -44,11 +44,11 @@ PageStack {
     signal viewTransactionInActivity(string txid)
 
     readonly property bool preparingWithPassphrase: root.wallet !== null
-        && root.wallet.transactionOperation === WalletQmlModel.PreparingWithPassphrase
+        && root.wallet.payment.transactionOperation === WalletPayment.PreparingWithPassphrase
     readonly property bool psbtImportPending: root.wallet !== null
-        && root.wallet.transactionOperation === WalletQmlModel.ImportingPsbt
+        && root.wallet.payment.transactionOperation === WalletPayment.ImportingPsbt
     readonly property bool transactionOperationBusy: root.wallet !== null
-        && root.wallet.transactionOperationBusy
+        && root.wallet.payment.transactionOperationBusy
 
     function confirmTransactionReview() {
         if (!root.wallet || root.transactionOperationBusy) return
@@ -60,18 +60,18 @@ PageStack {
     }
 
     function startPsbtImport(wallet, path) {
-        if (!wallet || wallet !== root.wallet || wallet.transactionOperationBusy) return
-        wallet.importPsbtFromFile(path)
+        if (!wallet || wallet !== root.wallet || wallet.payment.transactionOperationBusy) return
+        wallet.payment.importPsbtFromFile(path)
     }
 
     function prepareTransactionForReview() {
-        if (!root.wallet || root.wallet.transactionOperationBusy) return
+        if (!root.wallet || root.wallet.payment.transactionOperationBusy) return
         root.clearPrepareTransactionError()
-        root.wallet.prepareTransaction()
+        root.wallet.payment.prepareTransaction()
     }
 
     Connections {
-        target: root.wallet
+        target: root.wallet ? root.wallet.payment : null
         function onPrepareTransactionFinished(success, needsUnlock, error) {
             if (reviewPassphrasePopup.visible) {
                 if (success) {
@@ -100,7 +100,7 @@ PageStack {
 
     function openTransactionReview() {
         transactionReviewPopup.reviewWallet = root.wallet
-        transactionReviewPopup.importedReview = root.wallet.currentTransactionIsImportedPsbt === true
+        transactionReviewPopup.importedReview = root.wallet.payment.currentTransactionIsImportedPsbt === true
         transactionReviewPopup.open()
     }
 
@@ -401,7 +401,6 @@ PageStack {
 
     Connections {
         target: root.wallet
-        function onCurrentTransactionChanged() { reviewSweepAlert.invalidate() }
         function onSendDraftSweepsWalletChanged() {
             if (root.wallet && !root.wallet.sendDraftSweepsWallet) reviewSweepAlert.invalidate()
         }
@@ -412,6 +411,11 @@ PageStack {
         function onCustomFeeRateChanged() {
             root.clearPrepareTransactionError()
         }
+    }
+
+    Connections {
+        target: root.wallet ? root.wallet.payment : null
+        function onCurrentTransactionChanged() { reviewSweepAlert.invalidate() }
     }
 
     Binding {
@@ -437,16 +441,16 @@ PageStack {
 
         function handlePsbtImportResult(result) {
             sendOptionsPopup.close()
-            if (result === WalletQmlModel.WalletCanSign) {
+            if (result === WalletPayment.WalletCanSign) {
                 root.openTransactionReview()
-            } else if (result === WalletQmlModel.WalletCannotSign) {
+            } else if (result === WalletPayment.WalletCannotSign) {
                 root.openTransactionReview()
-            } else if (result === WalletQmlModel.TransactionAlreadyKnown) {
-                knownPsbtTxPopup.txid = root.wallet.importedPsbt.matchedTxid
+            } else if (result === WalletPayment.TransactionAlreadyKnown) {
+                knownPsbtTxPopup.txid = root.wallet.payment.importedPsbt.matchedTxid
                 knownPsbtTxPopup.open()
-            } else if (result === WalletQmlModel.PsbtUnsupported) {
-                unsupportedPsbtPopup.message = root.wallet.importedPsbt.error.length > 0
-                    ? root.wallet.importedPsbt.error
+            } else if (result === WalletPayment.PsbtUnsupported) {
+                unsupportedPsbtPopup.message = root.wallet.payment.importedPsbt.error.length > 0
+                    ? root.wallet.payment.importedPsbt.error
                     : qsTr("This PSBT is not supported yet.")
                 unsupportedPsbtPopup.open()
             }
@@ -549,7 +553,7 @@ PageStack {
                 reviewWallet = null
                 importedReview = false
                 if (wallet && wasImported) {
-                    wallet.discardCurrentTransaction()
+                    wallet.payment.discardCurrentTransaction()
                 }
             }
 
@@ -582,7 +586,7 @@ PageStack {
                             reviewStack.push(sendCompletePage, {
                                 "txid": txid,
                                 "targetBlocks": !transactionReviewPopup.importedReview && wallet && !wallet.customFeeEnabled
-                                    ? wallet.currentTransaction.reviewTargetBlocks : 0
+                                    ? wallet.payment.currentTransaction.reviewTargetBlocks : 0
                             })
                         }
                     }
@@ -636,7 +640,7 @@ PageStack {
             messageObjectName: "unsupportedPsbtPopupMessage"
 
             onClosed: {
-                root.wallet.importedPsbt.clear()
+                root.wallet.payment.importedPsbt.clear()
             }
 
             AlertAction {
@@ -656,7 +660,7 @@ PageStack {
             property string txid: ""
 
             onClosed: {
-                root.wallet.importedPsbt.clear()
+                root.wallet.payment.importedPsbt.clear()
             }
 
             AlertAction {
@@ -1407,7 +1411,7 @@ PageStack {
         busy: root.preparingWithPassphrase
         onSubmitted: (passphrase) => {
             if (!root.wallet) return
-            root.wallet.prepareTransactionWithPassphrase(passphrase)
+            root.wallet.payment.prepareTransactionWithPassphrase(passphrase)
         }
     }
 

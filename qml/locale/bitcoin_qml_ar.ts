@@ -7531,6 +7531,188 @@ A secure password consists of ten or more random characters, or eight or more wo
     </message>
 </context>
 <context>
+    <name>WalletPayment</name>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="1012"/>
+        <location filename="../models/walletpayment.cpp" line="1040"/>
+        <location filename="../models/walletpayment.cpp" line="1074"/>
+        <location filename="../models/walletpayment.cpp" line="2308"/>
+        <location filename="../models/walletpayment.cpp" line="2524"/>
+        <location filename="../models/walletpayment.cpp" line="2578"/>
+        <location filename="../models/walletpayment.cpp" line="2711"/>
+        <location filename="../models/walletpayment.cpp" line="2749"/>
+        <source>This wallet is closing.</source>
+        <translation>هذه المحفظة قيد الإغلاق.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="1263"/>
+        <location filename="../models/walletpayment.cpp" line="1443"/>
+        <location filename="../models/walletpayment.cpp" line="3300"/>
+        <source>The wallet password you entered was incorrect.</source>
+        <translation>كلمة مرور المحفظة التي أدخلتها غير صحيحة.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2316"/>
+        <location filename="../models/walletpayment.cpp" line="2335"/>
+        <source>Enter at least one valid recipient to continue.</source>
+        <translation>أدخل مستلمًا صالحًا واحدًا على الأقل للمتابعة.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2341"/>
+        <source>Enter your wallet password to prepare this transaction.</source>
+        <translation>أدخل كلمة مرور محفظتك لتجهيز هذه المعاملة.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2378"/>
+        <source>Selected inputs do not cover the amount plus fee</source>
+        <translation>المدخلات المحددة لا تغطي المبلغ مع الرسوم</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2379"/>
+        <source>The wallet does not have enough balance for this transaction.</source>
+        <translation>لا يوجد في المحفظة رصيد كافٍ لهذه المعاملة.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2411"/>
+        <source>Unable to match the prepared transaction&apos;s recipients.</source>
+        <translation>تعذّرت مطابقة مستلمي المعاملة المجهَّزة.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2434"/>
+        <source>External signer not available.</source>
+        <translation>الموقّع الخارجي غير متاح.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2440"/>
+        <source>Couldn&apos;t prepare transaction for external signing.</source>
+        <translation>تعذّر تجهيز المعاملة للتوقيع الخارجي.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2473"/>
+        <source>External signer not found. Connect one device and try again.</source>
+        <translation>لم يُعثر على موقّع خارجي. وصّل جهازًا واحدًا وحاول مجددًا.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2476"/>
+        <source>External signer failed to sign. Try again.</source>
+        <translation>فشل الموقّع الخارجي في التوقيع. حاول مجددًا.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2492"/>
+        <source>Signed on external signer. More signatures are required.</source>
+        <translation>تم التوقيع على الموقّع الخارجي. يلزم مزيد من التوقيعات.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2528"/>
+        <source>This transaction is not ready to broadcast.</source>
+        <translation>هذه المعاملة ليست جاهزة للبث.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2554"/>
+        <source>Transaction broadcast failed: %1</source>
+        <translation>فشل بث المعاملة: %1</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2586"/>
+        <location filename="../models/walletpayment.cpp" line="2665"/>
+        <source>Review a transaction before sending it.</source>
+        <translation>راجع المعاملة قبل إرسالها.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2597"/>
+        <source>This transaction cannot be sent from this wallet.</source>
+        <translation>لا يمكن إرسال هذه المعاملة من هذه المحفظة.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2613"/>
+        <location filename="../models/walletpayment.cpp" line="2670"/>
+        <source>This wallet cannot sign transactions.</source>
+        <translation>لا يمكن لهذه المحفظة توقيع المعاملات.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2617"/>
+        <source>Enter your wallet password to send this transaction.</source>
+        <translation>أدخل كلمة مرور محفظتك لإرسال هذه المعاملة.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2635"/>
+        <source>Only PSBTs this wallet can fully sign are supported right now.</source>
+        <translation>لا يُدعم حاليًا إلا ملفات PSBT التي يمكن لهذه المحفظة توقيعها بالكامل.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2742"/>
+        <source>This PSBT is not supported yet.</source>
+        <translation>لا يُدعم PSBT هذا بعد.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2752"/>
+        <location filename="../models/walletpayment.cpp" line="2756"/>
+        <source>No transaction is prepared.</source>
+        <translation>لا توجد معاملة مجهَّزة.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2792"/>
+        <source>No wallet is loaded.</source>
+        <translation>لا توجد محفظة محمَّلة.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2797"/>
+        <location filename="../models/walletpayment.cpp" line="2825"/>
+        <source>The PSBT does not contain an unsigned transaction.</source>
+        <translation>لا يحتوي PSBT على معاملة غير موقّعة.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2801"/>
+        <source>The PSBT has no inputs or outputs.</source>
+        <translation>لا يحتوي PSBT على مدخلات أو مخرجات.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2805"/>
+        <source>The PSBT is malformed.</source>
+        <translation>بنية PSBT تالفة.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2846"/>
+        <source>The transaction fee is missing or invalid. Add valid input information before broadcasting.</source>
+        <translation>رسوم المعاملة مفقودة أو غير صالحة. أضف معلومات صالحة عن المدخلات قبل البث.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2848"/>
+        <source>This transaction requires %1 of %2 signatures.</source>
+        <translation>تتطلب هذه المعاملة %1 من %2 توقيعات.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2851"/>
+        <source>This wallet does not have the keys to sign this transaction.</source>
+        <translation>لا تملك هذه المحفظة المفاتيح اللازمة لتوقيع هذه المعاملة.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2866"/>
+        <source>Only PSBTs with standard address outputs are supported right now.</source>
+        <translation>لا يُدعم حاليًا إلا ملفات PSBT ذات المخرجات إلى عناوين قياسية.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2878"/>
+        <source>The PSBT does not have any recipient outputs to review.</source>
+        <translation>لا يحتوي PSBT على أي مخرجات لمستلمين لمراجعتها.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2882"/>
+        <source>The PSBT has more recipients than this send flow supports.</source>
+        <translation>يحتوي PSBT على مستلمين أكثر مما تدعمه خطوات الإرسال هذه.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2886"/>
+        <source>The PSBT does not send a positive amount.</source>
+        <translation>لا يرسل PSBT مبلغًا موجبًا.</translation>
+    </message>
+    <message>
+        <location filename="../models/walletpayment.cpp" line="2911"/>
+        <source>Unable to match the imported transaction&apos;s recipients.</source>
+        <translation>تعذّرت مطابقة مستلمي المعاملة المستوردة.</translation>
+    </message>
+</context>
+<context>
     <name>WalletQmlModel</name>
     <message>
         <location filename="../models/walletqmlmodel.cpp" line="972"/>
@@ -7633,56 +7815,6 @@ A secure password consists of ten or more random characters, or eight or more wo
         <translation>أدخل مستلمًا صالحًا واحدًا على الأقل للمتابعة.</translation>
     </message>
     <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2341"/>
-        <source>Enter your wallet password to prepare this transaction.</source>
-        <translation>أدخل كلمة مرور محفظتك لتجهيز هذه المعاملة.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2378"/>
-        <source>Selected inputs do not cover the amount plus fee</source>
-        <translation>المدخلات المحددة لا تغطي المبلغ مع الرسوم</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2379"/>
-        <source>The wallet does not have enough balance for this transaction.</source>
-        <translation>لا يوجد في المحفظة رصيد كافٍ لهذه المعاملة.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2411"/>
-        <source>Unable to match the prepared transaction&apos;s recipients.</source>
-        <translation>تعذّرت مطابقة مستلمي المعاملة المجهَّزة.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2434"/>
-        <source>External signer not available.</source>
-        <translation>الموقّع الخارجي غير متاح.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2440"/>
-        <source>Couldn&apos;t prepare transaction for external signing.</source>
-        <translation>تعذّر تجهيز المعاملة للتوقيع الخارجي.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2473"/>
-        <source>External signer not found. Connect one device and try again.</source>
-        <translation>لم يُعثر على موقّع خارجي. وصّل جهازًا واحدًا وحاول مجددًا.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2476"/>
-        <source>External signer failed to sign. Try again.</source>
-        <translation>فشل الموقّع الخارجي في التوقيع. حاول مجددًا.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2492"/>
-        <source>Signed on external signer. More signatures are required.</source>
-        <translation>تم التوقيع على الموقّع الخارجي. يلزم مزيد من التوقيعات.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2528"/>
-        <source>This transaction is not ready to broadcast.</source>
-        <translation>هذه المعاملة ليست جاهزة للبث.</translation>
-    </message>
-    <message>
         <location filename="../models/walletqmlmodel.cpp" line="2535"/>
         <source>The transaction fee is missing or invalid.</source>
         <translation>رسوم المعاملة مفقودة أو غير صالحة.</translation>
@@ -7691,110 +7823,6 @@ A secure password consists of ten or more random characters, or eight or more wo
         <location filename="../models/walletqmlmodel.cpp" line="2541"/>
         <source>This transaction is not fully signed.</source>
         <translation>هذه المعاملة ليست موقّعة بالكامل.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2554"/>
-        <source>Transaction broadcast failed: %1</source>
-        <translation>فشل بث المعاملة: %1</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2586"/>
-        <location filename="../models/walletqmlmodel.cpp" line="2665"/>
-        <source>Review a transaction before sending it.</source>
-        <translation>راجع المعاملة قبل إرسالها.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2597"/>
-        <source>This transaction cannot be sent from this wallet.</source>
-        <translation>لا يمكن إرسال هذه المعاملة من هذه المحفظة.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2613"/>
-        <location filename="../models/walletqmlmodel.cpp" line="2670"/>
-        <source>This wallet cannot sign transactions.</source>
-        <translation>لا يمكن لهذه المحفظة توقيع المعاملات.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2617"/>
-        <source>Enter your wallet password to send this transaction.</source>
-        <translation>أدخل كلمة مرور محفظتك لإرسال هذه المعاملة.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2635"/>
-        <source>Only PSBTs this wallet can fully sign are supported right now.</source>
-        <translation>لا يُدعم حاليًا إلا ملفات PSBT التي يمكن لهذه المحفظة توقيعها بالكامل.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2742"/>
-        <source>This PSBT is not supported yet.</source>
-        <translation>لا يُدعم PSBT هذا بعد.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2752"/>
-        <location filename="../models/walletqmlmodel.cpp" line="2756"/>
-        <source>No transaction is prepared.</source>
-        <translation>لا توجد معاملة مجهَّزة.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2792"/>
-        <source>No wallet is loaded.</source>
-        <translation>لا توجد محفظة محمَّلة.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2797"/>
-        <location filename="../models/walletqmlmodel.cpp" line="2825"/>
-        <source>The PSBT does not contain an unsigned transaction.</source>
-        <translation>لا يحتوي PSBT على معاملة غير موقّعة.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2801"/>
-        <source>The PSBT has no inputs or outputs.</source>
-        <translation>لا يحتوي PSBT على مدخلات أو مخرجات.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2805"/>
-        <source>The PSBT is malformed.</source>
-        <translation>بنية PSBT تالفة.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2846"/>
-        <source>The transaction fee is missing or invalid. Add valid input information before broadcasting.</source>
-        <translation>رسوم المعاملة مفقودة أو غير صالحة. أضف معلومات صالحة عن المدخلات قبل البث.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2848"/>
-        <source>This transaction requires %1 of %2 signatures.</source>
-        <translation>تتطلب هذه المعاملة %1 من %2 توقيعات.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2851"/>
-        <source>This wallet does not have the keys to sign this transaction.</source>
-        <translation>لا تملك هذه المحفظة المفاتيح اللازمة لتوقيع هذه المعاملة.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2866"/>
-        <source>Only PSBTs with standard address outputs are supported right now.</source>
-        <translation>لا يُدعم حاليًا إلا ملفات PSBT ذات المخرجات إلى عناوين قياسية.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2878"/>
-        <source>The PSBT does not have any recipient outputs to review.</source>
-        <translation>لا يحتوي PSBT على أي مخرجات لمستلمين لمراجعتها.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2882"/>
-        <source>The PSBT has more recipients than this send flow supports.</source>
-        <translation>يحتوي PSBT على مستلمين أكثر مما تدعمه خطوات الإرسال هذه.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2886"/>
-        <source>The PSBT does not send a positive amount.</source>
-        <translation>لا يرسل PSBT مبلغًا موجبًا.</translation>
-    </message>
-    <message>
-        <location filename="../models/walletqmlmodel.cpp" line="2911"/>
-        <source>Unable to match the imported transaction&apos;s recipients.</source>
-        <translation>تعذّرت مطابقة مستلمي المعاملة المستوردة.</translation>
     </message>
 </context>
 <context>

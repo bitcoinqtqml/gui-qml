@@ -158,7 +158,7 @@ private Q_SLOTS:
             QVERIFY(!review_button->property("enabled").toBool());
             QCOMPARE(estimate_label->property("value").toString(), QString::fromUtf8("—"));
             QCOMPARE(custom_rate_row->property("errorText").toString(), QStringLiteral("Enter a fee rate of at least 1 sat/vB."));
-            QVERIFY(!wallet->prepareTransaction());
+            QVERIFY(!wallet->payment()->prepareTransaction());
             QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
         }
 
@@ -166,8 +166,8 @@ private Q_SLOTS:
         QTRY_VERIFY(wallet->customFeeRateValid());
         QVERIFY(qmltest::Click(m_app, "sendReviewButton"));
         QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
-        QVERIFY(wallet->currentTransaction());
-        const auto reviewed_fee = wallet->currentTransaction()->getTransactionFee();
+        QVERIFY(wallet->payment()->currentTransaction());
+        const auto reviewed_fee = wallet->payment()->currentTransaction()->getTransactionFee();
 
         // Derive the expected fee independently using Core's size estimate.
         std::unique_ptr<interfaces::Wallet> wallet_handle;
@@ -183,7 +183,7 @@ private Q_SLOTS:
         int64_t maximum_signed_vsize;
         {
             LOCK(core_wallet->cs_wallet);
-            maximum_signed_vsize = wallet::CalculateMaximumSignedTxSize(*wallet->currentTransaction()->getWtx(), core_wallet).vsize;
+            maximum_signed_vsize = wallet::CalculateMaximumSignedTxSize(*wallet->payment()->currentTransaction()->getWtx(), core_wallet).vsize;
         }
         QVERIFY(maximum_signed_vsize > 0);
 
@@ -396,10 +396,10 @@ private Q_SLOTS:
         QTRY_VERIFY(review_popup->property("opened").toBool());
         QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
         QTRY_VERIFY(!review_sweep_alert->property("visible").toBool());
-        QCOMPARE(wallet->currentTransactionSweepsWallet(), !self_send);
-        QCOMPARE(wallet->currentTransaction()->getWtx()->vin.size(), 2U);
-        QCOMPARE(wallet->currentTransaction()->getWtx()->vout.size(), 1U);
-        QCOMPARE(wallet->currentTransaction()->getTransactionFee(), preview_fee);
+        QCOMPARE(wallet->payment()->currentTransactionSweepsWallet(), !self_send);
+        QCOMPARE(wallet->payment()->currentTransaction()->getWtx()->vin.size(), 2U);
+        QCOMPARE(wallet->payment()->currentTransaction()->getWtx()->vout.size(), 1U);
+        QCOMPARE(wallet->payment()->currentTransaction()->getTransactionFee(), preview_fee);
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
         const auto labels = qmltest::Rpc(m_app, "listlabels", {}, wallet->name());
         for (const auto& label : labels.getValues()) {
@@ -591,7 +591,7 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "sendReviewSweepConfirmButton"));
         QTRY_VERIFY(review_popup->property("opened").toBool());
         QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
-        QCOMPARE(wallet->currentTransaction()->getWtx()->vout.size(), 2U);
+        QCOMPARE(wallet->payment()->currentTransaction()->getWtx()->vout.size(), 2U);
         auto* review_recipient_0 = qmltest::WaitForVisible(m_app, "sendTransactionReviewRecipient0Amount");
         auto* review_recipient_1 = qmltest::WaitForVisible(m_app, "sendTransactionReviewRecipient1Amount");
         auto* review_total = qmltest::FindVisible(m_app, "sendTransactionReviewTotal");
@@ -735,8 +735,8 @@ private Q_SLOTS:
         QVERIFY(review_popup);
         QTRY_VERIFY(review_popup->property("opened").toBool());
         QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
-        QVERIFY(wallet->currentTransaction());
-        QCOMPARE(wallet->currentTransaction()->getTransactionFee(), preview_fee_sats);
+        QVERIFY(wallet->payment()->currentTransaction());
+        QCOMPARE(wallet->payment()->currentTransaction()->getTransactionFee(), preview_fee_sats);
         auto* review_fee_row = qmltest::FindVisible(m_app, "sendTransactionReviewFee");
         auto* review_total_row = qmltest::FindVisible(m_app, "sendTransactionReviewTotal");
         auto* target_blocks_row = qmltest::FindVisible(m_app, "sendTransactionReviewTargetBlocks");

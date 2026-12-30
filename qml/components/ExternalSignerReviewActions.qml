@@ -19,8 +19,8 @@ Item {
 
     readonly property string statusText: {
         if (reviewState === "partiallySigned") {
-            return root.wallet && root.wallet.currentTransactionReviewMessage.length > 0
-                ? root.wallet.currentTransactionReviewMessage
+            return root.wallet && root.wallet.payment.currentTransactionReviewMessage.length > 0
+                ? root.wallet.payment.currentTransactionReviewMessage
                 : qsTr("Signed on external signer. More signatures are required.")
         }
         if (!canSend) return ""
@@ -75,13 +75,13 @@ Item {
         interval: 1
         onTriggered: {
             if (root.wallet) {
-                root.wallet.approveExternalSignerTransaction()
+                root.wallet.payment.approveExternalSignerTransaction()
             }
         }
     }
 
     Connections {
-        target: root.wallet
+        target: root.wallet ? root.wallet.payment : null
 
         function onExternalSignerApprovalSucceeded() {
             root.reviewState = "signed"
