@@ -79,13 +79,9 @@ AddressListModel::AddressListModel(WalletQmlModel* parent)
         connect(m_wallet_model, &WalletQmlModel::addressListChanged, this, &AddressListModel::refresh);
         connect(m_wallet_model, &WalletQmlModel::balanceChanged, this, &AddressListModel::refresh);
         if (auto* requests = m_wallet_model->receiveRequests()) {
-            const auto reconcile_requests{[this] {
+            connect(requests, &ReceiveRequestHistoryModel::entriesChanged, this, [this] {
                 if (!m_stopped && m_selected.has_selection) reconcileSelection();
-            }};
-            connect(requests, &QAbstractItemModel::modelReset, this, reconcile_requests);
-            connect(requests, &QAbstractItemModel::rowsInserted, this, reconcile_requests);
-            connect(requests, &QAbstractItemModel::rowsRemoved, this, reconcile_requests);
-            connect(requests, &QAbstractItemModel::dataChanged, this, reconcile_requests);
+            });
         }
     }
     refresh();
