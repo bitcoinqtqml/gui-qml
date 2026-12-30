@@ -50,6 +50,7 @@ add_executable(bitcoinqml_unit_tests
   test_peerselectioncontroller.cpp
   test_postonboardingwalletroutecontroller.cpp
   test_walletnavigationcontroller.cpp
+  test_receiveaddressmodel.cpp
   test_paymenturihandler.cpp
   test_paymenturiserver.cpp
   test_amountparse.cpp

@@ -275,7 +275,7 @@ For the full matrix reproduce the workflow's binary locations, compatible releas
 | Area | Next small change |
 | --- | --- |
 | Repeat | Give [the modal](qml/components/PaymentRequestModal.qml) one explicit completion outcome. Apply the existing template operation once and guard wallet identity. Remove the competing Receive cleanup and synthetic editing toggles |
-| Receive | Preserve the existing wallet-preferences readiness gate. Add one owner for address reservation and retry. Serialize effects, merge equivalent queries and re-read state before follow-up. Keep page visibility out of the domain. Extract a model only if it owns that complete operation |
+| Receive | Preserve the existing wallet-preferences readiness gate. Add one owner for address reservation and retry. Serialize effects, merge equivalent queries and re-read state before follow-up. Let a wallet-owned ReceiveAddressModel bind active demand to Receive page visibility so generation stays lazy and hidden pages never prompt for unlock |
 | Wallet views | `OpenWalletsModel` already exists. Test identity through external unload. Move the remaining wallet settings, Receive and detail-close navigation relays out of WalletManager when touching the flow |
 | Peers | Reconcile selection by node ID after membership changes. Scope selection to the view unless explicitly shared. Leave compact navigation and focus in the split view |
 | Activity | Reuse the detail generation and cache in TransactionActivityModel. Bind the correct transaction by stable ID. Give replacement and back navigation distinct intents, eliminating deferred cleanup and arbitrary property copying |

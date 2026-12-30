@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <string>
+#include <variant>
 
 #include <QByteArray>
 #include <QGuiApplication>
@@ -93,6 +94,22 @@ void ClearSecureString(SecureString& value)
     }
     memory_cleanse(value.data(), value.size());
     value.clear();
+}
+
+QString OutputTypeId(OutputType type)
+{
+    return QString::fromStdString(FormatOutputType(type));
+}
+
+QString OutputTypeIdFromDestination(const CTxDestination& destination)
+{
+    if (std::get_if<PKHash>(&destination)) return OutputTypeId(OutputType::LEGACY);
+    if (std::get_if<ScriptHash>(&destination)) return OutputTypeId(OutputType::P2SH_SEGWIT);
+    if (std::get_if<WitnessV0KeyHash>(&destination) || std::get_if<WitnessV0ScriptHash>(&destination)) {
+        return OutputTypeId(OutputType::BECH32);
+    }
+    if (std::get_if<WitnessV1Taproot>(&destination)) return OutputTypeId(OutputType::BECH32M);
+    return {};
 }
 
 QString OutputTypeLabel(OutputType type)

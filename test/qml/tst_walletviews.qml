@@ -1236,6 +1236,49 @@ TestCase {
         }
     }
 
+    function test_repeat_from_visible_receive_preserves_default_type() {
+        testWalletModel.resetReceivingAddressTestState()
+        const page = createShell()
+        const first = page.viewForWallet(testWalletModel)
+        try {
+            // Save a legacy request while Receive is open, then switch default type back to bech32.
+            findChild(page, "receiveTabButton").checked = true
+            tryVerify(function() { return first.receivePage.visible && testWalletModel.receiveAddress.hasUsableAddress })
+            verify(testWalletModel.receiveAddress.selectAddressType("legacy"))
+            compare(testWalletModel.receiveAddress.addressType, "legacy")
+            first.receivePage.draftCard.createRequest()
+            tryCompare(first.receivePage.requestModal, "opened", true)
+            const savedId = first.receivePage.requestModal.card.request.id
+            first.receivePage.requestModal.close()
+            tryCompare(first.receivePage.requestModal, "visible", false)
+
+            findChild(page, "receiveTabButton").checked = true
+            compare(first.currentTab, WalletView.Receive)
+            tryVerify(function() { return first.receivePage.visible && testWalletModel.receiveAddress.hasUsableAddress })
+            verify(testWalletModel.receiveAddress.selectAddressType("bech32"))
+            compare(testWalletModel.defaultReceiveAddressType(), "bech32")
+
+            verify(first.receivePage.requestModal.openRequest(savedId))
+            tryCompare(first.receivePage.requestModal, "opened", true)
+            const ensureBefore = testWalletModel.ensureReceivingAddressCalls
+            const templateBefore = testWalletModel.usePaymentRequestAsTemplateCalls
+
+            findChild(first.receivePage.requestModal.card, "paymentRequestMoreButton").clicked()
+            tryCompare(findChild(first.receivePage.requestModal.card, "paymentRequestMoreMenu"), "opened", true)
+            findChild(first.receivePage.requestModal.card, "requestPaymentAgainMenuButton").clicked()
+            tryCompare(first.receivePage.requestModal, "visible", false)
+
+            compare(first.currentTab, WalletView.Receive)
+            compare(testWalletModel.usePaymentRequestAsTemplateCalls, templateBefore + 1)
+            tryCompare(testWalletModel, "ensureReceivingAddressCalls", ensureBefore + 1)
+            compare(testWalletModel.receiveAddress.addressType, "legacy")
+            compare(testWalletModel.defaultReceiveAddressType(), "bech32")
+        } finally {
+            testWalletModel.receiveAddress.selectAddressType("bech32")
+            testWalletModel.resetReceivingAddressTestState()
+        }
+    }
+
     function rightEdgeIn(item, container) {
         return item.mapToItem(container, item.width, 0).x
     }

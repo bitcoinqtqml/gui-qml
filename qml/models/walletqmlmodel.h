@@ -10,6 +10,7 @@
 #include <qml/models/bumptransactionmodel.h>
 #include <qml/models/coinslistmodel.h>
 #include <qml/models/paymentrequest.h>
+#include <qml/models/receiveaddressmodel.h>
 #include <qml/models/receiverequesthistorymodel.h>
 #include <qml/models/sendrecipient.h>
 #include <qml/models/sendrecipientslistmodel.h>
@@ -94,6 +95,7 @@ private:
     Q_PROPERTY(SignVerifyMessageModel* signVerifyMessageModel READ signVerifyMessageModel CONSTANT)
     Q_PROPERTY(PaymentRequest* currentPaymentRequest READ currentPaymentRequest CONSTANT)
     Q_PROPERTY(PaymentRequest* receivingAddress READ receivingAddress CONSTANT)
+    Q_PROPERTY(ReceiveAddressModel* receiveAddress READ receiveAddress CONSTANT)
     Q_PROPERTY(PaymentRequest* detailPaymentRequest READ detailPaymentRequest CONSTANT)
     Q_PROPERTY(ReceiveRequestHistoryModel* receiveRequests READ receiveRequests CONSTANT)
     Q_PROPERTY(bool receiveRequestReconciliationPending READ receiveRequestReconciliationPending NOTIFY receiveRequestReconciliationPendingChanged)
@@ -183,6 +185,7 @@ public:
     SignVerifyMessageModel* signVerifyMessageModel() const { return m_sign_verify_message_model; }
     PaymentRequest* currentPaymentRequest() const { return m_current_payment_request; }
     PaymentRequest* receivingAddress() const { return m_receiving_address; }
+    ReceiveAddressModel* receiveAddress() const { return m_receive_address_model; }
     Q_INVOKABLE bool ensureReceivingAddress(bool next = false, const QString& address_type = {});
     Q_INVOKABLE bool ensureReceivingAddressWithPassphrase(const QString& passphrase, bool next = false, const QString& address_type = {});
     Q_INVOKABLE bool commitReceivingPaymentRequest();
@@ -369,8 +372,6 @@ private:
     void subscribeToWalletSignals();
     void refreshSecurityState();
     bool prepareTransactionInternal(std::optional<SecureString> passphrase);
-    bool ensureReceivingAddressInternal(std::optional<SecureString> passphrase, bool next, const QString& address_type);
-    void clearPendingReceiveAddress();
     bool commitPaymentRequestInternal(std::optional<SecureString> passphrase, bool from_receiving);
     void refreshReceiveRequestPayments();
     void removeReceiveRequestPayment(const Txid& txid);
@@ -392,12 +393,6 @@ private:
 
     std::shared_ptr<WalletSession> m_session;
     WalletPreferences m_preferences;
-    struct PendingReceiveAddress {
-        std::optional<SecureString> passphrase;
-        bool next{false};
-        QString address_type;
-    };
-    std::optional<PendingReceiveAddress> m_pending_receive_address;
     std::unique_ptr<execution::AsyncTask> m_balance_task;
     std::unique_ptr<execution::AsyncTask> m_fee_estimate_task;
     std::unique_ptr<execution::AsyncTask> m_external_signer_task;
@@ -420,7 +415,6 @@ private:
     std::deque<RebroadcastNotice> m_rebroadcast_feedback;
     int m_rebroadcast_feedback_sequence{0};
     CFeeRate m_dust_relay_fee{DUST_RELAY_TX_FEE};
-    std::vector<OutputType> m_supported_receive_address_types;
     bool m_stopping{false};
     NodeSession* m_node_session{nullptr};
     TransactionActivityModel* m_transaction_activity_model{nullptr};
@@ -434,6 +428,7 @@ private:
     SignVerifyMessageModel* m_sign_verify_message_model{nullptr};
     PaymentRequest* m_current_payment_request{nullptr};
     PaymentRequest* m_receiving_address{nullptr};
+    ReceiveAddressModel* m_receive_address_model{nullptr};
     PaymentRequest* m_detail_payment_request{nullptr};
     ReceiveRequestHistoryModel* m_receive_requests{nullptr};
     // Derived from wallet transactions, rebuilt on load and replaced per txid on updates.

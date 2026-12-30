@@ -13,77 +13,95 @@ Page {
     id: root
     objectName: "requestPaymentPage"
     property WalletQmlModel wallet: null
-    property var request: wallet ? wallet.currentPaymentRequest : null
+    property PaymentRequest request: wallet ? wallet.currentPaymentRequest : null
+    readonly property ReceiveAddressModel receiveAddress: wallet ? wallet.receiveAddress : null
     property var clipboard: Clipboard
-    property var presentedRequest: null
-    property bool pendingNextAddress: false
-    property string pendingAddressType: ""
-    property string addressErrorText: ""
-    readonly property bool newAddressesPaused: !!wallet && wallet.newAddressesPaused === true
+    property PaymentRequest presentedRequest: null
+    readonly property string addressErrorText: receiveAddress ? receiveAddress.error : ""
+    readonly property bool newAddressesPaused: wallet !== null && wallet.newAddressesPaused
+    readonly property bool showPassphrasePrompt: root.visible && !root.newAddressesPaused
+        && root.receiveAddress !== null && root.receiveAddress.needsUnlock
     readonly property real pageSidePadding: SizeClass.isCompact(width) ? Theme.space.pageCompact : Theme.space.pageRegular
     readonly property real headerContentWidth: Math.max(0, Math.min(660, width - pageSidePadding * 2))
     readonly property alias requestModal: requestModal
     readonly property alias draftCard: card
+    property WalletQmlModel _boundWallet: null
+    property ReceiveAddressModel _passphrasePromptOwner: null
+    property bool _completed: false
+    property bool _destroying: false
+    property bool _closingPassphraseInternally: false
     signal addressHistoryRequested()
     signal paymentRequestCreated()
     signal repeatPaymentRequestRequested(WalletQmlModel requestWallet, string requestId)
     background: Rectangle { color: Theme.color.background }
     padding: 0
 
-    property bool pendingAddressRequest: false
-    property bool pendingPassphraseUnlock: false
-
     function ensureReceivingAddress(next, type) {
-        if (!wallet || newAddressesPaused) return
-        pendingNextAddress = !!next
-        pendingAddressType = type || ""
-        pendingAddressRequest = true
-        pendingPassphraseUnlock = false
-        if (!wallet.ensureReceivingAddress(pendingNextAddress, pendingAddressType)) {
-            if (!pendingAddressRequest) return
-            pendingAddressRequest = false
-            if (wallet.receivingAddress.needsUnlock) passphrasePopup.open()
-            //: Error shown in Receive when preparing an address for a payment request fails.
-            else root.addressErrorText = qsTr("A receiving address could not be generated. Please try again.")
-        }
+        if (root.receiveAddress) root.receiveAddress.ensureAddress(!!next, type || "")
     }
 
-    property bool pendingCardReset: false
-    property bool destroyedPage: false
-
     function prepareForReceive() {
-        if (root.destroyedPage) return
-        root.pendingCardReset = true
-        Qt.callLater(root.syncVisibleState)
+        card.resetFields()
     }
 
     function prepareReceivingAddress() {
-        const type = root.request && !root.request.id && root.wallet && root.wallet.receivingAddress.address === ""
-            ? root.request.addressType.toLowerCase() : ""
-        root.ensureReceivingAddress(false, type)
+        if (root.receiveAddress) root.receiveAddress.retry()
     }
 
-    function syncVisibleState() {
-        if (!root || root.destroyedPage) return
-        if (root.pendingCardReset) {
-            root.pendingCardReset = false
-            card.resetFields()
-        }
-        if (!root.visible) return
-        root.prepareReceivingAddress()
-        if (root.request && root.request.id && !requestModal.visible) {
-            root.presentedRequest = root.request
-            requestModal.openRequest(root.request.id)
+    function closePassphrasePrompt() {
+        if (!passphrasePopup.visible) return
+        root._closingPassphraseInternally = true
+        passphrasePopup.close()
+        root._closingPassphraseInternally = false
+    }
+
+    function syncPassphrasePrompt() {
+        if (!root._completed || root._destroying) return
+        if (root.showPassphrasePrompt) {
+            if (!passphrasePopup.visible) passphrasePopup.open()
+        } else {
+            root.closePassphrasePrompt()
         }
     }
 
     // The Addresses page may bring an existing request into Receive.
     // Saved requests always use the same modal, including this entry point.
-    onVisibleChanged: {
-        if (visible) Qt.callLater(root.syncVisibleState)
+    function openPendingSavedRequest() {
+        if (!root._completed || !root.visible || !root.request || !root.request.id || requestModal.visible) return
+        root.presentedRequest = root.request
+        requestModal.openRequest(root.request.id)
     }
-    Component.onCompleted: Qt.callLater(root.syncVisibleState)
-    Component.onDestruction: root.destroyedPage = true
+
+    onShowPassphrasePromptChanged: syncPassphrasePrompt()
+    onVisibleChanged: if (visible) openPendingSavedRequest()
+    Component.onCompleted: {
+        root._boundWallet = root.wallet
+        root._completed = true
+        syncPassphrasePrompt()
+        openPendingSavedRequest()
+    }
+    Component.onDestruction: root._destroying = true
+    onWalletChanged: {
+        if (root._boundWallet === root.wallet) return
+        const hadWallet = root._boundWallet !== null
+        root._boundWallet = root.wallet
+        if (hadWallet) {
+            root.closePassphrasePrompt()
+            requestModal.close()
+            root.presentedRequest = null
+            card.resetFields()
+            syncPassphrasePrompt()
+            openPendingSavedRequest()
+        }
+    }
+
+    Binding {
+        target: root.receiveAddress
+        property: "active"
+        value: root.visible && !requestModal.visible
+        when: root.receiveAddress !== null
+        restoreMode: Binding.RestoreValue
+    }
 
     Item {
         objectName: "requestHistoryCount"
@@ -137,23 +155,17 @@ Page {
                             textRole: "label"
                             valueRole: "id"
                             subtitleRole: "description"
-                            objectNameRole: "objectName"
-                            subtitleObjectNameRole: "subtitleObjectName"
-                            model: root.wallet ? root.wallet.availableReceiveAddressTypes.map(function(type) {
-                                return {
-                                    id: type.id,
-                                    label: type.label,
-                                    description: type.description,
-                                    objectName: "receiveAddressType_" + type.id,
-                                    subtitleObjectName: "receiveAddressTypeDescription_" + type.id
-                                }
-                            }) : []
-                            currentValue: root.wallet && root.wallet.receivingAddress
-                                ? root.wallet.receivingAddress.addressType.toLowerCase() : ""
+                            objectNameRole: "id"
+                            objectNamePrefix: "receiveAddressType_"
+                            subtitleObjectNameRole: "id"
+                            subtitleObjectNamePrefix: "receiveAddressTypeDescription_"
+                            model: root.wallet ? root.wallet.availableReceiveAddressTypes : []
+                            currentValue: root.receiveAddress
+                                ? root.receiveAddress.addressType.toLowerCase() : ""
                             enabled: ApplicationModels.walletManager.initialized && !root.newAddressesPaused
                             onActivated: function(value) {
                                 receiveAddressTypeMenu.close()
-                                root.ensureReceivingAddress(false, value)
+                                if (root.receiveAddress) root.receiveAddress.selectAddressType(value)
                             }
                         }
                     }
@@ -212,12 +224,16 @@ Page {
                     addressErrorText: root.addressErrorText
                     clipboard: root.clipboard
                     enabled: ApplicationModels.walletManager.initialized && !root.newAddressesPaused
-                    onRetryAddressRequested: root.ensureReceivingAddress(root.pendingNextAddress, root.pendingAddressType)
-                    onNewAddressRequested: root.ensureReceivingAddress(true, "")
+                    onRetryAddressRequested: {
+                        if (root.receiveAddress) root.receiveAddress.retry()
+                    }
+                    onNewAddressRequested: {
+                        if (root.receiveAddress) root.receiveAddress.nextAddress()
+                    }
                     onPickedAddressCancelled: {
-                        root.request.clear()
+                        if (root.request) root.request.clear()
                         card.resetFields()
-                        root.ensureReceivingAddress(false, "")
+                        if (root.receiveAddress) root.receiveAddress.ensureAddress(false, "")
                         root.addressHistoryRequested()
                     }
                     onCreated: function(requestId) {
@@ -242,36 +258,6 @@ Page {
             }
             if (presented && root.request === presented) root.request.clear()
             card.resetFields()
-            if (root.visible) root.prepareReceivingAddress()
-        }
-    }
-    Connections {
-        target: root.wallet ? root.wallet.receivingAddress : null
-        function onPaymentReceivedChanged() {
-            if (root.wallet.receivingAddress.paymentReceived) {
-                Qt.callLater(root.syncVisibleState)
-            }
-        }
-    }
-    Connections {
-        target: root.wallet
-        function onReceivingAddressFinished(success, needsUnlock, error) {
-            if (!root.pendingAddressRequest && !root.pendingPassphraseUnlock) return
-            const fromPassphrase = root.pendingPassphraseUnlock
-            root.pendingAddressRequest = false
-            root.pendingPassphraseUnlock = false
-            if (success) {
-                root.addressErrorText = ""
-                if (fromPassphrase) passphrasePopup.close()
-            } else if (fromPassphrase) {
-                //: Error shown when an address cannot be generated after unlocking the wallet.
-                passphrasePopup.errorText = error || qsTr("The receiving address could not be created.")
-            } else if (needsUnlock) {
-                passphrasePopup.open()
-            } else {
-                //: Error shown in Receive when preparing an address for a payment request fails.
-                root.addressErrorText = error || qsTr("A receiving address could not be generated. Please try again.")
-            }
         }
     }
     WalletPassphrasePopup {
@@ -288,28 +274,22 @@ Page {
         descriptionText: qsTr("Enter your wallet password to create a receiving address.")
         //: Button that unlocks the wallet and generates the address for a payment request.
         confirmText: qsTr("Unlock and create address")
+        busy: root.receiveAddress ? root.receiveAddress.unlocking : false
+        errorText: root.receiveAddress ? root.receiveAddress.unlockError : ""
         onSubmitted: function(passphrase) {
-            root.pendingPassphraseUnlock = true
-            root.pendingAddressRequest = false
-            if (!root.wallet.ensureReceivingAddressWithPassphrase(passphrase, root.pendingNextAddress, root.pendingAddressType)) {
-                if (!root.pendingPassphraseUnlock) return
-                root.pendingPassphraseUnlock = false
-                //: Error shown when an address cannot be generated after unlocking the wallet.
-                errorText = root.wallet.receivingAddress.unlockError || qsTr("The receiving address could not be created.")
+            if (root.receiveAddress) root.receiveAddress.unlock(passphrase)
+        }
+        onAboutToShow: root._passphrasePromptOwner = root.receiveAddress
+        onAboutToHide: {
+            const owner = root._passphrasePromptOwner
+            root._passphrasePromptOwner = null
+            if (root._destroying || root._closingPassphraseInternally) return
+            if (owner && owner.status === ReceiveAddressModel.NeedsUnlock) {
+                owner.cancelUnlock()
             }
         }
-    }
-    onNewAddressesPausedChanged: {
-        root.addressErrorText = ""
-        if (!newAddressesPaused && root.visible) root.prepareReceivingAddress()
-    }
-    onWalletChanged: {
-        root.addressErrorText = ""
-        root.pendingCardReset = false
-        passphrasePopup.close()
-        requestModal.close()
-        if (root.request) root.request.clear()
-        card.resetFields()
-        Qt.callLater(root.syncVisibleState)
+        onClosed: {
+            if (!root._destroying) root.syncPassphrasePrompt()
+        }
     }
 }

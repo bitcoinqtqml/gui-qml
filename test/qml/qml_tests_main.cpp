@@ -1553,6 +1553,265 @@ private:
     QString m_import_json;
 };
 
+class MockReceiveAddressModel : public QObject
+{
+    Q_OBJECT
+public:
+    enum class Status {
+        Idle = 0,
+        Pending,
+        Ready,
+        NeedsUnlock,
+        Unlocking,
+        Error,
+    };
+    Q_ENUM(Status)
+
+private:
+    Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
+    Q_PROPERTY(MockReceiveAddressModel::Status status READ status NOTIFY stateChanged)
+    Q_PROPERTY(QString address READ address NOTIFY addressChanged)
+    Q_PROPERTY(QString addressType READ addressType NOTIFY addressChanged)
+    Q_PROPERTY(bool paymentReceived READ paymentReceived NOTIFY addressChanged)
+    Q_PROPERTY(bool hasUsableAddress READ hasUsableAddress NOTIFY addressChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
+    Q_PROPERTY(bool unlocking READ unlocking NOTIFY stateChanged)
+    Q_PROPERTY(bool needsUnlock READ needsUnlock NOTIFY stateChanged)
+    Q_PROPERTY(QString error READ error NOTIFY stateChanged)
+    Q_PROPERTY(QString unlockError READ unlockError NOTIFY stateChanged)
+
+public:
+    explicit MockReceiveAddressModel(MockPaymentRequest* receiving_address, QObject* parent = nullptr)
+        : QObject(parent)
+        , m_receiving_address(receiving_address)
+    {
+        if (m_receiving_address) {
+            connect(m_receiving_address, &MockPaymentRequest::addressChanged, this, &MockReceiveAddressModel::addressChanged);
+            connect(m_receiving_address, &MockPaymentRequest::addressTypeChanged, this, &MockReceiveAddressModel::addressChanged);
+            connect(m_receiving_address, &MockPaymentRequest::paymentReceivedChanged, this, [this] {
+                Q_EMIT addressChanged();
+                evaluate();
+            });
+        }
+    }
+
+    bool active() const { return m_active; }
+    void setActive(bool active)
+    {
+        if (m_active == active) return;
+        m_active = active;
+        Q_EMIT activeChanged();
+        if (m_active) {
+            m_awaiting_user_action = false;
+            if (m_status == Status::Error && hasUsableAddress()) {
+                m_has_retry = false;
+                setState(Status::Ready, {}, {});
+            }
+            evaluate();
+        } else if (m_status == Status::NeedsUnlock) {
+            setState(hasUsableAddress() ? Status::Ready : Status::Idle, {}, {});
+        }
+    }
+
+    Status status() const { return m_status; }
+    QString address() const { return m_receiving_address ? m_receiving_address->m_address : QString{}; }
+    QString addressType() const { return m_receiving_address ? m_receiving_address->m_address_type : QString{}; }
+    bool paymentReceived() const { return m_receiving_address && m_receiving_address->m_payment_received; }
+    bool hasUsableAddress() const { return !address().isEmpty() && !paymentReceived(); }
+    bool busy() const { return m_status == Status::Pending || m_status == Status::Unlocking; }
+    bool unlocking() const { return m_status == Status::Unlocking; }
+    bool needsUnlock() const { return m_status == Status::NeedsUnlock || m_status == Status::Unlocking; }
+    QString error() const { return m_error; }
+    QString unlockError() const { return m_unlock_error; }
+
+    void setDraftRequest(MockPaymentRequest* draft)
+    {
+        if (m_draft == draft) return;
+        if (m_draft) disconnect(m_draft, nullptr, this, nullptr);
+        m_draft = draft;
+        if (m_draft) {
+            connect(m_draft, &MockPaymentRequest::idChanged, this, &MockReceiveAddressModel::evaluate);
+            connect(m_draft, &MockPaymentRequest::addressChanged, this, &MockReceiveAddressModel::evaluate);
+            connect(m_draft, &MockPaymentRequest::addressTypeChanged, this, &MockReceiveAddressModel::evaluate);
+        }
+    }
+
+    void setPaused(bool paused)
+    {
+        if (m_paused == paused) return;
+        m_paused = paused;
+        if (m_paused) {
+            m_needs_recheck = true;
+            setState(Status::Idle, {}, {});
+        } else {
+            m_awaiting_user_action = false;
+            evaluate();
+        }
+    }
+
+    void setEnsureCallback(std::function<bool(bool, const QString&, bool)> fn) { m_ensure_fn = std::move(fn); }
+    void setUnlockCallback(std::function<bool(const QString&, bool, const QString&, bool)> fn) { m_unlock_fn = std::move(fn); }
+    void setCancelCallback(std::function<void()> fn) { m_cancel_fn = std::move(fn); }
+
+    Q_INVOKABLE void setBusyForTest(bool busy)
+    {
+        setState(busy ? Status::Pending : (hasUsableAddress() ? Status::Ready : Status::Idle), {}, {});
+    }
+
+    void setSuppressEvaluation(bool suppress)
+    {
+        if (m_suppress_evaluation == suppress) return;
+        m_suppress_evaluation = suppress;
+        if (!m_suppress_evaluation) {
+            evaluate();
+        }
+    }
+
+    void setState(Status status, const QString& error, const QString& unlock_error)
+    {
+        const bool needs_unlock = status == Status::NeedsUnlock || status == Status::Unlocking;
+        const bool changed = m_status != status || m_error != error || m_unlock_error != unlock_error;
+        m_status = status;
+        m_error = error;
+        m_unlock_error = unlock_error;
+        if (m_receiving_address) {
+            m_receiving_address->m_needs_unlock = needs_unlock;
+            m_receiving_address->m_unlock_error = unlock_error;
+        }
+        if (changed) Q_EMIT stateChanged();
+    }
+
+    void resetState()
+    {
+        m_needs_recheck = false;
+        m_awaiting_user_action = false;
+        m_has_retry = false;
+        m_retry_next = false;
+        m_retry_type.clear();
+        m_retry_persist_type = false;
+        setState(Status::Idle, {}, {});
+    }
+
+    void evaluate()
+    {
+        if (m_suppress_evaluation || m_in_ensure || !m_active || m_paused || m_awaiting_user_action || !m_receiving_address) return;
+        if (m_draft && !m_draft->m_id.isEmpty()) return;
+        const bool picked_draft = m_draft && m_draft->m_id.isEmpty()
+            && !m_receiving_address->m_address.isEmpty()
+            && m_draft->m_address == m_receiving_address->m_address;
+        if (picked_draft) return;
+        if (hasUsableAddress() && !m_needs_recheck) return;
+        const QString template_type = (m_draft && m_draft->m_id.isEmpty() && address().isEmpty())
+            ? m_draft->m_address_type.toLower() : QString{};
+        ensureAddressInternal(false, template_type, /*persist_preferred_type=*/false);
+    }
+
+    Q_INVOKABLE bool nextAddress(const QString& address_type = {}) { return ensureAddress(true, address_type); }
+    Q_INVOKABLE bool selectAddressType(const QString& address_type) { return ensureAddress(false, address_type); }
+    Q_INVOKABLE bool ensureAddress(bool next = false, const QString& address_type = {})
+    {
+        return ensureAddressInternal(next, address_type, /*persist_preferred_type=*/!address_type.isEmpty());
+    }
+    bool ensureAddressInternal(bool next, const QString& address_type, bool persist_preferred_type)
+    {
+        if (m_in_ensure) return true;
+        const bool prev = m_in_ensure;
+        m_in_ensure = true;
+        m_awaiting_user_action = false;
+        m_has_retry = true;
+        m_retry_next = next;
+        m_retry_type = address_type;
+        m_retry_persist_type = persist_preferred_type;
+        const bool ok = m_ensure_fn ? m_ensure_fn(next, address_type, persist_preferred_type) : false;
+        if (!ok && (m_status == Status::Error || m_status == Status::NeedsUnlock)) {
+            m_awaiting_user_action = true;
+        } else if (ok) {
+            m_needs_recheck = false;
+            m_has_retry = false;
+            m_awaiting_user_action = false;
+        }
+        m_in_ensure = prev;
+        return ok;
+    }
+    Q_INVOKABLE bool ensureAddressWithPassphrase(const QString& passphrase, bool next = false, const QString& address_type = {})
+    {
+        return ensureAddressWithPassphraseInternal(passphrase, next, address_type, /*persist_preferred_type=*/!address_type.isEmpty());
+    }
+    bool ensureAddressWithPassphraseInternal(const QString& passphrase, bool next, const QString& address_type, bool persist_preferred_type)
+    {
+        if (m_in_ensure) return true;
+        const bool prev = m_in_ensure;
+        m_in_ensure = true;
+        m_awaiting_user_action = false;
+        m_has_retry = true;
+        m_retry_next = next;
+        m_retry_type = address_type;
+        m_retry_persist_type = persist_preferred_type;
+        const bool ok = m_unlock_fn ? m_unlock_fn(passphrase, next, address_type, persist_preferred_type) : false;
+        if (!ok && (m_status == Status::Error || m_status == Status::NeedsUnlock)) {
+            m_awaiting_user_action = true;
+        } else if (ok) {
+            m_has_retry = false;
+            m_awaiting_user_action = false;
+        }
+        m_in_ensure = prev;
+        return ok;
+    }
+    Q_INVOKABLE bool retry()
+    {
+        if (m_has_retry) return ensureAddressInternal(m_retry_next, m_retry_type, m_retry_persist_type);
+        const QString template_type = (m_draft && m_draft->m_id.isEmpty() && address().isEmpty())
+            ? m_draft->m_address_type.toLower() : QString{};
+        return ensureAddressInternal(false, template_type, /*persist_preferred_type=*/false);
+    }
+    Q_INVOKABLE bool unlock(const QString& passphrase)
+    {
+        if (m_has_retry) return ensureAddressWithPassphraseInternal(passphrase, m_retry_next, m_retry_type, m_retry_persist_type);
+        const QString template_type = (m_draft && m_draft->m_id.isEmpty() && address().isEmpty())
+            ? m_draft->m_address_type.toLower() : QString{};
+        return ensureAddressWithPassphraseInternal(passphrase, false, template_type, /*persist_preferred_type=*/false);
+    }
+    Q_INVOKABLE void cancelUnlock()
+    {
+        if (m_cancel_fn) m_cancel_fn();
+        if (m_status != Status::NeedsUnlock) return;
+        if (hasUsableAddress()) {
+            m_has_retry = false;
+            m_awaiting_user_action = false;
+            setState(Status::Ready, {}, {});
+        } else {
+            m_awaiting_user_action = true;
+            setState(Status::Idle, {}, {});
+        }
+    }
+
+Q_SIGNALS:
+    void activeChanged();
+    void addressChanged();
+    void stateChanged();
+    void finished(bool success, bool needsUnlock, const QString& error);
+
+private:
+    MockPaymentRequest* m_receiving_address{nullptr};
+    MockPaymentRequest* m_draft{nullptr};
+    std::function<bool(bool, const QString&, bool)> m_ensure_fn;
+    std::function<bool(const QString&, bool, const QString&, bool)> m_unlock_fn;
+    std::function<void()> m_cancel_fn;
+    bool m_active{false};
+    bool m_paused{false};
+    bool m_needs_recheck{false};
+    bool m_in_ensure{false};
+    bool m_suppress_evaluation{false};
+    bool m_awaiting_user_action{false};
+    bool m_has_retry{false};
+    bool m_retry_next{false};
+    bool m_retry_persist_type{false};
+    QString m_retry_type;
+    Status m_status{Status::Idle};
+    QString m_error;
+    QString m_unlock_error;
+};
+
 class MockWalletQmlModel : public QObject
 {
     Q_OBJECT
@@ -1593,7 +1852,13 @@ private:
     Q_PROPERTY(QString currentTransactionReviewMessage MEMBER m_current_transaction_review_message NOTIFY currentTransactionChanged)
     Q_PROPERTY(QObject* currentPaymentRequest READ currentPaymentRequest CONSTANT)
     Q_PROPERTY(QObject* receivingAddress READ receivingAddress CONSTANT)
+    Q_PROPERTY(MockReceiveAddressModel* receiveAddress READ receiveAddress CONSTANT)
     Q_PROPERTY(bool ensureReceivingAddressResult MEMBER m_ensure_receiving_address_result)
+    Q_PROPERTY(bool ensureReceivingAddressNeedsUnlock MEMBER m_ensure_receiving_address_needs_unlock)
+    Q_PROPERTY(QString expectedReceivingPassphrase MEMBER m_expected_receiving_passphrase)
+    Q_PROPERTY(bool lastEnsureNext MEMBER m_last_ensure_next)
+    Q_PROPERTY(QString lastEnsureAddressType MEMBER m_last_ensure_address_type)
+    Q_PROPERTY(int cancelReceivingAddressUnlockCalls MEMBER m_cancel_receiving_address_unlock_calls)
     Q_PROPERTY(QObject* detailPaymentRequest READ detailPaymentRequest CONSTANT)
     Q_PROPERTY(QObject* receiveRequests READ receiveRequests CONSTANT)
     Q_PROPERTY(QVariantList availableReceiveAddressTypes READ availableReceiveAddressTypes CONSTANT)
@@ -1668,6 +1933,25 @@ public:
     };
     Q_ENUM(KeyScheme)
 
+    MockWalletQmlModel()
+        : m_receive_address_model(&m_receiving_address)
+    {
+        QQmlEngine::setObjectOwnership(&m_receiving_address, QQmlEngine::CppOwnership);
+        QQmlEngine::setObjectOwnership(&m_receive_address_model, QQmlEngine::CppOwnership);
+        m_receive_address_model.setEnsureCallback([this](bool next, const QString& type, bool persist_preferred_type) {
+            return ensureReceivingAddressInternal(next, type, persist_preferred_type);
+        });
+        m_receive_address_model.setUnlockCallback([this](const QString& passphrase, bool next, const QString& type, bool persist_preferred_type) {
+            return ensureReceivingAddressWithPassphraseInternal(passphrase, next, type, persist_preferred_type);
+        });
+        m_receive_address_model.setCancelCallback([this] {
+            ++m_cancel_receiving_address_unlock_calls;
+        });
+        connect(this, &MockWalletQmlModel::historyRecoveryChanged, this, [this] {
+            m_receive_address_model.setPaused(newAddressesPaused());
+        });
+    }
+
     QString m_name{QStringLiteral("testwallet")};
     QString m_balance{QStringLiteral("1.00000000 BTC")};
     qint64 m_balance_satoshi{100'000'000};
@@ -1722,19 +2006,63 @@ public:
     QObject* currentTransaction() const { return m_current_transaction; }
     QObject* currentPaymentRequest() const { return m_current_payment_request; }
     MockPaymentRequest m_receiving_address;
+    MockReceiveAddressModel m_receive_address_model;
     QObject* receivingAddress() { return &m_receiving_address; }
+    MockReceiveAddressModel* receiveAddress() { return &m_receive_address_model; }
     int m_receiving_sequence{0};
     bool m_ensure_receiving_address_result{true};
+    bool m_ensure_receiving_address_needs_unlock{false};
+    QString m_expected_receiving_passphrase;
+    bool m_last_ensure_next{false};
+    QString m_last_ensure_address_type;
     int m_ensure_receiving_address_calls{0};
+    int m_cancel_receiving_address_unlock_calls{0};
+    Q_INVOKABLE void resetReceivingAddressTestState()
+    {
+        m_receiving_address.clear();
+        m_ensure_receiving_address_result = true;
+        m_ensure_receiving_address_needs_unlock = false;
+        m_expected_receiving_passphrase.clear();
+        m_last_ensure_next = false;
+        m_last_ensure_address_type.clear();
+        m_ensure_receiving_address_calls = 0;
+        m_cancel_receiving_address_unlock_calls = 0;
+        m_receive_address_model.setActive(false);
+        m_receive_address_model.setPaused(false);
+        m_receive_address_model.resetState();
+    }
     bool newAddressesPaused() const
     {
         return m_history_recovery == QStringLiteral("running") || m_history_recovery == QStringLiteral("failed");
     }
     Q_INVOKABLE bool ensureReceivingAddress(bool next = false, const QString& type = {})
     {
+        return m_receive_address_model.ensureAddress(next, type);
+    }
+    Q_INVOKABLE bool ensureReceivingAddressWithPassphrase(const QString& passphrase, bool next = false, const QString& type = {})
+    {
+        return m_receive_address_model.ensureAddressWithPassphrase(passphrase, next, type);
+    }
+    bool ensureReceivingAddressInternal(bool next, const QString& type, bool persist_preferred_type = true)
+    {
+        if (newAddressesPaused()) {
+            m_receive_address_model.setState(MockReceiveAddressModel::Status::Idle, {}, {});
+            return false;
+        }
         ++m_ensure_receiving_address_calls;
+        m_last_ensure_next = next;
+        m_last_ensure_address_type = type;
         if (!m_ensure_receiving_address_result) {
-            Q_EMIT receivingAddressFinished(false, m_receiving_address.m_needs_unlock, m_receiving_address.m_unlock_error);
+            if (m_ensure_receiving_address_needs_unlock || m_receiving_address.m_needs_unlock) {
+                m_receive_address_model.setState(MockReceiveAddressModel::Status::NeedsUnlock, {}, m_receiving_address.m_unlock_error);
+                Q_EMIT m_receive_address_model.finished(false, true, m_receive_address_model.unlockError());
+                Q_EMIT receivingAddressFinished(false, true, m_receive_address_model.unlockError());
+            } else {
+                const QString err = QStringLiteral("A receiving address could not be generated. Please try again.");
+                m_receive_address_model.setState(MockReceiveAddressModel::Status::Error, err, {});
+                Q_EMIT m_receive_address_model.finished(false, false, err);
+                Q_EMIT receivingAddressFinished(false, false, err);
+            }
             return false;
         }
         const QString selected = type.isEmpty() ? m_default_receive_address_type : type;
@@ -1743,7 +2071,10 @@ public:
         auto* draft = qobject_cast<MockPaymentRequest*>(m_current_payment_request);
         const bool draft_uses_receiving = draft && draft->m_id.isEmpty()
             && !m_receiving_address.m_address.isEmpty() && draft->m_address == m_receiving_address.m_address;
-        if (!next && type.isEmpty() && draft_uses_receiving && m_receiving_address.m_payment_received) return true;
+        if (!next && type.isEmpty() && draft_uses_receiving && m_receiving_address.m_payment_received) {
+            m_receive_address_model.setState(MockReceiveAddressModel::Status::Ready, {}, {});
+            return true;
+        }
         if (next || m_receiving_address.m_address.isEmpty() || m_receiving_address.m_payment_received || selected != m_receiving_address.m_address_type) {
             if (draft_uses_receiving) {
                 draft->m_address.clear();
@@ -1752,15 +2083,30 @@ public:
             m_receiving_address.clear();
             m_receiving_address.m_address = QStringLiteral("bcrt1qreceivingaddress%1").arg(++m_receiving_sequence);
             m_receiving_address.m_address_type = selected;
-            m_default_receive_address_type = selected;
+            if (persist_preferred_type) m_default_receive_address_type = selected;
             Q_EMIT m_receiving_address.addressChanged();
             Q_EMIT m_receiving_address.addressTypeChanged();
         }
+        m_receive_address_model.setState(MockReceiveAddressModel::Status::Ready, {}, {});
+        Q_EMIT m_receive_address_model.finished(true, false, QString{});
         Q_EMIT receivingAddressFinished(true, false, QString{});
         return true;
     }
-    Q_INVOKABLE bool ensureReceivingAddressWithPassphrase(const QString&, bool next = false, const QString& type = {})
-    { return ensureReceivingAddress(next, type); }
+    bool ensureReceivingAddressWithPassphraseInternal(const QString& passphrase, bool next, const QString& type, bool persist_preferred_type = true)
+    {
+        if (!m_expected_receiving_passphrase.isEmpty()) {
+            if (passphrase != m_expected_receiving_passphrase) {
+                const QString err = QStringLiteral("The wallet password you entered was incorrect.");
+                m_receive_address_model.setState(MockReceiveAddressModel::Status::NeedsUnlock, {}, err);
+                Q_EMIT m_receive_address_model.finished(false, true, err);
+                Q_EMIT receivingAddressFinished(false, true, err);
+                return false;
+            }
+            m_ensure_receiving_address_needs_unlock = false;
+            m_ensure_receiving_address_result = true;
+        }
+        return ensureReceivingAddressInternal(next, type, persist_preferred_type);
+    }
     Q_INVOKABLE QString receiveAddressTypeLabel(const QString& type) const { return type; }
     Q_INVOKABLE bool commitReceivingPaymentRequest()
     {
@@ -1776,6 +2122,7 @@ public:
             return false;
         }
         m_receiving_address.clear();
+        m_receive_address_model.resetState();
         Q_EMIT paymentRequestCommitted(true, request->m_id, false, QString{});
         return true;
     }
@@ -1902,7 +2249,11 @@ public:
     void setRecipients(QObject* model) { m_recipients = model; }
     void setCoinsListModel(QObject* model) { m_coins_list_model = model; }
     void setCurrentTransaction(QObject* transaction) { m_current_transaction = transaction; }
-    void setCurrentPaymentRequest(QObject* request) { m_current_payment_request = request; }
+    void setCurrentPaymentRequest(QObject* request)
+    {
+        m_current_payment_request = request;
+        m_receive_address_model.setDraftRequest(qobject_cast<MockPaymentRequest*>(request));
+    }
     Q_INVOKABLE void loadPaymentRequest(const QString& request_id)
     {
         m_last_loaded_payment_request_id = request_id;
@@ -2159,12 +2510,14 @@ public:
     {
         ++m_use_payment_request_as_template_calls;
         Q_EMIT usePaymentRequestAsTemplateCallsChanged();
-        if (!m_use_payment_request_as_template_result || request_id.isEmpty()) return false;
-        m_receiving_address.clear();
-        m_last_template_request_id = request_id;
-        Q_EMIT lastTemplateRequestIdChanged();
+        if (!m_available || !m_use_payment_request_as_template_result || request_id.isEmpty()) return false;
         auto* request = qobject_cast<MockPaymentRequest*>(m_current_payment_request);
         if (!request) return false;
+        m_receive_address_model.setSuppressEvaluation(true);
+        m_receiving_address.clear();
+        m_receive_address_model.resetState();
+        m_last_template_request_id = request_id;
+        Q_EMIT lastTemplateRequestIdChanged();
         request->m_id.clear();
         request->m_label = m_saved_payment_request_label;
         request->m_message = m_saved_payment_request_message;
@@ -2181,6 +2534,7 @@ public:
         Q_EMIT request->addressTypeChanged();
         Q_EMIT request->isEditingChanged();
         Q_EMIT request->m_amount.displayChanged();
+        m_receive_address_model.setSuppressEvaluation(false);
         return true;
     }
     Q_INVOKABLE bool importPsbtFromFile(const QString&)
@@ -6332,6 +6686,7 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
         qmlRegisterUncreatableType<MockTransaction>("org.bitcoincore.qt", 1, 0, "Transaction", "Test stub type");
         qmlRegisterUncreatableType<MockSendRecipient>("org.bitcoincore.qt", 1, 0, "SendRecipient", "Test stub type");
         qmlRegisterUncreatableType<MockBumpTransactionModel>("org.bitcoincore.qt", 1, 0, "BumpTransactionModel", "Test stub type");
+        qmlRegisterUncreatableType<MockReceiveAddressModel>("org.bitcoincore.qt", 1, 0, "ReceiveAddressModel", "Test stub type");
         qmlRegisterUncreatableType<MockExternalSignerModel>("org.bitcoincore.qt", 1, 0, "ExternalSignerModel", "Test stub type");
         qmlRegisterUncreatableType<MockWalletQmlModel>("org.bitcoincore.qt", 1, 0, "WalletQmlModel", "Test stub type");
         qmlRegisterUncreatableType<MockWalletListModel>("org.bitcoincore.qt", 1, 0, "WalletListModel", "Test stub type");

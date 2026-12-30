@@ -40,11 +40,6 @@ constexpr std::array DESCRIPTOR_EXPORT_TYPES{
     OutputType::LEGACY,
 };
 
-QString OutputTypeId(OutputType type)
-{
-    return QString::fromStdString(FormatOutputType(type));
-}
-
 QString OutputTypeDescription(OutputType type)
 {
     switch (type) {
@@ -227,7 +222,7 @@ QVariantList BuildActiveExports(const wallet::CWallet& raw_wallet)
         // A change chain in another form is listed as it is, and no single key covers it.
         const bool change_unreadable{change_man && !change};
         QVariantMap item;
-        item.insert(QStringLiteral("id"), OutputTypeId(type));
+        item.insert(QStringLiteral("id"), QmlUtil::OutputTypeId(type));
         item.insert(QStringLiteral("label"), QmlUtil::OutputTypeLabel(type));
         item.insert(QStringLiteral("description"), OutputTypeDescription(type));
         WatchOnlyDescriptor descriptor{MakeWatchOnlyDescriptor(*receive, change)};
@@ -288,7 +283,7 @@ QVariantList BuildInactiveExports(const wallet::CWallet& raw_wallet)
     QVariantList exports;
     const auto append = [&](const Inactive& receive, const std::optional<SingleKeyDescriptor>& change) {
         QVariantMap item;
-        item.insert(QStringLiteral("id"), OutputTypeId(receive.type));
+        item.insert(QStringLiteral("id"), QmlUtil::OutputTypeId(receive.type));
         item.insert(QStringLiteral("label"), QmlUtil::OutputTypeLabel(receive.type));
         item.insert(QStringLiteral("scriptName"), DescriptorScriptName(receive.type));
         item.insert(QStringLiteral("descriptor"), MakeWatchOnlyDescriptor(receive.descriptor, change).text);
