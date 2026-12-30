@@ -87,9 +87,9 @@ SettingsPage {
     Connections {
         target: root.addressModel
         function onLabelSaveFailed(address) {
-            root.errorText = qsTr("This address is no longer available.");
+            root.errorText = qsTr("Could not save the label. Please try again.");
             if (detailsPopup && detailsPopup.visible && address === root.addressModel.selectedAddress) {
-                addressDetails.noteErrorText = qsTr("This address is no longer available.");
+                addressDetails.noteErrorText = qsTr("Could not save the label. Please try again.");
             }
         }
         function onSelectionChanged() {

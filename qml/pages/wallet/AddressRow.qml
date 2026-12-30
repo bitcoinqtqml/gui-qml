@@ -15,6 +15,7 @@ AbstractButton {
 
     required property string address
     required property string label
+    required property string submittedLabel
     required property string pendingLabel
     required property string category
     required property string displayAmount
@@ -81,7 +82,7 @@ AbstractButton {
             TextField {
                 id: noteField
                 objectName: "addressRowNoteField"
-                property string submittedText: root.label
+                property string submittedText: root.submittedLabel
                 anchors.left: parent.left
                 width: Math.min(350, parent.width)
                 implicitHeight: 30
@@ -117,12 +118,12 @@ AbstractButton {
                 }
 
                 onActiveFocusChanged: {
-                    if (noteField.activeFocus) noteField.submittedText = root.label
+                    if (noteField.activeFocus) noteField.submittedText = root.submittedLabel
                 }
                 onTextEdited: root.noteDraftEdited(root.address, noteField.text)
                 onAccepted: noteField.focus = false
                 onEditingFinished: {
-                    if (noteField.text !== root.label
+                    if (noteField.text !== root.submittedLabel
                             && noteField.text !== noteField.submittedText) {
                         noteField.submittedText = noteField.text
                         root.editLabelRequested(root.address, noteField.text)
@@ -130,7 +131,7 @@ AbstractButton {
                 }
                 Keys.onEscapePressed: function(event) {
                     root.noteDraftDiscarded(root.address)
-                    noteField.text = root.label
+                    noteField.text = root.submittedLabel
                     noteField.focus = false
                     event.accepted = true
                 }

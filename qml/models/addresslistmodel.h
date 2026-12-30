@@ -53,6 +53,7 @@ public:
         FormattedAddressRole,
         EllipsesAddressRole,
         LabelRole,
+        SubmittedLabelRole,
         PendingLabelRole,
         CategoryRole,
         UsedRole,
@@ -146,14 +147,20 @@ private:
         uint64_t revision{0};
     };
 
+    struct InFlightLabelSave {
+        QString label;
+        uint64_t request_id{0};
+    };
+
     struct Snapshot {
         std::vector<AddressEntry> receive_entries;
         std::vector<AddressEntry> change_entries;
     };
 
     const AddressEntry* findEntry(const QString& address) const;
+    QString submittedOrSavedLabel(const AddressEntry& entry) const;
     bool hasPaymentRequestForAddress(const QString& address) const;
-    void notifyPendingLabelChanged(const QString& address);
+    void notifyLabelRolesChanged(const QString& address, const QList<int>& roles);
     void reconcileSelection();
     void rebuildVisible();
     static Snapshot CollectSnapshot(interfaces::Wallet& wallet);
@@ -169,7 +176,9 @@ private:
     QString m_selected_address;
     SelectedState m_selected;
     QHash<QString, PendingNote> m_pending_notes;
+    QHash<QString, InFlightLabelSave> m_in_flight_labels;
     uint64_t m_next_note_revision{1};
+    uint64_t m_next_label_save_id{1};
     Category m_category{SingleUse};
     bool m_show_used{false};
     bool m_stopped{false};

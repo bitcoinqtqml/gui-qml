@@ -76,6 +76,7 @@ TestCase {
             width: 520
             address: "bcrt1qexampleaddress"
             label: ""
+            submittedLabel: ""
             pendingLabel: ""
             category: "single-use"
             displayAmount: "₿ 0"
@@ -737,12 +738,12 @@ TestCase {
         verify(page.addressModel.selectAddress(address))
         compare(page.addressModel.selectedLabel, "Draft note")
 
-        // Failed save preserves the pending draft and surfaces the error.
+        // Failed save preserves the pending draft and surfaces the save error copy.
         page.addressModel.setAddressLabelSucceeds = false
         verify(!page.updateAddressLabel(address, "Draft note"))
         compare(page.addressModel.pendingNote(address, savedLabel), "Draft note")
         compare(page.addressModel.selectedLabel, "Draft note")
-        verify(page.errorText.length > 0)
+        compare(page.errorText, "Could not save the label. Please try again.")
 
         // Successful save updates the saved label and clears the matching pending note.
         page.addressModel.setAddressLabelSucceeds = true
@@ -752,6 +753,58 @@ TestCase {
         compare(page.addressModel.selectedLabel, "Draft note")
         compare(page.addressModel.pendingNote(address, "Fallback"), "Fallback")
         page.addressModel.setAddressLabelSucceeds = false
+        page.addressModel.resetForTest()
+    }
+
+    function test_addressList_revertedNoteWhileSaveInFlightWins() {
+        const page = createTemporaryObject(addressListComponent, host)
+        verify(page !== null)
+        page.addressModel.resetForTest()
+        page.addressModel.setAddressLabelSucceeds = true
+        page.addressModel.holdLabelSaves = true
+
+        const list = findObject(page, "addressListView")
+        tryVerify(function() { return list.itemAtIndex(0) !== null })
+        const address = page.addressModel.addressAt(0)
+        const originalLabel = page.addressModel.labelAt(0)
+        const row = list.itemAtIndex(0)
+        const noteField = findObject(row, "addressRowNoteField")
+        verify(noteField !== null)
+
+        // Submit "Bob" and hold its completion in flight.
+        noteField.forceActiveFocus()
+        tryCompare(noteField, "activeFocus", true)
+        noteField.text = "Bob"
+        noteField.textEdited()
+        keyClick(Qt.Key_Return)
+        tryCompare(noteField, "activeFocus", false)
+        compare(page.addressModel.pendingLabelSaveCount(), 1)
+        compare(row.submittedLabel, "Bob")
+        compare(page.addressModel.labelAt(0), originalLabel)
+
+        // Before "Bob" completes, revert back to the original label and finish editing.
+        noteField.forceActiveFocus()
+        tryCompare(noteField, "activeFocus", true)
+        noteField.text = originalLabel
+        noteField.textEdited()
+        compare(page.addressModel.pendingNote(address, "missing"), originalLabel)
+        keyClick(Qt.Key_Return)
+        tryCompare(noteField, "activeFocus", false)
+        compare(page.addressModel.pendingLabelSaveCount(), 2)
+        compare(row.submittedLabel, originalLabel)
+
+        // Drain both saves in FIFO order: "Bob" commits first, then the revert commits last.
+        verify(page.addressModel.completeNextLabelSave(true))
+        compare(page.addressModel.labelAt(0), "Bob")
+        compare(row.pendingLabel, originalLabel)
+        compare(noteField.text, originalLabel)
+
+        verify(page.addressModel.completeNextLabelSave(true))
+        compare(page.addressModel.labelAt(0), originalLabel)
+        compare(row.pendingLabel, originalLabel)
+        compare(noteField.text, originalLabel)
+        compare(page.addressModel.pendingNote(address, "cleared"), "cleared")
+
         page.addressModel.resetForTest()
     }
 

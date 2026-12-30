@@ -128,6 +128,7 @@ private Q_SLOTS:
     void selectionReconcilesAcrossRefreshAndPaidHide();
     void selectedHasPaymentRequestTracksReceiveRequests();
     void pendingNotesSurviveRefreshAndHandleSaveCompletionAndFailure();
+    void revertedNoteWhileSaveInFlightSubmitsBehindFirstSave();
 };
 
 void AddressListModelTests::initTestCase()
@@ -491,6 +492,74 @@ void AddressListModelTests::pendingNotesSurviveRefreshAndHandleSaveCompletionAnd
     QCOMPARE(model->pendingNote(address, QStringLiteral("fallback")), QStringLiteral("Temp"));
     model->setPendingNote(address, QStringLiteral("Draft 2"));
     QCOMPARE(model->pendingNote(address, QStringLiteral("fallback")), QStringLiteral("fallback"));
+}
+
+void AddressListModelTests::revertedNoteWhileSaveInFlightSubmitsBehindFirstSave()
+{
+    auto wallet{std::make_unique<TestAddressWallet>()};
+    const CTxDestination dest{TestDestination(61)};
+    wallet->m_addresses = {
+        {dest, true, wallet::AddressPurpose::RECEIVE, "Alice"},
+    };
+    TestAddressWallet* wallet_ptr{wallet.get()};
+    ManualExecutor executor;
+    auto session{WalletSession::Create(executor, std::move(wallet), nullptr)};
+    WalletQmlModel wallet_model{session};
+    AddressListModel* model{wallet_model.addressListModel()};
+    executor.drainWithGui();
+
+    const QString address{QString::fromStdString(EncodeDestination(dest))};
+    QVERIFY(model->selectAddress(address));
+    QCOMPARE(model->data(model->index(0), AddressListModel::LabelRole).toString(), QStringLiteral("Alice"));
+    QCOMPARE(model->data(model->index(0), AddressListModel::SubmittedLabelRole).toString(), QStringLiteral("Alice"));
+
+    // Submit "Bob" and hold its worker completion on the manual executor.
+    model->setPendingNote(address, QStringLiteral("Bob"));
+    QVERIFY(model->setAddressLabel(address, QStringLiteral("Bob")));
+    QCOMPARE(model->data(model->index(0), AddressListModel::SubmittedLabelRole).toString(), QStringLiteral("Bob"));
+    QCOMPARE(model->data(model->index(0), AddressListModel::PendingLabelRole).toString(), QStringLiteral("Bob"));
+    QCOMPARE(model->selectedLabel(), QStringLiteral("Bob"));
+
+    // A refresh returning the stale saved label while "Bob" is in flight must not revert submittedLabel.
+    model->refresh();
+    // Run only the queued "Bob" task later; first edit back to "Alice" while "Bob" is still pending.
+    model->setPendingNote(address, QStringLiteral("Alice"));
+    QCOMPARE(model->pendingNote(address, QStringLiteral("cleared")), QStringLiteral("Alice"));
+    QCOMPARE(model->data(model->index(0), AddressListModel::PendingLabelRole).toString(), QStringLiteral("Alice"));
+    QCOMPARE(model->data(model->index(0), AddressListModel::SubmittedLabelRole).toString(), QStringLiteral("Bob"));
+    QCOMPARE(model->selectedLabel(), QStringLiteral("Alice"));
+
+    // Submit "Alice" behind "Bob" on the FIFO strand.
+    QVERIFY(model->setAddressLabel(address, QStringLiteral("Alice")));
+    QCOMPARE(model->data(model->index(0), AddressListModel::SubmittedLabelRole).toString(), QStringLiteral("Alice"));
+
+    // Step through the worker tasks in FIFO order and deliver GUI callbacks between them.
+    executor.drainWithGui();
+    QCOMPARE(wallet_ptr->m_labels.at(dest), std::string{"Alice"});
+    QCOMPARE(model->data(model->index(0), AddressListModel::LabelRole).toString(), QStringLiteral("Alice"));
+    QCOMPARE(model->data(model->index(0), AddressListModel::SubmittedLabelRole).toString(), QStringLiteral("Alice"));
+    QCOMPARE(model->data(model->index(0), AddressListModel::PendingLabelRole).toString(), QStringLiteral("Alice"));
+    QCOMPARE(model->selectedLabel(), QStringLiteral("Alice"));
+    QCOMPARE(model->pendingNote(address, QStringLiteral("cleared")), QStringLiteral("cleared"));
+
+    // Superseded failure must not emit labelSaveFailed or clear the newer in-flight save.
+    QSignalSpy fail_spy{model, &AddressListModel::labelSaveFailed};
+    wallet_ptr->m_fail_set_address_book = true;
+    model->setPendingNote(address, QStringLiteral("Charlie"));
+    QVERIFY(model->setAddressLabel(address, QStringLiteral("Charlie")));
+    model->setPendingNote(address, QStringLiteral("Dave"));
+    QVERIFY(model->setAddressLabel(address, QStringLiteral("Dave")));
+    // First worker ("Charlie") fails, second ("Dave") succeeds.
+    QVERIFY(executor.step());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCOMPARE(fail_spy.count(), 0);
+    QCOMPARE(model->data(model->index(0), AddressListModel::SubmittedLabelRole).toString(), QStringLiteral("Dave"));
+    wallet_ptr->m_fail_set_address_book = false;
+    executor.drainWithGui();
+    QCOMPARE(fail_spy.count(), 0);
+    QCOMPARE(model->data(model->index(0), AddressListModel::LabelRole).toString(), QStringLiteral("Dave"));
+    QCOMPARE(model->data(model->index(0), AddressListModel::SubmittedLabelRole).toString(), QStringLiteral("Dave"));
+    QCOMPARE(model->pendingNote(address, QStringLiteral("cleared")), QStringLiteral("cleared"));
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

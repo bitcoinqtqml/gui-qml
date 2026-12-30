@@ -456,6 +456,7 @@ class MockAddressListModel : public QAbstractListModel
     Q_PROPERTY(bool selectedCanCreatePaymentRequest READ selectedCanCreatePaymentRequest NOTIFY selectionChanged)
     Q_PROPERTY(bool selectedHasPaymentRequest READ selectedHasPaymentRequest NOTIFY selectionChanged)
     Q_PROPERTY(bool setAddressLabelSucceeds MEMBER m_set_address_label_succeeds)
+    Q_PROPERTY(bool holdLabelSaves MEMBER m_hold_label_saves)
 
 public:
     enum Category {
@@ -469,6 +470,7 @@ public:
         FormattedAddressRole,
         EllipsesAddressRole,
         LabelRole,
+        SubmittedLabelRole,
         PendingLabelRole,
         CategoryRole,
         UsedRole,
@@ -500,9 +502,11 @@ public:
             return entry.address;
         case LabelRole:
             return entry.label;
+        case SubmittedLabelRole:
+            return submittedOrSavedLabel(entry);
         case PendingLabelRole: {
             const auto it = m_pending_notes.constFind(entry.address);
-            return it != m_pending_notes.constEnd() ? it.value().text : entry.label;
+            return it != m_pending_notes.constEnd() ? it.value().text : submittedOrSavedLabel(entry);
         }
         case CategoryRole:
             return entry.category;
@@ -530,6 +534,7 @@ public:
             {FormattedAddressRole, "formattedAddress"},
             {EllipsesAddressRole, "ellipsesAddress"},
             {LabelRole, "label"},
+            {SubmittedLabelRole, "submittedLabel"},
             {PendingLabelRole, "pendingLabel"},
             {CategoryRole, "category"},
             {UsedRole, "isUsed"},
@@ -580,26 +585,30 @@ public:
         }
         const auto pending_it = m_pending_notes.constFind(address);
         const uint64_t submitted_revision = pending_it != m_pending_notes.constEnd() ? pending_it.value().revision : 0;
-        for (int row = 0; row < rowCount(); ++row) {
-            Entry& entry{m_rows.at(row)};
-            if (entry.address != address) continue;
-            entry.label = label;
-            if (const auto it = m_pending_notes.constFind(address);
-                it != m_pending_notes.constEnd() && it.value().revision == submitted_revision) {
-                m_pending_notes.erase(it);
-                Q_EMIT pendingNotesChanged();
-            }
-            Q_EMIT dataChanged(index(row), index(row), {LabelRole, PendingLabelRole});
-            reconcileSelection();
+        const uint64_t request_id = m_next_label_save_id++;
+        m_in_flight_labels.insert(address, InFlightLabelSave{.label = label, .request_id = request_id});
+        notifyLabelRolesChanged(address, {SubmittedLabelRole, PendingLabelRole});
+        if (m_selected_address == address) reconcileSelection();
+
+        QueuedLabelSave save{.address = address, .label = label, .submitted_revision = submitted_revision, .request_id = request_id};
+        if (m_hold_label_saves) {
+            m_queued_label_saves.push_back(std::move(save));
             return true;
         }
-        if (const auto it = m_pending_notes.constFind(address);
-            it != m_pending_notes.constEnd() && it.value().revision == submitted_revision) {
-            m_pending_notes.erase(it);
-            Q_EMIT pendingNotesChanged();
-        }
-        reconcileSelection();
+        finishLabelSave(save, true);
         return true;
+    }
+    Q_INVOKABLE bool completeNextLabelSave(bool succeed)
+    {
+        if (m_queued_label_saves.empty()) return false;
+        const QueuedLabelSave save = m_queued_label_saves.front();
+        m_queued_label_saves.erase(m_queued_label_saves.begin());
+        finishLabelSave(save, succeed);
+        return true;
+    }
+    Q_INVOKABLE int pendingLabelSaveCount() const
+    {
+        return static_cast<int>(m_queued_label_saves.size());
     }
     Q_INVOKABLE bool selectAddress(const QString& address)
     {
@@ -625,21 +634,23 @@ public:
     Q_INVOKABLE void setPendingNote(const QString& address, const QString& note)
     {
         if (address.isEmpty()) return;
-        if (const Entry* entry = findEntry(address); entry && entry->label == note) {
-            clearPendingNote(address);
-            return;
+        if (!m_in_flight_labels.contains(address)) {
+            if (const Entry* entry = findEntry(address); entry && entry->label == note) {
+                clearPendingNote(address);
+                return;
+            }
         }
         const auto it = m_pending_notes.constFind(address);
         if (it != m_pending_notes.constEnd() && it.value().text == note) return;
         m_pending_notes.insert(address, PendingNote{.text = note, .revision = m_next_note_revision++});
-        notifyPendingLabelChanged(address);
+        notifyLabelRolesChanged(address, {PendingLabelRole});
         Q_EMIT pendingNotesChanged();
         if (m_selected_address == address) reconcileSelection();
     }
     Q_INVOKABLE void clearPendingNote(const QString& address)
     {
         if (m_pending_notes.remove(address) == 0) return;
-        notifyPendingLabelChanged(address);
+        notifyLabelRolesChanged(address, {PendingLabelRole});
         Q_EMIT pendingNotesChanged();
         if (m_selected_address == address) reconcileSelection();
     }
@@ -706,6 +717,9 @@ public:
         m_rows.clear();
         m_hidden_entries.clear();
         m_pending_notes.clear();
+        m_in_flight_labels.clear();
+        m_queued_label_saves.clear();
+        m_hold_label_saves = false;
         m_request_addresses.clear();
         m_selected_address.clear();
         m_selected = {};
@@ -759,6 +773,62 @@ private:
         uint64_t revision{0};
     };
 
+    struct InFlightLabelSave {
+        QString label;
+        uint64_t request_id{0};
+    };
+
+    struct QueuedLabelSave {
+        QString address;
+        QString label;
+        uint64_t submitted_revision{0};
+        uint64_t request_id{0};
+    };
+
+    QString submittedOrSavedLabel(const Entry& entry) const
+    {
+        const auto flight_it = m_in_flight_labels.constFind(entry.address);
+        return flight_it != m_in_flight_labels.constEnd() ? flight_it.value().label : entry.label;
+    }
+
+    void finishLabelSave(const QueuedLabelSave& save, bool succeed)
+    {
+        if (!succeed) {
+            bool superseded{false};
+            if (const auto flight_it = m_in_flight_labels.constFind(save.address);
+                flight_it != m_in_flight_labels.constEnd()) {
+                if (flight_it.value().request_id == save.request_id) {
+                    m_in_flight_labels.erase(flight_it);
+                    notifyLabelRolesChanged(save.address, {SubmittedLabelRole, PendingLabelRole});
+                    if (m_selected_address == save.address) reconcileSelection();
+                } else {
+                    superseded = true;
+                }
+            }
+            if (!superseded) Q_EMIT labelSaveFailed(save.address);
+            return;
+        }
+        for (int row = 0; row < rowCount(); ++row) {
+            Entry& entry{m_rows.at(row)};
+            if (entry.address != save.address) continue;
+            entry.label = save.label;
+            Q_EMIT dataChanged(index(row), index(row), {LabelRole});
+            break;
+        }
+        if (const auto flight_it = m_in_flight_labels.constFind(save.address);
+            flight_it != m_in_flight_labels.constEnd() && flight_it.value().request_id == save.request_id) {
+            m_in_flight_labels.erase(flight_it);
+            notifyLabelRolesChanged(save.address, {SubmittedLabelRole, PendingLabelRole});
+        }
+        if (const auto it = m_pending_notes.constFind(save.address);
+            it != m_pending_notes.constEnd() && it.value().revision == save.submitted_revision) {
+            m_pending_notes.erase(it);
+            notifyLabelRolesChanged(save.address, {PendingLabelRole});
+            Q_EMIT pendingNotesChanged();
+        }
+        reconcileSelection();
+    }
+
     const Entry* findEntry(const QString& address) const
     {
         if (address.isEmpty()) return nullptr;
@@ -770,12 +840,12 @@ private:
         return nullptr;
     }
 
-    void notifyPendingLabelChanged(const QString& address)
+    void notifyLabelRolesChanged(const QString& address, const QList<int>& roles)
     {
         for (int row = 0; row < rowCount(); ++row) {
             if (m_rows.at(row).address != address) continue;
             const QModelIndex idx = index(row);
-            Q_EMIT dataChanged(idx, idx, {PendingLabelRole});
+            Q_EMIT dataChanged(idx, idx, roles);
             return;
         }
     }
@@ -787,7 +857,7 @@ private:
             next.has_selection = true;
             next.address = entry->address;
             const auto pending_it = m_pending_notes.constFind(entry->address);
-            next.label = pending_it != m_pending_notes.constEnd() ? pending_it.value().text : entry->label;
+            next.label = pending_it != m_pending_notes.constEnd() ? pending_it.value().text : submittedOrSavedLabel(*entry);
             next.amount = entry->display_amount;
             next.has_amount = entry->has_amount;
             next.category = entry->category;
@@ -817,13 +887,17 @@ private:
     std::vector<Entry> m_rows;
     std::map<QString, Entry> m_hidden_entries;
     QHash<QString, PendingNote> m_pending_notes;
+    QHash<QString, InFlightLabelSave> m_in_flight_labels;
+    std::vector<QueuedLabelSave> m_queued_label_saves;
     QSet<QString> m_request_addresses;
     QString m_selected_address;
     SelectedState m_selected;
     uint64_t m_next_note_revision{1};
+    uint64_t m_next_label_save_id{1};
     Category m_category{SingleUse};
     bool m_show_used{false};
     bool m_set_address_label_succeeds{false};
+    bool m_hold_label_saves{false};
 };
 
 class MockFileDialog : public QObject
