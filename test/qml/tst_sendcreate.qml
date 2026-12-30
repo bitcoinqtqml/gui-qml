@@ -58,6 +58,7 @@ TestCase {
         paymentUriHandler.clearForTest()
         walletManager.setSelectedWallet("send-create-test-wallet")
         testWalletModel.sendDraftSweepsWallet = false
+        testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
         testWalletModel.currentTransactionSweepsWallet = false
         testWalletModel.useMaximumCalls = 0
         testWalletModel.clearMaximum()
@@ -150,13 +151,11 @@ TestCase {
 
         // Unrelated coin list growth refreshes fee estimates without cancelling a pending file read.
         const feeCallsBeforeCoinRefresh = testWalletModel.scheduleFeeEstimatesCalls
-        const draftRevisionBeforeCoinRefresh = page.draftRevision
         sendPage.applyPaymentRequestFromFile("survives-coin-refresh.txt")
         verify(page.fileImport.pending)
         compare(statusText.visible, true)
         testCoinsListModel.prependCoinForTest()
         verify(testWalletModel.scheduleFeeEstimatesCalls > feeCallsBeforeCoinRefresh)
-        compare(page.draftRevision, draftRevisionBeforeCoinRefresh)
         verify(page.fileImport.pending)
         page.fileImport.complete(BitcoinUri.parseBitcoinUri("bitcoin:bcrt1qrefreshed?amount=0.02"))
         compare(page.recipient.address.address, "bcrt1qrefreshed")
@@ -1710,10 +1709,70 @@ TestCase {
         const prepareCalls = testWalletModel.prepareTransactionCalls
         findChild(page, "sendReviewButton").clicked()
         tryCompare(alert, "opened", true)
-        page.draftRevision++
-        findChild(alert.contentItem, "sendReviewSweepConfirmButton").clicked()
+        const confirmButton = findChild(alert.contentItem, "sendReviewSweepConfirmButton")
+        verify(confirmButton !== null)
+        testRecipientsModel.totalAmountSatoshi = 10000000
+        tryCompare(alert, "visible", false)
+        confirmButton.clicked()
         compare(testWalletModel.prepareTransactionCalls, prepareCalls)
         compare(findChild(page, "transactionReviewPopup").opened, false)
+    }
+
+    function test_prepare_passphrase_busy_tracks_wallet_transaction_operation() {
+        const page = makeVisibleSendPage()
+        const prompt = findChild(page, "reviewPassphrasePopup")
+        const reviewButton = findChild(page, "sendReviewButton")
+        verify(prompt !== null)
+        verify(reviewButton !== null)
+        try {
+            prompt.open()
+            tryCompare(prompt, "opened", true)
+            compare(prompt.busy, false)
+            compare(reviewButton.enabled, true)
+            compare(page.paymentRequestReady, false)
+
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.PreparingWithPassphrase)
+            compare(prompt.busy, true)
+            compare(reviewButton.enabled, false)
+
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            compare(prompt.busy, false)
+            compare(reviewButton.enabled, true)
+        } finally {
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            prompt.close()
+        }
+    }
+
+    function test_send_and_broadcast_busy_track_wallet_transaction_operation() {
+        const review = createTemporaryObject(reviewComponent, testCase.Window.window.contentItem, {width: 1000, height: 900})
+        const sendButton = findChild(review, "sendTransactionReviewSendButton")
+        const saveButton = findChild(review, "sendTransactionReviewSaveButton")
+        const prompt = findChild(review, "sendTransactionPassphrasePopup")
+        verify(sendButton !== null)
+        verify(saveButton !== null)
+        verify(prompt !== null)
+        try {
+            compare(sendButton.enabled, true)
+            compare(saveButton.enabled, true)
+            compare(prompt.busy, false)
+
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.SendingWithPassphrase)
+            compare(prompt.busy, true)
+            compare(sendButton.enabled, false)
+            compare(saveButton.enabled, false)
+
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Broadcasting)
+            compare(prompt.busy, false)
+            compare(sendButton.enabled, false)
+            compare(saveButton.enabled, false)
+
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            compare(sendButton.enabled, true)
+            compare(saveButton.enabled, true)
+        } finally {
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+        }
     }
 
     // A password prompt authorizes only the transaction it was opened for.
@@ -2223,11 +2282,13 @@ TestCase {
 
         psbtDialog.selectAndAccept("file:///tmp/delayed.psbt")
         tryCompare(psbtDialog, "visible", false)
-        compare(page.pendingPsbtImport, true)
+        compare(testWalletModel.transactionOperation, WalletQmlModel.ImportingPsbt)
+        compare(page.psbtImportPending, true)
         compare(page.paymentRequestReady, false)
 
         testWalletModel.psbtImportFinished(WalletQmlModel.WalletCanSign)
-        compare(page.pendingPsbtImport, false)
+        compare(testWalletModel.transactionOperation, WalletQmlModel.Idle)
+        compare(page.psbtImportPending, false)
         tryCompare(transactionReview, "opened", true)
         compare(page.paymentRequestReady, false)
 

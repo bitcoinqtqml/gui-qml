@@ -28,6 +28,9 @@ Page {
         || (wallet && wallet.keySchemeKind === WalletQmlModel.WatchOnly && !canBroadcast)
     readonly property real sidePadding: SizeClass.isCompact(width) ? Theme.space.pageCompact : Theme.space.pageRegular
     readonly property real reviewContentWidth: Math.max(0, Math.min(1100, width - sidePadding * 2))
+    readonly property bool operationBusy: wallet !== null && wallet.transactionOperationBusy
+    readonly property bool sendingWithPassphrase: wallet !== null && wallet.transactionOperation === WalletQmlModel.SendingWithPassphrase
+    readonly property bool busy: sending || operationBusy
     property bool sending: false
     property string saveStatus: ""
     property bool saveError: false
@@ -53,7 +56,7 @@ Page {
 
     // The review is a full-window sheet: Escape goes back like its close button.
     Keys.onEscapePressed: function(event) {
-        if (!root.sending) root.back()
+        if (!root.busy) root.back()
         event.accepted = true
     }
 
@@ -70,14 +73,17 @@ Page {
         }
     }
 
-    onWalletChanged: sweepAlert.close()
+    onWalletChanged: {
+        sweepAlert.close()
+        sendPassphrasePopup.close()
+    }
     onTransactionChanged: {
         sweepAlert.close()
         resetScrollPosition()
     }
 
     function requestSend() {
-        if (sending || !wallet) return
+        if (busy || !wallet) return
         if (wallet.currentTransactionSweepsWallet) {
             sweepAlert.reviewedTransaction = wallet.currentTransaction
             sweepAlert.open()
@@ -86,14 +92,8 @@ Page {
         }
     }
 
-    property bool pendingSend: false
-    property bool pendingSendPassphrase: false
-    property bool pendingBroadcast: false
-
     function commitSend() {
-        if (sending || !wallet) return
-        pendingSend = true
-        pendingSendPassphrase = false
+        if (busy || !wallet) return
         wallet.sendTransaction()
     }
 
@@ -112,12 +112,7 @@ Page {
             if (!root.isCurrentTransaction(sendPassphrasePopup.reviewedTransaction)) sendPassphrasePopup.close()
         }
         function onSendTransactionFinished(success, txid, needsUnlock, error) {
-            if (!root.pendingSend) return
-            const fromPassphrase = root.pendingSendPassphrase
-            root.pendingSend = false
-            root.pendingSendPassphrase = false
-            if (fromPassphrase) {
-                sendPassphrasePopup.busy = false
+            if (sendPassphrasePopup.visible) {
                 if (success) {
                     sendPassphrasePopup.close()
                     root.sending = true
@@ -127,6 +122,7 @@ Page {
                 }
                 return
             }
+            if (!root.visible) return
             if (success) {
                 root.sending = true
                 root.transactionSent(txid.length > 0 ? txid : (root.transaction ? root.transaction.txid : ""))
@@ -137,8 +133,7 @@ Page {
             }
         }
         function onBroadcastTransactionFinished(success, txid, error) {
-            if (!root.pendingBroadcast) return
-            root.pendingBroadcast = false
+            if (!root.visible) return
             if (success) {
                 root.sending = true
                 root.transactionSent(txid.length > 0 ? txid : (root.transaction ? root.transaction.txid : ""))
@@ -151,8 +146,7 @@ Page {
     }
 
     function commitBroadcast() {
-        if (sending || !wallet) return
-        pendingBroadcast = true
+        if (busy || !wallet) return
         wallet.broadcastCurrentTransaction()
     }
 
@@ -379,7 +373,7 @@ Page {
                 NeutralButton {
                     objectName: "sendTransactionReviewSaveButton"
                     buttonSize: NeutralButton.Large
-                    enabled: !!root.transaction && !root.sending
+                    enabled: !!root.transaction && !root.busy
                     width: parent.width < SizeClass.stackColumnsMax || !root.showSend && !root.showBroadcast || externalSignerActions.visible
                         ? parent.width : (parent.width - 12) / 2
                     height: 46
@@ -389,7 +383,7 @@ Page {
                 PrimaryButton {
                     objectName: "sendTransactionReviewSendButton"
                     visible: (root.showSend && !externalSignerActions.visible) || root.showBroadcast
-                    enabled: !root.sending
+                    enabled: !root.busy
                     width: parent.width < SizeClass.stackColumnsMax ? parent.width : (parent.width - 12) / 2
                     height: 46
                     text: root.showBroadcast ? qsTr("Broadcast transaction") : qsTr("Send transaction")
@@ -453,15 +447,13 @@ Page {
         descriptionText: qsTr("Enter your wallet password to send this transaction.")
         confirmText: qsTr("Unlock and send")
         busyConfirmText: qsTr("Unlocking…")
+        busy: root.sendingWithPassphrase
         property WalletQmlModelTransaction reviewedTransaction: null
         onSubmitted: (passphrase) => {
             if (!root.isCurrentTransaction(reviewedTransaction)) {
                 close()
                 return
             }
-            busy = true
-            root.pendingSend = true
-            root.pendingSendPassphrase = true
             root.wallet.sendTransactionWithPassphrase(passphrase)
         }
     }

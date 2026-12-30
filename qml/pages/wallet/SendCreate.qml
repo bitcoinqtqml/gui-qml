@@ -43,44 +43,38 @@ PageStack {
     signal paymentRequestPaused()
     signal viewTransactionInActivity(string txid)
 
+    readonly property bool preparingWithPassphrase: root.wallet !== null
+        && root.wallet.transactionOperation === WalletQmlModel.PreparingWithPassphrase
+    readonly property bool psbtImportPending: root.wallet !== null
+        && root.wallet.transactionOperation === WalletQmlModel.ImportingPsbt
+    readonly property bool transactionOperationBusy: root.wallet !== null
+        && root.wallet.transactionOperationBusy
+
     function confirmTransactionReview() {
-        if (!root.wallet) return
+        if (!root.wallet || root.transactionOperationBusy) return
         if (root.wallet.sendDraftSweepsWallet) {
-            reviewSweepAlert.draftRevision = root.draftRevision
+            reviewSweepAlert.targetWallet = root.wallet
+            reviewSweepAlert.validForCurrentDraft = true
             reviewSweepAlert.open()
         }
         else root.prepareTransactionForReview()
     }
 
-    property bool pendingPrepare: false
-    property bool pendingPreparePassphrase: false
-    property bool pendingPsbtImport: false
-
     function startPsbtImport(wallet, path) {
-        if (!wallet || wallet !== root.wallet || root.pendingPsbtImport) return
-        root.pendingPsbtImport = true
-        if (wallet.importPsbtFromFile(path) === false) {
-            root.pendingPsbtImport = false
-        }
+        if (!wallet || wallet !== root.wallet || wallet.transactionOperationBusy) return
+        wallet.importPsbtFromFile(path)
     }
 
     function prepareTransactionForReview() {
-        if (!root.wallet) return
+        if (!root.wallet || root.wallet.transactionOperationBusy) return
         root.clearPrepareTransactionError()
-        root.pendingPrepare = true
-        root.pendingPreparePassphrase = false
         root.wallet.prepareTransaction()
     }
 
     Connections {
         target: root.wallet
         function onPrepareTransactionFinished(success, needsUnlock, error) {
-            if (!root.pendingPrepare) return
-            const fromPassphrase = root.pendingPreparePassphrase
-            root.pendingPrepare = false
-            root.pendingPreparePassphrase = false
-            if (fromPassphrase) {
-                reviewPassphrasePopup.busy = false
+            if (reviewPassphrasePopup.visible) {
                 if (success) {
                     reviewPassphrasePopup.close()
                     root.openTransactionReview()
@@ -101,7 +95,6 @@ PageStack {
             }
         }
         function onPsbtImportFinished(result) {
-            root.pendingPsbtImport = false
             sendPage.handlePsbtImportResult(result)
         }
     }
@@ -126,15 +119,12 @@ PageStack {
         root.requestImporter(SendCreate.PsbtImport)
     }
 
-    // Counts edits to the payment draft. A confirmation applies only to the
-    // draft it was shown for, so any edit closes it, including one from
-    // outside the form such as File > Open URI.
-    property int draftRevision: 0
-
+    // A sweep confirmation applies only to the draft it was shown for, so any
+    // edit invalidates and closes it, including one from outside the form such
+    // as File > Open URI.
     function draftChanged() {
         if (root.fileImport) root.fileImport.cancel()
-        root.draftRevision++
-        reviewSweepAlert.close()
+        reviewSweepAlert.invalidate()
     }
 
     // Reserve the form while an importer waits for Send to become visible.
@@ -151,7 +141,7 @@ PageStack {
     function requestImporter(importer: int) {
         // The request under review or an open importer owns the form until it closes.
         if (!root.wallet || paymentRequestReviewPopup.visible || root.importerOpen) return
-        if (importer === SendCreate.PsbtImport && root.pendingPsbtImport) return
+        if (importer === SendCreate.PsbtImport && root.psbtImportPending) return
         // Reserve the form before popping so depth === 1 cannot briefly emit paymentRequestReady.
         root.pendingImporter = importer
         root.returnToSendForm()
@@ -160,7 +150,7 @@ PageStack {
 
     function openPendingImporter() {
         if (root.pendingImporter === SendCreate.NoImport || !root.importerHostReady || !sendPage) return
-        if (root.importerOpen || (root.pendingImporter === SendCreate.PsbtImport && root.pendingPsbtImport)) {
+        if (root.importerOpen || (root.pendingImporter === SendCreate.PsbtImport && root.psbtImportPending)) {
             root.pendingImporter = SendCreate.NoImport
             return
         }
@@ -219,8 +209,7 @@ PageStack {
     readonly property bool paymentFormFree: root.wallet !== null
         && root.recipient !== null
         && root.depth === 1
-        && !root.pendingPrepare
-        && !root.pendingPsbtImport
+        && !root.transactionOperationBusy
         && !paymentRequestReviewPopup.visible
         && !paymentUriOverwritePopup.visible
         && root.pendingImporter === SendCreate.NoImport
@@ -289,7 +278,7 @@ PageStack {
         } else {
             if (root.fileImport) root.fileImport.cancel()
             root.cancelImporter()
-            reviewSweepAlert.close()
+            reviewSweepAlert.invalidate()
             const stayedOnWallet = root.wallet !== null
                 && ApplicationModels.walletManager !== null
                 && ApplicationModels.walletManager.selectedWallet === root.wallet
@@ -299,10 +288,8 @@ PageStack {
     onWalletChanged: {
         if (root.fileImport) root.fileImport.cancel()
         root.cancelImporter()
-        reviewSweepAlert.close()
-        root.pendingPrepare = false
-        root.pendingPreparePassphrase = false
-        root.pendingPsbtImport = false
+        reviewSweepAlert.invalidate()
+        reviewPassphrasePopup.close()
         if (transactionReviewPopup.opened) {
             transactionReviewPopup.close()
         }
@@ -408,7 +395,10 @@ PageStack {
 
     Connections {
         target: root.wallet
-        function onCurrentTransactionChanged() { reviewSweepAlert.close() }
+        function onCurrentTransactionChanged() { reviewSweepAlert.invalidate() }
+        function onSendDraftSweepsWalletChanged() {
+            if (root.wallet && !root.wallet.sendDraftSweepsWallet) reviewSweepAlert.invalidate()
+        }
         function onMaximumRecipientChanged() { root.draftChanged() }
         function onCustomFeeEnabledChanged() {
             root.clearPrepareTransactionError()
@@ -464,7 +454,7 @@ PageStack {
 
         function openPsbtFileImport() {
             sendOptionsPopup.close()
-            if (root.pendingPsbtImport || root.importerOpen) return
+            if (root.psbtImportPending || root.importerOpen) return
             psbtOpenDialog.targetWallet = root.wallet
             psbtOpenDialog.open()
         }
@@ -1343,6 +1333,7 @@ PageStack {
                                 Layout.fillWidth: true
                                 text: qsTr("Review transaction")
                                 enabled: root.wallet && !root.wallet.newAddressesPaused && root.wallet.recipients.allValid && !root.wallet.feeEstimatePending
+                                    && !root.transactionOperationBusy
                                     && !root.wallet.sendAmountExhaustsBalance
                                     && (root.wallet.customFeeEnabled ? root.wallet.customFeeRateValid : !root.wallet.feeEstimationUnavailable)
                                 onClicked: root.confirmTransactionReview()
@@ -1359,7 +1350,13 @@ PageStack {
         id: reviewSweepAlert
         objectName: "sendReviewSweepAlert"
         parent: Overlay.overlay
-        property int draftRevision: -1
+        property WalletQmlModel targetWallet: null
+        property bool validForCurrentDraft: false
+        function invalidate() {
+            validForCurrentDraft = false
+            targetWallet = null
+            close()
+        }
         //: Confirmation before reviewing a transaction that sends the wallet's entire available balance.
         title: qsTr("Use all available funds?")
         //: %1 is the total recipient amount with its unit, excluding the transaction fee.
@@ -1369,13 +1366,22 @@ PageStack {
             text: qsTr("Cancel")
             role: AlertAction.Cancel
             buttonObjectName: "sendReviewSweepCancelButton"
+            onTriggered: {
+                reviewSweepAlert.validForCurrentDraft = false
+                reviewSweepAlert.targetWallet = null
+            }
         }
         AlertAction {
             //: Confirm using all available funds before unlocking the wallet and reviewing; this does not send it.
             text: qsTr("Use maximum")
             buttonObjectName: "sendReviewSweepConfirmButton"
             onTriggered: {
-                if (reviewSweepAlert.draftRevision === root.draftRevision) root.prepareTransactionForReview()
+                const isValid = reviewSweepAlert.validForCurrentDraft
+                    && reviewSweepAlert.targetWallet !== null
+                    && reviewSweepAlert.targetWallet === root.wallet
+                reviewSweepAlert.validForCurrentDraft = false
+                reviewSweepAlert.targetWallet = null
+                if (isValid) root.prepareTransactionForReview()
             }
         }
     }
@@ -1398,10 +1404,9 @@ PageStack {
         descriptionText: qsTr("Enter your wallet password to prepare this transaction for review.")
         confirmText: qsTr("Unlock and continue")
         busyConfirmText: qsTr("Unlocking…")
+        busy: root.preparingWithPassphrase
         onSubmitted: (passphrase) => {
-            reviewPassphrasePopup.busy = true
-            root.pendingPrepare = true
-            root.pendingPreparePassphrase = true
+            if (!root.wallet) return
             root.wallet.prepareTransactionWithPassphrase(passphrase)
         }
     }

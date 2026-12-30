@@ -935,20 +935,22 @@ TestCase {
 
         // Dialog closed, but the async PSBT import has not finished yet.
         compare(testWalletModel.importPsbtCalls, 1)
-        compare(sendPage.pendingPsbtImport, true)
+        compare(testWalletModel.transactionOperation, WalletQmlModel.ImportingPsbt)
+        compare(sendPage.psbtImportPending, true)
         compare(sendPage.paymentRequestReady, false)
         wait(50)
         compare(review.visible, false)
         compare(paymentUriHandler.hasPendingRequest, true)
 
         // A second PSBT import attempt while the first is in flight is ignored
-        // so it cannot clear pendingPsbtImport or let the URI race ahead.
+        // so it cannot clear the active import state or let the URI race ahead.
         wallets.openPsbtImporter()
         sendPage.startPsbtImport(testWalletModel, "file:///tmp/overlapping.psbt")
         wait(50)
         compare(testWalletModel.importPsbtCalls, 1)
         compare(psbtOpen.visible, false)
-        compare(sendPage.pendingPsbtImport, true)
+        compare(testWalletModel.transactionOperation, WalletQmlModel.ImportingPsbt)
+        compare(sendPage.psbtImportPending, true)
         compare(sendPage.paymentRequestReady, false)
         compare(review.visible, false)
         compare(paymentUriHandler.hasPendingRequest, true)
@@ -956,7 +958,8 @@ TestCase {
         // When the PSBT import finishes and opens transaction review, the URI
         // continues waiting until transaction review closes.
         testWalletModel.psbtImportFinished(WalletQmlModel.WalletCanSign)
-        compare(sendPage.pendingPsbtImport, false)
+        compare(testWalletModel.transactionOperation, WalletQmlModel.Idle)
+        compare(sendPage.psbtImportPending, false)
         tryCompare(txReview, "opened", true)
         wait(50)
         compare(review.visible, false)
