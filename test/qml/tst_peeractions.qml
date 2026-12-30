@@ -49,6 +49,15 @@ TestCase {
         }
     }
 
+    Component {
+        id: compactPeersViewComponent
+
+        PeersView {
+            width: 420
+            height: 680
+        }
+    }
+
     function init() {
         testPeerDetailsModel.type = "Outbound Full Relay"
         testPeerDetailsModel.bytesSent = "1.0 MiB"
@@ -77,6 +86,13 @@ TestCase {
 
     function createPeersViewPage() {
         const page = createTemporaryObject(peersViewComponent, testWindow.contentItem)
+        verify(page !== null)
+        wait(0)
+        return page
+    }
+
+    function createCompactPeersViewPage() {
+        const page = createTemporaryObject(compactPeersViewComponent, testWindow.contentItem)
         verify(page !== null)
         wait(0)
         return page
@@ -594,6 +610,139 @@ TestCase {
         compare(details.visible, false)
         compare(emptyLabel.visible, true)
         compare(emptyLabel.text, "No peers connected")
+    }
+
+    function test_wide_view_reconciles_same_count_swap_reorder_and_removal() {
+        peerListModelProxy.setPeersForTest([
+            { nodeId: testPeerDetailsModel.nodeId, details: testPeerDetailsModel, address: testPeerDetailsModel.address }
+        ])
+        const page = createPeersViewPage()
+        const details = findChild(page, "peerDetails")
+        verify(details !== null)
+        compare(page.selectedNodeId, testPeerDetailsModel.nodeId)
+        compare(page.selectedDetails, testPeerDetailsModel)
+        compare(details.visible, true)
+
+        // Same-count swap via layoutChanged (count stays 1, no countChanged emitted).
+        peerListModelProxy.swapPeerAtLayoutChangedForTest(
+            0, otherPeerDetailsModel.nodeId, otherPeerDetailsModel, otherPeerDetailsModel.address)
+        compare(page.selectedNodeId, otherPeerDetailsModel.nodeId)
+        compare(page.selectedDetails, otherPeerDetailsModel)
+        compare(details.details, otherPeerDetailsModel)
+
+        // Same-count swap via modelReset (count stays 1).
+        peerListModelProxy.setPeersForTest([
+            { nodeId: testPeerDetailsModel.nodeId, details: testPeerDetailsModel, address: testPeerDetailsModel.address }
+        ])
+        compare(page.selectedNodeId, testPeerDetailsModel.nodeId)
+        compare(page.selectedDetails, testPeerDetailsModel)
+
+        // Insert another peer and reorder: selection stays on peer 7.
+        peerListModelProxy.insertPeerAtForTest(
+            1, otherPeerDetailsModel.nodeId, otherPeerDetailsModel, otherPeerDetailsModel.address)
+        peerListModelProxy.reversePeersLayoutChangedForTest()
+        compare(page.selectedNodeId, testPeerDetailsModel.nodeId)
+        compare(page.selectedDetails, testPeerDetailsModel)
+
+        // Removing the selected peer (now at row 1) selects surviving peer 8.
+        peerListModelProxy.removePeerAtForTest(1)
+        compare(page.selectedNodeId, otherPeerDetailsModel.nodeId)
+        compare(page.selectedDetails, otherPeerDetailsModel)
+
+        // Removing the final peer hides details.
+        peerListModelProxy.removePeerAtForTest(0)
+        compare(page.selectedNodeId, -1)
+        compare(page.selectedDetails, null)
+        compare(details.visible, false)
+    }
+
+    function test_compact_view_manual_selection_back_reselect_and_disconnect_return() {
+        peerListModelProxy.setPeersForTest([
+            { nodeId: testPeerDetailsModel.nodeId, details: testPeerDetailsModel, address: testPeerDetailsModel.address },
+            { nodeId: otherPeerDetailsModel.nodeId, details: otherPeerDetailsModel, address: otherPeerDetailsModel.address }
+        ])
+        const page = createCompactPeersViewPage()
+        const splitView = findChild(page, "peersNavigationSplitView")
+        const details = findChild(page, "peerDetails")
+        verify(splitView !== null)
+        verify(details !== null)
+
+        // Compact view starts on primary list without auto-selecting a peer.
+        compare(splitView.isCompact, true)
+        compare(splitView.compactColumn, NavigationSplitView.Primary)
+        compare(page.selectedNodeId, -1)
+        compare(page.selectedDetails, null)
+
+        const firstRow = waitForChild(page, "peerListItem_" + testPeerDetailsModel.nodeId)
+        verify(firstRow !== null)
+        firstRow.clicked()
+        compare(page.selectedNodeId, testPeerDetailsModel.nodeId)
+        compare(page.selectedDetails, testPeerDetailsModel)
+        compare(splitView.compactColumn, NavigationSplitView.Detail)
+
+        // Going back returns to primary; clicking the same peer opens detail again.
+        const backButton = findChild(details, "peerDetailsBackButton")
+        verify(backButton !== null)
+        backButton.clicked()
+        compare(splitView.compactColumn, NavigationSplitView.Primary)
+
+        firstRow.clicked()
+        compare(page.selectedNodeId, testPeerDetailsModel.nodeId)
+        compare(splitView.compactColumn, NavigationSplitView.Detail)
+
+        // Disconnect signal for the selected peer clears selection and returns to primary.
+        testPeerDetailsModel.triggerDisconnected()
+        compare(page.selectedNodeId, -1)
+        compare(page.selectedDetails, null)
+        compare(splitView.compactColumn, NavigationSplitView.Primary)
+
+        // Resizing compact -> wide while the disconnected peer row is still present
+        // skips the disconnected peer and auto-selects the surviving live peer.
+        page.width = 900
+        wait(0)
+        compare(splitView.isCompact, false)
+        compare(page.selectedNodeId, otherPeerDetailsModel.nodeId)
+        compare(page.selectedDetails, otherPeerDetailsModel)
+
+        // Removing the disconnected peer row keeps the surviving peer selected.
+        peerListModelProxy.removePeerAtForTest(0)
+        compare(page.selectedNodeId, otherPeerDetailsModel.nodeId)
+        compare(page.selectedDetails, otherPeerDetailsModel)
+    }
+
+    function test_compact_view_returns_to_primary_on_same_count_swap() {
+        peerListModelProxy.setPeersForTest([
+            { nodeId: testPeerDetailsModel.nodeId, details: testPeerDetailsModel, address: testPeerDetailsModel.address }
+        ])
+        const page = createCompactPeersViewPage()
+        const splitView = findChild(page, "peersNavigationSplitView")
+        verify(splitView !== null)
+
+        const row = waitForChild(page, "peerListItem_" + testPeerDetailsModel.nodeId)
+        verify(row !== null)
+        row.clicked()
+        compare(splitView.compactColumn, NavigationSplitView.Detail)
+
+        peerListModelProxy.swapPeerAtLayoutChangedForTest(
+            0, otherPeerDetailsModel.nodeId, otherPeerDetailsModel, otherPeerDetailsModel.address)
+        compare(page.selectedNodeId, -1)
+        compare(page.selectedDetails, null)
+        compare(splitView.compactColumn, NavigationSplitView.Primary)
+    }
+
+    function test_two_peers_views_keep_independent_selections() {
+        peerListModelProxy.setPeersForTest([
+            { nodeId: testPeerDetailsModel.nodeId, details: testPeerDetailsModel, address: testPeerDetailsModel.address },
+            { nodeId: otherPeerDetailsModel.nodeId, details: otherPeerDetailsModel, address: otherPeerDetailsModel.address }
+        ])
+        const first = createPeersViewPage()
+        const second = createPeersViewPage()
+        const secondRow = waitForChild(second, "peerListItem_" + otherPeerDetailsModel.nodeId)
+        verify(secondRow !== null)
+        secondRow.clicked()
+
+        compare(first.selectedNodeId, testPeerDetailsModel.nodeId)
+        compare(second.selectedNodeId, otherPeerDetailsModel.nodeId)
     }
 
     function test_peers_offline_banner_follows_network_status() {

@@ -42,7 +42,6 @@ public:
     QStringList transportFilters() const { return m_transport_filters; }
 
     Q_INVOKABLE PeerDetailsModel* peerDetailsAt(int row) const;
-    Q_INVOKABLE int indexOfNodeId(qint64 node_id) const;
 
 public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void setSortBy(const QString & roleName);
