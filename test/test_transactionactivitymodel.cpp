@@ -349,6 +349,7 @@ private Q_SLOTS:
     void rebroadcastEligibilityHidesReplacedOriginalWhileReplacementIsActive();
     void unchangedInactiveTransactionPollsDoNotRebuildRows();
     void feeBumpEligibilityRevalidatesWithoutPollingOrFlowReload();
+    void labelChangeWhileInactiveResolvesLazilyOnReactivation();
     void previewActionsCapInlineRowsWhilePreservingFullActionsAndSearch();
     void coalescesFragmentedReceiveRequestSyncIntoSingleRebuild();
 };
@@ -2523,6 +2524,70 @@ void TransactionActivityModelTests::feeBumpEligibilityRevalidatesWithoutPollingO
     QCOMPARE(can_bump_changed.count(), 2);
     QCOMPARE(flow_changed.count(), 0);
     QCOMPARE(raw_tx_changed.count(), 0);
+}
+
+void TransactionActivityModelTests::labelChangeWhileInactiveResolvesLazilyOnReactivation()
+{
+    Fixture f;
+    const auto tx = MakeTx({{100'000, true}}, {{70'000, false}, {29'000, true, true, 2}}, Time(9, 15));
+    CMutableTransaction parent;
+    parent.vout.emplace_back(100'000, tx.tx->vout[1].scriptPubKey);
+    f.state->flow_parents[tx.tx->vin[0].prevout.hash] = MakeTransactionRef(parent);
+    const QString output_address = Address(tx, 0);
+    const QString input_address = Address(tx, 1);
+    f.state->labels[output_address.toStdString()] = "Initial recipient";
+    f.state->labels[input_address.toStdString()] = "Initial funding";
+    f.state->put(tx, 0);
+    f.state->in_mempool[tx.tx->GetHash()] = true;
+    f.state->can_bump_default = true;
+
+    auto* source = f.model();
+    TransactionActivityDetails selected;
+    selected.setActivityModel(source);
+    selected.setTxid(Id(tx));
+    QTRY_COMPARE(selected.detailStatus(), TransactionActivityDetails::DetailReady);
+    QTRY_COMPARE(selected.detailsLoading(), false);
+    QCOMPARE(selected.flow().value("outputs").toList()[0].toMap().value("label").toString(),
+             QStringLiteral("Initial recipient"));
+    QCOMPARE(selected.flow().value("inputs").toList()[0].toMap().value("label").toString(),
+             QStringLiteral("Initial funding"));
+
+    const int parent_reads_after_load = f.state->parent_reads.load();
+    const int bump_reads_after_load = f.state->bump_reads.load();
+
+    // Navigate away from Activity and edit both address labels while hidden.
+    selected.setActive(false);
+    f.state->labels[output_address.toStdString()] = "Renamed recipient";
+    f.state->labels[input_address.toStdString()] = "Renamed funding";
+    Q_EMIT f.wallet->addressListChanged();
+    Wait(source);
+
+    // No detail resolve runs while hidden; displayed data stays stable.
+    QCOMPARE(f.state->parent_reads.load(), parent_reads_after_load);
+    QCOMPARE(selected.flow().value("outputs").toList()[0].toMap().value("label").toString(),
+             QStringLiteral("Initial recipient"));
+    QCOMPARE(selected.flow().value("inputs").toList()[0].toMap().value("label").toString(),
+             QStringLiteral("Initial funding"));
+
+    // Returning to Activity resolves the invalidated details lazily and updates labels.
+    selected.setActive(true);
+    QTRY_COMPARE(selected.detailsLoading(), false);
+    QCOMPARE(f.state->parent_reads.load(), parent_reads_after_load + 1);
+    QCOMPARE(selected.flow().value("outputs").toList()[0].toMap().value("label").toString(),
+             QStringLiteral("Renamed recipient"));
+    QCOMPARE(selected.flow().value("inputs").toList()[0].toMap().value("label").toString(),
+             QStringLiteral("Renamed funding"));
+
+    // A subsequent hide/show with no relevant source change keeps the lightweight
+    // eligibility-only refresh without reloading the full flow.
+    const int bump_reads_after_label_resolve = f.state->bump_reads.load();
+    QVERIFY(bump_reads_after_label_resolve > bump_reads_after_load);
+    f.state->can_bump_default = false;
+    selected.setActive(false);
+    selected.setActive(true);
+    QTRY_COMPARE(selected.canBump(), false);
+    QCOMPARE(f.state->parent_reads.load(), parent_reads_after_load + 1);
+    QCOMPARE(f.state->bump_reads.load(), bump_reads_after_label_resolve + 1);
 }
 
 void TransactionActivityModelTests::previewActionsCapInlineRowsWhilePreservingFullActionsAndSearch()

@@ -44,8 +44,14 @@ void TransactionActivityDetails::setActivityModel(QAbstractItemModel* model)
         m_source_connection = src->observeDetailSource(
             this,
             [this](const QSet<QString>& changed_txids, bool reload_all, bool resolve_details) {
-                if (!m_active || m_txid.isEmpty()) return;
+                if (m_txid.isEmpty()) return;
                 if (!reload_all && !changed_txids.contains(m_txid)) return;
+                if (!m_active) {
+                    if (resolve_details) {
+                        m_resolve_stale = true;
+                    }
+                    return;
+                }
                 auto* current_src = source();
                 const bool source_failed = current_src && !current_src->detailSourceLoadError().isEmpty();
                 const bool should_resolve = resolve_details && !source_failed;
@@ -101,7 +107,7 @@ void TransactionActivityDetails::setActive(bool active)
         return;
     }
     if (!m_txid.isEmpty() && source()) {
-        const bool needs_resolve = !m_flow_resolved || m_resolved_missing || !m_resolved_error.isEmpty();
+        const bool needs_resolve = !m_flow_resolved || m_resolve_stale || m_resolved_missing || !m_resolved_error.isEmpty();
         refreshFromSource(needs_resolve, /*defer_removal=*/true);
         if (!needs_resolve && !m_reactivation_pending) {
             refreshBumpEligibility();
@@ -139,6 +145,7 @@ void TransactionActivityDetails::refreshBumpEligibility()
 void TransactionActivityDetails::resetTarget(bool clear_displayed)
 {
     m_reactivation_pending = false;
+    m_resolve_stale = false;
     cancelPending();
     m_seen_in_source = false;
     m_was_present = false;
@@ -287,6 +294,7 @@ void TransactionActivityDetails::applyResolved(
         m_resolved_error.clear();
         if (resolved.flow_resolved) {
             m_flow_resolved = true;
+            m_resolve_stale = false;
             m_resolved_flow = resolved.flow;
             m_resolved_raw_transaction = resolved.raw_transaction;
             m_resolved_labels = resolved.labels;

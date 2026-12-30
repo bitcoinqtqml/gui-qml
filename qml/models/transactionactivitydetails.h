@@ -279,6 +279,7 @@ private:
     QString m_txid;
     bool m_active{true};
     bool m_reactivation_pending{false};
+    bool m_resolve_stale{false};
     bool m_seen_in_source{false};
     bool m_was_present{false};
     bool m_details_loading{false};

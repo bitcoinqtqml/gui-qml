@@ -1980,6 +1980,63 @@ TestCase {
         compare(testTransactionActivityModel.detailResolveCalls(), resolvesBeforeHide)
         compare(testTransactionActivityModel.bumpCheckCalls(), bumpChecksBeforeHide + 2)
 
+        // Changing a label while Activity is hidden invalidates cached resolution without
+        // running work while hidden, then lazily re-resolves the updated label on return.
+        const initialFlowRows = rows()
+        initialFlowRows.unshift(row({
+            activityId: "tx:pending-bump",
+            txid: "pending-bump",
+            label: "Old label",
+            status: Transaction.Unconfirmed,
+            depth: 0,
+            isPending: true,
+            canBump: true,
+            flow: {
+                inputs: [],
+                outputs: [{
+                    id: "output:0", index: 0, kind: "output", amountSat: 75000, amountKnown: true,
+                    address: "bcrt1qlabeltest", amount: "0.00075000 BTC", ownership: "external",
+                    label: "Old label", paymentRequests: []
+                }],
+                complete: true, feeKnown: true, feeSat: 800, feeAmount: "0.00000800 BTC",
+                inputCount: 0, outputCount: 1
+            }
+        }))
+        testTransactionActivityModel.setRows(initialFlowRows)
+        tryCompare(bumpDetail, "detailsLoading", false)
+        compare(bumpDetail.flow.outputs[0].label, "Old label")
+        const resolvesBeforeLabelHide = testTransactionActivityModel.detailResolveCalls()
+
+        page.visible = false
+        const renamedRows = rows()
+        renamedRows.unshift(row({
+            activityId: "tx:pending-bump",
+            txid: "pending-bump",
+            label: "Updated label",
+            status: Transaction.Unconfirmed,
+            depth: 0,
+            isPending: true,
+            canBump: true,
+            flow: {
+                inputs: [],
+                outputs: [{
+                    id: "output:0", index: 0, kind: "output", amountSat: 75000, amountKnown: true,
+                    address: "bcrt1qlabeltest", amount: "0.00075000 BTC", ownership: "external",
+                    label: "Updated label", paymentRequests: []
+                }],
+                complete: true, feeKnown: true, feeSat: 800, feeAmount: "0.00000800 BTC",
+                inputCount: 0, outputCount: 1
+            }
+        }))
+        testTransactionActivityModel.setRows(renamedRows)
+        compare(testTransactionActivityModel.detailResolveCalls(), resolvesBeforeLabelHide)
+        compare(bumpDetail.flow.outputs[0].label, "Old label")
+
+        page.visible = true
+        tryCompare(bumpDetail, "detailsLoading", false)
+        compare(testTransactionActivityModel.detailResolveCalls(), resolvesBeforeLabelHide + 1)
+        compare(bumpDetail.flow.outputs[0].label, "Updated label")
+
         page.pop()
         compare(page.depth, 1)
 
