@@ -43,6 +43,7 @@ DialogPopup {
     property string newTxid: ""
 
     signal bumpSucceeded()
+    signal bumpFailed()
 
     Connections {
         target: root.bumpModel
@@ -70,6 +71,7 @@ DialogPopup {
             } else if (root.bumpModel.state === BumpTransactionModel.Failed) {
                 speedUpPassphrasePopup.busy = false
                 speedUpPassphrasePopup.close()
+                root.bumpFailed()
             }
         }
     }

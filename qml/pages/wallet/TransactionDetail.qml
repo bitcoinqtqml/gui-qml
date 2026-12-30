@@ -16,38 +16,33 @@ Page {
     readonly property TransactionActivityModel activityModel: wallet ? wallet.transactionActivityModel : null
     property string transactionId: ""
     onWalletChanged: paymentRequestModal.cancelForWalletChange()
-    property var transactionData: ({})
     property int outputIndex: -1
     property bool detailsExpanded: false
     onTxidChanged: detailsExpanded = false
-    readonly property bool liveModelUpdates: root.StackView.view === null
+    readonly property bool liveModelUpdates: root.visible && (root.StackView.view === null
         || root.StackView.status === StackView.Activating
-        || root.StackView.status === StackView.Active
-    readonly property bool activeModelBinding: root.activityModel !== null
-        && root.transactionId.length > 0
-        && root.liveModelUpdates
-        && root.activityModel.detailTxid === root.transactionId
-    readonly property bool hasTransactionData: !!transactionData && !!transactionData.txid
-    readonly property string txid: transactionId.length > 0
-        ? transactionId
-        : (transactionData && transactionData.txid ? transactionData.txid : "")
-    readonly property bool detailsLoading: !!transactionData.detailsLoading
-    readonly property string detailsError: transactionData.detailsError || ""
-    readonly property string amount: transactionData.amount || ""
-    readonly property int depth: transactionData.depth || 0
-    readonly property bool statusKnown: !!transactionData.statusKnown
-    readonly property bool inactive: !!transactionData.isInactive
-    readonly property bool incoming: transactionData.netAmountSat > 0
-    readonly property string replacedByTxid: inactive && depth <= 0 ? transactionData.replacedByTxid || "" : ""
-    readonly property bool canBump: statusKnown && depth === 0 && !inactive && !!transactionData.canBump
-    readonly property bool canRebroadcast: !!transactionData.canRebroadcast
-    readonly property var flow: transactionData.flow || ({})
+        || root.StackView.status === StackView.Active)
+    readonly property alias details: detailsObject
+    readonly property int detailStatus: detailsObject.detailStatus
+    readonly property bool hasTransactionData: detailsObject.hasDetails
+    readonly property string txid: transactionId.length > 0 ? transactionId : detailsObject.txid
+    readonly property bool detailsLoading: detailsObject.detailsLoading
+    readonly property string detailsError: detailsObject.detailsError
+    readonly property string amount: detailsObject.amount
+    readonly property int depth: detailsObject.depth
+    readonly property bool statusKnown: detailsObject.statusKnown
+    readonly property bool inactive: detailsObject.isInactive
+    readonly property bool incoming: detailsObject.netAmountSat > 0
+    readonly property string replacedByTxid: inactive && depth <= 0 ? detailsObject.replacedByTxid : ""
+    readonly property bool canBump: statusKnown && depth === 0 && !inactive && detailsObject.canBump
+    readonly property bool canRebroadcast: detailsObject.canRebroadcast
+    readonly property var flow: detailsObject.flow
     readonly property string inactiveLabel: replacedByTxid ? qsTr("Replaced")
-        : transactionData.status === Transaction.Abandoned ? qsTr("Cancelled")
-        : transactionData.status === Transaction.Conflicted ? qsTr("Conflicted")
-        : transactionData.status === Transaction.NotAccepted ? qsTr("Not accepted") : ""
+        : detailsObject.status === Transaction.Abandoned ? qsTr("Cancelled")
+        : detailsObject.status === Transaction.Conflicted ? qsTr("Conflicted")
+        : detailsObject.status === Transaction.NotAccepted ? qsTr("Not accepted") : ""
     readonly property string actionLabel: {
-        switch (transactionData.activityType) {
+        switch (detailsObject.activityType) {
         case TransactionActivityModel.Send: return qsTr("Sent")
         case TransactionActivityModel.Receive: return qsTr("Received")
         case TransactionActivityModel.Multiple: return qsTr("Multiple actions")
@@ -64,12 +59,15 @@ Page {
     signal backRequested()
     signal repeatPaymentRequestRequested(WalletQmlModel requestWallet, string requestId)
 
-    Binding {
-        target: root
-        property: "transactionData"
-        when: root.activeModelBinding
-        value: root.activeModelBinding ? root.activityModel.selectedTransactionDetails : ({})
-        restoreMode: Binding.RestoreNone
+    function retryDetails() {
+        detailsObject.retry()
+    }
+
+    TransactionActivityDetails {
+        id: detailsObject
+        activityModel: root.activityModel
+        txid: root.transactionId
+        active: root.liveModelUpdates
     }
 
     background: Rectangle { color: Theme.color.background }
@@ -166,12 +164,12 @@ Page {
                     amount: root.amount
                     hidesAmount: true
                     amountColor: root.inactive ? Theme.color.neutral7 : root.incoming ? Theme.color.txIncoming : Theme.color.neutral9
-                    subtitle: root.actionLabel + (root.transactionData.timestamp
-                        ? " · " + LocaleFormat.formatShortDateTime(new Date(root.transactionData.timestamp * 1000)) : "")
+                    subtitle: root.actionLabel + (detailsObject.timestampKnown
+                        ? " · " + LocaleFormat.formatShortDateTime(new Date(detailsObject.timestamp * 1000)) : "")
                     iconComponent: ActivityIcon {
                         objectName: "transactionDetailIcon"
                         iconSize: 48
-                        activityType: root.transactionData.activityType === undefined ? TransactionActivityModel.Other : root.transactionData.activityType
+                        activityType: detailsObject.activityType
                         incoming: root.incoming
                         pending: root.statusKnown && root.depth === 0
                         inactive: root.inactive
@@ -221,7 +219,7 @@ Page {
                     tone: ToastBanner.Error
                     text: root.detailsError
                     actionText: qsTr("Try again")
-                    onActionTriggered: if (root.activityModel && root.txid.length > 0) root.activityModel.requestTransactionDetails(root.txid)
+                    onActionTriggered: root.retryDetails()
                 }
                 InfoBanner {
                     objectName: "speedUpBanner"
@@ -245,9 +243,9 @@ Page {
                 }
                 InfoBanner {
                     objectName: "transactionMaturityBanner"
-                    visible: !root.inactive && root.transactionData.blocksToMaturity > 0
+                    visible: !root.inactive && detailsObject.blocksToMaturity > 0
                     Layout.fillWidth: true
-                    message: qsTr("This mining reward will be spendable after %1 more blocks.").arg(root.transactionData.blocksToMaturity || 0)
+                    message: qsTr("This mining reward will be spendable after %1 more blocks.").arg(detailsObject.blocksToMaturity)
                 }
 
                 TransactionFlow {
@@ -273,7 +271,28 @@ Page {
                     visible: root.detailsExpanded
                     Layout.fillWidth: true
                     hidesAmounts: true
-                    details: root.transactionData
+                    txid: root.txid
+                    timestampKnown: detailsObject.timestampKnown
+                    timestamp: detailsObject.timestamp
+                    feeKnown: detailsObject.feeKnown
+                    feeSat: detailsObject.feeSat
+                    feeRateKnown: detailsObject.feeRateKnown
+                    feeRateSatPerVb: detailsObject.feeRateSatPerVb
+                    statusKnown: root.statusKnown
+                    blockHeightKnown: detailsObject.blockHeightKnown
+                    blockHeight: detailsObject.blockHeight
+                    depth: root.depth
+                    size: detailsObject.size
+                    virtualSize: detailsObject.virtualSize
+                    weight: detailsObject.weight
+                    versionKnown: detailsObject.versionKnown
+                    version: detailsObject.version
+                    lockTimeKnown: detailsObject.lockTimeKnown
+                    lockTime: detailsObject.lockTime
+                    signalsRbfKnown: detailsObject.signalsRbfKnown
+                    signalsRbf: detailsObject.signalsRbf
+                    coinbase: detailsObject.coinbase
+                    rawTransaction: detailsObject.rawTransaction
                 }
             }
         }
@@ -288,6 +307,7 @@ Page {
             speedUpComplete.txid = speedUpOverlay.newTxid
             speedUpComplete.open()
         }
+        onBumpFailed: detailsObject.refreshBumpEligibility()
     }
 
     SpeedUpComplete {

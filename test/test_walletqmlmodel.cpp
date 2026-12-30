@@ -3505,7 +3505,7 @@ void WalletQmlModelTests::reconciliationBatchesActivityRebuilds()
     QVERIFY(executor.pending() > 0);
     QCOMPARE(activity->requestCount(), REQUEST_COUNT);
     QVERIFY(activity->paymentRequestUri(QStringLiteral("1")).isEmpty());
-    QSignalSpy rebuilt{activity, &TransactionActivityModel::transactionDetailsChanged};
+    QSignalSpy rebuilt{activity, &TransactionActivityModel::detailSourceUpdated};
     executor.drainWithGui();
     QVERIFY(!model.receiveRequestReconciliationPending());
     QVERIFY(model.receiveRequests()->entryById(QStringLiteral("1"))->payment_received);
@@ -6092,6 +6092,8 @@ void WalletQmlModelTests::rebroadcastFeedbackQueuePreservesErrorsUntilDismissedA
     executor.drain();
     QCoreApplication::processEvents();
     QVERIFY(!model.hasRebroadcastFeedback());
+    QSignalSpy feedback_changed{&model, &WalletQmlModel::rebroadcastFeedbackChanged};
+    QSignalSpy feedback_presented{&model, &WalletQmlModel::rebroadcastFeedbackPresented};
 
     // 1. Error stays active when later results arrive; queued errors take priority over
     // transient successes so repeated successes cannot postpone an error.
@@ -6116,31 +6118,30 @@ void WalletQmlModelTests::rebroadcastFeedbackQueuePreservesErrorsUntilDismissedA
     QVERIFY(model.rebroadcastFeedbackIsError());
     QCOMPARE(model.rebroadcastFeedbackTxid(), txid_a);
     QCOMPARE(model.rebroadcastFeedbackError(), QStringLiteral("Mempool full"));
+    QCOMPARE(feedback_presented.count(), 1);
+    QCOMPARE(feedback_changed.count(), 1);
 
-    const int seq_before_dismiss = model.rebroadcastFeedbackSequence();
     model.dismissRebroadcastFeedback();
     QVERIFY(model.hasRebroadcastFeedback());
     QVERIFY(model.rebroadcastFeedbackIsError());
     QCOMPARE(model.rebroadcastFeedbackTxid(), txid_c);
     QCOMPARE(model.rebroadcastFeedbackError(), QStringLiteral("Missing inputs"));
-    QVERIFY(model.rebroadcastFeedbackSequence() > seq_before_dismiss);
+    QCOMPARE(feedback_presented.count(), 2);
 
-    const int seq_before_second_dismiss = model.rebroadcastFeedbackSequence();
     model.dismissRebroadcastFeedback();
     QVERIFY(model.hasRebroadcastFeedback());
     QVERIFY(!model.rebroadcastFeedbackIsError());
     QCOMPARE(model.rebroadcastFeedbackTxid(), txid_d);
     QCOMPARE(model.rebroadcastFeedbackError(), QString{});
-    QVERIFY(model.rebroadcastFeedbackSequence() > seq_before_second_dismiss);
+    QCOMPARE(feedback_presented.count(), 3);
 
-    // 2. Repeated success replaces the transient success and bumps sequence; error replaces success immediately.
-    const int seq_after_first_success = model.rebroadcastFeedbackSequence();
+    // 2. Repeated success replaces the transient success and emits presented; error replaces success immediately.
     model.rebroadcastTransaction(txid_b);
     executor.drain();
     QCoreApplication::processEvents();
     QVERIFY(model.hasRebroadcastFeedback());
     QVERIFY(!model.rebroadcastFeedbackIsError());
-    QVERIFY(model.rebroadcastFeedbackSequence() > seq_after_first_success);
+    QCOMPARE(feedback_presented.count(), 4);
 
     model.rebroadcastTransaction(txid_a);
     executor.drain();
@@ -6149,12 +6150,16 @@ void WalletQmlModelTests::rebroadcastFeedbackQueuePreservesErrorsUntilDismissedA
     QVERIFY(model.rebroadcastFeedbackIsError());
     QCOMPARE(model.rebroadcastFeedbackTxid(), txid_a);
     QCOMPARE(model.rebroadcastFeedbackError(), QStringLiteral("Mempool full"));
+    QCOMPARE(feedback_presented.count(), 5);
 
-    // 3. Wallet unload clears active and queued feedback.
+    // 3. Wallet unload clears active and queued feedback without presenting another notice.
+    const int changed_before_unload = feedback_changed.count();
     QVERIFY(static_cast<bool>(unload_cb));
     unload_cb();
     QCoreApplication::processEvents();
     QVERIFY(!model.hasRebroadcastFeedback());
+    QCOMPARE(feedback_presented.count(), 5);
+    QVERIFY(feedback_changed.count() > changed_before_unload);
 
     model.beginShutdown();
     executor.drain();

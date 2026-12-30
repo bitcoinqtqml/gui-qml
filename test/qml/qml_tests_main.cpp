@@ -60,6 +60,7 @@
 #include <qml/datelocale.h>
 #include <qml/filepaths.h>
 #include <qml/models/globalpreferences.h>
+#include <qml/models/transactionactivitydetails.h>
 #include <qml/localeformat.h>
 #include <qml/motionpreference.h>
 #include <qml/controllers/paymenturicontroller.h>
@@ -2552,7 +2553,6 @@ private:
     Q_PROPERTY(QString rebroadcastFeedbackTxid READ rebroadcastFeedbackTxid NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(QString rebroadcastFeedbackError READ rebroadcastFeedbackError NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(bool rebroadcastFeedbackIsError READ rebroadcastFeedbackIsError NOTIFY rebroadcastFeedbackChanged)
-    Q_PROPERTY(int rebroadcastFeedbackSequence READ rebroadcastFeedbackSequence NOTIFY rebroadcastFeedbackChanged)
 
 public:
     enum class KeyScheme {
@@ -3205,25 +3205,24 @@ public:
     bool m_defer_rebroadcast{false};
     QStringList m_pending_rebroadcast_txids;
     QQueue<MockRebroadcastNotice> m_rebroadcast_feedback;
-    int m_rebroadcast_feedback_sequence{0};
     QStringList pendingRebroadcastTxids() const { return m_pending_rebroadcast_txids; }
     bool hasRebroadcastFeedback() const { return !m_rebroadcast_feedback.isEmpty(); }
     QString rebroadcastFeedbackTxid() const { return m_rebroadcast_feedback.isEmpty() ? QString{} : m_rebroadcast_feedback.head().txid; }
     QString rebroadcastFeedbackError() const { return m_rebroadcast_feedback.isEmpty() ? QString{} : m_rebroadcast_feedback.head().error; }
     bool rebroadcastFeedbackIsError() const { return !m_rebroadcast_feedback.isEmpty() && m_rebroadcast_feedback.head().isError(); }
-    int rebroadcastFeedbackSequence() const { return m_rebroadcast_feedback_sequence; }
     Q_INVOKABLE void dismissRebroadcastFeedback()
     {
         if (m_rebroadcast_feedback.isEmpty()) return;
         m_rebroadcast_feedback.dequeue();
-        ++m_rebroadcast_feedback_sequence;
         Q_EMIT rebroadcastFeedbackChanged();
+        if (!m_rebroadcast_feedback.isEmpty()) {
+            Q_EMIT rebroadcastFeedbackPresented();
+        }
     }
     Q_INVOKABLE void clearRebroadcastFeedback()
     {
         if (m_rebroadcast_feedback.isEmpty()) return;
         m_rebroadcast_feedback.clear();
-        ++m_rebroadcast_feedback_sequence;
         Q_EMIT rebroadcastFeedbackChanged();
     }
     Q_INVOKABLE void resetRebroadcastState()
@@ -3248,8 +3247,8 @@ public:
         MockRebroadcastNotice notice{txid, error};
         if (m_rebroadcast_feedback.isEmpty()) {
             m_rebroadcast_feedback.enqueue(std::move(notice));
-            ++m_rebroadcast_feedback_sequence;
             Q_EMIT rebroadcastFeedbackChanged();
+            Q_EMIT rebroadcastFeedbackPresented();
         } else if (m_rebroadcast_feedback.head().isError()) {
             if (notice.isError()) {
                 const auto insert_index = !m_rebroadcast_feedback.last().isError()
@@ -3263,8 +3262,8 @@ public:
             }
         } else {
             m_rebroadcast_feedback.head() = std::move(notice);
-            ++m_rebroadcast_feedback_sequence;
             Q_EMIT rebroadcastFeedbackChanged();
+            Q_EMIT rebroadcastFeedbackPresented();
         }
         Q_EMIT transactionRebroadcastFinished(txid, error);
     }
@@ -3345,6 +3344,7 @@ Q_SIGNALS:
     void rebroadcastTransactionCallsChanged();
     void pendingRebroadcastTxidsChanged();
     void rebroadcastFeedbackChanged();
+    void rebroadcastFeedbackPresented();
     void transactionRebroadcastFinished(const QString& txid, const QString& error);
     void walletUnloaded();
     void historyRecoveryChanged();
@@ -5556,6 +5556,7 @@ class MockBumpTransactionModel : public QObject
     Q_PROPERTY(QString oldTxid MEMBER m_old_txid NOTIFY resultChanged)
     Q_PROPERTY(QString newTxid MEMBER m_new_txid NOTIFY resultChanged)
     Q_PROPERTY(QString errorText MEMBER m_error_text NOTIFY resultChanged)
+    Q_PROPERTY(QString prepareError MEMBER m_prepare_error NOTIFY resultChanged)
     Q_PROPERTY(bool needsUnlock MEMBER m_needs_unlock NOTIFY needsUnlockChanged)
 
 public:
@@ -5586,6 +5587,12 @@ public:
     {
         Q_UNUSED(targetBlocks);
         m_old_txid = txid;
+        if (!m_prepare_error.isEmpty()) {
+            m_error_text = m_prepare_error;
+            setState(Failed);
+            Q_EMIT resultChanged();
+            return;
+        }
         m_old_fee = QStringLiteral("0.00000500 BTC");
         m_new_fee = QStringLiteral("0.00001000 BTC");
         m_fee_increase = QStringLiteral("0.00000500 BTC");
@@ -5648,31 +5655,26 @@ private:
     QString m_old_txid;
     QString m_new_txid;
     QString m_error_text;
+    QString m_prepare_error;
     bool m_needs_unlock{false};
     bool m_require_unlock{false};
 };
 
 // Configurable presentation fixture. Transaction interpretation and filtering
 // correctness are covered by the C++ model tests; this supplies their QML roles.
-class MockTransactionActivityModel : public QAbstractListModel
+class MockTransactionActivityModel : public QAbstractListModel, public TransactionActivityDetailsSource
 {
     Q_OBJECT
+    Q_INTERFACES(TransactionActivityDetailsSource)
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
     Q_PROPERTY(bool loading MEMBER m_loading NOTIFY countChanged)
     Q_PROPERTY(QString loadError MEMBER m_load_error NOTIFY countChanged)
-    Q_PROPERTY(QString detailTxid READ detailTxid NOTIFY detailTxidChanged)
-    Q_PROPERTY(DetailStatus detailStatus READ detailStatus NOTIFY detailStatusChanged)
-    Q_PROPERTY(QVariantMap selectedTransactionDetails READ selectedTransactionDetails NOTIFY transactionDetailsChanged)
+    Q_PROPERTY(bool deferDetailLookup MEMBER m_defer_detail_lookup)
 public:
-    enum DetailStatus {
-        DetailNone,
-        DetailLoading,
-        DetailReady,
-        DetailError,
-        DetailMissing,
-        DetailRemoved,
-    };
-    Q_ENUM(DetailStatus)
+    explicit MockTransactionActivityModel(QObject* parent = nullptr)
+        : QAbstractListModel(parent)
+    {
+    }
     enum ActivityType { Send, Receive, Multiple, Consolidation, Split, InternalTransfer, Mined, Other };
     Q_ENUM(ActivityType)
     enum ActionDirection { SendAction, ReceiveAction, InternalAction };
@@ -5709,119 +5711,277 @@ public:
     }
     Q_INVOKABLE void setRows(const QVariantList& rows)
     {
-        const DetailStatus previous_status = m_detail_status;
         beginResetModel();
         m_rows = rows;
         endResetModel();
-        if (!m_requested_txid.isEmpty()) {
-            const bool present = !rowForTxid(m_requested_txid).isEmpty();
-            if (present) {
-                m_detail_was_present = true;
-                m_detail_missing = false;
-                m_details_loading = false;
-                m_detail_error.clear();
-            } else if (m_detail_was_present) {
-                m_detail_missing = true;
-                m_details_loading = false;
-                m_detail_error.clear();
-            }
-        }
-        m_detail_status = computeDetailStatus();
         Q_EMIT countChanged();
-        if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
-        Q_EMIT transactionDetailsChanged();
+        Q_EMIT detailSourceUpdated({}, true, true);
     }
     Q_INVOKABLE void reload() {}
-    QString detailTxid() const { return m_requested_txid; }
-    DetailStatus detailStatus() const { return m_detail_status; }
-    QVariantMap selectedTransactionDetails() const
+    Q_INVOKABLE void trackDetailInstance(QObject* detail)
     {
-        return m_requested_txid.isEmpty() ? QVariantMap{} : buildTransactionDetails(m_requested_txid, true);
-    }
-    Q_INVOKABLE void clearTransactionDetails()
-    {
-        ++m_clear_details_calls;
-        if (m_requested_txid.isEmpty() && m_detail_status == DetailNone) return;
-        const DetailStatus previous_status = m_detail_status;
-        m_requested_txid.clear();
-        m_detail_was_present = false;
-        m_details_loading = false;
-        m_detail_missing = false;
-        m_detail_error.clear();
-        m_detail_status = DetailNone;
-        m_request_history.append(QString{});
-        Q_EMIT detailTxidChanged();
-        if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
-        Q_EMIT transactionDetailsChanged();
-    }
-    Q_INVOKABLE void requestTransactionDetails(const QString& txid)
-    {
-        if (txid.isEmpty()) {
-            clearTransactionDetails();
-            return;
+        if (detail && !m_tracked_details.contains(detail)) {
+            m_tracked_details.append(detail);
         }
-        const DetailStatus previous_status = m_detail_status;
-        const bool changed = (m_requested_txid != txid);
-        const bool present = !rowForTxid(txid).isEmpty();
-        if (changed) {
-            m_detail_was_present = present;
-        } else {
-            m_detail_was_present = m_detail_was_present || present;
-        }
-        m_requested_txid = txid;
-        m_detail_missing = false;
-        m_detail_error.clear();
-        m_details_loading = !present;
-        m_request_history.append(txid);
-        m_detail_status = computeDetailStatus();
-        if (changed) Q_EMIT detailTxidChanged();
-        if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
-        Q_EMIT transactionDetailsChanged();
     }
+    Q_INVOKABLE void resetTrackedDetailInstances() { m_tracked_details.clear(); }
+    Q_INVOKABLE int trackedLiveDetailCount() const
+    {
+        int count = 0;
+        for (const auto& obj : m_tracked_details) {
+            if (obj) ++count;
+        }
+        return count;
+    }
+    Q_INVOKABLE int pendingDetailLookupCount() const
+    {
+        int count = 0;
+        for (const auto& entry : m_pending_lookups) {
+            if (entry.cancelled && !*entry.cancelled) ++count;
+        }
+        return count;
+    }
+    Q_INVOKABLE void resetStopped() { m_stopped = false; }
+    Q_INVOKABLE void setCanBumpWithoutRowChange(const QString& txid, bool can_bump)
+    {
+        for (int i = 0; i < m_rows.size(); ++i) {
+            QVariantMap row = m_rows.at(i).toMap();
+            if (row.value(QStringLiteral("txid")).toString() == txid
+                && !row.value(QStringLiteral("isPendingRequest")).toBool()) {
+                row.insert(QStringLiteral("canBump"), can_bump);
+                m_rows[i] = row;
+                return;
+            }
+        }
+    }
+    Q_INVOKABLE void notifyWalletUnloaded()
+    {
+        m_stopped = true;
+        Q_EMIT detailSourceUpdated({}, true, false);
+    }
+    Q_INVOKABLE void finishPendingDetailLookup(const QString& txid, bool missing = false, const QString& error = {})
+    {
+        QList<PendingLookup> remaining;
+        for (const auto& entry : m_pending_lookups) {
+            if (entry.txid != txid) {
+                remaining.append(entry);
+                continue;
+            }
+            if (!entry.cancelled || *entry.cancelled) continue;
+            TransactionActivityDetailsSource::ResolvedDetail resolved;
+            if (!error.isEmpty()) {
+                resolved.failed = true;
+                resolved.error = error;
+            } else if (missing || rowForTxid(txid).isEmpty()) {
+                resolved.missing = true;
+            } else {
+                const QVariantMap row = rowForTxid(txid);
+                resolved.flow_resolved = true;
+                resolved.flow = row.value(QStringLiteral("flow")).toMap();
+                resolved.raw_transaction = row.value(QStringLiteral("rawTransaction")).toString();
+                resolved.can_bump = row.value(QStringLiteral("canBump")).toBool();
+            }
+            *entry.cancelled = true;
+            if (entry.on_done) entry.on_done(resolved);
+        }
+        m_pending_lookups = std::move(remaining);
+    }
+    Q_INVOKABLE QVariantMap rowDataForTxid(const QString& txid) const { return rowForTxid(txid); }
+
+    bool populateDetailPreview(const QString& txid,
+                               bool& has_row,
+                               QVariantMap& preview_flow,
+                               QVariantMap& row_data) const override
+    {
+        has_row = false;
+        preview_flow.clear();
+        row_data.clear();
+        const QVariantMap row = rowForTxid(txid);
+        if (row.isEmpty()) return false;
+        has_row = true;
+        row_data = row;
+        preview_flow = row.value(QStringLiteral("flow")).toMap();
+        return true;
+    }
+    TransactionActivityDetails::Data buildDetailData(
+        const QString& txid,
+        const QVariantMap& row_data,
+        const QVariantMap& base_flow,
+        const QMap<QString, QString>&,
+        bool flow_resolved,
+        const QString& raw_transaction,
+        bool can_bump) const override
+    {
+        const auto is_known = [](const QVariant& value) { return value.isValid() && !value.isNull(); };
+        TransactionActivityDetails::Data data;
+        data.txid = txid;
+        if (row_data.isEmpty()) return data;
+        data.has_details = true;
+        data.amount = row_data.value(QStringLiteral("amount")).toString();
+        const QVariant timestamp_value = row_data.value(QStringLiteral("timestamp"));
+        data.timestamp_known = is_known(timestamp_value);
+        data.timestamp = data.timestamp_known ? timestamp_value.toLongLong() : 0;
+        data.activity_type = row_data.value(QStringLiteral("activityType")).toInt();
+        data.status = row_data.value(QStringLiteral("status")).toInt();
+        data.depth = row_data.value(QStringLiteral("depth")).toInt();
+        data.blocks_to_maturity = row_data.value(QStringLiteral("blocksToMaturity")).toInt();
+        const QVariant block_height_value = row_data.value(QStringLiteral("blockHeight"));
+        data.block_height_known = is_known(block_height_value);
+        data.block_height = data.block_height_known ? block_height_value.toInt() : 0;
+        data.status_known = row_data.contains(QStringLiteral("statusKnown"))
+            ? row_data.value(QStringLiteral("statusKnown")).toBool() : true;
+        data.is_inactive = row_data.value(QStringLiteral("isInactive")).toBool();
+        data.net_amount_sat = row_data.value(QStringLiteral("netAmountSat")).toLongLong();
+        data.replaced_by_txid = row_data.value(QStringLiteral("replacedByTxid")).toString();
+        data.can_bump = flow_resolved ? can_bump : row_data.value(QStringLiteral("canBump")).toBool();
+        data.can_rebroadcast = row_data.value(QStringLiteral("canRebroadcast")).toBool();
+        data.fee_known = row_data.value(QStringLiteral("feeKnown")).toBool();
+        data.fee_sat = data.fee_known ? row_data.value(QStringLiteral("feeSat")).toLongLong() : 0;
+        const QVariant fee_rate_value = row_data.value(QStringLiteral("feeRateSatPerVb"));
+        data.fee_rate_known = is_known(fee_rate_value);
+        data.fee_rate_sat_per_vb = data.fee_rate_known ? fee_rate_value.toDouble() : 0.0;
+        data.size = is_known(row_data.value(QStringLiteral("size"))) ? row_data.value(QStringLiteral("size")).toLongLong() : 0;
+        data.virtual_size = is_known(row_data.value(QStringLiteral("virtualSize"))) ? row_data.value(QStringLiteral("virtualSize")).toLongLong() : 0;
+        data.weight = is_known(row_data.value(QStringLiteral("weight"))) ? row_data.value(QStringLiteral("weight")).toLongLong() : 0;
+        const QVariant version_value = row_data.value(QStringLiteral("version"));
+        data.version_known = is_known(version_value);
+        data.version = data.version_known ? version_value.toLongLong() : 0;
+        const QVariant lock_time_value = row_data.value(QStringLiteral("lockTime"));
+        data.lock_time_known = is_known(lock_time_value);
+        data.lock_time = data.lock_time_known ? lock_time_value.toLongLong() : 0;
+        const QVariant signals_rbf_value = row_data.value(QStringLiteral("signalsRbf"));
+        data.signals_rbf_known = is_known(signals_rbf_value);
+        data.signals_rbf = data.signals_rbf_known && signals_rbf_value.toBool();
+        data.raw_transaction = flow_resolved ? raw_transaction : row_data.value(QStringLiteral("rawTransaction")).toString();
+        data.flow = base_flow;
+        data.coinbase = data.flow.value(QStringLiteral("coinbase")).toBool();
+        return data;
+    }
+    bool detailSourceStopped() const override { return m_stopped; }
+    QString detailSourceLoadError() const override { return m_load_error; }
+    std::unique_ptr<DetailTask> createDetailTask() override
+    {
+        class MockDetailTask final : public DetailTask
+        {
+        public:
+            explicit MockDetailTask(MockTransactionActivityModel* model)
+                : m_model(model)
+            {
+            }
+            ~MockDetailTask() override { cancel(); }
+
+            bool resolve(const QString& txid,
+                         std::function<void(const ResolvedDetail&)> on_done) override
+            {
+                cancel();
+                if (!m_model || m_model->m_stopped || txid.isEmpty()) return false;
+                ++m_model->m_detail_resolve_calls;
+                const QVariantMap row = m_model->rowForTxid(txid);
+                if (m_model->m_defer_detail_lookup
+                    || (row.contains(QStringLiteral("detailsLoading")) && row.value(QStringLiteral("detailsLoading")).toBool())) {
+                    m_cancelled = std::make_shared<bool>(false);
+                    QList<PendingLookup> live;
+                    for (auto& entry : m_model->m_pending_lookups) {
+                        if (entry.cancelled && !*entry.cancelled) live.append(std::move(entry));
+                    }
+                    live.append({txid, m_cancelled, std::move(on_done)});
+                    m_model->m_pending_lookups = std::move(live);
+                    return true;
+                }
+                ResolvedDetail resolved;
+                if (!m_model->m_detail_error.isEmpty()) {
+                    resolved.failed = true;
+                    resolved.error = m_model->m_detail_error;
+                } else if (m_model->m_detail_missing || row.isEmpty()) {
+                    resolved.missing = true;
+                } else if (row.contains(QStringLiteral("detailsError")) && !row.value(QStringLiteral("detailsError")).toString().isEmpty()) {
+                    resolved.failed = true;
+                    resolved.error = row.value(QStringLiteral("detailsError")).toString();
+                } else {
+                    resolved.flow_resolved = true;
+                    resolved.flow = row.value(QStringLiteral("flow")).toMap();
+                    resolved.raw_transaction = row.value(QStringLiteral("rawTransaction")).toString();
+                    resolved.can_bump = row.value(QStringLiteral("canBump")).toBool();
+                }
+                if (on_done) on_done(resolved);
+                return true;
+            }
+
+            bool checkBumpEligibility(const QString& txid,
+                                      std::function<void(bool can_bump)> on_done) override
+            {
+                if (!m_model || m_model->m_stopped || txid.isEmpty()) return false;
+                ++m_model->m_bump_check_calls;
+                const QVariantMap row = m_model->rowForTxid(txid);
+                if (row.isEmpty()) return false;
+                if (on_done) on_done(row.value(QStringLiteral("canBump")).toBool());
+                return true;
+            }
+
+            void cancel() override
+            {
+                if (m_cancelled) {
+                    *m_cancelled = true;
+                    m_cancelled.reset();
+                }
+            }
+
+        private:
+            QPointer<MockTransactionActivityModel> m_model;
+            std::shared_ptr<bool> m_cancelled;
+        };
+
+        if (m_stopped) return nullptr;
+        return std::make_unique<MockDetailTask>(this);
+    }
+    QMetaObject::Connection observeDetailSource(
+        TransactionActivityDetails* observer,
+        std::function<void(const QSet<QString>& changed_txids, bool reload_all, bool resolve_details)> on_changed) override
+    {
+        return connect(this, &MockTransactionActivityModel::detailSourceUpdated, observer, std::move(on_changed));
+    }
+
     Q_INVOKABLE void finishDetailLookupMissing()
     {
-        if (m_requested_txid.isEmpty()) return;
-        const DetailStatus previous_status = m_detail_status;
-        m_details_loading = false;
-        m_detail_missing = true;
-        m_detail_error.clear();
-        m_detail_status = computeDetailStatus();
-        if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
-        Q_EMIT transactionDetailsChanged();
+        const auto pending = std::exchange(m_pending_lookups, {});
+        for (const auto& entry : pending) {
+            if (!entry.cancelled || *entry.cancelled) continue;
+            TransactionActivityDetailsSource::ResolvedDetail resolved;
+            resolved.missing = true;
+            *entry.cancelled = true;
+            if (entry.on_done) entry.on_done(resolved);
+        }
     }
     Q_INVOKABLE void finishDetailLookupError(const QString& error)
     {
-        if (m_requested_txid.isEmpty()) return;
-        const DetailStatus previous_status = m_detail_status;
-        m_details_loading = false;
-        m_detail_missing = false;
-        m_detail_error = error;
-        m_detail_status = computeDetailStatus();
-        if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
-        Q_EMIT transactionDetailsChanged();
+        const auto pending = std::exchange(m_pending_lookups, {});
+        for (const auto& entry : pending) {
+            if (!entry.cancelled || *entry.cancelled) continue;
+            TransactionActivityDetailsSource::ResolvedDetail resolved;
+            resolved.failed = true;
+            resolved.error = error;
+            *entry.cancelled = true;
+            if (entry.on_done) entry.on_done(resolved);
+        }
     }
-    Q_INVOKABLE QString requestedTransaction() const { return m_requested_txid; }
-    Q_INVOKABLE QStringList detailRequestHistory() const { return m_request_history; }
-    Q_INVOKABLE int clearDetailsCalls() const { return m_clear_details_calls; }
-    Q_INVOKABLE int detailLookupCalls() const { return m_detail_lookup_calls; }
-    Q_INVOKABLE void resetDetailLookupCalls() { m_detail_lookup_calls = 0; }
+    Q_INVOKABLE int detailResolveCalls() const { return m_detail_resolve_calls; }
+    Q_INVOKABLE int bumpCheckCalls() const { return m_bump_check_calls; }
+    Q_INVOKABLE void resetDetailLookupCalls()
+    {
+        m_detail_resolve_calls = 0;
+        m_bump_check_calls = 0;
+    }
     Q_INVOKABLE void resetDetailRequests()
     {
-        const bool had_txid = !m_requested_txid.isEmpty();
-        const DetailStatus previous_status = m_detail_status;
-        m_requested_txid.clear();
-        m_detail_was_present = false;
-        m_details_loading = false;
         m_detail_missing = false;
         m_detail_error.clear();
-        m_detail_status = DetailNone;
-        m_request_history.clear();
-        m_clear_details_calls = 0;
-        m_detail_lookup_calls = 0;
-        if (had_txid) Q_EMIT detailTxidChanged();
-        if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
+        m_defer_detail_lookup = false;
+        m_stopped = false;
+        m_pending_lookups.clear();
+        m_detail_resolve_calls = 0;
+        m_bump_check_calls = 0;
     }
-    Q_INVOKABLE QString rawTransaction(const QString& txid) const { return buildTransactionDetails(txid, false).value("rawTransaction").toString(); }
+    Q_INVOKABLE QString rawTransaction(const QString& txid) const { return rowForTxid(txid).value("rawTransaction").toString(); }
     Q_INVOKABLE bool hasTransaction(const QString& txid) const
     {
         ++m_menu_lookup_calls;
@@ -5849,16 +6009,9 @@ public:
         for (const auto& row : m_rows) if (row.toMap().value("requestId").toString() == request_id) return row.toMap().value("uri").toString();
         return {};
     }
-    Q_INVOKABLE QVariantMap transactionDetails(const QString& txid, bool include_flow = false) const
-    {
-        ++m_detail_lookup_calls;
-        return buildTransactionDetails(txid, include_flow);
-    }
 Q_SIGNALS:
     void countChanged();
-    void detailTxidChanged();
-    void detailStatusChanged();
-    void transactionDetailsChanged();
+    void detailSourceUpdated(const QSet<QString>& changed_txids, bool reload_all, bool resolve_details);
 private:
     QVariantMap rowForTxid(const QString& txid) const
     {
@@ -5872,57 +6025,22 @@ private:
         }
         return {};
     }
-    DetailStatus computeDetailStatus() const
-    {
-        if (m_requested_txid.isEmpty()) return DetailNone;
-        if (m_detail_missing) return m_detail_was_present ? DetailRemoved : DetailMissing;
-        const QVariantMap row = rowForTxid(m_requested_txid);
-        const bool loading = row.contains(QStringLiteral("detailsLoading"))
-            ? row.value(QStringLiteral("detailsLoading")).toBool() : m_details_loading;
-        const QString error = row.contains(QStringLiteral("detailsError"))
-            ? row.value(QStringLiteral("detailsError")).toString() : m_detail_error;
-        if (!error.isEmpty() && !loading) return DetailError;
-        return m_detail_was_present ? DetailReady : DetailLoading;
-    }
-    QVariantMap buildTransactionDetails(const QString& txid, bool include_flow) const
-    {
-        if (txid.isEmpty()) return {};
-        const QVariantMap row = rowForTxid(txid);
-        if (!row.isEmpty()) {
-            QVariantMap result = row;
-            if (include_flow && txid == m_requested_txid) {
-                if (!result.contains(QStringLiteral("detailsLoading"))) {
-                    result.insert(QStringLiteral("detailsLoading"), m_details_loading);
-                }
-                if (!result.contains(QStringLiteral("detailsError"))) {
-                    result.insert(QStringLiteral("detailsError"),
-                        m_detail_missing ? tr("This transaction is no longer available.") : m_detail_error);
-                }
-            }
-            return result;
-        }
-        if (include_flow && txid == m_requested_txid) {
-            return {
-                {QStringLiteral("txid"), txid},
-                {QStringLiteral("detailsLoading"), m_details_loading},
-                {QStringLiteral("detailsError"),
-                    m_detail_missing ? tr("This transaction is no longer available.") : m_detail_error},
-            };
-        }
-        return {};
-    }
+    struct PendingLookup {
+        QString txid;
+        std::shared_ptr<bool> cancelled;
+        std::function<void(const ResolvedDetail&)> on_done;
+    };
+    QList<PendingLookup> m_pending_lookups;
+    QList<QPointer<QObject>> m_tracked_details;
+    bool m_defer_detail_lookup{false};
+    bool m_stopped{false};
     QVariantList m_rows;
     bool m_loading{false};
     QString m_load_error;
-    QString m_requested_txid;
-    bool m_detail_was_present{false};
-    bool m_details_loading{false};
     bool m_detail_missing{false};
     QString m_detail_error;
-    DetailStatus m_detail_status{DetailNone};
-    QStringList m_request_history;
-    int m_clear_details_calls{0};
-    mutable int m_detail_lookup_calls{0};
+    int m_detail_resolve_calls{0};
+    int m_bump_check_calls{0};
     mutable int m_menu_lookup_calls{0};
 };
 
@@ -7333,6 +7451,7 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
         qmlRegisterType<MockBitcoinAddress>("org.bitcoincore.qt", 1, 0, "BitcoinAddress");
         qmlRegisterType<MockActivityFilterProxyModel>("org.bitcoincore.qt", 1, 0, "ActivityFilterProxyModel");
         qmlRegisterUncreatableType<MockTransactionActivityModel>("org.bitcoincore.qt", 1, 0, "TransactionActivityModel", "Test fixture");
+        qmlRegisterType<TransactionActivityDetails>("org.bitcoincore.qt", 1, 0, "TransactionActivityDetails");
         qmlRegisterUncreatableType<MockAddressListModel>("org.bitcoincore.qt", 1, 0, "AddressListModel", "Test stub type");
         qmlRegisterUncreatableType<MockCoreSettingsModel>("org.bitcoincore.qt", 1, 0, "CoreSettingsModel", "Test stub type");
         qmlRegisterUncreatableType<MockCoreSettingEntryModel>("org.bitcoincore.qt", 1, 0, "CoreSettingEntryModel", "Test stub type");

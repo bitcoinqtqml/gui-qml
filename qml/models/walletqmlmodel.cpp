@@ -3726,15 +3726,16 @@ void WalletQmlModel::dismissRebroadcastFeedback()
 {
     if (m_rebroadcast_feedback.empty()) return;
     m_rebroadcast_feedback.pop_front();
-    ++m_rebroadcast_feedback_sequence;
     Q_EMIT rebroadcastFeedbackChanged();
+    if (!m_rebroadcast_feedback.empty()) {
+        Q_EMIT rebroadcastFeedbackPresented();
+    }
 }
 
 void WalletQmlModel::clearRebroadcastFeedback()
 {
     if (m_rebroadcast_feedback.empty()) return;
     m_rebroadcast_feedback.clear();
-    ++m_rebroadcast_feedback_sequence;
     Q_EMIT rebroadcastFeedbackChanged();
 }
 
@@ -3746,8 +3747,8 @@ void WalletQmlModel::finishRebroadcastTransaction(const QString& txid, const QSt
     RebroadcastNotice notice{txid, error};
     if (m_rebroadcast_feedback.empty()) {
         m_rebroadcast_feedback.push_back(std::move(notice));
-        ++m_rebroadcast_feedback_sequence;
         Q_EMIT rebroadcastFeedbackChanged();
+        Q_EMIT rebroadcastFeedbackPresented();
     } else if (m_rebroadcast_feedback.front().isError()) {
         // Keep an active error visible until explicitly dismissed. Keep queued
         // errors in FIFO order ahead of at most one trailing transient success
@@ -3766,8 +3767,8 @@ void WalletQmlModel::finishRebroadcastTransaction(const QString& txid, const QSt
         // Active notice is a transient success; by invariant no errors are queued
         // behind it, so a newer result replaces it directly.
         m_rebroadcast_feedback.front() = std::move(notice);
-        ++m_rebroadcast_feedback_sequence;
         Q_EMIT rebroadcastFeedbackChanged();
+        Q_EMIT rebroadcastFeedbackPresented();
     }
     Q_EMIT transactionRebroadcastFinished(txid, error);
 }

@@ -14,8 +14,6 @@ PageStack {
     property WalletQmlModel wallet: null
     readonly property TransactionActivityModel activityModel: wallet ? wallet.transactionActivityModel : null
     readonly property TransactionDetail currentDetail: stackView.currentItem as TransactionDetail
-    property WalletQmlModel boundWallet: null
-    property bool hadDetailOpen: false
     property bool transitioningDetail: false
 
     signal repeatPaymentRequestRequested(WalletQmlModel requestWallet, string requestId)
@@ -39,8 +37,6 @@ PageStack {
 
     function prepareTransactionDetail(txid, outputIndex) {
         const targetOutput = outputIndex === undefined ? -1 : outputIndex
-        stackView.activityModel.requestTransactionDetails(txid)
-        if (stackView.activityModel.detailTxid !== txid) return null
         return {
             wallet: stackView.wallet,
             transactionId: txid,
@@ -77,18 +73,14 @@ PageStack {
         }
         if (previousDetail.txid === txid) {
             previousDetail.outputIndex = targetOutput
-            if (stackView.activityModel.detailTxid !== txid || previousDetail.detailsError.length > 0) {
-                stackView.activityModel.requestTransactionDetails(txid)
+            if (previousDetail.detailsError.length > 0) {
+                previousDetail.retryDetails()
             }
             return
         }
         stackView.transitioningDetail = true
         try {
             const detailProps = stackView.prepareTransactionDetail(txid, targetOutput)
-            if (!detailProps) {
-                stackView.activityModel.requestTransactionDetails(previousDetail.txid)
-                return
-            }
             // Remove the old detail and insert the new one in the same stack
             // position, without briefly revealing the list or sliding pages.
             stackView.replace(previousDetail, transactionDetailComponent, detailProps, StackView.ReplaceTransition)
@@ -104,9 +96,6 @@ PageStack {
             if (stackView.depth > 1) {
                 stackView.pop(null)
             }
-            if (stackView.activityModel) {
-                stackView.activityModel.clearTransactionDetails()
-            }
         } finally {
             stackView.transitioningDetail = false
         }
@@ -120,23 +109,9 @@ PageStack {
         }
     }
 
-    onCurrentDetailChanged: {
-        const hasDetail = stackView.currentDetail !== null
-        if (stackView.hadDetailOpen && !hasDetail && !stackView.transitioningDetail && stackView.activityModel) {
-            stackView.activityModel.clearTransactionDetails()
-        }
-        stackView.hadDetailOpen = hasDetail
-    }
-
     property alias rebroadcastSuccessDismissSeconds: rebroadcastFeedback.successDismissSeconds
 
-    Component.onCompleted: stackView.boundWallet = stackView.wallet
-
     onWalletChanged: {
-        if (stackView.boundWallet && stackView.boundWallet !== stackView.wallet) {
-            stackView.boundWallet.transactionActivityModel.clearTransactionDetails()
-        }
-        stackView.boundWallet = stackView.wallet
         paymentRequestModal.cancelForWalletChange()
         if (stackView.depth > 1) {
             stackView.returnToList()
@@ -150,15 +125,11 @@ PageStack {
         function onRepeatPaymentRequestRequested(requestWallet, requestId) {
             stackView.repeatPaymentRequestRequested(requestWallet, requestId)
         }
-    }
-    Connections {
-        target: stackView.activityModel
         function onDetailStatusChanged() {
             if (stackView.transitioningDetail) return
             const detail = stackView.currentDetail
             if (!detail) return
-            if (stackView.activityModel.detailTxid === detail.txid
-                && stackView.activityModel.detailStatus === TransactionActivityModel.DetailRemoved) {
+            if (detail.detailStatus === TransactionActivityDetails.DetailRemoved) {
                 stackView.returnToList()
             }
         }

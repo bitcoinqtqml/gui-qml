@@ -3,21 +3,21 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
+import org.bitcoincore.qt 1.0
 import "../../controls"
 
 Item {
     id: root
-    property var wallet: null
+    property WalletQmlModel wallet: null
     property bool active: true
     property string currentTxid: ""
     property int successDismissSeconds: 4
 
-    property var _previousWallet: null
+    property WalletQmlModel _previousWallet: null
     readonly property bool hasFeedback: wallet !== null && !!wallet.hasRebroadcastFeedback
     readonly property bool isError: hasFeedback && !!wallet.rebroadcastFeedbackIsError
     readonly property string feedbackTxid: hasFeedback ? wallet.rebroadcastFeedbackTxid : ""
     readonly property string feedbackError: hasFeedback ? wallet.rebroadcastFeedbackError : ""
-    readonly property int feedbackSequence: wallet !== null ? wallet.rebroadcastFeedbackSequence : 0
 
     function shortTxid(txid) {
         return txid.length > 16 ? txid.substring(0, 8) + "…" + txid.slice(-8) : txid
@@ -55,8 +55,11 @@ Item {
         _previousWallet = wallet
     }
 
-    onFeedbackSequenceChanged: {
-        if (root.active && root.hasFeedback) toast.restartDismissTimer()
+    Connections {
+        target: root.wallet
+        function onRebroadcastFeedbackPresented() {
+            if (root.active && root.hasFeedback) toast.restartDismissTimer()
+        }
     }
 
     implicitHeight: toast.implicitHeight

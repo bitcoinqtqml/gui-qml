@@ -406,6 +406,7 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     qmlRegisterType<BitcoinAddress>("org.bitcoincore.qt", 1, 0, "BitcoinAddress");
     qmlRegisterType<ActivityFilterProxyModel>("org.bitcoincore.qt", 1, 0, "ActivityFilterProxyModel");
     qmlRegisterUncreatableType<TransactionActivityModel>("org.bitcoincore.qt", 1, 0, "TransactionActivityModel", "Owned by WalletQmlModel");
+    qmlRegisterType<TransactionActivityDetails>("org.bitcoincore.qt", 1, 0, "TransactionActivityDetails");
     qmlRegisterUncreatableType<AddressListModel>("org.bitcoincore.qt", 1, 0, "AddressListModel", "");
     qmlRegisterUncreatableType<CoreSettingsModel>("org.bitcoincore.qt", 1, 0, "CoreSettingsModel", "Owned by the application");
     qmlRegisterUncreatableType<CoreSettingEntryModel>("org.bitcoincore.qt", 1, 0, "CoreSettingEntryModel", "Owned by CoreSettingsModel");

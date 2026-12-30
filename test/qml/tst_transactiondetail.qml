@@ -55,6 +55,7 @@ TestCase {
         walletManager.setSelectedWalletObject(testWalletModel)
         optionsModel.thirdPartyTransactionUrls = ""
         testTransactionActivityModel.resetDetailRequests()
+        testTransactionActivityModel.setRows([])
         testWalletModel.lastLoadedPaymentRequestDetailId = ""
         testBumpModel.reset()
         transactionSpy.target = null
@@ -81,8 +82,10 @@ TestCase {
     }
 
     function createDetail(data, properties) {
+        const tx = data || transaction()
+        testTransactionActivityModel.setRows(tx.txid ? [tx] : [])
         const page = createTemporaryObject(detailComponent, this,
-            Object.assign({transactionData: data || transaction()}, properties || {}))
+            Object.assign({transactionId: tx.txid || ""}, properties || {}))
         verify(page !== null)
         waitForRendering(page)
         return page
@@ -98,7 +101,10 @@ TestCase {
             outputs: [], outputCount: data.count, inputCount: 1, complete: false, feeKnown: false}
         for (let i = 0; i < data.count; ++i)
             snapshot.flow.outputs.push(entry("output:" + i, 1000, i === 1 ? "wallet" : "external"))
-        const page = createDetail({txid: snapshot.txid, detailsLoading: true})
+        testTransactionActivityModel.setRows([])
+        const page = createTemporaryObject(detailComponent, this, {transactionId: snapshot.txid})
+        verify(page !== null)
+        waitForRendering(page)
         const flow = findChild(page, "transactionDetailFlow")
         let peakOutputs = 0
         flow.outputEntriesChanged.connect(function() { peakOutputs = Math.max(peakOutputs, flow.outputEntries.length) })
@@ -108,14 +114,12 @@ TestCase {
                 amount: String(data.count - 1) + "000 sats"}, snapshot.flow.outputs[1]]
         })})
         testTransactionActivityModel.setRows([preview])
-        page.transactionData = testTransactionActivityModel.transactionDetails(snapshot.txid, true)
         verify(waitForRendering(page))
         compare(flow.outputEntries.length, 3)
         compare(flow.outputEntries[1].id, "output:1")
-        testTransactionActivityModel.setRows([snapshot])
         const start = Date.now()
-        // Exercise QVariantMap/List data crossing the real C++/QML boundary.
-        page.transactionData = testTransactionActivityModel.transactionDetails(snapshot.txid, true)
+        // Exercise typed TransactionActivityDetails updates crossing the real C++/QML boundary.
+        testTransactionActivityModel.setRows([snapshot])
         verify(waitForRendering(page))
         console.log("Received-flow render", data.count, "outputs:", Date.now() - start, "ms; peak visible outputs:", peakOutputs)
         compare(flow.outputEntries.length, 3)
@@ -149,13 +153,13 @@ TestCase {
         compare(transactionSpy.count, 1)
         compare(transactionSpy.signalArguments[0][0], "new-transaction")
         // A historical replacement marker must not override the original if it later confirms.
-        page.transactionData = transaction({depth: 6, isInactive: false, replacedByTxid: "new-transaction", blockHeight: 1234})
+        testTransactionActivityModel.setRows([transaction({depth: 6, isInactive: false, replacedByTxid: "new-transaction", blockHeight: 1234})])
         verify(!findChild(page, "replacedBanner").visible)
         compare(findChild(page, "transactionBlockRow").value, "1234")
-        page.transactionData = transaction({statusKnown: false, canBump: false})
+        testTransactionActivityModel.setRows([transaction({statusKnown: false, canBump: false})])
         compare(findChild(page, "transactionConfirmationPill").text, "Status unavailable")
         verify(!findChild(page, "speedUpBanner").visible)
-        page.transactionData = transaction({status: Transaction.Conflicted, depth: -1, isInactive: true})
+        testTransactionActivityModel.setRows([transaction({status: Transaction.Conflicted, depth: -1, isInactive: true})])
         compare(page.inactiveLabel, "Conflicted")
         compare(findChild(page, "transactionConfirmationPill").text, "0 confirmations")
     }
@@ -171,8 +175,8 @@ TestCase {
         compare(findChild(page, "transactionFeeRateRow").value, "Unavailable")
         verify(findChild(page, "transactionFlowUnknownNotice").visible)
         data.flow.coinbase = true
-        page.transactionData = Object.assign({}, data, {activityType: TransactionActivityModel.Mined,
-            blocksToMaturity: 50, canBump: false})
+        testTransactionActivityModel.setRows([Object.assign({}, data, {activityType: TransactionActivityModel.Mined,
+            blocksToMaturity: 50, canBump: false})])
         compare(findChild(page, "transactionFeeRow").value, "Not applicable")
         verify(findChild(page, "transactionMaturityBanner").visible)
     }
@@ -270,6 +274,24 @@ TestCase {
         findChild(complete.contentItem, "speedUpCompleteDoneButton").clicked()
         tryCompare(complete, "opened", false)
     }
+    function test_fee_bump_rejection_refreshes_eligibility_without_row_change() {
+        const page = createDetail()
+        const banner = findChild(page, "speedUpBanner")
+        verify(banner.visible)
+        testBumpModel.prepareError = "Transaction has descendants and cannot be bumped."
+        try {
+            testTransactionActivityModel.setCanBumpWithoutRowChange(page.txid, false)
+            banner.primaryClicked()
+            const overlay = findChild(page, "speedUpOverlay")
+            tryCompare(overlay, "opened", true)
+            compare(testBumpModel.state, BumpTransactionModel.Failed)
+            tryCompare(banner, "visible", false)
+            mouseClick(findChild(overlay.contentItem, "speedUpCloseButton"))
+            tryCompare(overlay, "visible", false)
+        } finally {
+            testBumpModel.prepareError = ""
+        }
+    }
     function test_full_width_scroll_and_narrow_layout() {
         const page = createDetail(transaction(), {width: 390, height: 650})
         const scroll = findChild(page, "transactionDetailScroll")
@@ -360,7 +382,7 @@ TestCase {
         toggle.clicked()
         verify(!overview.visible && !technical.visible && !section.visible)
         compare(text.text, "")
-        page.transactionData = transaction({rawTransaction: ""})
+        testTransactionActivityModel.setRows([transaction({rawTransaction: ""})])
         toggle.clicked()
         verify(!copy.enabled)
     }
@@ -412,7 +434,7 @@ TestCase {
         const id = findChild(overview, "transactionIdValue")
         compare(id.address, page.txid)
         verify(id.width < findChild(overview, "transactionIdRow").availableWidth)
-        page.transactionData = transaction({size: null, weight: null, version: null, lockTime: null})
+        testTransactionActivityModel.setRows([transaction({size: null, weight: null, version: null, lockTime: null})])
         for (const key of ["Size", "Weight", "Version", "LockTime"]) {
             compare(findChild(details, "transaction" + key + "Row").loadedBodyItem.text, "Unavailable")
         }
@@ -421,7 +443,6 @@ TestCase {
     function test_model_bound_detail_reacts_to_updates_and_emits_back_intent() {
         const snapshot = transaction({depth: 0, amount: "0.00075800 BTC", detailsLoading: true})
         testTransactionActivityModel.setRows([snapshot])
-        testTransactionActivityModel.requestTransactionDetails(snapshot.txid)
 
         const page = createTemporaryObject(detailComponent, this, {
             transactionId: snapshot.txid,
@@ -436,7 +457,7 @@ TestCase {
         compare(page.depth, 0)
         compare(findChild(page, "transactionDetailFlow").selectedEntryId, "output:1")
 
-        // Model refresh updates bound properties declaratively without touching page.transactionData.
+        // Model refresh updates bound properties declaratively via TransactionActivityDetails.
         testTransactionActivityModel.setRows([transaction({
             txid: snapshot.txid,
             depth: 4,

@@ -51,6 +51,7 @@
 #include <qml/models/sendrecipientslistmodel.h>
 #include <qml/models/signverifymessagemodel.h>
 #include <qml/models/transaction.h>
+#include <qml/models/transactionactivitydetails.h>
 #include <qml/models/transactionactivitymodel.h>
 #include <qml/models/walletbackupmodel.h>
 #include <qml/models/walletdescriptorsmodel.h>
@@ -214,6 +215,12 @@ struct TransactionActivityModelForeign {
     QML_FOREIGN(TransactionActivityModel)
     QML_NAMED_ELEMENT(TransactionActivityModel)
     QML_UNCREATABLE("Owned by the application")
+};
+
+struct TransactionActivityDetailsForeign {
+    Q_GADGET
+    QML_FOREIGN(TransactionActivityDetails)
+    QML_NAMED_ELEMENT(TransactionActivityDetails)
 };
 
 struct AddressListModelForeign {
