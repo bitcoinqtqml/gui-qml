@@ -48,6 +48,13 @@ void ClearTransactionInputScripts(CMutableTransaction& tx)
     }
 }
 
+Txid UnsignedTxid(const CTransaction& tx)
+{
+    CMutableTransaction mtx{tx};
+    ClearTransactionInputScripts(mtx);
+    return CTransaction{mtx}.GetHash();
+}
+
 bool CheckCommittedTxAccepted(interfaces::Wallet& wallet, const Txid& txid)
 {
     interfaces::WalletTxStatus status{};
@@ -135,11 +142,10 @@ QVariantMap BuildRawTransactionFlowOnStrand(
 
 } // namespace
 
-WalletPayment::WalletPayment(std::shared_ptr<WalletSession> session, NodeSession* node_session, Form form, QObject* parent)
+WalletPayment::WalletPayment(std::shared_ptr<WalletSession> session, NodeSession* node_session, QObject* parent)
     : QObject(parent)
     , m_session(std::move(session))
     , m_node_session(node_session)
-    , m_form(std::move(form))
     , m_imported_psbt_model(new PsbtQmlModel(m_session, m_node_session, this))
 {
     if (!m_session) return;
@@ -147,7 +153,8 @@ WalletPayment::WalletPayment(std::shared_ptr<WalletSession> session, NodeSession
         return std::make_unique<execution::AsyncTask>(m_session->strand(), execution::SingleFlightPolicy::RejectIfBusy);
     };
     m_send_task = task();
-    m_external_signer_task = task();
+    m_external_signer_task = std::make_unique<execution::AsyncTask>(
+        m_session->strand(), execution::SingleFlightPolicy::CancelPrevious);
     m_psbt_save_task = task();
 }
 
@@ -156,10 +163,28 @@ WalletPayment::~WalletPayment()
     stop();
 }
 
+bool WalletPayment::available() const
+{
+    return m_session && !m_session->isUnloaded() && !m_stopping && m_available;
+}
+
+void WalletPayment::setAvailable(bool available)
+{
+    m_available = available;
+}
+
+void WalletPayment::clearSavedPsbtDraft()
+{
+    m_saved_psbt_draft.reset();
+}
+
 void WalletPayment::stop()
 {
     if (m_stopping) return;
     m_stopping = true;
+    m_available = false;
+    m_saved_psbt_draft.reset();
+    resetExternalSignerApprovalState();
     setTransactionOperation(TransactionOperation::Idle);
     if (m_external_signer_task) m_external_signer_task->stop();
     if (m_send_task) m_send_task->stop();
@@ -188,6 +213,19 @@ void WalletPayment::setTransactionOperation(TransactionOperation operation)
     Q_EMIT transactionOperationChanged();
 }
 
+void WalletPayment::setExternalSignerApprovalState(ExternalSignerApprovalState state, const QString& error)
+{
+    if (m_external_signer_approval_state == state && m_external_signer_approval_error == error) return;
+    m_external_signer_approval_state = state;
+    m_external_signer_approval_error = error;
+    Q_EMIT externalSignerApprovalChanged();
+}
+
+void WalletPayment::resetExternalSignerApprovalState()
+{
+    setExternalSignerApprovalState(ExternalSignerApprovalState::ExternalSignerInitial);
+}
+
 void WalletPayment::setTransactionStatus(const QString& error, bool needs_unlock)
 {
     if (m_transaction_error != error) {
@@ -205,17 +243,7 @@ void WalletPayment::clearTransactionStatus()
     setTransactionStatus(QString());
 }
 
-bool WalletPayment::prepareTransaction()
-{
-    return prepareTransactionInternal(std::nullopt);
-}
-
-bool WalletPayment::prepareTransactionWithPassphrase(const QString& passphrase)
-{
-    return prepareTransactionInternal(std::optional<SecureString>{QmlUtil::SecureStringFromQString(passphrase)});
-}
-
-bool WalletPayment::prepareTransactionInternal(std::optional<SecureString> passphrase)
+bool WalletPayment::prepare(const Request& request, std::optional<SecureString> passphrase)
 {
     const bool with_passphrase{passphrase.has_value()};
     auto clear_passphrase = [&passphrase] {
@@ -232,7 +260,7 @@ bool WalletPayment::prepareTransactionInternal(std::optional<SecureString> passp
     };
 
     clearTransactionStatus();
-    if (m_session && !m_form.available()) {
+    if (m_session && !available()) {
         return fail_sync(tr("This wallet is closing."));
     }
     if (m_transaction_operation != TransactionOperation::Idle) {
@@ -241,7 +269,6 @@ bool WalletPayment::prepareTransactionInternal(std::optional<SecureString> passp
     if (!m_session || !m_send_task) {
         return fail_sync(tr("Enter at least one valid recipient to continue."));
     }
-    const Request request{m_form.request()};
     if (!request.valid) {
         return fail_sync(request.error);
     }
@@ -268,7 +295,7 @@ bool WalletPayment::prepareTransactionInternal(std::optional<SecureString> passp
     setTransactionOperation(active_operation);
     const bool accepted = m_session->run(*m_send_task,
         [guard, vec_send = request.recipients, coin_control = request.coin_control,
-         custom_fee_enabled = !request.draft.custom_fee_rate.isNull(), total = request.draft.total(),
+         custom_fee_enabled = request.draft.custom_fee_enabled, total = request.draft.total(),
          maximum_index = request.draft.maximum_index, reviewed_addresses = std::move(reviewed_addresses), secret](interfaces::Wallet& wallet) mutable -> PrepareResult {
             PrepareResult out;
             if (!custom_fee_enabled) {
@@ -296,7 +323,7 @@ bool WalletPayment::prepareTransactionInternal(std::optional<SecureString> passp
             }
             WalletRelockGuard relock_guard{wallet, [guard] {
                 guithread::PostToGui([guard] {
-                    if (guard && !guard->m_stopping) guard->m_form.security_changed();
+                    if (guard && !guard->m_stopping) Q_EMIT guard->securityStateChanged();
                 });
             }, relock};
 
@@ -335,56 +362,29 @@ bool WalletPayment::prepareTransactionInternal(std::optional<SecureString> passp
         [this, prepared = request.draft, unit = request.unit, target_blocks = request.target_blocks, fee_rate = request.fee_rate](PrepareResult out) mutable {
             setTransactionOperation(TransactionOperation::Idle);
             if (m_stopping) return;
-            if (out.refresh_security) m_form.security_changed();
+            if (out.refresh_security) Q_EMIT securityStateChanged();
             if (!out.ok || !out.tx) {
                 setTransactionStatus(out.error, out.needs_unlock);
                 Q_EMIT prepareTransactionFinished(false, out.needs_unlock, out.error);
                 return;
             }
-            // The form can be edited while the wallet prepares the payment.
-            if (m_form.draft() != prepared) {
-                const QString err = tr("The payment was changed while it was being prepared. Review it again.");
-                setTransactionStatus(err);
-                Q_EMIT prepareTransactionFinished(false, false, err);
-                return;
+            PreparedPayment prepared_payment{
+                .draft = std::move(prepared),
+                .unit = unit,
+                .tx = std::move(out.tx),
+                .fee = out.fee,
+                .change_pos = out.change_pos,
+                .sweeps_wallet = out.sweeps_wallet,
+                .can_send = out.can_send,
+                .raw_flow = std::move(out.raw_flow),
+                .target_blocks = target_blocks,
+                .fee_rate = fee_rate,
+            };
+            if (prepared_payment.draft.maximum_index >= 0 &&
+                static_cast<size_t>(prepared_payment.draft.maximum_index) < prepared_payment.tx->vout.size()) {
+                prepared_payment.maximum_amount = prepared_payment.tx->vout[prepared_payment.draft.maximum_index].nValue;
             }
-            m_reviewed_draft = prepared;
-            if (prepared.maximum_index >= 0 && static_cast<size_t>(prepared.maximum_index) < out.tx->vout.size()) {
-                // Fee estimates can change between editing and opening review.
-                // Show the recipient's actual output amount in the form as well.
-                const CAmount amount{out.tx->vout[prepared.maximum_index].nValue};
-                prepared.recipients[prepared.maximum_index].amount = amount;
-                m_form.set_maximum_amount(amount);
-            }
-            delete m_current_transaction;
-            m_current_transaction = new WalletQmlModelTransaction(prepared, unit, this);
-            m_current_psbt.reset();
-            m_current_transaction_raw_flow = std::move(out.raw_flow);
-            m_current_transaction_source = CurrentTransactionSource::SendDraft;
-            m_current_transaction_sweeps_wallet = out.sweeps_wallet;
-            m_current_transaction_can_send = out.can_send;
-            m_broadcast_tx.reset();
-            m_current_transaction_review_message.clear();
-            m_current_transaction->setWtx(out.tx);
-            if (!m_current_transaction->captureReviewedRecipients(prepared)) {
-                delete m_current_transaction;
-                m_current_transaction = nullptr;
-                m_current_transaction_raw_flow.clear();
-                m_current_transaction_can_send = false;
-                const QString err = tr("Unable to match the prepared transaction's recipients.");
-                setTransactionStatus(err);
-                Q_EMIT prepareTransactionFinished(false, false, err);
-                return;
-            }
-            m_current_transaction->setTransactionFee(out.fee);
-            m_current_transaction->setReviewFeeDetails(target_blocks, fee_rate);
-            if (prepared.maximum_index >= 0) {
-                m_current_transaction->reassignAmounts(
-                    out.change_pos ? static_cast<int>(*out.change_pos) : -1);
-            }
-            m_current_transaction->setDisplayUnit(m_display_unit);
-            Q_EMIT currentTransactionChanged();
-            Q_EMIT prepareTransactionFinished(true, false, {});
+            Q_EMIT draftPrepared(prepared_payment);
         },
         [this](std::exception_ptr) {
             setTransactionOperation(TransactionOperation::Idle);
@@ -408,17 +408,75 @@ bool WalletPayment::prepareTransactionInternal(std::optional<SecureString> passp
     return true;
 }
 
-void WalletPayment::approveExternalSignerTransaction()
+void WalletPayment::acceptPreparedPayment(const PreparedPayment& prepared)
 {
-    if (!m_form.available() || !m_session || !m_external_signer_task || !m_current_transaction) {
-        Q_EMIT externalSignerApprovalFailed(tr("External signer not available."), true);
+    PaymentDraft display_draft{prepared.draft};
+    if (prepared.maximum_amount && display_draft.maximum_index >= 0 &&
+        static_cast<size_t>(display_draft.maximum_index) < display_draft.recipients.size()) {
+        display_draft.recipients[display_draft.maximum_index].amount = *prepared.maximum_amount;
+    }
+    auto next_transaction = std::make_unique<WalletQmlModelTransaction>(display_draft, prepared.unit, this);
+    next_transaction->setWtx(prepared.tx);
+    if (!next_transaction->captureReviewedRecipients(display_draft)) {
+        const QString err = tr("Unable to match the prepared transaction's recipients.");
+        setTransactionStatus(err);
+        Q_EMIT prepareTransactionFinished(false, false, err);
         return;
+    }
+    next_transaction->setTransactionFee(prepared.fee);
+    next_transaction->setReviewFeeDetails(prepared.target_blocks, prepared.fee_rate);
+    if (display_draft.maximum_index >= 0) {
+        next_transaction->reassignAmounts(
+            prepared.change_pos ? static_cast<int>(*prepared.change_pos) : -1);
+    }
+    next_transaction->setDisplayUnit(m_display_unit);
+
+    delete m_current_transaction;
+    m_current_transaction = next_transaction.release();
+    m_reviewed_draft = prepared.draft;
+    if (m_saved_psbt_draft && m_saved_psbt_draft->draft != prepared.draft) {
+        m_saved_psbt_draft.reset();
+    }
+    m_current_psbt.reset();
+    m_current_transaction_raw_flow = prepared.raw_flow;
+    m_current_transaction_source = CurrentTransactionSource::SendDraft;
+    m_current_transaction_sweeps_wallet = prepared.sweeps_wallet;
+    m_current_transaction_can_send = prepared.can_send;
+    m_broadcast_tx.reset();
+    m_current_transaction_review_message.clear();
+    resetExternalSignerApprovalState();
+    Q_EMIT currentTransactionChanged();
+    Q_EMIT prepareTransactionFinished(true, false, {});
+}
+
+void WalletPayment::rejectStalePreparedPayment()
+{
+    const QString err = tr("The payment was changed while it was being prepared. Review it again.");
+    setTransactionStatus(err);
+    Q_EMIT prepareTransactionFinished(false, false, err);
+}
+
+bool WalletPayment::approveExternalSignerTransaction()
+{
+    if (m_transaction_operation != TransactionOperation::Idle) {
+        Q_EMIT externalSignerApprovalFailed(tr("Another transaction operation is already in progress."), false);
+        return false;
+    }
+    if (!available() || !m_session || !m_external_signer_task || !m_current_transaction) {
+        const QString err = tr("External signer not available.");
+        if (m_current_transaction) {
+            setExternalSignerApprovalState(ExternalSignerApprovalState::ExternalSignerFailed, err);
+        }
+        Q_EMIT externalSignerApprovalFailed(err, true);
+        return false;
     }
 
     CTransactionRef& current_tx = m_current_transaction->getWtx();
     if (!current_tx) {
-        Q_EMIT externalSignerApprovalFailed(tr("Couldn't prepare transaction for external signing."), false);
-        return;
+        const QString err = tr("Couldn't prepare transaction for external signing.");
+        setExternalSignerApprovalState(ExternalSignerApprovalState::ExternalSignerFailed, err);
+        Q_EMIT externalSignerApprovalFailed(err, false);
+        return false;
     }
 
     CMutableTransaction empty_tx;
@@ -439,7 +497,11 @@ void WalletPayment::approveExternalSignerTransaction()
         bool signer_not_found{false};
     };
 
-    m_session->run(*m_external_signer_task, [psbtx = std::move(initial_psbt)](interfaces::Wallet& wallet) mutable -> ApprovalResult {
+    const QPointer<WalletQmlModelTransaction> origin_tx{m_current_transaction};
+    setTransactionOperation(TransactionOperation::ApprovingExternalSigner);
+    setExternalSignerApprovalState(ExternalSignerApprovalState::ExternalSignerWaiting);
+
+    const bool accepted = m_session->run(*m_external_signer_task, [psbtx = std::move(initial_psbt)](interfaces::Wallet& wallet) mutable -> ApprovalResult {
         ApprovalResult out;
         if (!wallet.hasExternalSigner()) {
             out.error = tr("External signer not available.");
@@ -493,9 +555,20 @@ void WalletPayment::approveExternalSignerTransaction()
             out.error = QString::fromStdString(err.what());
             return out;
         }
-    }, [this](ApprovalResult out) {
-        if (m_stopping || !m_current_transaction) return;
+    }, [this, origin_tx](ApprovalResult out) {
+        if (m_stopping) {
+            setTransactionOperation(TransactionOperation::Idle);
+            return;
+        }
+        if (!origin_tx || origin_tx != m_current_transaction) {
+            if (m_transaction_operation == TransactionOperation::ApprovingExternalSigner && !m_current_transaction) {
+                setTransactionOperation(TransactionOperation::Idle);
+            }
+            return;
+        }
+        setTransactionOperation(TransactionOperation::Idle);
         if (out.outcome == ApprovalResult::Outcome::Failed) {
+            setExternalSignerApprovalState(ExternalSignerApprovalState::ExternalSignerFailed, out.error);
             Q_EMIT externalSignerApprovalFailed(out.error, out.signer_not_found);
             return;
         }
@@ -504,6 +577,7 @@ void WalletPayment::approveExternalSignerTransaction()
             m_current_transaction_can_send = false;
             m_broadcast_tx.reset();
             m_current_transaction_review_message = tr("Signed on external signer. More signatures are required.");
+            setExternalSignerApprovalState(ExternalSignerApprovalState::ExternalSignerPartiallySigned);
             Q_EMIT currentTransactionChanged();
             Q_EMIT externalSignerApprovalPartiallySucceeded();
             return;
@@ -513,11 +587,34 @@ void WalletPayment::approveExternalSignerTransaction()
         m_current_transaction_can_send = true;
         m_broadcast_tx.reset();
         m_current_transaction_review_message.clear();
+        setExternalSignerApprovalState(ExternalSignerApprovalState::ExternalSignerSigned);
         Q_EMIT currentTransactionChanged();
         Q_EMIT externalSignerApprovalSucceeded();
-    }, [this](std::exception_ptr) {
-        if (!m_stopping) Q_EMIT externalSignerApprovalFailed(tr("External signer failed to sign. Try again."), false);
+    }, [this, origin_tx](std::exception_ptr) {
+        if (m_stopping) {
+            setTransactionOperation(TransactionOperation::Idle);
+            return;
+        }
+        if (!origin_tx || origin_tx != m_current_transaction) {
+            if (m_transaction_operation == TransactionOperation::ApprovingExternalSigner && !m_current_transaction) {
+                setTransactionOperation(TransactionOperation::Idle);
+            }
+            return;
+        }
+        setTransactionOperation(TransactionOperation::Idle);
+        const QString err = tr("External signer failed to sign. Try again.");
+        setExternalSignerApprovalState(ExternalSignerApprovalState::ExternalSignerFailed, err);
+        Q_EMIT externalSignerApprovalFailed(err, false);
     });
+
+    if (!accepted) {
+        setTransactionOperation(TransactionOperation::Idle);
+        const QString err = tr("External signer not available.");
+        setExternalSignerApprovalState(ExternalSignerApprovalState::ExternalSignerFailed, err);
+        Q_EMIT externalSignerApprovalFailed(err, true);
+        return false;
+    }
+    return true;
 }
 
 bool WalletPayment::sendTransaction()
@@ -539,7 +636,7 @@ bool WalletPayment::broadcastCurrentTransaction()
     };
 
     clearTransactionStatus();
-    if (m_session && !m_form.available()) {
+    if (m_session && !available()) {
         return fail_sync(tr("This wallet is closing."));
     }
     if (m_transaction_operation != TransactionOperation::Idle) {
@@ -582,12 +679,21 @@ bool WalletPayment::broadcastCurrentTransaction()
                 guard->m_current_transaction->setWtx(tx);
             }
             guard->m_current_psbt.reset();
+            guard->m_reviewed_draft.reset();
             guard->m_current_transaction_source = CurrentTransactionSource::None;
             guard->m_current_transaction_can_send = false;
             guard->m_broadcast_tx.reset();
             guard->m_current_transaction_review_message.clear();
+            guard->resetExternalSignerApprovalState();
             guard->clearTransactionStatus();
-            guard->m_form.sent(std::exchange(guard->m_reviewed_draft, std::nullopt), /*preserve_selected_coins=*/true);
+            std::optional<PaymentDraft> saved_draft;
+            if (guard->m_saved_psbt_draft && guard->m_saved_psbt_draft->unsigned_txids.contains(UnsignedTxid(*tx))) {
+                saved_draft = std::move(guard->m_saved_psbt_draft->draft);
+                guard->m_saved_psbt_draft.reset();
+            }
+            if (saved_draft) {
+                Q_EMIT guard->draftSent(*saved_draft);
+            }
             Q_EMIT guard->currentTransactionChanged();
             Q_EMIT guard->broadcastTransactionFinished(true, txid, {});
         });
@@ -616,7 +722,7 @@ bool WalletPayment::sendTransactionInternal(std::optional<SecureString> passphra
     };
 
     clearTransactionStatus();
-    if (m_session && !m_form.available()) {
+    if (m_session && !available()) {
         return fail_sync(tr("This wallet is closing."));
     }
     if (m_transaction_operation != TransactionOperation::Idle) {
@@ -714,7 +820,7 @@ bool WalletPayment::sendTransactionInternal(std::optional<SecureString> passphra
                     }
                     WalletRelockGuard relock_guard{wallet, [guard] {
                         guithread::PostToGui([guard] {
-                            if (guard && !guard->m_stopping) guard->m_form.security_changed();
+                            if (guard && !guard->m_stopping) Q_EMIT guard->securityStateChanged();
                         });
                     }, relock};
 
@@ -765,12 +871,13 @@ bool WalletPayment::sendTransactionInternal(std::optional<SecureString> passphra
         [this](SendResult out) {
             setTransactionOperation(TransactionOperation::Idle);
             if (m_stopping) return;
-            if (out.refresh_security) m_form.security_changed();
+            if (out.refresh_security) Q_EMIT securityStateChanged();
             if (!out.ok || !out.signed_tx) {
                 setTransactionStatus(out.error, out.needs_unlock);
                 Q_EMIT sendTransactionFinished(false, {}, out.needs_unlock, out.error);
                 return;
             }
+            const bool was_send_draft{m_current_transaction_source == CurrentTransactionSource::SendDraft};
             const QString txid = QString::fromStdString(out.signed_tx->GetHash().GetHex());
             if (out.from_psbt) {
                 if (m_current_transaction) {
@@ -784,8 +891,22 @@ bool WalletPayment::sendTransactionInternal(std::optional<SecureString> passphra
             } else {
                 m_current_transaction_source = CurrentTransactionSource::None;
             }
+            resetExternalSignerApprovalState();
             clearTransactionStatus();
-            m_form.sent(std::exchange(m_reviewed_draft, std::nullopt), /*preserve_selected_coins=*/out.from_psbt);
+            std::optional<PaymentDraft> saved_draft;
+            if (m_saved_psbt_draft && m_saved_psbt_draft->unsigned_txids.contains(UnsignedTxid(*out.signed_tx))) {
+                saved_draft = std::move(m_saved_psbt_draft->draft);
+                m_saved_psbt_draft.reset();
+            }
+            const auto sent_draft = std::exchange(m_reviewed_draft, std::nullopt);
+            if (was_send_draft && sent_draft) {
+                if (m_saved_psbt_draft && m_saved_psbt_draft->draft == *sent_draft) {
+                    m_saved_psbt_draft.reset();
+                }
+                Q_EMIT draftSent(*sent_draft);
+            } else if (saved_draft) {
+                Q_EMIT draftSent(*saved_draft);
+            }
             Q_EMIT sendTransactionFinished(true, txid, false, {});
         },
         [this](std::exception_ptr) {
@@ -825,7 +946,7 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
         Q_EMIT psbtImportFinished(PsbtImportResult::PsbtUnsupported);
         return false;
     }
-    if (m_session && !m_form.available()) {
+    if (m_session && !available()) {
         return fail_sync(tr("This wallet is closing."));
     }
     if (m_transaction_operation != TransactionOperation::Idle) {
@@ -839,7 +960,7 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
         PsbtImportResult status{PsbtImportResult::PsbtUnsupported};
         QString error;
         QString matched_txid;
-        std::vector<PaymentDraft::Recipient> recipients;
+        std::vector<WalletQmlModelTransaction::ReviewedRecipient> recipients;
         CTransactionRef analysis_tx;
         std::optional<CAmount> fee;
         std::unique_ptr<PartiallySignedTransaction> psbt;
@@ -997,8 +1118,8 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
                             ? QString{}
                             : tr("This wallet does not have the keys to sign this transaction.")};
 
-            std::vector<PaymentDraft::Recipient> external_recipients;
-            std::vector<PaymentDraft::Recipient> own_recipients;
+            std::vector<WalletQmlModelTransaction::ReviewedRecipient> external_recipients;
+            std::vector<WalletQmlModelTransaction::ReviewedRecipient> own_recipients;
             for (const CTxOut& output : analysis_tx->vout) {
                 CTxDestination destination;
                 if (!ExtractDestination(output.scriptPubKey, destination)) {
@@ -1009,7 +1130,8 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
                     return out;
                 }
                 const QString address{QString::fromStdString(EncodeDestination(destination))};
-                PaymentDraft::Recipient rec{address, GetAddressLabelOnStrand(wallet, address), output.nValue};
+                WalletQmlModelTransaction::ReviewedRecipient rec{
+                    address, GetAddressLabelOnStrand(wallet, address), output.nValue, /*payment_request=*/false};
                 if (can_send && wallet.txoutIsMine(output)) {
                     own_recipients.push_back(std::move(rec));
                 } else {
@@ -1064,29 +1186,26 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
                 return;
             }
 
-            const auto [draft, unit] = m_form.fill(out.recipients);
-            m_reviewed_draft = draft;
-            delete m_current_transaction;
-            m_current_transaction = new WalletQmlModelTransaction(draft, unit, this);
-            m_current_transaction->setWtx(out.analysis_tx);
-            if (!m_current_transaction->captureReviewedRecipients(draft)) {
-                delete m_current_transaction;
-                m_current_transaction = nullptr;
-                m_current_transaction_raw_flow.clear();
+            auto next_transaction = std::make_unique<WalletQmlModelTransaction>(out.recipients, m_display_unit, this);
+            next_transaction->setWtx(out.analysis_tx);
+            if (!next_transaction->captureReviewedRecipients(out.recipients)) {
                 m_imported_psbt_model->setError(tr("Unable to match the imported transaction's recipients."));
                 Q_EMIT psbtImportFinished(PsbtImportResult::PsbtUnsupported);
                 return;
             }
             if (out.fee) {
-                m_current_transaction->setTransactionFee(*out.fee);
+                next_transaction->setTransactionFee(*out.fee);
             }
-            m_current_transaction->setDisplayUnit(m_display_unit);
+            delete m_current_transaction;
+            m_current_transaction = next_transaction.release();
+            m_reviewed_draft.reset();
             m_current_psbt = std::move(out.psbt);
             m_current_transaction_raw_flow = std::move(out.raw_flow);
             m_current_transaction_source = CurrentTransactionSource::ImportedPsbt;
             m_current_transaction_can_send = out.can_send;
             m_broadcast_tx = std::move(out.broadcast_tx);
             m_current_transaction_review_message = out.review_message;
+            resetExternalSignerApprovalState();
             m_imported_psbt_model->clear();
             Q_EMIT currentTransactionChanged();
             Q_EMIT psbtImportFinished(out.status);
@@ -1112,8 +1231,11 @@ bool WalletPayment::saveCurrentTransactionAsPsbt(const QString& path)
         return false;
     };
 
-    if (m_session && !m_form.available()) {
+    if (m_session && !available()) {
         return fail_sync(tr("This wallet is closing."));
+    }
+    if (m_transaction_operation != TransactionOperation::Idle) {
+        return fail_sync(tr("Another transaction operation is already in progress."));
     }
     if (!m_session || !m_psbt_save_task || !m_current_transaction) {
         return fail_sync(tr("No transaction is prepared."));
@@ -1128,6 +1250,10 @@ bool WalletPayment::saveCurrentTransactionAsPsbt(const QString& path)
         (m_current_transaction_source == CurrentTransactionSource::ImportedPsbt || !m_current_transaction_can_send);
     std::shared_ptr<PartiallySignedTransaction> psbt_copy =
         has_psbt ? std::make_shared<PartiallySignedTransaction>(*m_current_psbt) : nullptr;
+    std::optional<std::pair<Txid, PaymentDraft>> saved_draft;
+    if (m_current_transaction_source == CurrentTransactionSource::SendDraft && m_reviewed_draft) {
+        saved_draft.emplace(UnsignedTxid(*current_tx), *m_reviewed_draft);
+    }
 
     const bool accepted = m_session->run(*m_psbt_save_task,
         [path, current_tx, psbt_copy, skip_fill](interfaces::Wallet& wallet) -> QString {
@@ -1157,8 +1283,15 @@ bool WalletPayment::saveCurrentTransactionAsPsbt(const QString& path)
 
             return PsbtQmlModel::SavePsbtToFile(psbtx, path);
         },
-        [this](QString error) {
+        [this, saved_draft = std::move(saved_draft)](QString error) {
             if (m_stopping) return;
+            if (error.isEmpty() && saved_draft) {
+                if (m_saved_psbt_draft && m_saved_psbt_draft->draft == saved_draft->second) {
+                    m_saved_psbt_draft->unsigned_txids.insert(saved_draft->first);
+                } else {
+                    m_saved_psbt_draft = SavedPsbtDraft{saved_draft->second, {saved_draft->first}};
+                }
+            }
             Q_EMIT psbtSaveFinished(error);
         },
         [this](std::exception_ptr) {
@@ -1208,7 +1341,11 @@ void WalletPayment::discardCurrentTransaction()
         m_broadcast_tx ||
         !m_current_transaction_review_message.isEmpty()};
 
-    const bool was_active_transaction{m_current_transaction_source != CurrentTransactionSource::None};
+    if (m_transaction_operation == TransactionOperation::ApprovingExternalSigner) {
+        if (m_external_signer_task) m_external_signer_task->cancel();
+        setTransactionOperation(TransactionOperation::Idle);
+    }
+
     delete m_current_transaction;
     m_current_transaction = nullptr;
     m_reviewed_draft.reset();
@@ -1218,8 +1355,8 @@ void WalletPayment::discardCurrentTransaction()
     m_current_transaction_can_send = false;
     m_broadcast_tx.reset();
     m_current_transaction_review_message.clear();
+    resetExternalSignerApprovalState();
     clearTransactionStatus();
-    if (was_active_transaction) m_form.discarded();
 
     if (had_transaction_state) {
         Q_EMIT currentTransactionChanged();

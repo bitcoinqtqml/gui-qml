@@ -184,6 +184,8 @@ public:
     SendRecipient* maximumRecipient() const { return m_maximum_recipient.data(); }
     Q_INVOKABLE void useMaximum();
     Q_INVOKABLE void clearMaximum();
+    Q_INVOKABLE bool prepareTransaction();
+    Q_INVOKABLE bool prepareTransactionWithPassphrase(const QString& passphrase);
     Q_INVOKABLE void setCustomFeeTarget(unsigned int target);
     CFeeRate dustRelayFee() const;
     bool sendAmountExhaustsBalance() const;
@@ -318,10 +320,10 @@ private:
     void refreshSecurityState();
     //! The Send form as it is now.
     PaymentDraft currentDraft() const;
+    void applyPreparedPayment(const WalletPayment::PreparedPayment& prepared);
     //! The payment under review was sent. Its form must not offer it again.
-    void clearSentDraft(const std::optional<PaymentDraft>& sent, bool preserve_selected_coins = false);
+    void clearSentDraft(const PaymentDraft& sent);
     WalletPayment::Request paymentRequest() const;
-    WalletPayment::Form paymentForm();
     bool commitPaymentRequestInternal(std::optional<SecureString> passphrase, bool from_receiving);
     void refreshReceiveRequestPayments();
     void removeReceiveRequestPayment(const Txid& txid);

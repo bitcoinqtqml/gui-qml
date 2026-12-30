@@ -2441,15 +2441,20 @@ private:
     QString m_unlock_error;
 };
 
-class MockWalletQmlModel : public QObject
+struct MockPreparedDraft {
+    QString address;
+    qint64 amount{0};
+};
+
+class MockWalletPayment : public QObject
 {
     Q_OBJECT
 public:
     enum PsbtImportResult {
-        WalletCanSign = 0,
+        PsbtUnsupported = 0,
+        WalletCanSign,
         WalletCannotSign,
         TransactionAlreadyKnown,
-        PsbtUnsupported,
     };
     Q_ENUM(PsbtImportResult)
     enum class TransactionOperation {
@@ -2457,11 +2462,322 @@ public:
         Preparing,
         PreparingWithPassphrase,
         ImportingPsbt,
+        ApprovingExternalSigner,
         Sending,
         SendingWithPassphrase,
         Broadcasting,
     };
     Q_ENUM(TransactionOperation)
+    enum class ExternalSignerApprovalState {
+        ExternalSignerInitial = 0,
+        ExternalSignerWaiting,
+        ExternalSignerSigned,
+        ExternalSignerPartiallySigned,
+        ExternalSignerFailed,
+    };
+    Q_ENUM(ExternalSignerApprovalState)
+
+private:
+    Q_PROPERTY(QObject* importedPsbt READ importedPsbt CONSTANT)
+    Q_PROPERTY(QObject* currentTransaction READ currentTransaction NOTIFY currentTransactionChanged)
+    Q_PROPERTY(QVariantMap currentTransactionFlow MEMBER m_current_transaction_flow NOTIFY currentTransactionChanged)
+    Q_PROPERTY(bool currentTransactionSweepsWallet MEMBER m_current_transaction_sweeps_wallet NOTIFY currentTransactionChanged)
+    Q_PROPERTY(bool currentTransactionIsImportedPsbt MEMBER m_current_transaction_is_imported_psbt NOTIFY currentTransactionChanged)
+    Q_PROPERTY(bool currentTransactionCanSend MEMBER m_current_transaction_can_send NOTIFY currentTransactionChanged)
+    Q_PROPERTY(bool currentTransactionCanBroadcast MEMBER m_current_transaction_can_broadcast NOTIFY currentTransactionChanged)
+    Q_PROPERTY(QString currentTransactionReviewMessage MEMBER m_current_transaction_review_message NOTIFY currentTransactionChanged)
+    Q_PROPERTY(TransactionOperation transactionOperation READ transactionOperation NOTIFY transactionOperationChanged)
+    Q_PROPERTY(bool transactionOperationBusy READ transactionOperationBusy NOTIFY transactionOperationChanged)
+    Q_PROPERTY(ExternalSignerApprovalState externalSignerApprovalState READ externalSignerApprovalState NOTIFY externalSignerApprovalChanged)
+    Q_PROPERTY(QString externalSignerApprovalError READ externalSignerApprovalError NOTIFY externalSignerApprovalChanged)
+    Q_PROPERTY(QString transactionError MEMBER m_transaction_error NOTIFY transactionErrorChanged)
+    Q_PROPERTY(bool transactionNeedsUnlock MEMBER m_transaction_needs_unlock NOTIFY transactionNeedsUnlockChanged)
+    Q_PROPERTY(bool prepareTransactionResult MEMBER m_prepare_transaction_result NOTIFY prepareTransactionResultChanged)
+    Q_PROPERTY(bool sendTransactionResult MEMBER m_send_transaction_result NOTIFY sendTransactionResultChanged)
+    Q_PROPERTY(bool broadcastTransactionResult MEMBER m_broadcast_transaction_result NOTIFY broadcastTransactionResultChanged)
+    Q_PROPERTY(int prepareTransactionCalls READ prepareTransactionCalls NOTIFY prepareTransactionCallsChanged)
+    Q_PROPERTY(int importPsbtCalls MEMBER m_import_psbt_calls NOTIFY importPsbtCallsChanged)
+    Q_PROPERTY(int sendTransactionCalls READ sendTransactionCalls NOTIFY sendTransactionCallsChanged)
+    Q_PROPERTY(int sendTransactionWithPassphraseCalls MEMBER m_send_transaction_with_passphrase_calls NOTIFY sendTransactionCallsChanged)
+    Q_PROPERTY(int broadcastCurrentTransactionCalls READ broadcastCurrentTransactionCalls NOTIFY broadcastCurrentTransactionCallsChanged)
+    Q_PROPERTY(QString lastSavedPsbtPath MEMBER m_last_saved_psbt_path NOTIFY lastSavedPsbtPathChanged)
+    Q_PROPERTY(int discardCurrentTransactionCalls READ discardCurrentTransactionCalls NOTIFY discardCurrentTransactionCallsChanged)
+
+public:
+    explicit MockWalletPayment(QObject* parent = nullptr)
+        : QObject(parent)
+        , m_imported_psbt(new MockImportedPsbt(this))
+    {
+        QQmlEngine::setObjectOwnership(m_imported_psbt, QQmlEngine::CppOwnership);
+        connect(this, &MockWalletPayment::psbtImportFinished, this, [this] {
+            if (m_transaction_operation == TransactionOperation::ImportingPsbt) {
+                setTransactionOperation(TransactionOperation::Idle);
+            }
+        });
+    }
+
+    QObject* importedPsbt() const { return m_imported_psbt; }
+    QObject* currentTransaction() const { return m_current_transaction; }
+    void setCurrentTransaction(QObject* transaction) { m_current_transaction = transaction; }
+    TransactionOperation transactionOperation() const { return m_transaction_operation; }
+    bool transactionOperationBusy() const { return m_transaction_operation != TransactionOperation::Idle; }
+    ExternalSignerApprovalState externalSignerApprovalState() const { return m_external_signer_approval_state; }
+    QString externalSignerApprovalError() const { return m_external_signer_approval_error; }
+    Q_INVOKABLE bool approveExternalSignerTransaction()
+    {
+        if (m_transaction_operation != TransactionOperation::Idle) {
+            return false;
+        }
+        setTransactionOperation(TransactionOperation::ApprovingExternalSigner);
+        setExternalSignerApprovalState(ExternalSignerApprovalState::ExternalSignerWaiting);
+        return true;
+    }
+    void setExternalSignerApprovalState(ExternalSignerApprovalState state, const QString& error = {})
+    {
+        if (m_external_signer_approval_state == state && m_external_signer_approval_error == error) return;
+        m_external_signer_approval_state = state;
+        m_external_signer_approval_error = error;
+        Q_EMIT externalSignerApprovalChanged();
+    }
+    int prepareTransactionCalls() const { return m_prepare_transaction_calls; }
+    int sendTransactionCalls() const { return m_send_transaction_calls; }
+    int broadcastCurrentTransactionCalls() const { return m_broadcast_current_transaction_calls; }
+    int discardCurrentTransactionCalls() const { return m_discard_current_transaction_calls; }
+
+    Q_INVOKABLE void setTransactionOperationForTest(const int operation)
+    {
+        setTransactionOperation(static_cast<TransactionOperation>(operation));
+    }
+
+    void setTransactionOperation(const TransactionOperation operation)
+    {
+        if (m_transaction_operation == operation) return;
+        m_transaction_operation = operation;
+        Q_EMIT transactionOperationChanged();
+    }
+
+    bool prepare(const std::optional<MockPreparedDraft>& draft, const bool with_passphrase, const bool selected_inputs_active)
+    {
+        ++m_prepare_transaction_calls;
+        Q_EMIT prepareTransactionCallsChanged();
+        if (m_transaction_operation != TransactionOperation::Idle) {
+            Q_EMIT prepareTransactionFinished(false, false, QStringLiteral("Another transaction operation is already in progress."));
+            return false;
+        }
+        setTransactionOperation(with_passphrase ? TransactionOperation::PreparingWithPassphrase : TransactionOperation::Preparing);
+        if (m_prepare_transaction_result) {
+            setTransactionStatus({}, false);
+            m_current_transaction_is_imported_psbt = false;
+            m_prepared_draft = draft;
+            Q_EMIT currentTransactionChanged();
+        } else {
+            setTransactionStatus(selected_inputs_active
+                ? QStringLiteral("Selected inputs do not cover the amount plus fee")
+                : QStringLiteral("Amount plus fee exceeds available balance"), false);
+        }
+        setTransactionOperation(TransactionOperation::Idle);
+        Q_EMIT prepareTransactionFinished(m_prepare_transaction_result, m_transaction_needs_unlock, m_transaction_error);
+        return m_prepare_transaction_result;
+    }
+
+    Q_INVOKABLE bool sendTransaction()
+    {
+        ++m_send_transaction_calls;
+        Q_EMIT sendTransactionCallsChanged();
+        if (m_transaction_operation != TransactionOperation::Idle) {
+            Q_EMIT sendTransactionFinished(false, {}, false, QStringLiteral("Another transaction operation is already in progress."));
+            return false;
+        }
+        setTransactionOperation(TransactionOperation::Sending);
+        if (m_send_transaction_result) {
+            setTransactionStatus({}, false);
+            const auto sent_draft = std::exchange(m_prepared_draft, std::nullopt);
+            if (!m_current_transaction_is_imported_psbt && sent_draft) {
+                Q_EMIT draftSent(*sent_draft);
+            }
+        }
+        const QString txid = m_current_transaction ? m_current_transaction->property("txid").toString() : QString{};
+        setTransactionOperation(TransactionOperation::Idle);
+        Q_EMIT sendTransactionFinished(m_send_transaction_result, txid, m_transaction_needs_unlock, m_transaction_error);
+        return m_send_transaction_result;
+    }
+
+    Q_INVOKABLE bool sendTransactionWithPassphrase(const QString&)
+    {
+        ++m_send_transaction_with_passphrase_calls;
+        Q_EMIT sendTransactionCallsChanged();
+        if (m_transaction_operation != TransactionOperation::Idle) {
+            Q_EMIT sendTransactionFinished(false, {}, false, QStringLiteral("Another transaction operation is already in progress."));
+            return false;
+        }
+        setTransactionOperation(TransactionOperation::SendingWithPassphrase);
+        if (m_send_transaction_result) {
+            setTransactionStatus({}, false);
+            const auto sent_draft = std::exchange(m_prepared_draft, std::nullopt);
+            if (!m_current_transaction_is_imported_psbt && sent_draft) {
+                Q_EMIT draftSent(*sent_draft);
+            }
+        }
+        const QString txid = m_current_transaction ? m_current_transaction->property("txid").toString() : QString{};
+        setTransactionOperation(TransactionOperation::Idle);
+        Q_EMIT sendTransactionFinished(m_send_transaction_result, txid, m_transaction_needs_unlock, m_transaction_error);
+        return m_send_transaction_result;
+    }
+
+    /** Stand in for a new review or PSBT import replacing the transaction. */
+    Q_INVOKABLE void replaceCurrentTransactionForTest(QObject* transaction)
+    {
+        m_current_transaction = transaction;
+        Q_EMIT currentTransactionChanged();
+    }
+
+    Q_INVOKABLE bool broadcastCurrentTransaction()
+    {
+        ++m_broadcast_current_transaction_calls;
+        Q_EMIT broadcastCurrentTransactionCallsChanged();
+        if (m_transaction_operation != TransactionOperation::Idle) {
+            Q_EMIT broadcastTransactionFinished(false, {}, QStringLiteral("Another transaction operation is already in progress."));
+            return false;
+        }
+        setTransactionOperation(TransactionOperation::Broadcasting);
+        const QString txid = m_current_transaction ? m_current_transaction->property("txid").toString() : QString{};
+        const bool ok = m_current_transaction_can_broadcast && m_broadcast_transaction_result;
+        QString error;
+        if (ok) {
+            m_current_transaction_can_broadcast = false;
+            m_current_transaction_can_send = false;
+            m_prepared_draft.reset();
+            Q_EMIT currentTransactionChanged();
+        } else {
+            error = QStringLiteral("Transaction broadcast failed");
+        }
+        setTransactionOperation(TransactionOperation::Idle);
+        Q_EMIT broadcastTransactionFinished(ok, ok ? txid : QString{}, error);
+        return ok;
+    }
+
+    Q_INVOKABLE bool saveCurrentTransactionAsPsbt(const QString& path)
+    {
+        m_last_saved_psbt_path = path;
+        Q_EMIT lastSavedPsbtPathChanged();
+        Q_EMIT psbtSaveFinished({});
+        return true;
+    }
+
+    Q_INVOKABLE void discardCurrentTransaction()
+    {
+        ++m_discard_current_transaction_calls;
+        m_current_transaction_can_send = false;
+        m_current_transaction_can_broadcast = false;
+        m_current_transaction_is_imported_psbt = false;
+        m_prepared_draft.reset();
+        m_current_transaction_review_message.clear();
+        Q_EMIT currentTransactionChanged();
+        Q_EMIT discardCurrentTransactionCallsChanged();
+    }
+
+    Q_INVOKABLE bool importPsbtFromFile(const QString&)
+    {
+        if (m_transaction_operation != TransactionOperation::Idle) {
+            return false;
+        }
+        ++m_import_psbt_calls;
+        Q_EMIT importPsbtCallsChanged();
+        setTransactionOperation(TransactionOperation::ImportingPsbt);
+        return true;
+    }
+
+    Q_INVOKABLE void completePsbtImportForTest(const int result, const QString& address, const qint64 amount_satoshi)
+    {
+        if (result == WalletCanSign || result == WalletCannotSign) {
+            if (m_current_transaction) {
+                QVariantList reviewed;
+                reviewed.push_back(QVariantMap{
+                    {QStringLiteral("address"), address},
+                    {QStringLiteral("formattedAddress"), address},
+                    {QStringLiteral("label"), QString{}},
+                    {QStringLiteral("amount"), BitcoinAmount::satsToBtcString(amount_satoshi) + QStringLiteral(" BTC")},
+                    {QStringLiteral("hasPaymentRequest"), false},
+                });
+                m_current_transaction->setProperty("reviewedRecipients", reviewed);
+            }
+            m_current_transaction_is_imported_psbt = true;
+            m_current_transaction_can_send = (result == WalletCanSign);
+            m_current_transaction_can_broadcast = (result == WalletCannotSign);
+            m_prepared_draft.reset();
+            Q_EMIT currentTransactionChanged();
+        }
+        setTransactionOperation(TransactionOperation::Idle);
+        Q_EMIT psbtImportFinished(result);
+    }
+
+Q_SIGNALS:
+    void currentTransactionChanged();
+    void transactionOperationChanged();
+    void transactionErrorChanged();
+    void transactionNeedsUnlockChanged();
+    void prepareTransactionResultChanged();
+    void sendTransactionResultChanged();
+    void broadcastTransactionResultChanged();
+    void prepareTransactionCallsChanged();
+    void importPsbtCallsChanged();
+    void sendTransactionCallsChanged();
+    void broadcastCurrentTransactionCallsChanged();
+    void discardCurrentTransactionCallsChanged();
+    void lastSavedPsbtPathChanged();
+    void externalSignerApprovalChanged();
+    void externalSignerApprovalSucceeded();
+    void externalSignerApprovalPartiallySucceeded();
+    void externalSignerApprovalFailed(const QString& message, bool signerNotFound);
+    void psbtImportFinished(int result);
+    void prepareTransactionFinished(bool success, bool needsUnlock, const QString& error);
+    void sendTransactionFinished(bool success, const QString& txid, bool needsUnlock, const QString& error);
+    void broadcastTransactionFinished(bool success, const QString& txid, const QString& error);
+    void psbtSaveFinished(const QString& error);
+    void draftSent(const MockPreparedDraft& sent);
+
+private:
+    void setTransactionStatus(const QString& error, bool needs_unlock)
+    {
+        if (m_transaction_error != error) {
+            m_transaction_error = error;
+            Q_EMIT transactionErrorChanged();
+        }
+        if (m_transaction_needs_unlock != needs_unlock) {
+            m_transaction_needs_unlock = needs_unlock;
+            Q_EMIT transactionNeedsUnlockChanged();
+        }
+    }
+
+    MockImportedPsbt* m_imported_psbt{nullptr};
+    QObject* m_current_transaction{nullptr};
+    QVariantMap m_current_transaction_flow;
+    bool m_current_transaction_sweeps_wallet{false};
+    bool m_current_transaction_is_imported_psbt{false};
+    bool m_current_transaction_can_send{true};
+    bool m_current_transaction_can_broadcast{false};
+    QString m_current_transaction_review_message;
+    TransactionOperation m_transaction_operation{TransactionOperation::Idle};
+    ExternalSignerApprovalState m_external_signer_approval_state{ExternalSignerApprovalState::ExternalSignerInitial};
+    QString m_external_signer_approval_error;
+    QString m_transaction_error;
+    bool m_transaction_needs_unlock{false};
+    bool m_prepare_transaction_result{true};
+    bool m_send_transaction_result{true};
+    bool m_broadcast_transaction_result{true};
+    int m_prepare_transaction_calls{0};
+    int m_import_psbt_calls{0};
+    int m_send_transaction_calls{0};
+    int m_send_transaction_with_passphrase_calls{0};
+    int m_broadcast_current_transaction_calls{0};
+    int m_discard_current_transaction_calls{0};
+    QString m_last_saved_psbt_path;
+    std::optional<MockPreparedDraft> m_prepared_draft;
+};
+
+class MockWalletQmlModel : public QObject
+{
+    Q_OBJECT
 private:
     Q_PROPERTY(qint64 estimatedFeeSatoshi READ estimatedFeeSatoshi NOTIFY estimatedFeeChanged)
     Q_PROPERTY(QString estimatedFeeRate READ estimatedFeeRate NOTIFY estimatedFeeChanged)
@@ -2481,17 +2797,9 @@ private:
     Q_PROPERTY(int ensureReceivingAddressCalls MEMBER m_ensure_receiving_address_calls)
     Q_PROPERTY(int receivingAddressSequence MEMBER m_receiving_sequence NOTIFY receivingAddressSequenceChanged)
     Q_PROPERTY(QObject* bumpModel READ bumpModel CONSTANT)
-    // Stands in for the payment as well, which the pages reach through it.
-    Q_PROPERTY(QObject* payment READ payment CONSTANT)
-    Q_PROPERTY(QObject* importedPsbt READ importedPsbt CONSTANT)
+    Q_PROPERTY(MockWalletPayment* payment READ payment CONSTANT)
     Q_PROPERTY(QObject* recipients READ recipients CONSTANT)
     Q_PROPERTY(QObject* coinsListModel READ coinsListModel CONSTANT)
-    Q_PROPERTY(QObject* currentTransaction READ currentTransaction NOTIFY currentTransactionChanged)
-    Q_PROPERTY(QVariantMap currentTransactionFlow MEMBER m_current_transaction_flow NOTIFY currentTransactionChanged)
-    Q_PROPERTY(bool currentTransactionIsImportedPsbt MEMBER m_current_transaction_is_imported_psbt NOTIFY currentTransactionChanged)
-    Q_PROPERTY(bool currentTransactionCanSend MEMBER m_current_transaction_can_send NOTIFY currentTransactionChanged)
-    Q_PROPERTY(bool currentTransactionCanBroadcast MEMBER m_current_transaction_can_broadcast NOTIFY currentTransactionChanged)
-    Q_PROPERTY(QString currentTransactionReviewMessage MEMBER m_current_transaction_review_message NOTIFY currentTransactionChanged)
     Q_PROPERTY(QObject* currentPaymentRequest READ currentPaymentRequest CONSTANT)
     Q_PROPERTY(QObject* receivingAddress READ receivingAddress CONSTANT)
     Q_PROPERTY(MockReceiveAddressModel* receiveAddress READ receiveAddress CONSTANT)
@@ -2518,23 +2826,10 @@ private:
     Q_PROPERTY(double minimumCustomFeeRate MEMBER m_minimum_custom_fee_rate NOTIFY customFeeRateValidChanged)
     Q_PROPERTY(bool feeEstimatePending MEMBER m_fee_estimate_pending NOTIFY feeEstimatePendingChanged)
     Q_PROPERTY(bool feeEstimationUnavailable READ feeEstimationUnavailable WRITE setFeeEstimationUnavailable NOTIFY estimatedFeeChanged)
-    Q_PROPERTY(TransactionOperation transactionOperation READ transactionOperation NOTIFY transactionOperationChanged)
-    Q_PROPERTY(bool transactionOperationBusy READ transactionOperationBusy NOTIFY transactionOperationChanged)
     Q_PROPERTY(bool sendAmountExhaustsBalance READ sendAmountExhaustsBalance WRITE setSendAmountExhaustsBalance NOTIFY sendAmountExhaustsBalanceChanged)
-    Q_PROPERTY(bool prepareTransactionResult MEMBER m_prepare_transaction_result NOTIFY prepareTransactionResultChanged)
-    Q_PROPERTY(bool sendTransactionResult MEMBER m_send_transaction_result NOTIFY sendTransactionResultChanged)
-    Q_PROPERTY(bool broadcastTransactionResult MEMBER m_broadcast_transaction_result NOTIFY broadcastTransactionResultChanged)
-    Q_PROPERTY(int prepareTransactionCalls READ prepareTransactionCalls NOTIFY prepareTransactionCallsChanged)
     Q_PROPERTY(int scheduleFeeEstimatesCalls READ scheduleFeeEstimatesCalls NOTIFY scheduleFeeEstimatesCallsChanged)
-    Q_PROPERTY(int importPsbtCalls MEMBER m_import_psbt_calls NOTIFY importPsbtCallsChanged)
-    Q_PROPERTY(int sendTransactionCalls READ sendTransactionCalls NOTIFY sendTransactionCallsChanged)
-    Q_PROPERTY(int sendTransactionWithPassphraseCalls MEMBER m_send_transaction_with_passphrase_calls NOTIFY sendTransactionCallsChanged)
     Q_PROPERTY(bool sendDraftSweepsWallet READ sendDraftSweepsWallet WRITE setSendDraftSweepsWallet NOTIFY sendDraftSweepsWalletChanged)
-    Q_PROPERTY(bool currentTransactionSweepsWallet MEMBER m_current_transaction_sweeps_wallet NOTIFY currentTransactionChanged)
     Q_PROPERTY(int useMaximumCalls MEMBER m_use_maximum_calls NOTIFY walletInfoChanged)
-    Q_PROPERTY(int broadcastCurrentTransactionCalls READ broadcastCurrentTransactionCalls NOTIFY broadcastCurrentTransactionCallsChanged)
-    Q_PROPERTY(QString lastSavedPsbtPath MEMBER m_last_saved_psbt_path NOTIFY lastSavedPsbtPathChanged)
-    Q_PROPERTY(int discardCurrentTransactionCalls READ discardCurrentTransactionCalls NOTIFY discardCurrentTransactionCallsChanged)
     Q_PROPERTY(bool isEncrypted MEMBER m_is_encrypted NOTIFY securityStateChanged)
     Q_PROPERTY(bool isLocked MEMBER m_is_locked NOTIFY securityStateChanged)
     Q_PROPERTY(QString keyScheme MEMBER m_key_scheme NOTIFY walletInfoChanged)
@@ -2545,8 +2840,6 @@ private:
     Q_PROPERTY(QString settingsError MEMBER m_settings_error NOTIFY settingsErrorChanged)
     Q_PROPERTY(QString lastBackupPath READ lastBackupPath NOTIFY backupWalletCallsChanged)
     Q_PROPERTY(int backupWalletCalls READ backupWalletCalls NOTIFY backupWalletCallsChanged)
-    Q_PROPERTY(QString transactionError MEMBER m_transaction_error NOTIFY transactionErrorChanged)
-    Q_PROPERTY(bool transactionNeedsUnlock MEMBER m_transaction_needs_unlock NOTIFY transactionNeedsUnlockChanged)
     Q_PROPERTY(QString lastCommitAddressType MEMBER m_last_commit_address_type NOTIFY lastCommitAddressTypeChanged)
     Q_PROPERTY(QString lastLoadedPaymentRequestId MEMBER m_last_loaded_payment_request_id NOTIFY lastLoadedPaymentRequestIdChanged)
     Q_PROPERTY(QString lastLoadedPaymentRequestDetailId MEMBER m_last_loaded_payment_request_detail_id NOTIFY lastLoadedPaymentRequestDetailIdChanged)
@@ -2580,8 +2873,10 @@ public:
     MockWalletQmlModel()
         : m_receive_address_model(&m_receiving_address)
     {
+        QQmlEngine::setObjectOwnership(&m_payment, QQmlEngine::CppOwnership);
         QQmlEngine::setObjectOwnership(&m_receiving_address, QQmlEngine::CppOwnership);
         QQmlEngine::setObjectOwnership(&m_receive_address_model, QQmlEngine::CppOwnership);
+        connect(&m_payment, &MockWalletPayment::draftSent, this, &MockWalletQmlModel::clearCompletedMockDraft);
         m_receive_address_model.setEnsureCallback([this](bool next, const QString& type, bool persist_preferred_type) {
             return ensureReceivingAddressInternal(next, type, persist_preferred_type);
         });
@@ -2594,11 +2889,6 @@ public:
         connect(this, &MockWalletQmlModel::historyRecoveryChanged, this, [this] {
             m_receive_address_model.setPaused(newAddressesPaused());
         });
-        connect(this, &MockWalletQmlModel::psbtImportFinished, this, [this] {
-            if (m_transaction_operation == TransactionOperation::ImportingPsbt) {
-                setTransactionOperation(TransactionOperation::Idle);
-            }
-        });
     }
 
     QString m_name{QStringLiteral("testwallet")};
@@ -2607,12 +2897,11 @@ public:
     bool m_available{true};
     QObject* m_transaction_activity_model{nullptr};
     QObject* m_bump_model{nullptr};
-    MockImportedPsbt* m_imported_psbt{new MockImportedPsbt(this)};
+    MockWalletPayment m_payment;
     QObject* m_recipients{nullptr};
     QObject* m_maximum_recipient{nullptr};
     QMetaObject::Connection m_maximum_amount_connection;
     QObject* m_coins_list_model{nullptr};
-    QObject* m_current_transaction{nullptr};
     QObject* m_current_payment_request{nullptr};
     MockReceiveRequests m_receive_requests{};
     bool m_has_external_signer{false};
@@ -2640,21 +2929,12 @@ public:
     QString m_saved_payment_request_address_type;
     QString m_saved_payment_request_address;
     int m_target_blocks{2};
-    bool m_prepare_transaction_result{true};
-    bool m_current_transaction_can_send{true};
-    QVariantMap m_current_transaction_flow;
-    bool m_current_transaction_is_imported_psbt{false};
-    bool m_current_transaction_can_broadcast{false};
-    QString m_current_transaction_review_message;
-    QString m_last_saved_psbt_path;
 
     QObject* transactionActivityModel() const { return m_transaction_activity_model; }
     QObject* bumpModel() const { return m_bump_model; }
-    QObject* payment() { return this; }
-    QObject* importedPsbt() const { return m_imported_psbt; }
+    MockWalletPayment* payment() { return &m_payment; }
     QObject* recipients() const { return m_recipients; }
     QObject* coinsListModel() const { return m_coins_list_model; }
-    QObject* currentTransaction() const { return m_current_transaction; }
     QObject* currentPaymentRequest() const { return m_current_payment_request; }
     MockPaymentRequest m_receiving_address;
     MockReceiveAddressModel m_receive_address_model;
@@ -2838,7 +3118,6 @@ public:
     }
     Q_INVOKABLE void clearSelectedCoins() { clearMaximum(); if (auto* c = qobject_cast<MockCoinsListModel*>(m_coins_list_model)) c->reset(); }
     bool m_send_draft_sweeps_wallet{false};
-    bool m_current_transaction_sweeps_wallet{false};
     int m_use_maximum_calls{0};
     Q_INVOKABLE void useMaximum()
     {
@@ -2870,11 +3149,7 @@ public:
         return pattern.match(rate).hasMatch() && rate.toDouble() >= m_minimum_custom_fee_rate;
     }
     double m_minimum_custom_fee_rate{0.1};
-    int prepareTransactionCalls() const { return m_prepare_transaction_calls; }
     int scheduleFeeEstimatesCalls() const { return m_schedule_fee_estimates_calls; }
-    int sendTransactionCalls() const { return m_send_transaction_calls; }
-    int broadcastCurrentTransactionCalls() const { return m_broadcast_current_transaction_calls; }
-    int discardCurrentTransactionCalls() const { return m_discard_current_transaction_calls; }
     bool sendAmountExhaustsBalance() const { return m_send_amount_exhausts_balance; }
     QString lastBackupPath() const { return m_last_backup_path; }
     int backupWalletCalls() const { return m_backup_wallet_calls; }
@@ -2901,7 +3176,7 @@ public:
     void setBumpModel(QObject* model) { m_bump_model = model; }
     void setRecipients(QObject* model) { m_recipients = model; }
     void setCoinsListModel(QObject* model) { m_coins_list_model = model; }
-    void setCurrentTransaction(QObject* transaction) { m_current_transaction = transaction; }
+    void setCurrentTransaction(QObject* transaction) { m_payment.setCurrentTransaction(transaction); }
     void setCurrentPaymentRequest(QObject* request)
     {
         m_current_payment_request = request;
@@ -2992,32 +3267,14 @@ public:
         m_send_draft_sweeps_wallet = value;
         Q_EMIT sendDraftSweepsWalletChanged();
     }
-    TransactionOperation transactionOperation() const { return m_transaction_operation; }
-    bool transactionOperationBusy() const { return m_transaction_operation != TransactionOperation::Idle; }
-    Q_INVOKABLE void setTransactionOperationForTest(const int operation)
-    {
-        setTransactionOperation(static_cast<TransactionOperation>(operation));
-    }
-    void setTransactionOperation(const TransactionOperation operation)
-    {
-        if (m_transaction_operation == operation) return;
-        m_transaction_operation = operation;
-        Q_EMIT transactionOperationChanged();
-    }
     void setSendAmountExhaustsBalance(const bool value)
     {
         if (m_send_amount_exhausts_balance == value) return;
         m_send_amount_exhausts_balance = value;
         Q_EMIT sendAmountExhaustsBalanceChanged();
     }
-    struct MockPreparedDraft {
-        QString address;
-        qint64 amount{0};
-        bool from_imported_psbt{false};
-    };
-    std::optional<MockPreparedDraft> m_prepared_draft;
 
-    std::optional<MockPreparedDraft> captureMockDraft(const bool from_imported_psbt) const
+    std::optional<MockPreparedDraft> captureMockDraft() const
     {
         auto* recipients = qobject_cast<MockRecipientsModel*>(m_recipients);
         auto* current = recipients ? qobject_cast<MockSendRecipient*>(recipients->current()) : nullptr;
@@ -3025,20 +3282,13 @@ public:
         return MockPreparedDraft{
             .address = current->m_address.address(),
             .amount = current->m_amount.satoshi(),
-            .from_imported_psbt = from_imported_psbt,
         };
     }
 
-    void clearCompletedMockDraft()
+    void clearCompletedMockDraft(const MockPreparedDraft& sent)
     {
-        if (!m_prepared_draft) return;
-        const auto current = captureMockDraft(m_prepared_draft->from_imported_psbt);
-        const bool matches = current
-            && current->address == m_prepared_draft->address
-            && current->amount == m_prepared_draft->amount;
-        const bool from_imported = m_prepared_draft->from_imported_psbt;
-        m_prepared_draft.reset();
-        if (!matches) return;
+        const auto current = captureMockDraft();
+        if (!current || current->address != sent.address || current->amount != sent.amount) return;
         if (auto* recipients = qobject_cast<MockRecipientsModel*>(m_recipients)) {
             if (auto* rec = qobject_cast<MockSendRecipient*>(recipients->current())) {
                 rec->m_address.setAddress({});
@@ -3046,56 +3296,20 @@ public:
             }
             recipients->clearToFront();
         }
-        if (!from_imported) {
-            clearSelectedCoins();
-        }
+        clearSelectedCoins();
     }
 
     Q_INVOKABLE bool prepareTransaction()
     {
-        ++m_prepare_transaction_calls;
-        Q_EMIT prepareTransactionCallsChanged();
-        if (m_transaction_operation != TransactionOperation::Idle) {
-            Q_EMIT prepareTransactionFinished(false, false, QStringLiteral("Another transaction operation is already in progress."));
-            return false;
-        }
-        setTransactionOperation(TransactionOperation::Preparing);
-        if (m_prepare_transaction_result) {
-            setTransactionStatus({}, false);
-            m_prepared_draft = captureMockDraft(/*from_imported_psbt=*/false);
-        } else {
-            const bool selected_inputs_active{
-                m_coins_list_model && m_coins_list_model->property("selectedCoinsCount").toInt() > 0};
-            setTransactionStatus(selected_inputs_active
-                ? QStringLiteral("Selected inputs do not cover the amount plus fee")
-                : QStringLiteral("Amount plus fee exceeds available balance"), false);
-        }
-        setTransactionOperation(TransactionOperation::Idle);
-        Q_EMIT prepareTransactionFinished(m_prepare_transaction_result, m_transaction_needs_unlock, m_transaction_error);
-        return m_prepare_transaction_result;
+        const bool selected_inputs_active{
+            m_coins_list_model && m_coins_list_model->property("selectedCoinsCount").toInt() > 0};
+        return m_payment.prepare(captureMockDraft(), /*with_passphrase=*/false, selected_inputs_active);
     }
     Q_INVOKABLE bool prepareTransactionWithPassphrase(const QString&)
     {
-        ++m_prepare_transaction_calls;
-        Q_EMIT prepareTransactionCallsChanged();
-        if (m_transaction_operation != TransactionOperation::Idle) {
-            Q_EMIT prepareTransactionFinished(false, false, QStringLiteral("Another transaction operation is already in progress."));
-            return false;
-        }
-        setTransactionOperation(TransactionOperation::PreparingWithPassphrase);
-        if (m_prepare_transaction_result) {
-            setTransactionStatus({}, false);
-            m_prepared_draft = captureMockDraft(/*from_imported_psbt=*/false);
-        } else {
-            const bool selected_inputs_active{
-                m_coins_list_model && m_coins_list_model->property("selectedCoinsCount").toInt() > 0};
-            setTransactionStatus(selected_inputs_active
-                ? QStringLiteral("Selected inputs do not cover the amount plus fee")
-                : QStringLiteral("Amount plus fee exceeds available balance"), false);
-        }
-        setTransactionOperation(TransactionOperation::Idle);
-        Q_EMIT prepareTransactionFinished(m_prepare_transaction_result, m_transaction_needs_unlock, m_transaction_error);
-        return m_prepare_transaction_result;
+        const bool selected_inputs_active{
+            m_coins_list_model && m_coins_list_model->property("selectedCoinsCount").toInt() > 0};
+        return m_payment.prepare(captureMockDraft(), /*with_passphrase=*/true, selected_inputs_active);
     }
     Q_INVOKABLE void scheduleFeeEstimates()
     {
@@ -3117,93 +3331,6 @@ public:
         m_fee_estimates.clear();
         Q_EMIT estimatedFeeChanged();
         Q_EMIT sendAmountExhaustsBalanceChanged();
-    }
-    Q_INVOKABLE bool sendTransaction()
-    {
-        ++m_send_transaction_calls;
-        Q_EMIT sendTransactionCallsChanged();
-        if (m_transaction_operation != TransactionOperation::Idle) {
-            Q_EMIT sendTransactionFinished(false, {}, false, QStringLiteral("Another transaction operation is already in progress."));
-            return false;
-        }
-        setTransactionOperation(TransactionOperation::Sending);
-        if (m_send_transaction_result) {
-            setTransactionStatus({}, false);
-            clearCompletedMockDraft();
-        }
-        const QString txid = m_current_transaction ? m_current_transaction->property("txid").toString() : QString{};
-        setTransactionOperation(TransactionOperation::Idle);
-        Q_EMIT sendTransactionFinished(m_send_transaction_result, txid, m_transaction_needs_unlock, m_transaction_error);
-        return m_send_transaction_result;
-    }
-    Q_INVOKABLE bool sendTransactionWithPassphrase(const QString&)
-    {
-        ++m_send_transaction_with_passphrase_calls;
-        Q_EMIT sendTransactionCallsChanged();
-        if (m_transaction_operation != TransactionOperation::Idle) {
-            Q_EMIT sendTransactionFinished(false, {}, false, QStringLiteral("Another transaction operation is already in progress."));
-            return false;
-        }
-        setTransactionOperation(TransactionOperation::SendingWithPassphrase);
-        if (m_send_transaction_result) {
-            setTransactionStatus({}, false);
-            clearCompletedMockDraft();
-        }
-        const QString txid = m_current_transaction ? m_current_transaction->property("txid").toString() : QString{};
-        setTransactionOperation(TransactionOperation::Idle);
-        Q_EMIT sendTransactionFinished(m_send_transaction_result, txid, m_transaction_needs_unlock, m_transaction_error);
-        return m_send_transaction_result;
-    }
-    /** Stand in for a new review or PSBT import replacing the transaction. */
-    Q_INVOKABLE void replaceCurrentTransactionForTest(QObject* transaction)
-    {
-        m_current_transaction = transaction;
-        Q_EMIT currentTransactionChanged();
-    }
-    Q_INVOKABLE bool broadcastCurrentTransaction()
-    {
-        ++m_broadcast_current_transaction_calls;
-        Q_EMIT broadcastCurrentTransactionCallsChanged();
-        if (m_transaction_operation != TransactionOperation::Idle) {
-            Q_EMIT broadcastTransactionFinished(false, {}, QStringLiteral("Another transaction operation is already in progress."));
-            return false;
-        }
-        setTransactionOperation(TransactionOperation::Broadcasting);
-        const QString txid = m_current_transaction ? m_current_transaction->property("txid").toString() : QString{};
-        const bool ok = m_current_transaction_can_broadcast && m_broadcast_transaction_result;
-        QString error;
-        if (ok) {
-            m_current_transaction_can_broadcast = false;
-            m_current_transaction_can_send = false;
-            clearCompletedMockDraft();
-            Q_EMIT currentTransactionChanged();
-        } else {
-            error = QStringLiteral("Transaction broadcast failed");
-        }
-        setTransactionOperation(TransactionOperation::Idle);
-        Q_EMIT broadcastTransactionFinished(ok, ok ? txid : QString{}, error);
-        return ok;
-    }
-    Q_INVOKABLE bool saveCurrentTransactionAsPsbt(const QString& path)
-    {
-        m_last_saved_psbt_path = path;
-        Q_EMIT lastSavedPsbtPathChanged();
-        Q_EMIT psbtSaveFinished({});
-        return true;
-    }
-    Q_INVOKABLE void discardCurrentTransaction()
-    {
-        ++m_discard_current_transaction_calls;
-        const bool was_active{m_current_transaction_can_send || m_current_transaction_can_broadcast};
-        m_current_transaction_can_send = false;
-        m_current_transaction_can_broadcast = false;
-        m_prepared_draft.reset();
-        m_current_transaction_review_message.clear();
-        if (was_active && m_recipients) {
-            QMetaObject::invokeMethod(m_recipients, "clearToFront");
-        }
-        Q_EMIT currentTransactionChanged();
-        Q_EMIT discardCurrentTransactionCallsChanged();
     }
     Q_INVOKABLE bool commitPaymentRequest()
     {
@@ -3325,37 +3452,6 @@ public:
         m_receive_address_model.setSuppressEvaluation(false);
         return true;
     }
-    Q_INVOKABLE bool importPsbtFromFile(const QString&)
-    {
-        if (m_transaction_operation != TransactionOperation::Idle) {
-            return false;
-        }
-        ++m_import_psbt_calls;
-        Q_EMIT importPsbtCallsChanged();
-        setTransactionOperation(TransactionOperation::ImportingPsbt);
-        return true;
-    }
-    Q_INVOKABLE void completePsbtImportForTest(const int result, const QString& address, const qint64 amount_satoshi)
-    {
-        if (result == WalletCanSign || result == WalletCannotSign) {
-            if (auto* recipients = qobject_cast<MockRecipientsModel*>(m_recipients)) {
-                recipients->clearToFront();
-                if (auto* rec = qobject_cast<MockSendRecipient*>(recipients->current())) {
-                    rec->m_address.setAddress(address);
-                    rec->m_amount.setSatoshi(amount_satoshi);
-                }
-            }
-            m_current_transaction_is_imported_psbt = true;
-            m_current_transaction_can_send = (result == WalletCanSign);
-            m_current_transaction_can_broadcast = (result == WalletCannotSign);
-            m_prepared_draft = captureMockDraft(/*from_imported_psbt=*/true);
-            Q_EMIT currentTransactionChanged();
-        } else {
-            m_prepared_draft.reset();
-        }
-        setTransactionOperation(TransactionOperation::Idle);
-        Q_EMIT psbtImportFinished(result);
-    }
     Q_INVOKABLE bool removeReceiveRequest(const QString& request_id)
     {
         if (!m_remove_receive_request_result) {
@@ -3470,31 +3566,15 @@ Q_SIGNALS:
     void feeEstimatePendingChanged();
     void estimatedFeeChanged();
     void sendDraftSweepsWalletChanged();
-    void transactionOperationChanged();
     void maximumRecipientChanged();
     void sendAmountExhaustsBalanceChanged();
-    void prepareTransactionResultChanged();
-    void sendTransactionResultChanged();
-    void broadcastTransactionResultChanged();
-    void prepareTransactionCallsChanged();
-    void importPsbtCallsChanged();
     void scheduleFeeEstimatesCallsChanged();
-    void sendTransactionCallsChanged();
-    void broadcastCurrentTransactionCallsChanged();
-    void discardCurrentTransactionCallsChanged();
-    void currentTransactionChanged();
-    void lastSavedPsbtPathChanged();
-    void externalSignerApprovalSucceeded();
-    void externalSignerApprovalPartiallySucceeded();
-    void externalSignerApprovalFailed(const QString& message, bool signerNotFound);
     void securityStateChanged();
     void encryptFinished(bool success, const QString& error);
     void passphraseChangeFinished(bool success, const QString& error);
     void walletInfoChanged();
     void settingsErrorChanged();
     void backupWalletCallsChanged();
-    void transactionErrorChanged();
-    void transactionNeedsUnlockChanged();
     void displayUnitChanged();
     void lastCommitAddressTypeChanged();
     void lastLoadedPaymentRequestIdChanged();
@@ -3512,11 +3592,6 @@ Q_SIGNALS:
     void paymentRequestCommitted(bool success, const QString& requestId, bool needsUnlock, const QString& error);
     void paymentRequestUpdated(const QString& requestId, bool success);
     void paymentRequestRemoved(const QString& requestId, bool success);
-    void psbtImportFinished(int result);
-    void prepareTransactionFinished(bool success, bool needsUnlock, const QString& error);
-    void sendTransactionFinished(bool success, const QString& txid, bool needsUnlock, const QString& error);
-    void broadcastTransactionFinished(bool success, const QString& txid, const QString& error);
-    void psbtSaveFinished(const QString& error);
     void lastRebroadcastTxidChanged();
     void rebroadcastTransactionCallsChanged();
     void pendingRebroadcastTxidsChanged();
@@ -3527,18 +3602,6 @@ Q_SIGNALS:
     void historyRecoveryChanged();
 
 private:
-    void setTransactionStatus(const QString& error, bool needs_unlock)
-    {
-        if (m_transaction_error != error) {
-            m_transaction_error = error;
-            Q_EMIT transactionErrorChanged();
-        }
-        if (m_transaction_needs_unlock != needs_unlock) {
-            m_transaction_needs_unlock = needs_unlock;
-            Q_EMIT transactionNeedsUnlockChanged();
-        }
-    }
-
     QHash<int, QString> m_fee_estimates{{1, QStringLiteral("0.00000750 BTC")}, {2, QStringLiteral("0.00000500 BTC")}, {6, QStringLiteral("0.00000250 BTC")}};
     bool m_custom_fee_enabled{false};
     QString m_custom_fee_rate;
@@ -3546,8 +3609,6 @@ private:
     bool m_fee_estimate_pending{false};
     bool m_fee_estimation_unavailable{false};
     bool m_send_amount_exhausts_balance{false};
-    bool m_send_transaction_result{true};
-    bool m_broadcast_transaction_result{true};
     bool m_is_encrypted{false};
     bool m_is_locked{false};
     QString m_key_scheme{QStringLiteral("Descriptor")};
@@ -3558,16 +3619,7 @@ private:
     QString m_settings_error;
     QString m_last_backup_path;
     int m_backup_wallet_calls{0};
-    QString m_transaction_error;
-    bool m_transaction_needs_unlock{false};
-    TransactionOperation m_transaction_operation{TransactionOperation::Idle};
-    int m_prepare_transaction_calls{0};
     int m_schedule_fee_estimates_calls{0};
-    int m_send_transaction_calls{0};
-    int m_send_transaction_with_passphrase_calls{0};
-    int m_broadcast_current_transaction_calls{0};
-    int m_discard_current_transaction_calls{0};
-    int m_import_psbt_calls{0};
     MockAddressListModel m_address_list_model;
     MockWalletBackupModel m_backup;
     MockWalletDescriptorsModel m_descriptors;
@@ -7642,7 +7694,7 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
         qmlRegisterUncreatableType<MockReceiveAddressModel>("org.bitcoincore.qt", 1, 0, "ReceiveAddressModel", "Test stub type");
         qmlRegisterUncreatableType<MockExternalSignerModel>("org.bitcoincore.qt", 1, 0, "ExternalSignerModel", "Test stub type");
         qmlRegisterUncreatableType<MockWalletQmlModel>("org.bitcoincore.qt", 1, 0, "WalletQmlModel", "Test stub type");
-        qmlRegisterUncreatableType<MockWalletQmlModel>("org.bitcoincore.qt", 1, 0, "WalletPayment", "Test stub type");
+        qmlRegisterUncreatableType<MockWalletPayment>("org.bitcoincore.qt", 1, 0, "WalletPayment", "Test stub type");
         qmlRegisterUncreatableType<MockWalletListModel>("org.bitcoincore.qt", 1, 0, "WalletListModel", "Test stub type");
         qmlRegisterUncreatableType<MockWalletQmlModelTransaction>(
             "org.bitcoincore.qt",

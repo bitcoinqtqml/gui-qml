@@ -929,13 +929,13 @@ TestCase {
 
         wallets.openPsbtImporter()
         tryCompare(psbtOpen, "visible", true)
-        testWalletModel.importPsbtCalls = 0
+        testWalletModel.payment.importPsbtCalls = 0
         psbtOpen.selectAndAccept("file:///tmp/delayed.psbt")
         tryCompare(psbtOpen, "visible", false)
 
         // Dialog closed, but the async PSBT import has not finished yet.
-        compare(testWalletModel.importPsbtCalls, 1)
-        compare(testWalletModel.transactionOperation, WalletPayment.ImportingPsbt)
+        compare(testWalletModel.payment.importPsbtCalls, 1)
+        compare(testWalletModel.payment.transactionOperation, WalletPayment.ImportingPsbt)
         compare(sendPage.psbtImportPending, true)
         compare(sendPage.paymentRequestReady, false)
         wait(50)
@@ -947,9 +947,9 @@ TestCase {
         wallets.openPsbtImporter()
         sendPage.startPsbtImport(testWalletModel, "file:///tmp/overlapping.psbt")
         wait(50)
-        compare(testWalletModel.importPsbtCalls, 1)
+        compare(testWalletModel.payment.importPsbtCalls, 1)
         compare(psbtOpen.visible, false)
-        compare(testWalletModel.transactionOperation, WalletPayment.ImportingPsbt)
+        compare(testWalletModel.payment.transactionOperation, WalletPayment.ImportingPsbt)
         compare(sendPage.psbtImportPending, true)
         compare(sendPage.paymentRequestReady, false)
         compare(review.visible, false)
@@ -957,8 +957,8 @@ TestCase {
 
         // When the PSBT import finishes and opens transaction review, the URI
         // continues waiting until transaction review closes.
-        testWalletModel.psbtImportFinished(WalletPayment.WalletCanSign)
-        compare(testWalletModel.transactionOperation, WalletPayment.Idle)
+        testWalletModel.payment.psbtImportFinished(WalletPayment.WalletCanSign)
+        compare(testWalletModel.payment.transactionOperation, WalletPayment.Idle)
         compare(sendPage.psbtImportPending, false)
         tryCompare(txReview, "opened", true)
         wait(50)

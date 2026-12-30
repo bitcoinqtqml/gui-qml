@@ -43,7 +43,6 @@ public:
     Q_INVOKABLE void prev();
     Q_INVOKABLE void remove();
     Q_INVOKABLE void clear();
-    void clearPreservingSelectedCoins();
     Q_INVOKABLE void clearToFront();
 
     int currentIndex() const { return m_current + 1; }
@@ -66,7 +65,6 @@ Q_SIGNALS:
     void validationChanged();
 
 private:
-    void clearInternal(bool clear_selected_coins);
     void connectRecipientSignals(SendRecipient* recipient);
     int recipientRow(const SendRecipient* recipient) const;
     void updateTotalAmount();

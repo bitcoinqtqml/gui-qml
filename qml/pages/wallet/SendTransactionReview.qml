@@ -43,7 +43,6 @@ Page {
     onVisibleChanged: {
         if (!visible) {
             sweepAlert.close()
-            externalSignerActions.reset()
             paymentCompleted = false
             saveStatus = ""
             saveError = false

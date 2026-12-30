@@ -32,7 +32,8 @@ struct PaymentDraft {
     //! follows the fee, so it is known only once the wallet has answered.
     int maximum_index{-1};
     std::vector<COutPoint> selected_coins{};
-    //! The custom fee rate, or else the confirmation target.
+    //! Whether a custom fee rate is active; otherwise confirmation target applies.
+    bool custom_fee_enabled{false};
     QString custom_fee_rate{};
     unsigned int target_blocks{0};
 

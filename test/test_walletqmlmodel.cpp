@@ -820,7 +820,7 @@ bool CommitPaymentRequestWithPassphraseAndWait(WalletQmlModel& model, const QStr
 bool PrepareTransactionAndWait(WalletQmlModel& model)
 {
     QSignalSpy spy{model.payment(), &WalletPayment::prepareTransactionFinished};
-    if (!model.payment()->prepareTransaction()) return false;
+    if (!model.prepareTransaction()) return false;
     if (spy.empty() && !spy.wait(5000)) return false;
     return !spy.empty() && spy.last().at(0).toBool();
 }
@@ -828,7 +828,7 @@ bool PrepareTransactionAndWait(WalletQmlModel& model)
 bool PrepareTransactionWithPassphraseAndWait(WalletQmlModel& model, const QString& passphrase)
 {
     QSignalSpy spy{model.payment(), &WalletPayment::prepareTransactionFinished};
-    if (!model.payment()->prepareTransactionWithPassphrase(passphrase)) return false;
+    if (!model.prepareTransactionWithPassphrase(passphrase)) return false;
     if (spy.empty() && !spy.wait(5000)) return false;
     return !spy.empty() && spy.last().at(0).toBool();
 }
@@ -1128,6 +1128,7 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void externalSignerApprovalSignsImportedPsbtOnlyOnce_data();
     void externalSignerApprovalSignsImportedPsbtOnlyOnce();
     void externalSignerApprovalKeepsIncompleteSignedPsbt();
+    void externalSignerApprovalLifecycleAndStaleReviewIsolation();
     void importPsbtFromFile_opensForeignUnsignedPsbtForReviewOnly();
     void importPsbtFromFile_broadcastsCompleteForeignMultisigPsbt();
     void saveCompleteBroadcastableImportedPsbt_preservesOriginalPsbt();
@@ -1157,6 +1158,9 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void paymentSentOnASecondTryClearsItsForm();
     void prepareTransactionRejectsFormEditWhileInFlight();
     void sendTransactionClearsMatchingDraftInModelWithoutUi();
+    void psbtReviewOperationsLeaveSendDraftUntouched_data();
+    void psbtReviewOperationsLeaveSendDraftUntouched();
+    void savedPsbtClearedWhenSentOrBroadcastUnlessDraftEdited();
     void bumpTransactionOnLockedWalletRequiresPassword();
     void bumpTransactionWithPassphraseUnlocksCommitsAndRelocks();
     void bumpTransactionWithWrongPassphraseDoesNotSign();
@@ -1385,7 +1389,7 @@ void WalletQmlModelTests::newAddressesPausedWhileImportRecovers()
         QVERIFY(!model->ensureReceivingAddress());
         QVERIFY(!model->ensureReceivingAddress(true));
         QVERIFY(!model->commitPaymentRequest());
-        QVERIFY(!model->payment()->prepareTransaction());
+        QVERIFY(!model->prepareTransaction());
         QVERIFY(model->payment()->transactionError().contains("hasn't finished"));
         QVERIFY(!model->payment()->transactionNeedsUnlock());
     }
@@ -1402,7 +1406,7 @@ void WalletQmlModelTests::newAddressesPausedWhileImportRecovers()
     QVERIFY(model->ensureReceivingAddress());
     QTRY_COMPARE(addr_spy.count(), 1);
     QCOMPARE(wallet->get_new_destination_calls, 1);
-    QVERIFY(!model->payment()->prepareTransaction());
+    QVERIFY(!model->prepareTransaction());
     QVERIFY(!model->payment()->transactionError().contains("hasn't finished"));
 }
 
@@ -1709,7 +1713,7 @@ void WalletQmlModelTests::importedAddressTypeIsUsedForReceiveAndChange()
     };
     SetValidRecipient(*model, VALID_REGTEST_ADDRESS);
     QSignalSpy prepared(model->payment(), &WalletPayment::prepareTransactionFinished);
-    QVERIFY(model->payment()->prepareTransaction());
+    QVERIFY(model->prepareTransaction());
     QTRY_COMPARE(prepared.count(), 1);
     QVERIFY(change_type.has_value());
     QCOMPARE(change_type->has_value(), change_type_set);
@@ -1742,7 +1746,7 @@ void WalletQmlModelTests::changeTypeFollowsRecipientWhenWalletHasIt()
     key.MakeNewKey(/*fCompressed=*/true);
     SetValidRecipient(*model, QString::fromStdString(EncodeDestination(PKHash{key.GetPubKey()})));
     QSignalSpy prepared(model->payment(), &WalletPayment::prepareTransactionFinished);
-    QVERIFY(model->payment()->prepareTransaction());
+    QVERIFY(model->prepareTransaction());
     QTRY_COMPARE(prepared.count(), 1);
     QVERIFY(change_type.has_value());
     QVERIFY(!change_type->has_value());
@@ -1750,7 +1754,7 @@ void WalletQmlModelTests::changeTypeFollowsRecipientWhenWalletHasIt()
     // Core would pick SegWit change, which this wallet does not have.
     change_type.reset();
     SetValidRecipient(*model, VALID_REGTEST_ADDRESS);
-    QVERIFY(model->payment()->prepareTransaction());
+    QVERIFY(model->prepareTransaction());
     QTRY_COMPARE(prepared.count(), 2);
     QVERIFY(change_type.has_value());
     QCOMPARE(*change_type, std::optional<OutputType>{OutputType::P2SH_SEGWIT});
@@ -4636,9 +4640,12 @@ void WalletQmlModelTests::importPsbtFromFile_opensOwnedUnsignedPsbtWithoutSignin
     QCOMPARE(model->payment()->currentTransaction()->getWtx()->vin.size(), size_t{1});
     QVERIFY(model->payment()->currentTransaction()->getWtx()->vin[0].scriptSig.empty());
     QVERIFY(model->payment()->currentTransaction()->getWtx()->vin[0].scriptWitness.empty());
+    QCOMPARE(model->payment()->currentTransaction()->reviewedRecipients().size(), 1);
+    QCOMPARE(model->payment()->currentTransaction()->reviewedRecipients().at(0).toMap().value(QStringLiteral("address")).toString(), VALID_MAINNET_ADDRESS);
+    QCOMPARE(model->payment()->currentTransaction()->amountAmount()->satoshi(), CAmount{1'500});
     QCOMPARE(model->sendRecipientList()->count(), 1);
-    QCOMPARE(model->sendRecipientList()->currentRecipient()->address()->address(), VALID_MAINNET_ADDRESS);
-    QCOMPARE(model->sendRecipientList()->currentRecipient()->amount()->satoshi(), 1'500);
+    QVERIFY(model->sendRecipientList()->currentRecipient()->address()->address().isEmpty());
+    QCOMPARE(model->sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{0});
     QVERIFY(model->payment()->currentTransactionCanSend());
     QVERIFY(!model->payment()->currentTransactionCanBroadcast());
     QVERIFY(model->payment()->currentTransactionReviewMessage().isEmpty());
@@ -4684,9 +4691,12 @@ void WalletQmlModelTests::importPsbtFromFile_opensForeignUnsignedPsbtForReviewOn
     }));
     QVERIFY(model->payment()->currentTransaction() != nullptr);
     QVERIFY(model->payment()->currentTransaction()->getWtx() != nullptr);
+    QCOMPARE(model->payment()->currentTransaction()->reviewedRecipients().size(), 1);
+    QCOMPARE(model->payment()->currentTransaction()->reviewedRecipients().at(0).toMap().value(QStringLiteral("address")).toString(), VALID_MAINNET_ADDRESS);
+    QCOMPARE(model->payment()->currentTransaction()->amountAmount()->satoshi(), CAmount{1'500});
     QCOMPARE(model->sendRecipientList()->count(), 1);
-    QCOMPARE(model->sendRecipientList()->currentRecipient()->address()->address(), VALID_MAINNET_ADDRESS);
-    QCOMPARE(model->sendRecipientList()->currentRecipient()->amount()->satoshi(), 1'500);
+    QVERIFY(model->sendRecipientList()->currentRecipient()->address()->address().isEmpty());
+    QCOMPARE(model->sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{0});
     QVERIFY(!model->payment()->currentTransactionCanSend());
     QVERIFY(!model->payment()->currentTransactionCanBroadcast());
     QCOMPARE(model->payment()->currentTransactionReviewMessage(), QString("This wallet does not have the keys to sign this transaction."));
@@ -4763,6 +4773,8 @@ void WalletQmlModelTests::discardCurrentTransaction_clearsReviewState()
     QVERIFY(temp_dir.isValid());
     const QString path{WritePsbt(psbt, temp_dir, QStringLiteral("discard-review.psbt"))};
     QVERIFY(!path.isEmpty());
+    model->sendRecipientList()->currentRecipient()->setAddress(VALID_MAINNET_ADDRESS);
+    model->sendRecipientList()->currentRecipient()->amount()->setSatoshi(42'000);
     QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletPayment::PsbtImportResult::WalletCannotSign);
     QVERIFY(!SendTransactionAndWait(*model));
     QVERIFY(!model->payment()->transactionError().isEmpty());
@@ -4776,8 +4788,8 @@ void WalletQmlModelTests::discardCurrentTransaction_clearsReviewState()
     QVERIFY(model->payment()->currentTransactionReviewMessage().isEmpty());
     QVERIFY(model->payment()->transactionError().isEmpty());
     QCOMPARE(model->sendRecipientList()->count(), 1);
-    QVERIFY(model->sendRecipientList()->currentRecipient()->address()->address().isEmpty());
-    QCOMPARE(model->sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{0});
+    QCOMPARE(model->sendRecipientList()->currentRecipient()->address()->address(), VALID_MAINNET_ADDRESS);
+    QCOMPARE(model->sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{42'000});
 }
 
 void WalletQmlModelTests::importPsbtFromFile_opensWatchOnlyUnsignedPsbtForReviewOnly()
@@ -5262,9 +5274,12 @@ void WalletQmlModelTests::importPsbtFromFile_skipsZeroValueOpReturnOutputs()
     QCOMPARE(ImportPsbtFromFileAndWait(*model, source_path), WalletPayment::PsbtImportResult::WalletCannotSign);
     QVERIFY(model->payment()->currentTransaction() != nullptr);
     QVERIFY(model->payment()->currentTransactionCanBroadcast());
+    QCOMPARE(model->payment()->currentTransaction()->reviewedRecipients().size(), 1);
+    QCOMPARE(model->payment()->currentTransaction()->reviewedRecipients().at(0).toMap().value(QStringLiteral("address")).toString(), VALID_MAINNET_ADDRESS);
+    QCOMPARE(model->payment()->currentTransaction()->amountAmount()->satoshi(), CAmount{1'500});
     QCOMPARE(model->sendRecipientList()->count(), 1);
-    QCOMPARE(model->sendRecipientList()->currentRecipient()->address()->address(), VALID_MAINNET_ADDRESS);
-    QCOMPARE(model->sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{1'500});
+    QVERIFY(model->sendRecipientList()->currentRecipient()->address()->address().isEmpty());
+    QCOMPARE(model->sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{0});
 
     const QString saved_path{temp_dir.filePath(QStringLiteral("op-return-saved.psbt"))};
     QCOMPARE(SaveCurrentTransactionAsPsbtAndWait(*model, saved_path), QString{});
@@ -5828,8 +5843,10 @@ void WalletQmlModelTests::importPsbtFromFile_acceptsAllWalletOwnedOutputs()
 
     QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletPayment::PsbtImportResult::WalletCanSign);
     QVERIFY(model->payment()->currentTransactionCanSend());
+    QCOMPARE(model->payment()->currentTransaction()->reviewedRecipients().size(), 1);
+    QCOMPARE(model->payment()->currentTransaction()->amountAmount()->satoshi(), CAmount{1'500});
     QCOMPARE(model->sendRecipientList()->rowCount(), 1);
-    QCOMPARE(model->sendRecipientList()->currentRecipient()->cAmount(), CAmount{1'500});
+    QCOMPARE(model->sendRecipientList()->currentRecipient()->cAmount(), CAmount{0});
 }
 
 void WalletQmlModelTests::customFeeRateAcceptsLeadingDotAndRejectsOverflow()
@@ -6950,7 +6967,7 @@ void WalletQmlModelTests::anyEditWhilePreparingIsNotReviewed()
     form->currentRecipient()->amount()->setSatoshi(20'000);
 
     QSignalSpy prepared{model.payment(), &WalletPayment::prepareTransactionFinished};
-    QVERIFY(model.payment()->prepareTransaction());
+    QVERIFY(model.prepareTransaction());
     auto* second = form->currentRecipient();
     if (edit == "address") second->setAddress(address(3));
     if (edit == "note") second->setLabel(QStringLiteral("food"));
@@ -7022,7 +7039,7 @@ void WalletQmlModelTests::transactionOperationTracksPrepareSendImportBroadcastAn
 
     // Prepare transitions Idle -> Preparing -> Idle (Idle before finished signal).
     QSignalSpy prepared{model.payment(), &WalletPayment::prepareTransactionFinished};
-    QVERIFY(model.payment()->prepareTransaction());
+    QVERIFY(model.prepareTransaction());
     QCOMPARE(model.payment()->transactionOperation(), Op::Preparing);
     QVERIFY(model.payment()->transactionOperationBusy());
 
@@ -7044,7 +7061,7 @@ void WalletQmlModelTests::transactionOperationTracksPrepareSendImportBroadcastAn
 
     // PreparingWithPassphrase transitions accurately.
     prepared.clear();
-    QVERIFY(model.payment()->prepareTransactionWithPassphrase(QStringLiteral("pw")));
+    QVERIFY(model.prepareTransactionWithPassphrase(QStringLiteral("pw")));
     QCOMPARE(model.payment()->transactionOperation(), Op::PreparingWithPassphrase);
     executor.drainWithGui();
     QCOMPARE(prepared.count(), 1);
@@ -7118,7 +7135,7 @@ void WalletQmlModelTests::transactionOperationTracksPrepareSendImportBroadcastAn
     QCOMPARE(model.payment()->transactionOperation(), Op::Broadcasting);
     QVERIFY(!model.payment()->broadcastCurrentTransaction());
     QCOMPARE(model.payment()->transactionOperation(), Op::Broadcasting);
-    QVERIFY(!model.payment()->prepareTransaction());
+    QVERIFY(!model.prepareTransaction());
     QCOMPARE(model.payment()->transactionOperation(), Op::Broadcasting);
     executor.drainWithGui();
     QCOMPARE(broadcast.count(), 2);
@@ -7130,7 +7147,7 @@ void WalletQmlModelTests::transactionOperationTracksPrepareSendImportBroadcastAn
     // Shutdown resets an in-flight operation back to Idle.
     SetValidRecipient(model, VALID_REGTEST_ADDRESS);
     model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(10'000);
-    QVERIFY(model.payment()->prepareTransaction());
+    QVERIFY(model.prepareTransaction());
     QCOMPARE(model.payment()->transactionOperation(), Op::Preparing);
     model.beginShutdown();
     QCOMPARE(model.payment()->transactionOperation(), Op::Idle);
@@ -7173,7 +7190,7 @@ void WalletQmlModelTests::prepareTransactionRejectsFormEditWhileInFlight()
     model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(10'000);
 
     QSignalSpy prepared{model.payment(), &WalletPayment::prepareTransactionFinished};
-    QVERIFY(model.payment()->prepareTransaction());
+    QVERIFY(model.prepareTransaction());
     QCOMPARE(model.payment()->transactionOperation(), Op::Preparing);
 
     // Edit recipient amount while prepare is in flight.
@@ -7196,7 +7213,7 @@ void WalletQmlModelTests::prepareTransactionRejectsFormEditWhileInFlight()
     model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(15'000);
     QVERIFY(model.sendRecipientList()->allValid());
 
-    QVERIFY(model.payment()->prepareTransaction());
+    QVERIFY(model.prepareTransaction());
     QCOMPARE(model.payment()->transactionOperation(), Op::Preparing);
     model.sendRecipientList()->removeAt(1);
     executor.drainWithGui();
@@ -7208,7 +7225,7 @@ void WalletQmlModelTests::prepareTransactionRejectsFormEditWhileInFlight()
 
     // Changing fee target while prepare is in flight rejects the stale review.
     prepared.clear();
-    QVERIFY(model.payment()->prepareTransaction());
+    QVERIFY(model.prepareTransaction());
     QCOMPARE(model.payment()->transactionOperation(), Op::Preparing);
     model.setFeeTargetBlocks(2);
     executor.drainWithGui();
@@ -7220,7 +7237,7 @@ void WalletQmlModelTests::prepareTransactionRejectsFormEditWhileInFlight()
 
     // Changing selected coins while prepare is in flight rejects the stale review.
     prepared.clear();
-    QVERIFY(model.payment()->prepareTransaction());
+    QVERIFY(model.prepareTransaction());
     QCOMPARE(model.payment()->transactionOperation(), Op::Preparing);
     model.selectCoin(COutPoint{Txid::FromUint256(uint256::ONE), 0});
     executor.drainWithGui();
@@ -7237,7 +7254,7 @@ void WalletQmlModelTests::prepareTransactionRejectsFormEditWhileInFlight()
     model.setCustomFeeRate(QStringLiteral("2.5"));
     executor.drainWithGui();
     prepared.clear();
-    QVERIFY(model.payment()->prepareTransaction());
+    QVERIFY(model.prepareTransaction());
     QCOMPARE(model.payment()->transactionOperation(), Op::Preparing);
     model.setFeeTargetBlocks(10);
     executor.drainWithGui();
@@ -7248,7 +7265,7 @@ void WalletQmlModelTests::prepareTransactionRejectsFormEditWhileInFlight()
 
     // With custom fee enabled, changing customFeeRate mid-prepare rejects the stale review.
     prepared.clear();
-    QVERIFY(model.payment()->prepareTransaction());
+    QVERIFY(model.prepareTransaction());
     QCOMPARE(model.payment()->transactionOperation(), Op::Preparing);
     model.setCustomFeeRate(QStringLiteral("5.0"));
     executor.drainWithGui();
@@ -7365,7 +7382,7 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     const COutPoint selected_coin{Txid::FromUint256(uint256::ONE), 0};
     model.selectCoin(selected_coin);
     QSignalSpy prepared{model.payment(), &WalletPayment::prepareTransactionFinished};
-    QVERIFY(model.payment()->prepareTransaction());
+    QVERIFY(model.prepareTransaction());
     executor.drainWithGui();
     QCOMPARE(prepared.count(), 1);
     QVERIFY(prepared.last().at(0).toBool());
@@ -7386,7 +7403,7 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(10'000);
     model.selectCoin(selected_coin);
     prepared.clear();
-    QVERIFY(model.payment()->prepareTransaction());
+    QVERIFY(model.prepareTransaction());
     executor.drainWithGui();
     QCOMPARE(prepared.count(), 1);
     QVERIFY(prepared.last().at(0).toBool());
@@ -7402,9 +7419,8 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{20'000});
     QCOMPARE(model.listSelectedCoins().size(), size_t{1});
 
-    // 3. Importing a broadcastable PSBT replaces the previous draft (clearing maximumRecipient
-    //    synchronously), preserves unrelated selected coins, and clears the paid PSBT recipient
-    //    on broadcast completion (including after discard).
+    // 3. Importing, broadcasting, and discarding a broadcastable PSBT leave an existing Send draft
+    //    (including maximumRecipient, recipient fields, and selected coins) completely untouched.
     model.useMaximum();
     QVERIFY(model.maximumRecipient() != nullptr);
     QString psbt_path;
@@ -7414,10 +7430,11 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     QVERIFY(model.payment()->importPsbtFromFile(psbt_path));
     executor.drainWithGui();
     QCOMPARE(imported.count(), 1);
-    QVERIFY(model.maximumRecipient() == nullptr);
+    QVERIFY(model.maximumRecipient() != nullptr);
     QVERIFY(model.payment()->currentTransactionCanBroadcast());
+    QCOMPARE(model.payment()->currentTransaction()->amountAmount()->satoshi(), CAmount{1'500});
     QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
-    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{1'500});
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{20'000});
     QCOMPARE(model.listSelectedCoins().size(), size_t{1});
 
     node.broadcast_transaction_fn = [](CTransactionRef, CAmount, CFeeRate, std::string&) { return node::TransactionError::OK; };
@@ -7426,38 +7443,19 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     executor.drainWithGui();
     QCOMPARE(broadcast.count(), 1);
     QVERIFY(broadcast.last().at(0).toBool());
-    QVERIFY(model.sendRecipientList()->currentRecipient()->address()->address().isEmpty());
-    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{0});
+    QVERIFY(model.maximumRecipient() != nullptr);
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{20'000});
     QCOMPARE(model.listSelectedCoins().size(), size_t{1});
 
     model.payment()->discardCurrentTransaction();
-    QVERIFY(model.sendRecipientList()->currentRecipient()->address()->address().isEmpty());
-    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{0});
-    QCOMPARE(model.listSelectedCoins().size(), size_t{1});
-
-    // 4. Editing the form after importing a PSBT preserves the edited draft and unrelated selected coins.
-    imported.clear();
-    QVERIFY(model.payment()->importPsbtFromFile(psbt_path));
-    executor.drainWithGui();
-    QCOMPARE(imported.count(), 1);
-    QVERIFY(model.payment()->currentTransactionCanBroadcast());
-    model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(2'500);
-
-    broadcast.clear();
-    QVERIFY(model.payment()->broadcastCurrentTransaction());
-    executor.drainWithGui();
-    QCOMPARE(broadcast.count(), 1);
-    QVERIFY(broadcast.last().at(0).toBool());
+    QVERIFY(model.maximumRecipient() != nullptr);
     QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
-    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{2'500});
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{20'000});
     QCOMPARE(model.listSelectedCoins().size(), size_t{1});
+    model.clearMaximum();
 
-    model.payment()->discardCurrentTransaction();
-    QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
-    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{2'500});
-    QCOMPARE(model.listSelectedCoins().size(), size_t{1});
-
-    // 5. Sending an imported WalletCanSign PSBT clears the paid PSBT recipient and preserves unrelated coins.
+    // 4. Sending an imported WalletCanSign PSBT leaves an unrelated Send draft and selected coins untouched.
     FillableSigningProvider psbt_provider;
     QString unsigned_psbt_path;
     {
@@ -7504,6 +7502,8 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     QCOMPARE(imported.count(), 1);
     QCOMPARE(imported.last().at(0).value<WalletPayment::PsbtImportResult>(), WalletPayment::PsbtImportResult::WalletCanSign);
     QVERIFY(model.payment()->currentTransactionCanSend());
+    QCOMPARE(model.payment()->currentTransaction()->amountAmount()->satoshi(), CAmount{1'800});
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{20'000});
     QCOMPARE(model.listSelectedCoins().size(), size_t{1});
 
     sent.clear();
@@ -7511,17 +7511,17 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     executor.drainWithGui();
     QCOMPARE(sent.count(), 1);
     QVERIFY(sent.last().at(0).toBool());
-    QVERIFY(model.sendRecipientList()->currentRecipient()->address()->address().isEmpty());
-    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{0});
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{20'000});
     QCOMPARE(model.listSelectedCoins().size(), size_t{1});
 
     model.payment()->discardCurrentTransaction();
-    QVERIFY(model.sendRecipientList()->currentRecipient()->address()->address().isEmpty());
-    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{0});
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{20'000});
     QCOMPARE(model.listSelectedCoins().size(), size_t{1});
 
-    // 6. Recoverable mempool-acceptance failure retains draft identity so retrying without
-    //    re-preparing clears the matching draft and selected coin.
+    // 5. Recoverable mempool-acceptance failure on an ordinary Send retains draft identity so
+    //    retrying without re-preparing clears the matching draft and selected coin.
     std::atomic_bool accepted_in_mempool{false};
     wallet->get_wallet_tx_details_fn = [&accepted_in_mempool](const Txid&, interfaces::WalletTxStatus& status, bool& in_mempool) {
         status.depth_in_main_chain = 0;
@@ -7533,7 +7533,7 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     SetValidRecipient(model, VALID_REGTEST_ADDRESS);
     model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(10'000);
     prepared.clear();
-    QVERIFY(model.payment()->prepareTransaction());
+    QVERIFY(model.prepareTransaction());
     executor.drainWithGui();
     QCOMPARE(prepared.count(), 1);
     QVERIFY(prepared.last().at(0).toBool());
@@ -7557,13 +7557,13 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{0});
     QVERIFY(model.listSelectedCoins().empty());
 
-    // 7. Editing after a recoverable send failure preserves the newer draft on retry.
+    // 6. Editing after a recoverable send failure preserves the newer draft on retry.
     accepted_in_mempool.store(false);
     SetValidRecipient(model, VALID_REGTEST_ADDRESS);
     model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(12'000);
     model.selectCoin(selected_coin);
     prepared.clear();
-    QVERIFY(model.payment()->prepareTransaction());
+    QVERIFY(model.prepareTransaction());
     executor.drainWithGui();
     QCOMPARE(prepared.count(), 1);
     QVERIFY(prepared.last().at(0).toBool());
@@ -7585,66 +7585,9 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{25'000});
     QCOMPARE(model.listSelectedCoins().size(), size_t{1});
 
-    // 8. Recoverable broadcastCurrentTransaction() failure retains imported PSBT draft identity
-    //    across retry (clearing matching recipient, preserving edited recipient and selected coins).
+    // 7. Importing and broadcasting a finalized, externally funded PSBT above the wallet's balance
+    //    (including after a prepared ordinary Send) operates independently and leaves Send untouched.
     wallet->get_wallet_tx_details_fn = {};
-    imported.clear();
-    QVERIFY(model.payment()->importPsbtFromFile(psbt_path));
-    executor.drainWithGui();
-    QCOMPARE(imported.count(), 1);
-    QVERIFY(model.payment()->currentTransactionCanBroadcast());
-
-    node.broadcast_transaction_fn = [](CTransactionRef, CAmount, CFeeRate, std::string& err) {
-        err = "temporary mempool error";
-        return node::TransactionError::MEMPOOL_REJECTED;
-    };
-    broadcast.clear();
-    QVERIFY(model.payment()->broadcastCurrentTransaction());
-    executor.drainWithGui();
-    QCOMPARE(broadcast.count(), 1);
-    QVERIFY(!broadcast.last().at(0).toBool());
-    QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
-    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{1'500});
-    QCOMPARE(model.listSelectedCoins().size(), size_t{1});
-
-    node.broadcast_transaction_fn = [](CTransactionRef, CAmount, CFeeRate, std::string&) { return node::TransactionError::OK; };
-    broadcast.clear();
-    QVERIFY(model.payment()->broadcastCurrentTransaction());
-    executor.drainWithGui();
-    QCOMPARE(broadcast.count(), 1);
-    QVERIFY(broadcast.last().at(0).toBool());
-    QVERIFY(model.sendRecipientList()->currentRecipient()->address()->address().isEmpty());
-    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{0});
-    QCOMPARE(model.listSelectedCoins().size(), size_t{1});
-
-    imported.clear();
-    QVERIFY(model.payment()->importPsbtFromFile(psbt_path));
-    executor.drainWithGui();
-    QCOMPARE(imported.count(), 1);
-    node.broadcast_transaction_fn = [](CTransactionRef, CAmount, CFeeRate, std::string& err) {
-        err = "temporary mempool error";
-        return node::TransactionError::MEMPOOL_REJECTED;
-    };
-    broadcast.clear();
-    QVERIFY(model.payment()->broadcastCurrentTransaction());
-    executor.drainWithGui();
-    QCOMPARE(broadcast.count(), 1);
-    QVERIFY(!broadcast.last().at(0).toBool());
-
-    model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(3'500);
-    node.broadcast_transaction_fn = [](CTransactionRef, CAmount, CFeeRate, std::string&) { return node::TransactionError::OK; };
-    broadcast.clear();
-    QVERIFY(model.payment()->broadcastCurrentTransaction());
-    executor.drainWithGui();
-    QCOMPARE(broadcast.count(), 1);
-    QVERIFY(broadcast.last().at(0).toBool());
-    QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
-    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{3'500});
-    QCOMPARE(model.listSelectedCoins().size(), size_t{1});
-
-    // 9. Importing a finalized, externally funded PSBT with an authenticated fee and an output
-    //    above the loaded wallet's balance still captures draft identity independently of balance
-    //    validation and clears the paid recipient on broadcast completion.
     QString external_large_psbt_path;
     make_psbt_file(external_large_psbt_path, QStringLiteral("external_large.psbt"), 25 * COIN, 3, /*sign_complete=*/true);
     QVERIFY(!external_large_psbt_path.isEmpty());
@@ -7654,9 +7597,20 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     executor.drainWithGui();
     QCOMPARE(imported.count(), 1);
     QVERIFY(model.payment()->currentTransactionCanBroadcast());
+    QCOMPARE(model.payment()->currentTransaction()->amountAmount()->satoshi(), 25 * COIN);
     QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
-    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), 25 * COIN);
-    QVERIFY(!model.sendRecipientList()->currentRecipient()->isValid());
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{25'000});
+
+    node.broadcast_transaction_fn = [](CTransactionRef, CAmount, CFeeRate, std::string& err) {
+        err = "temporary mempool error";
+        return node::TransactionError::MEMPOOL_REJECTED;
+    };
+    broadcast.clear();
+    QVERIFY(model.payment()->broadcastCurrentTransaction());
+    executor.drainWithGui();
+    QCOMPARE(broadcast.count(), 1);
+    QVERIFY(!broadcast.last().at(0).toBool());
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{25'000});
 
     node.broadcast_transaction_fn = [](CTransactionRef, CAmount, CFeeRate, std::string&) { return node::TransactionError::OK; };
     broadcast.clear();
@@ -7664,39 +7618,16 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     executor.drainWithGui();
     QCOMPARE(broadcast.count(), 1);
     QVERIFY(broadcast.last().at(0).toBool());
-    QVERIFY(model.sendRecipientList()->currentRecipient()->address()->address().isEmpty());
-    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{0});
-    QCOMPARE(model.listSelectedCoins().size(), size_t{1});
-
-    model.payment()->discardCurrentTransaction();
-    QVERIFY(model.sendRecipientList()->currentRecipient()->address()->address().isEmpty());
-    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{0});
-    QCOMPARE(model.listSelectedCoins().size(), size_t{1});
-
-    // 10. Editing the draft after importing an above-balance PSBT preserves the genuinely newer edit.
-    imported.clear();
-    QVERIFY(model.payment()->importPsbtFromFile(external_large_psbt_path));
-    executor.drainWithGui();
-    QCOMPARE(imported.count(), 1);
-    QVERIFY(model.payment()->currentTransactionCanBroadcast());
-    model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(30 * COIN);
-    QVERIFY(!model.sendRecipientList()->currentRecipient()->isValid());
-
-    broadcast.clear();
-    QVERIFY(model.payment()->broadcastCurrentTransaction());
-    executor.drainWithGui();
-    QCOMPARE(broadcast.count(), 1);
-    QVERIFY(broadcast.last().at(0).toBool());
     QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
-    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), 30 * COIN);
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{25'000});
     QCOMPARE(model.listSelectedCoins().size(), size_t{1});
 
     model.payment()->discardCurrentTransaction();
     QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
-    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), 30 * COIN);
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{25'000});
     QCOMPARE(model.listSelectedCoins().size(), size_t{1});
 
-    // 11. A balance drop between capture and send completion still clears the unchanged sent draft.
+    // 8. A balance drop between capture and send completion still clears the unchanged sent draft.
     wallet->get_wallet_tx_details_fn = [](const Txid&, interfaces::WalletTxStatus& status, bool& in_mempool) {
         status.depth_in_main_chain = 0;
         in_mempool = true;
@@ -7708,7 +7639,7 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(10'000);
     QVERIFY(model.sendRecipientList()->currentRecipient()->isValid());
     prepared.clear();
-    QVERIFY(model.payment()->prepareTransaction());
+    QVERIFY(model.prepareTransaction());
     executor.drainWithGui();
     QCOMPARE(prepared.count(), 1);
     QVERIFY(prepared.last().at(0).toBool());
@@ -7730,6 +7661,971 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
 
     model.beginShutdown();
     executor.drainWithGui();
+}
+
+void WalletQmlModelTests::psbtReviewOperationsLeaveSendDraftUntouched_data()
+{
+    QTest::addColumn<QString>("draft_kind");
+    QTest::newRow("empty") << QStringLiteral("empty");
+    QTest::newRow("valid-payment") << QStringLiteral("valid");
+    QTest::newRow("invalid-or-incomplete") << QStringLiteral("invalid");
+    QTest::newRow("multiple-recipients") << QStringLiteral("multiple");
+    QTest::newRow("send-max") << QStringLiteral("send_max");
+    QTest::newRow("custom-fee") << QStringLiteral("custom_fee");
+    QTest::newRow("explicit-coin-selection") << QStringLiteral("coin_selection");
+    QTest::newRow("exceeds-balance") << QStringLiteral("exceeds_balance");
+}
+
+void WalletQmlModelTests::psbtReviewOperationsLeaveSendDraftUntouched()
+{
+    QFETCH(QString, draft_kind);
+
+    class PsbtIndependenceWallet final : public ReviewMockWallet
+    {
+    public:
+        std::function<bool(const CTxIn&)> txin_is_mine_fn;
+        std::function<std::optional<common::PSBTError>(const common::PSBTFillOptions&, size_t*, PartiallySignedTransaction&, bool&)> fill_psbt_fn;
+        std::function<interfaces::WalletTx(const Txid&, interfaces::WalletTxStatus&, bool&)> get_wallet_tx_details_fn;
+
+        bool txinIsMine(const CTxIn& txin) override
+        {
+            return txin_is_mine_fn ? txin_is_mine_fn(txin) : ReviewMockWallet::txinIsMine(txin);
+        }
+        std::optional<common::PSBTError> fillPSBT(const common::PSBTFillOptions& options,
+                                                  size_t* n_signed,
+                                                  PartiallySignedTransaction& psbtx,
+                                                  bool& complete) override
+        {
+            if (fill_psbt_fn) return fill_psbt_fn(options, n_signed, psbtx, complete);
+            return ReviewMockWallet::fillPSBT(options, n_signed, psbtx, complete);
+        }
+        interfaces::WalletTx getWalletTxDetails(const Txid& txid, interfaces::WalletTxStatus& status,
+                                                std::vector<std::string>&, std::vector<std::string>&, bool& in_mempool, int&) override
+        {
+            if (get_wallet_tx_details_fn) return get_wallet_tx_details_fn(txid, status, in_mempool);
+            return {};
+        }
+    };
+
+    ChainSelectionGuard chain_guard{ChainType::REGTEST};
+    MockNode node;
+    ManualExecutor executor;
+    NodeSession node_session{executor, node};
+    auto backend = std::make_unique<PsbtIndependenceWallet>();
+    auto* wallet = backend.get();
+    wallet->get_wallet_txs_fn = [] { return std::set<interfaces::WalletTx>{}; };
+    wallet->list_coins_fn = [] { return interfaces::Wallet::CoinsList{}; };
+    wallet->get_balance_fn = [] { return 10 * COIN; };
+    wallet->get_available_balance_fn = [](const wallet::CCoinControl&) { return 10 * COIN; };
+    wallet->get_required_fee_fn = [](unsigned int) { return 1'000; };
+    wallet->get_default_address_type_fn = [] { return OutputType::BECH32; };
+    wallet->handle_transaction_changed_fn = [](interfaces::Wallet::TransactionChangedFn) {
+        return std::unique_ptr<interfaces::Handler>{};
+    };
+
+    WalletQmlModel model{WalletSession::Create(executor, std::move(backend))};
+    model.setNodeSession(&node_session);
+    executor.drainWithGui();
+
+    // Prepare the Send draft state for this data row.
+    const COutPoint coin_a{Txid::FromUint256(uint256::ONE), 10};
+    CKey second_key;
+    second_key.MakeNewKey(/*fCompressed=*/true);
+    const QString second_address = QString::fromStdString(EncodeDestination(PKHash{second_key.GetPubKey()}));
+
+    if (draft_kind == QStringLiteral("valid")) {
+        auto* rec = model.sendRecipientList()->currentRecipient();
+        rec->setAddress(VALID_REGTEST_ADDRESS);
+        rec->setLabel(QStringLiteral("Rent"));
+        rec->setMessage(QStringLiteral("January"));
+        rec->amount()->setSatoshi(50'000);
+    } else if (draft_kind == QStringLiteral("invalid")) {
+        auto* rec = model.sendRecipientList()->currentRecipient();
+        rec->setAddress(QStringLiteral("not-an-address"));
+        rec->setLabel(QStringLiteral("Half typed"));
+        rec->amount()->setSatoshi(0);
+    } else if (draft_kind == QStringLiteral("multiple")) {
+        auto* first = model.sendRecipientList()->currentRecipient();
+        first->setAddress(VALID_REGTEST_ADDRESS);
+        first->setLabel(QStringLiteral("Alice"));
+        first->amount()->setSatoshi(25'000);
+        model.sendRecipientList()->add();
+        auto* second = model.sendRecipientList()->currentRecipient();
+        second->setAddress(second_address);
+        second->setLabel(QStringLiteral("Bob"));
+        second->amount()->setSatoshi(75'000);
+    } else if (draft_kind == QStringLiteral("send_max")) {
+        auto* rec = model.sendRecipientList()->currentRecipient();
+        rec->setAddress(VALID_REGTEST_ADDRESS);
+        rec->setLabel(QStringLiteral("Sweep"));
+        model.useMaximum();
+        QVERIFY(model.maximumRecipient() == rec);
+    } else if (draft_kind == QStringLiteral("custom_fee")) {
+        auto* rec = model.sendRecipientList()->currentRecipient();
+        rec->setAddress(VALID_REGTEST_ADDRESS);
+        rec->amount()->setSatoshi(30'000);
+        model.setCustomFeeEnabled(true);
+        model.setCustomFeeRate(QStringLiteral("4.5"));
+    } else if (draft_kind == QStringLiteral("coin_selection")) {
+        auto* rec = model.sendRecipientList()->currentRecipient();
+        rec->setAddress(VALID_REGTEST_ADDRESS);
+        rec->amount()->setSatoshi(40'000);
+        model.selectCoin(coin_a);
+    } else if (draft_kind == QStringLiteral("exceeds_balance")) {
+        auto* rec = model.sendRecipientList()->currentRecipient();
+        rec->setAddress(VALID_REGTEST_ADDRESS);
+        rec->amount()->setSatoshi(25 * COIN);
+    }
+    executor.drainWithGui();
+
+    // Record exact Send state before any PSBT operation.
+    struct RecordedRecipient {
+        QString address;
+        QString label;
+        QString message;
+        CAmount amount{0};
+        bool operator==(const RecordedRecipient&) const = default;
+    };
+    const auto read_recipients = [&model]() {
+        std::vector<RecordedRecipient> entries;
+        for (const auto* rec : model.sendRecipientList()->recipients()) {
+            entries.push_back({rec->address()->address(), rec->label(), rec->message(), rec->amount()->satoshi()});
+        }
+        return entries;
+    };
+    const auto expected_recipients = read_recipients();
+    const int expected_current_index = model.sendRecipientList()->currentIndex();
+    const SendRecipient* expected_max_recipient = model.maximumRecipient();
+    const auto expected_selected_coins = model.listSelectedCoins();
+    const bool expected_custom_fee_enabled = model.customFeeEnabled();
+    const QString expected_custom_fee_rate = model.customFeeRate();
+    const unsigned int expected_target_blocks = model.feeTargetBlocks();
+
+    // Watch all Send draft signals: none may fire (catches clear-and-restore implementations).
+    auto* list = model.sendRecipientList();
+    QSignalSpy spy_rows_inserted{list, &QAbstractItemModel::rowsInserted};
+    QSignalSpy spy_rows_removed{list, &QAbstractItemModel::rowsRemoved};
+    QSignalSpy spy_model_reset{list, &QAbstractItemModel::modelReset};
+    QSignalSpy spy_data_changed{list, &QAbstractItemModel::dataChanged};
+    QSignalSpy spy_list_cleared{list, &SendRecipientsListModel::listCleared};
+    QSignalSpy spy_total_changed{list, &SendRecipientsListModel::totalAmountChanged};
+    QSignalSpy spy_index_changed{list, &SendRecipientsListModel::currentIndexChanged};
+    QSignalSpy spy_max_changed{&model, &WalletQmlModel::maximumRecipientChanged};
+    QSignalSpy spy_custom_fee_enabled{&model, &WalletQmlModel::customFeeEnabledChanged};
+    QSignalSpy spy_custom_fee_rate{&model, &WalletQmlModel::customFeeRateChanged};
+    QSignalSpy spy_target_blocks{&model, &WalletQmlModel::feeTargetBlocksChanged};
+
+    const auto verify_send_untouched = [&] {
+        QCOMPARE(read_recipients(), expected_recipients);
+        QCOMPARE(model.sendRecipientList()->currentIndex(), expected_current_index);
+        QCOMPARE(model.maximumRecipient(), expected_max_recipient);
+        QCOMPARE(model.listSelectedCoins(), expected_selected_coins);
+        QCOMPARE(model.customFeeEnabled(), expected_custom_fee_enabled);
+        QCOMPARE(model.customFeeRate(), expected_custom_fee_rate);
+        QCOMPARE(model.feeTargetBlocks(), expected_target_blocks);
+        QCOMPARE(spy_rows_inserted.count(), 0);
+        QCOMPARE(spy_rows_removed.count(), 0);
+        QCOMPARE(spy_model_reset.count(), 0);
+        QCOMPARE(spy_data_changed.count(), 0);
+        QCOMPARE(spy_list_cleared.count(), 0);
+        QCOMPARE(spy_total_changed.count(), 0);
+        QCOMPARE(spy_index_changed.count(), 0);
+        QCOMPARE(spy_max_changed.count(), 0);
+        QCOMPARE(spy_custom_fee_enabled.count(), 0);
+        QCOMPARE(spy_custom_fee_rate.count(), 0);
+        QCOMPARE(spy_target_blocks.count(), 0);
+    };
+
+    // Build test PSBT files: malformed, broadcastable finalized, and WalletCanSign unsigned.
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    const QString malformed_path = temp_dir.filePath(QStringLiteral("malformed.psbt"));
+    {
+        QFile f{malformed_path};
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("not a psbt");
+    }
+
+    const QString broadcast_psbt_path = temp_dir.filePath(QStringLiteral("broadcast.psbt"));
+    {
+        CKey k1;
+        CKey k2;
+        k1.MakeNewKey(true);
+        k2.MakeNewKey(true);
+        const CScript witness_script{GetScriptForMultisig(2, {k1.GetPubKey(), k2.GetPubKey()})};
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 1});
+        mtx.vout.emplace_back(1'500, GetScriptForDestination(DecodeDestination(VALID_REGTEST_ADDRESS.toStdString())));
+        PartiallySignedTransaction psbt{mtx, /*version=*/2};
+        psbt.inputs[0].witness_utxo = CTxOut{2'000, GetScriptForDestination(WitnessV0ScriptHash(witness_script))};
+        psbt.inputs[0].witness_script = witness_script;
+        FillableSigningProvider provider;
+        QVERIFY(provider.AddCScript(witness_script));
+        QVERIFY(provider.AddKey(k1));
+        QVERIFY(provider.AddKey(k2));
+        const auto txdata{PrecomputePSBTData(psbt)};
+        QVERIFY(txdata.has_value());
+        QVERIFY(SignPSBTInput(provider, psbt, 0, &*txdata, /*options=*/{}).has_value());
+        QVERIFY(FinalizePSBT(psbt));
+        QCOMPARE(PsbtQmlModel::SavePsbtToFile(psbt, broadcast_psbt_path), QString{});
+    }
+
+    FillableSigningProvider sign_provider;
+    const COutPoint owned_outpoint{Txid::FromUint256(uint256::ONE), 2};
+    const QString signable_psbt_path = temp_dir.filePath(QStringLiteral("signable.psbt"));
+    {
+        CKey single_key;
+        single_key.MakeNewKey(true);
+        const WitnessV0KeyHash p2wpkh{single_key.GetPubKey().GetID()};
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(owned_outpoint);
+        mtx.vout.emplace_back(1'800, GetScriptForDestination(DecodeDestination(VALID_REGTEST_ADDRESS.toStdString())));
+        PartiallySignedTransaction psbt{mtx, /*version=*/2};
+        psbt.inputs[0].witness_utxo = CTxOut{2'300, GetScriptForDestination(p2wpkh)};
+        QVERIFY(sign_provider.AddKey(single_key));
+        QCOMPARE(PsbtQmlModel::SavePsbtToFile(psbt, signable_psbt_path), QString{});
+    }
+
+    // 1. Failed import.
+    QSignalSpy imported{model.payment(), &WalletPayment::psbtImportFinished};
+    QVERIFY(model.payment()->importPsbtFromFile(malformed_path));
+    executor.drainWithGui();
+    QCOMPARE(imported.count(), 1);
+    QCOMPARE(imported.last().at(0).value<WalletPayment::PsbtImportResult>(), WalletPayment::PsbtImportResult::PsbtUnsupported);
+    verify_send_untouched();
+
+    // 2. Successful import + successful export + failed export + cancel review.
+    imported.clear();
+    QVERIFY(model.payment()->importPsbtFromFile(broadcast_psbt_path));
+    executor.drainWithGui();
+    QCOMPARE(imported.count(), 1);
+    QVERIFY(model.payment()->currentTransactionCanBroadcast());
+    verify_send_untouched();
+
+    QSignalSpy saved{model.payment(), &WalletPayment::psbtSaveFinished};
+    QVERIFY(model.payment()->saveCurrentTransactionAsPsbt(temp_dir.filePath(QStringLiteral("exported.psbt"))));
+    executor.drainWithGui();
+    QCOMPARE(saved.count(), 1);
+    QVERIFY(saved.last().at(0).toString().isEmpty());
+    verify_send_untouched();
+
+    saved.clear();
+    QVERIFY(model.payment()->saveCurrentTransactionAsPsbt(temp_dir.filePath(QStringLiteral("missing_dir/exported.psbt"))));
+    executor.drainWithGui();
+    QCOMPARE(saved.count(), 1);
+    QVERIFY(!saved.last().at(0).toString().isEmpty());
+    verify_send_untouched();
+
+    model.payment()->discardCurrentTransaction();
+    QVERIFY(model.payment()->currentTransaction() == nullptr);
+    verify_send_untouched();
+
+    // 3. Re-import broadcastable PSBT -> failed broadcast -> retry successful broadcast -> discard.
+    imported.clear();
+    QVERIFY(model.payment()->importPsbtFromFile(broadcast_psbt_path));
+    executor.drainWithGui();
+    QCOMPARE(imported.count(), 1);
+    verify_send_untouched();
+
+    node.broadcast_transaction_fn = [](CTransactionRef, CAmount, CFeeRate, std::string& err) {
+        err = "temporary mempool error";
+        return node::TransactionError::MEMPOOL_REJECTED;
+    };
+    QSignalSpy broadcast{model.payment(), &WalletPayment::broadcastTransactionFinished};
+    QVERIFY(model.payment()->broadcastCurrentTransaction());
+    executor.drainWithGui();
+    QCOMPARE(broadcast.count(), 1);
+    QVERIFY(!broadcast.last().at(0).toBool());
+    verify_send_untouched();
+
+    node.broadcast_transaction_fn = [](CTransactionRef, CAmount, CFeeRate, std::string&) { return node::TransactionError::OK; };
+    broadcast.clear();
+    QVERIFY(model.payment()->broadcastCurrentTransaction());
+    executor.drainWithGui();
+    QCOMPARE(broadcast.count(), 1);
+    QVERIFY(broadcast.last().at(0).toBool());
+    verify_send_untouched();
+
+    model.payment()->discardCurrentTransaction();
+    verify_send_untouched();
+
+    // 4. Import WalletCanSign PSBT -> failed signing -> retry successful signing -> discard.
+    std::atomic_bool allow_sign{false};
+    wallet->txin_is_mine_fn = [owned_outpoint](const CTxIn& txin) { return txin.prevout == owned_outpoint; };
+    wallet->fill_psbt_fn = [&sign_provider, &allow_sign](const common::PSBTFillOptions& options,
+                                                         size_t* n_signed,
+                                                         PartiallySignedTransaction& psbt,
+                                                         bool& complete) -> std::optional<common::PSBTError> {
+        if (!options.sign) {
+            if (n_signed) *n_signed = 1;
+            complete = false;
+            return std::nullopt;
+        }
+        if (!allow_sign.load()) return common::PSBTError::EXTERNAL_SIGNER_FAILED;
+        const auto txdata{PrecomputePSBTData(psbt)};
+        if (!txdata) return common::PSBTError::MISSING_INPUTS;
+        if (!SignPSBTInput(sign_provider, psbt, 0, &*txdata, /*options=*/{})) {
+            return common::PSBTError::MISSING_INPUTS;
+        }
+        if (n_signed) *n_signed = 1;
+        complete = true;
+        return std::nullopt;
+    };
+    wallet->get_wallet_tx_details_fn = [](const Txid&, interfaces::WalletTxStatus& status, bool& in_mempool) {
+        status.depth_in_main_chain = 0;
+        in_mempool = true;
+        interfaces::WalletTx wtx;
+        wtx.tx = MakeTransactionRef(CMutableTransaction{});
+        return wtx;
+    };
+
+    imported.clear();
+    QVERIFY(model.payment()->importPsbtFromFile(signable_psbt_path));
+    executor.drainWithGui();
+    QCOMPARE(imported.count(), 1);
+    QCOMPARE(imported.last().at(0).value<WalletPayment::PsbtImportResult>(), WalletPayment::PsbtImportResult::WalletCanSign);
+    verify_send_untouched();
+
+    QSignalSpy sent{model.payment(), &WalletPayment::sendTransactionFinished};
+    QVERIFY(model.payment()->sendTransaction());
+    executor.drainWithGui();
+    QCOMPARE(sent.count(), 1);
+    QVERIFY(!sent.last().at(0).toBool());
+    verify_send_untouched();
+
+    allow_sign.store(true);
+    sent.clear();
+    QVERIFY(model.payment()->sendTransaction());
+    executor.drainWithGui();
+    QCOMPARE(sent.count(), 1);
+    QVERIFY(sent.last().at(0).toBool());
+    verify_send_untouched();
+
+    model.payment()->discardCurrentTransaction();
+    verify_send_untouched();
+
+    model.beginShutdown();
+    executor.drainWithGui();
+}
+
+void WalletQmlModelTests::savedPsbtClearedWhenSentOrBroadcastUnlessDraftEdited()
+{
+    class SavedPsbtMockWallet final : public ReviewMockWallet
+    {
+    public:
+        std::function<bool(const CTxIn&)> txin_is_mine_fn;
+        std::function<std::optional<common::PSBTError>(const common::PSBTFillOptions&, size_t*, PartiallySignedTransaction&, bool&)> fill_psbt_fn;
+        std::function<interfaces::WalletTx(const Txid&, interfaces::WalletTxStatus&, bool&)> get_wallet_tx_details_fn;
+
+        bool txinIsMine(const CTxIn& txin) override
+        {
+            return txin_is_mine_fn ? txin_is_mine_fn(txin) : ReviewMockWallet::txinIsMine(txin);
+        }
+        std::optional<common::PSBTError> fillPSBT(const common::PSBTFillOptions& options,
+                                                  size_t* n_signed,
+                                                  PartiallySignedTransaction& psbtx,
+                                                  bool& complete) override
+        {
+            if (fill_psbt_fn) return fill_psbt_fn(options, n_signed, psbtx, complete);
+            return ReviewMockWallet::fillPSBT(options, n_signed, psbtx, complete);
+        }
+        interfaces::WalletTx getWalletTxDetails(const Txid& txid, interfaces::WalletTxStatus& status,
+                                                std::vector<std::string>&, std::vector<std::string>&, bool& in_mempool, int&) override
+        {
+            if (get_wallet_tx_details_fn) return get_wallet_tx_details_fn(txid, status, in_mempool);
+            return {};
+        }
+    };
+
+    ChainSelectionGuard chain_guard{ChainType::REGTEST};
+    MockNode node;
+    ManualExecutor executor;
+    NodeSession node_session{executor, node};
+    auto backend = std::make_unique<SavedPsbtMockWallet>();
+    auto* wallet = backend.get();
+    wallet->get_wallet_txs_fn = [] { return std::set<interfaces::WalletTx>{}; };
+    wallet->list_coins_fn = [] { return interfaces::Wallet::CoinsList{}; };
+    wallet->get_balance_fn = [] { return 10 * COIN; };
+    wallet->get_available_balance_fn = [](const wallet::CCoinControl&) { return 10 * COIN; };
+    wallet->get_required_fee_fn = [](unsigned int) { return 1'000; };
+    wallet->get_default_address_type_fn = [] { return OutputType::BECH32; };
+    wallet->handle_transaction_changed_fn = [](interfaces::Wallet::TransactionChangedFn) {
+        return std::unique_ptr<interfaces::Handler>{};
+    };
+    wallet->get_wallet_tx_details_fn = [](const Txid&, interfaces::WalletTxStatus& status, bool& in_mempool) {
+        status.depth_in_main_chain = 0;
+        in_mempool = true;
+        interfaces::WalletTx wtx;
+        wtx.tx = MakeTransactionRef(CMutableTransaction{});
+        return wtx;
+    };
+
+    CKey p2pkh_key;
+    p2pkh_key.MakeNewKey(/*fCompressed=*/true);
+    const PKHash p2pkh_dest{p2pkh_key.GetPubKey()};
+    const CScript p2pkh_script{GetScriptForDestination(p2pkh_dest)};
+    const COutPoint input_outpoint{Txid::FromUint256(uint256::ONE), 0};
+    CMutableTransaction parent_tx;
+    parent_tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 99});
+    parent_tx.vout.emplace_back(100'000, p2pkh_script);
+    const CTransactionRef parent_ref{MakeTransactionRef(parent_tx)};
+    const COutPoint legacy_outpoint{parent_ref->GetHash(), 0};
+
+    FillableSigningProvider provider;
+    QVERIFY(provider.AddKey(p2pkh_key));
+
+    wallet->txin_is_mine_fn = [input_outpoint, legacy_outpoint](const CTxIn& txin) {
+        return txin.prevout == input_outpoint || txin.prevout == legacy_outpoint;
+    };
+
+    COutPoint active_outpoint{input_outpoint};
+    wallet->create_transaction_fn = [&active_outpoint](const std::vector<wallet::CRecipient>&,
+                                                       const wallet::CCoinControl&,
+                                                       bool,
+                                                       int& change_pos,
+                                                       CAmount& fee) -> util::Result<CTransactionRef> {
+        CMutableTransaction mtx;
+        mtx.version = 2;
+        mtx.vin.emplace_back(active_outpoint);
+        change_pos = -1;
+        fee = 1'000;
+        return MakeTransactionRef(std::move(mtx));
+    };
+    wallet->fill_psbt_fn = [&provider, &parent_ref](const common::PSBTFillOptions& options,
+                                                    size_t* n_signed,
+                                                    PartiallySignedTransaction& psbt,
+                                                    bool& complete) -> std::optional<common::PSBTError> {
+        if (!psbt.inputs.empty()) {
+            const auto utx{psbt.GetUnsignedTx()};
+            if (utx && utx->vin[0].prevout.hash == parent_ref->GetHash()) {
+                psbt.inputs[0].non_witness_utxo = parent_ref;
+            }
+        }
+        if (!options.sign) {
+            if (n_signed) *n_signed = 1;
+            complete = false;
+            return std::nullopt;
+        }
+        const auto txdata{PrecomputePSBTData(psbt)};
+        if (!txdata) return common::PSBTError::MISSING_INPUTS;
+        if (!SignPSBTInput(provider, psbt, 0, &*txdata, /*options=*/{})) {
+            return common::PSBTError::MISSING_INPUTS;
+        }
+        if (n_signed) *n_signed = 1;
+        complete = true;
+        return std::nullopt;
+    };
+
+    WalletQmlModel model{WalletSession::Create(executor, std::move(backend))};
+    model.setNodeSession(&node_session);
+    const auto shutdown_model = qScopeGuard([&] {
+        model.beginShutdown();
+        executor.drainWithGui();
+    });
+    executor.drainWithGui();
+
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    // 1. Prepare Send draft -> save PSBT -> close review -> import -> sendTransaction() clears matching draft.
+    active_outpoint = legacy_outpoint;
+    auto* rec = model.sendRecipientList()->currentRecipient();
+    rec->setAddress(VALID_REGTEST_ADDRESS);
+    rec->amount()->setSatoshi(50'000);
+    QSignalSpy prepared{model.payment(), &WalletPayment::prepareTransactionFinished};
+    QVERIFY(model.prepareTransaction());
+    executor.drainWithGui();
+    QCOMPARE(prepared.count(), 1);
+    QVERIFY(prepared.last().at(0).toBool());
+
+    const QString psbt_path_1{temp_dir.filePath(QStringLiteral("saved-1.psbt"))};
+    QSignalSpy saved{model.payment(), &WalletPayment::psbtSaveFinished};
+    QVERIFY(model.payment()->saveCurrentTransactionAsPsbt(psbt_path_1));
+    executor.drainWithGui();
+    QCOMPARE(saved.count(), 1);
+    QVERIFY(saved.last().at(0).toString().isEmpty());
+    model.payment()->discardCurrentTransaction();
+
+    QSignalSpy imported{model.payment(), &WalletPayment::psbtImportFinished};
+    QVERIFY(model.payment()->importPsbtFromFile(psbt_path_1));
+    executor.drainWithGui();
+    QCOMPARE(imported.count(), 1);
+    QCOMPARE(imported.last().at(0).value<WalletPayment::PsbtImportResult>(), WalletPayment::PsbtImportResult::WalletCanSign);
+
+    QSignalSpy sent{model.payment(), &WalletPayment::sendTransactionFinished};
+    QVERIFY(model.payment()->sendTransaction());
+    executor.drainWithGui();
+    QCOMPARE(sent.count(), 1);
+    QVERIFY(sent.last().at(0).toBool());
+    rec = model.sendRecipientList()->currentRecipient();
+    QVERIFY(rec->address()->address().isEmpty());
+    QCOMPARE(rec->amount()->satoshi(), CAmount{0});
+
+    // 2. Legacy P2PKH tx (signed txid != unsigned txid): failed broadcast preserves entry; retry clears matching draft.
+    rec->setAddress(VALID_REGTEST_ADDRESS);
+    rec->amount()->setSatoshi(60'000);
+    prepared.clear();
+    QVERIFY(model.prepareTransaction());
+    executor.drainWithGui();
+    QCOMPARE(prepared.count(), 1);
+    QVERIFY(prepared.last().at(0).toBool());
+    const Txid unsigned_txid = model.payment()->currentTransaction()->getWtx()->GetHash();
+
+    const QString unsigned_path_2{temp_dir.filePath(QStringLiteral("saved-2-unsigned.psbt"))};
+    saved.clear();
+    QVERIFY(model.payment()->saveCurrentTransactionAsPsbt(unsigned_path_2));
+    executor.drainWithGui();
+    QCOMPARE(saved.count(), 1);
+    QVERIFY(saved.last().at(0).toString().isEmpty());
+    model.payment()->discardCurrentTransaction();
+
+    // Sign and finalize externally so the broadcast tx has a non-empty scriptSig and a different txid.
+    QFile f2{unsigned_path_2};
+    QVERIFY(f2.open(QIODevice::ReadOnly));
+    const QByteArray raw_2{f2.readAll()};
+    f2.close();
+    auto decoded_2{DecodeRawPSBT(std::span<const std::byte>{reinterpret_cast<const std::byte*>(raw_2.constData()), static_cast<size_t>(raw_2.size())})};
+    QVERIFY2(decoded_2.has_value(), util::ErrorString(decoded_2).original.c_str());
+    PartiallySignedTransaction signed_psbt{std::move(*decoded_2)};
+    const auto txdata{PrecomputePSBTData(signed_psbt)};
+    QVERIFY(txdata.has_value());
+    QVERIFY(SignPSBTInput(provider, signed_psbt, 0, &*txdata, /*options=*/{}).has_value());
+    QVERIFY(FinalizePSBT(signed_psbt));
+    CMutableTransaction finalized_tx;
+    QVERIFY(FinalizeAndExtractPSBT(signed_psbt, finalized_tx));
+    QVERIFY(!finalized_tx.vin[0].scriptSig.empty());
+    QVERIFY(CTransaction{finalized_tx}.GetHash() != unsigned_txid);
+    const QString signed_path_2{WritePsbt(signed_psbt, temp_dir, QStringLiteral("saved-2-signed.psbt"))};
+    QVERIFY(!signed_path_2.isEmpty());
+
+    imported.clear();
+    QVERIFY(model.payment()->importPsbtFromFile(signed_path_2));
+    executor.drainWithGui();
+    QCOMPARE(imported.count(), 1);
+    QVERIFY(model.payment()->currentTransactionCanBroadcast());
+
+    node.broadcast_transaction_fn = [](CTransactionRef, CAmount, CFeeRate, std::string& err) {
+        err = "temporary failure";
+        return node::TransactionError::MEMPOOL_REJECTED;
+    };
+    QSignalSpy broadcast{model.payment(), &WalletPayment::broadcastTransactionFinished};
+    QVERIFY(model.payment()->broadcastCurrentTransaction());
+    executor.drainWithGui();
+    QCOMPARE(broadcast.count(), 1);
+    QVERIFY(!broadcast.last().at(0).toBool());
+    QCOMPARE(rec->address()->address(), VALID_REGTEST_ADDRESS);
+    QCOMPARE(rec->amount()->satoshi(), CAmount{60'000});
+
+    node.broadcast_transaction_fn = [](CTransactionRef, CAmount, CFeeRate, std::string&) {
+        return node::TransactionError::OK;
+    };
+    broadcast.clear();
+    QVERIFY(model.payment()->broadcastCurrentTransaction());
+    executor.drainWithGui();
+    QCOMPARE(broadcast.count(), 1);
+    QVERIFY(broadcast.last().at(0).toBool());
+    rec = model.sendRecipientList()->currentRecipient();
+    QVERIFY(rec->address()->address().isEmpty());
+    QCOMPARE(rec->amount()->satoshi(), CAmount{0});
+
+    // 3. Edited Send draft survives broadcast of the previously saved PSBT.
+    rec->setAddress(VALID_REGTEST_ADDRESS);
+    rec->amount()->setSatoshi(70'000);
+    prepared.clear();
+    QVERIFY(model.prepareTransaction());
+    executor.drainWithGui();
+    QCOMPARE(prepared.count(), 1);
+    QVERIFY(prepared.last().at(0).toBool());
+
+    const QString unsigned_path_3{temp_dir.filePath(QStringLiteral("saved-3-unsigned.psbt"))};
+    saved.clear();
+    QVERIFY(model.payment()->saveCurrentTransactionAsPsbt(unsigned_path_3));
+    executor.drainWithGui();
+    QCOMPARE(saved.count(), 1);
+    QVERIFY(saved.last().at(0).toString().isEmpty());
+    model.payment()->discardCurrentTransaction();
+
+    rec->amount()->setSatoshi(80'000);
+    QFile f3{unsigned_path_3};
+    QVERIFY(f3.open(QIODevice::ReadOnly));
+    const QByteArray raw_3{f3.readAll()};
+    f3.close();
+    auto decoded_3{DecodeRawPSBT(std::span<const std::byte>{reinterpret_cast<const std::byte*>(raw_3.constData()), static_cast<size_t>(raw_3.size())})};
+    QVERIFY2(decoded_3.has_value(), util::ErrorString(decoded_3).original.c_str());
+    PartiallySignedTransaction signed_psbt_3{std::move(*decoded_3)};
+    const auto txdata_3{PrecomputePSBTData(signed_psbt_3)};
+    QVERIFY(txdata_3.has_value());
+    QVERIFY(SignPSBTInput(provider, signed_psbt_3, 0, &*txdata_3, /*options=*/{}).has_value());
+    QVERIFY(FinalizePSBT(signed_psbt_3));
+    const QString signed_path_3{WritePsbt(signed_psbt_3, temp_dir, QStringLiteral("saved-3-signed.psbt"))};
+    QVERIFY(!signed_path_3.isEmpty());
+
+    imported.clear();
+    QVERIFY(model.payment()->importPsbtFromFile(signed_path_3));
+    executor.drainWithGui();
+    QCOMPARE(imported.count(), 1);
+    broadcast.clear();
+    QVERIFY(model.payment()->broadcastCurrentTransaction());
+    executor.drainWithGui();
+    QCOMPARE(broadcast.count(), 1);
+    QVERIFY(broadcast.last().at(0).toBool());
+    QCOMPARE(rec->address()->address(), VALID_REGTEST_ADDRESS);
+    QCOMPARE(rec->amount()->satoshi(), CAmount{80'000});
+
+    // 4. Multiple exports of the same originating draft (producing different unsigned txids)
+    //    are both tracked under one entry; broadcasting either clears the matching draft.
+    rec->setAddress(VALID_REGTEST_ADDRESS);
+    rec->amount()->setSatoshi(90'000);
+    active_outpoint = legacy_outpoint;
+    prepared.clear();
+    QVERIFY(model.prepareTransaction());
+    executor.drainWithGui();
+    QVERIFY(prepared.last().at(0).toBool());
+    const QString multi_path_a{temp_dir.filePath(QStringLiteral("multi-a.psbt"))};
+    saved.clear();
+    QVERIFY(model.payment()->saveCurrentTransactionAsPsbt(multi_path_a));
+    executor.drainWithGui();
+    QVERIFY(saved.last().at(0).toString().isEmpty());
+    model.payment()->discardCurrentTransaction();
+
+    CMutableTransaction parent_tx_b;
+    parent_tx_b.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 100});
+    parent_tx_b.vout.emplace_back(120'000, p2pkh_script);
+    const CTransactionRef parent_ref_b{MakeTransactionRef(parent_tx_b)};
+    const COutPoint legacy_outpoint_b{parent_ref_b->GetHash(), 0};
+    wallet->txin_is_mine_fn = [input_outpoint, legacy_outpoint, legacy_outpoint_b](const CTxIn& txin) {
+        return txin.prevout == input_outpoint || txin.prevout == legacy_outpoint || txin.prevout == legacy_outpoint_b;
+    };
+    wallet->fill_psbt_fn = [&provider, &parent_ref, &parent_ref_b](const common::PSBTFillOptions& options,
+                                                                   size_t* n_signed,
+                                                                   PartiallySignedTransaction& psbt,
+                                                                   bool& complete) -> std::optional<common::PSBTError> {
+        if (!psbt.inputs.empty()) {
+            const auto utx{psbt.GetUnsignedTx()};
+            if (utx && utx->vin[0].prevout.hash == parent_ref->GetHash()) {
+                psbt.inputs[0].non_witness_utxo = parent_ref;
+            } else if (utx && utx->vin[0].prevout.hash == parent_ref_b->GetHash()) {
+                psbt.inputs[0].non_witness_utxo = parent_ref_b;
+            }
+        }
+        if (!options.sign) {
+            if (n_signed) *n_signed = 1;
+            complete = false;
+            return std::nullopt;
+        }
+        const auto txdata{PrecomputePSBTData(psbt)};
+        if (!txdata) return common::PSBTError::MISSING_INPUTS;
+        if (!SignPSBTInput(provider, psbt, 0, &*txdata, /*options=*/{})) {
+            return common::PSBTError::MISSING_INPUTS;
+        }
+        if (n_signed) *n_signed = 1;
+        complete = true;
+        return std::nullopt;
+    };
+
+    active_outpoint = legacy_outpoint_b;
+    prepared.clear();
+    QVERIFY(model.prepareTransaction());
+    executor.drainWithGui();
+    QVERIFY(prepared.last().at(0).toBool());
+    const QString multi_path_b{temp_dir.filePath(QStringLiteral("multi-b.psbt"))};
+    saved.clear();
+    QVERIFY(model.payment()->saveCurrentTransactionAsPsbt(multi_path_b));
+    executor.drainWithGui();
+    QVERIFY(saved.last().at(0).toString().isEmpty());
+    model.payment()->discardCurrentTransaction();
+
+    // Import and send the FIRST export (multi_path_a) -> clears the matching draft.
+    imported.clear();
+    QVERIFY(model.payment()->importPsbtFromFile(multi_path_a));
+    executor.drainWithGui();
+    QCOMPARE(imported.last().at(0).value<WalletPayment::PsbtImportResult>(), WalletPayment::PsbtImportResult::WalletCanSign);
+    sent.clear();
+    QVERIFY(model.payment()->sendTransaction());
+    executor.drainWithGui();
+    QVERIFY(sent.last().at(0).toBool());
+    rec = model.sendRecipientList()->currentRecipient();
+    QVERIFY(rec->address()->address().isEmpty());
+    QCOMPARE(rec->amount()->satoshi(), CAmount{0});
+
+    // 5. Preparing a newer distinct draft releases the older tracked saved PSBT draft.
+    rec->setAddress(VALID_REGTEST_ADDRESS);
+    rec->amount()->setSatoshi(55'000);
+    active_outpoint = legacy_outpoint;
+    prepared.clear();
+    QVERIFY(model.prepareTransaction());
+    executor.drainWithGui();
+    QVERIFY(prepared.last().at(0).toBool());
+    const QString old_draft_path{temp_dir.filePath(QStringLiteral("old-draft.psbt"))};
+    saved.clear();
+    QVERIFY(model.payment()->saveCurrentTransactionAsPsbt(old_draft_path));
+    executor.drainWithGui();
+    QVERIFY(saved.last().at(0).toString().isEmpty());
+    model.payment()->discardCurrentTransaction();
+
+    rec->amount()->setSatoshi(65'000);
+    active_outpoint = legacy_outpoint_b;
+    prepared.clear();
+    QVERIFY(model.prepareTransaction());
+    executor.drainWithGui();
+    QVERIFY(prepared.last().at(0).toBool());
+    model.payment()->discardCurrentTransaction();
+
+    QSignalSpy draft_sent_spy{model.payment(), &WalletPayment::draftSent};
+    imported.clear();
+    QVERIFY(model.payment()->importPsbtFromFile(old_draft_path));
+    executor.drainWithGui();
+    QCOMPARE(imported.last().at(0).value<WalletPayment::PsbtImportResult>(), WalletPayment::PsbtImportResult::WalletCanSign);
+    sent.clear();
+    QVERIFY(model.payment()->sendTransaction());
+    executor.drainWithGui();
+    QVERIFY(sent.last().at(0).toBool());
+    QCOMPARE(draft_sent_spy.count(), 0);
+    rec = model.sendRecipientList()->currentRecipient();
+    QCOMPARE(rec->address()->address(), VALID_REGTEST_ADDRESS);
+    QCOMPARE(rec->amount()->satoshi(), CAmount{65'000});
+
+    // 6. Clearing the Send form releases the tracked saved PSBT draft.
+    active_outpoint = legacy_outpoint;
+    prepared.clear();
+    QVERIFY(model.prepareTransaction());
+    executor.drainWithGui();
+    QVERIFY(prepared.last().at(0).toBool());
+    const QString cleared_draft_path{temp_dir.filePath(QStringLiteral("cleared-draft.psbt"))};
+    saved.clear();
+    QVERIFY(model.payment()->saveCurrentTransactionAsPsbt(cleared_draft_path));
+    executor.drainWithGui();
+    QVERIFY(saved.last().at(0).toString().isEmpty());
+    model.payment()->discardCurrentTransaction();
+    model.sendRecipientList()->clear();
+
+    draft_sent_spy.clear();
+    imported.clear();
+    QVERIFY(model.payment()->importPsbtFromFile(cleared_draft_path));
+    executor.drainWithGui();
+    QCOMPARE(imported.last().at(0).value<WalletPayment::PsbtImportResult>(), WalletPayment::PsbtImportResult::WalletCanSign);
+    sent.clear();
+    QVERIFY(model.payment()->sendTransaction());
+    executor.drainWithGui();
+    QVERIFY(sent.last().at(0).toBool());
+    QCOMPARE(draft_sent_spy.count(), 0);
+}
+
+void WalletQmlModelTests::externalSignerApprovalLifecycleAndStaleReviewIsolation()
+{
+    using Op = WalletPayment::TransactionOperation;
+    using Approval = WalletPayment::ExternalSignerApprovalState;
+
+    class SignerMockWallet final : public ReviewMockWallet
+    {
+    public:
+        bool external_signer{true};
+        bool private_keys_disabled{true};
+        std::function<bool(const CTxIn&)> txin_is_mine_fn;
+        std::function<std::optional<common::PSBTError>(const common::PSBTFillOptions&, size_t*, PartiallySignedTransaction&, bool&)> fill_psbt_fn;
+
+        bool hasExternalSigner() override { return external_signer; }
+        bool privateKeysDisabled() override { return private_keys_disabled; }
+        bool txinIsMine(const CTxIn& txin) override { return txin_is_mine_fn && txin_is_mine_fn(txin); }
+        std::optional<common::PSBTError> fillPSBT(const common::PSBTFillOptions& options,
+                                                  size_t* n_signed,
+                                                  PartiallySignedTransaction& psbtx,
+                                                  bool& complete) override
+        {
+            if (fill_psbt_fn) return fill_psbt_fn(options, n_signed, psbtx, complete);
+            return ReviewMockWallet::fillPSBT(options, n_signed, psbtx, complete);
+        }
+    };
+
+    ChainSelectionGuard chain_guard{ChainType::MAIN};
+    MockNode node;
+    ManualExecutor executor;
+    NodeSession node_session{executor, node};
+    auto backend = std::make_unique<SignerMockWallet>();
+    auto* wallet = backend.get();
+    wallet->get_wallet_txs_fn = [] { return std::set<interfaces::WalletTx>{}; };
+    wallet->list_coins_fn = [] { return interfaces::Wallet::CoinsList{}; };
+    wallet->get_balance_fn = [] { return 10 * COIN; };
+    wallet->get_available_balance_fn = [](const wallet::CCoinControl&) { return 10 * COIN; };
+    wallet->get_required_fee_fn = [](unsigned int) { return 1'000; };
+    wallet->get_default_address_type_fn = [] { return OutputType::BECH32; };
+    wallet->handle_transaction_changed_fn = [](interfaces::Wallet::TransactionChangedFn) {
+        return std::unique_ptr<interfaces::Handler>{};
+    };
+
+    const PartiallySignedTransaction psbt_a{MakeReviewPsbt()};
+    CMutableTransaction tx_b_mut{UnsignedTx(psbt_a)};
+    tx_b_mut.vout[0].nValue = 1'200;
+    PartiallySignedTransaction psbt_b{tx_b_mut, /*version=*/2};
+    psbt_b.inputs[0] = psbt_a.inputs[0];
+    const COutPoint owned_outpoint{FirstInputPrevout(psbt_a)};
+    wallet->txin_is_mine_fn = [owned_outpoint](const CTxIn& txin) { return txin.prevout == owned_outpoint; };
+
+    enum class SignMode { Complete, Partial, NotFound, ThrowLogic };
+    SignMode sign_mode{SignMode::NotFound};
+    const std::vector<unsigned char> marker_key{0x53};
+    const std::vector<unsigned char> marker_val_a{0xaa};
+    wallet->fill_psbt_fn = [&](const common::PSBTFillOptions& options,
+                               size_t* n_signed,
+                               PartiallySignedTransaction& psbt,
+                               bool& complete) -> std::optional<common::PSBTError> {
+        if (n_signed) *n_signed = 1;
+        complete = false;
+        if (!options.sign) return std::nullopt;
+        switch (sign_mode) {
+        case SignMode::Complete:
+            CompleteReviewPsbt(psbt);
+            return std::nullopt;
+        case SignMode::Partial:
+            psbt.inputs[0].unknown[marker_key] = marker_val_a;
+            return std::nullopt;
+        case SignMode::NotFound:
+            return common::PSBTError::EXTERNAL_SIGNER_NOT_FOUND;
+        case SignMode::ThrowLogic:
+            throw std::logic_error("unexpected signer failure");
+        }
+        return std::nullopt;
+    };
+
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    const QString path_a{WritePsbt(psbt_a, temp_dir, QStringLiteral("review-a.psbt"))};
+    const QString path_b{WritePsbt(psbt_b, temp_dir, QStringLiteral("review-b.psbt"))};
+    QVERIFY(!path_a.isEmpty() && !path_b.isEmpty());
+
+    WalletQmlModel model{WalletSession::Create(executor, std::move(backend))};
+    model.setNodeSession(&node_session);
+    const auto shutdown_model = qScopeGuard([&] {
+        model.beginShutdown();
+        executor.drainWithGui();
+    });
+    executor.drainWithGui();
+
+    auto* payment = model.payment();
+    QSignalSpy succeeded_spy{payment, &WalletPayment::externalSignerApprovalSucceeded};
+    QSignalSpy partial_spy{payment, &WalletPayment::externalSignerApprovalPartiallySucceeded};
+    QSignalSpy failed_spy{payment, &WalletPayment::externalSignerApprovalFailed};
+
+    QVERIFY(payment->importPsbtFromFile(path_a));
+    executor.drainWithGui();
+    QVERIFY(payment->currentTransaction() != nullptr);
+    QCOMPARE(payment->externalSignerApprovalState(), Approval::ExternalSignerInitial);
+
+    // 1. Synchronous Waiting state blocks all conflicting operations without clobbering state.
+    sign_mode = SignMode::NotFound;
+    QVERIFY(payment->approveExternalSignerTransaction());
+    QCOMPARE(payment->transactionOperation(), Op::ApprovingExternalSigner);
+    QVERIFY(payment->transactionOperationBusy());
+    QCOMPARE(payment->externalSignerApprovalState(), Approval::ExternalSignerWaiting);
+    QVERIFY(payment->externalSignerApprovalError().isEmpty());
+
+    QVERIFY(!payment->approveExternalSignerTransaction());
+    QCOMPARE(payment->transactionOperation(), Op::ApprovingExternalSigner);
+    QCOMPARE(payment->externalSignerApprovalState(), Approval::ExternalSignerWaiting);
+    QVERIFY(payment->externalSignerApprovalError().isEmpty());
+    QVERIFY(!model.prepareTransaction());
+    QVERIFY(!payment->importPsbtFromFile(path_b));
+    QVERIFY(!payment->sendTransaction());
+    QVERIFY(!payment->broadcastCurrentTransaction());
+    QVERIFY(!payment->saveCurrentTransactionAsPsbt(temp_dir.filePath(QStringLiteral("blocked.psbt"))));
+    QCOMPARE(payment->transactionOperation(), Op::ApprovingExternalSigner);
+
+    // Drain failure (EXTERNAL_SIGNER_NOT_FOUND) -> Failed, Idle.
+    executor.drainWithGui();
+    QCOMPARE(payment->transactionOperation(), Op::Idle);
+    QVERIFY(!payment->transactionOperationBusy());
+    QCOMPARE(payment->externalSignerApprovalState(), Approval::ExternalSignerFailed);
+    QVERIFY(!payment->externalSignerApprovalError().isEmpty());
+    QCOMPARE(failed_spy.count(), 2); // 1 rejected overlapping + 1 signer not found
+    QVERIFY(failed_spy.last().at(1).toBool());
+
+    // 2. Non-runtime_error exception resets operation to Idle and sets Failed.
+    sign_mode = SignMode::ThrowLogic;
+    failed_spy.clear();
+    QVERIFY(payment->approveExternalSignerTransaction());
+    QCOMPARE(payment->transactionOperation(), Op::ApprovingExternalSigner);
+    executor.drainWithGui();
+    QCOMPARE(payment->transactionOperation(), Op::Idle);
+    QCOMPARE(payment->externalSignerApprovalState(), Approval::ExternalSignerFailed);
+    QCOMPARE(failed_spy.count(), 1);
+    QVERIFY(!failed_spy.last().at(1).toBool());
+
+    // 3. Retry succeeds with Partial approval.
+    sign_mode = SignMode::Partial;
+    QVERIFY(payment->approveExternalSignerTransaction());
+    QCOMPARE(payment->externalSignerApprovalState(), Approval::ExternalSignerWaiting);
+    executor.drainWithGui();
+    QCOMPARE(payment->transactionOperation(), Op::Idle);
+    QCOMPARE(payment->externalSignerApprovalState(), Approval::ExternalSignerPartiallySigned);
+    QCOMPARE(partial_spy.count(), 1);
+    QVERIFY(!payment->currentTransactionCanSend());
+
+    // 4. Retry on a fresh import succeeds with Complete approval.
+    QVERIFY(payment->importPsbtFromFile(path_a));
+    executor.drainWithGui();
+    QCOMPARE(payment->externalSignerApprovalState(), Approval::ExternalSignerInitial);
+    sign_mode = SignMode::Complete;
+    QVERIFY(payment->approveExternalSignerTransaction());
+    executor.drainWithGui();
+    QCOMPARE(payment->transactionOperation(), Op::Idle);
+    QCOMPARE(payment->externalSignerApprovalState(), Approval::ExternalSignerSigned);
+    QCOMPARE(succeeded_spy.count(), 1);
+    QVERIFY(payment->currentTransactionCanSend());
+
+    // 5. Closing review A before approval completes leaves Idle, null tx, Initial, 0 approval signals.
+    QVERIFY(payment->importPsbtFromFile(path_a));
+    executor.drainWithGui();
+    succeeded_spy.clear();
+    partial_spy.clear();
+    failed_spy.clear();
+    sign_mode = SignMode::Complete;
+    QVERIFY(payment->approveExternalSignerTransaction());
+    QCOMPARE(payment->transactionOperation(), Op::ApprovingExternalSigner);
+    payment->discardCurrentTransaction();
+    QCOMPARE(payment->transactionOperation(), Op::Idle);
+    QCOMPARE(payment->externalSignerApprovalState(), Approval::ExternalSignerInitial);
+    QVERIFY(payment->currentTransaction() == nullptr);
+    executor.drainWithGui();
+    QCOMPARE(payment->transactionOperation(), Op::Idle);
+    QCOMPARE(payment->externalSignerApprovalState(), Approval::ExternalSignerInitial);
+    QVERIFY(payment->currentTransaction() == nullptr);
+    QCOMPARE(succeeded_spy.count(), 0);
+    QCOMPARE(partial_spy.count(), 0);
+    QCOMPARE(failed_spy.count(), 0);
+
+    // 6. Replacing review A with review B while A is pending delivers neither A's tx nor status to B.
+    QVERIFY(payment->importPsbtFromFile(path_a));
+    executor.drainWithGui();
+    succeeded_spy.clear();
+    partial_spy.clear();
+    failed_spy.clear();
+    sign_mode = SignMode::Complete;
+    QVERIFY(payment->approveExternalSignerTransaction());
+    QCOMPARE(payment->transactionOperation(), Op::ApprovingExternalSigner);
+    payment->discardCurrentTransaction();
+    QVERIFY(payment->importPsbtFromFile(path_b));
+    executor.drainWithGui();
+    QVERIFY(payment->currentTransaction() != nullptr);
+    QCOMPARE(payment->currentTransaction()->amountAmount()->satoshi(), CAmount{1'200});
+    QCOMPARE(payment->externalSignerApprovalState(), Approval::ExternalSignerInitial);
+    QCOMPARE(payment->transactionOperation(), Op::Idle);
+    QCOMPARE(succeeded_spy.count(), 0);
+    QCOMPARE(partial_spy.count(), 0);
+    QCOMPARE(failed_spy.count(), 0);
+    // Approving B succeeds cleanly on its own transaction.
+    QVERIFY(payment->approveExternalSignerTransaction());
+    executor.drainWithGui();
+    QCOMPARE(payment->externalSignerApprovalState(), Approval::ExternalSignerSigned);
+    QCOMPARE(payment->currentTransaction()->amountAmount()->satoshi(), CAmount{1'200});
+    QCOMPARE(succeeded_spy.count(), 1);
+
+    // 7. Submission after beginShutdown() returns false and never leaves model busy.
+    model.beginShutdown();
+    executor.drainWithGui();
+    QVERIFY(!payment->approveExternalSignerTransaction());
+    QCOMPARE(payment->transactionOperation(), Op::Idle);
+    QVERIFY(!payment->transactionOperationBusy());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

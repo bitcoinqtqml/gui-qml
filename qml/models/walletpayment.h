@@ -20,10 +20,9 @@
 #include <QString>
 #include <QVariantMap>
 
-#include <functional>
 #include <memory>
 #include <optional>
-#include <utility>
+#include <set>
 #include <vector>
 
 class NodeSession;
@@ -33,9 +32,10 @@ class WalletSession;
 
 /** The payment a wallet has under review, and the one operation that runs on it.
  *
- * It prepares the Send form or imports a PSBT, and then signs, sends,
- * broadcasts or saves what is under review. What the form says comes in as a
- * value. An operation ends here whether or not a page still shows it. */
+ * It prepares a payment from an explicit Send request or imports a PSBT, and
+ * then signs, sends, broadcasts or saves what is under review. Imported PSBTs
+ * stay independent from the Send form. An operation ends here whether or not a
+ * page still shows it. */
 class WalletPayment : public QObject
 {
     Q_OBJECT
@@ -54,11 +54,21 @@ public:
         Preparing,
         PreparingWithPassphrase,
         ImportingPsbt,
+        ApprovingExternalSigner,
         Sending,
         SendingWithPassphrase,
         Broadcasting,
     };
     Q_ENUM(TransactionOperation)
+
+    enum class ExternalSignerApprovalState {
+        ExternalSignerInitial = 0,
+        ExternalSignerWaiting,
+        ExternalSignerSigned,
+        ExternalSignerPartiallySigned,
+        ExternalSignerFailed,
+    };
+    Q_ENUM(ExternalSignerApprovalState)
 
 private:
     Q_PROPERTY(WalletQmlModelTransaction* currentTransaction READ currentTransaction NOTIFY currentTransactionChanged)
@@ -67,6 +77,8 @@ private:
     Q_PROPERTY(bool currentTransactionIsImportedPsbt READ currentTransactionIsImportedPsbt NOTIFY currentTransactionChanged)
     Q_PROPERTY(WalletPayment::TransactionOperation transactionOperation READ transactionOperation NOTIFY transactionOperationChanged)
     Q_PROPERTY(bool transactionOperationBusy READ transactionOperationBusy NOTIFY transactionOperationChanged)
+    Q_PROPERTY(WalletPayment::ExternalSignerApprovalState externalSignerApprovalState READ externalSignerApprovalState NOTIFY externalSignerApprovalChanged)
+    Q_PROPERTY(QString externalSignerApprovalError READ externalSignerApprovalError NOTIFY externalSignerApprovalChanged)
     Q_PROPERTY(QString transactionError READ transactionError NOTIFY transactionErrorChanged)
     Q_PROPERTY(bool transactionNeedsUnlock READ transactionNeedsUnlock NOTIFY transactionNeedsUnlockChanged)
     Q_PROPERTY(bool currentTransactionCanSend READ currentTransactionCanSend NOTIFY currentTransactionChanged)
@@ -87,26 +99,35 @@ public:
         int target_blocks{0};
         QString fee_rate{};
     };
-    //! The Send form, which belongs to the wallet model.
-    struct Form {
-        std::function<bool()> available{}; //!< False once the wallet closes.
-        std::function<Request()> request{};
-        std::function<PaymentDraft()> draft{};
-        std::function<void(CAmount)> set_maximum_amount{};
-        //! Shows the recipients of a PSBT.
-        std::function<std::pair<PaymentDraft, BitcoinAmount::Unit>(const std::vector<PaymentDraft::Recipient>&)> fill{};
-        std::function<void(const std::optional<PaymentDraft>&, bool preserve_selected_coins)> sent{};
-        std::function<void()> discarded{};
-        std::function<void()> security_changed{};
+
+    //! Result of preparing an ordinary Send draft on the wallet strand.
+    struct PreparedPayment {
+        PaymentDraft draft{};
+        BitcoinAmount::Unit unit{BitcoinAmount::Unit::BTC};
+        CTransactionRef tx{};
+        CAmount fee{0};
+        std::optional<unsigned int> change_pos{};
+        std::optional<CAmount> maximum_amount{};
+        bool sweeps_wallet{false};
+        bool can_send{false};
+        QVariantMap raw_flow{};
+        int target_blocks{0};
+        QString fee_rate{};
     };
 
-    WalletPayment(std::shared_ptr<WalletSession> session, NodeSession* node_session, Form form, QObject* parent);
+    WalletPayment(std::shared_ptr<WalletSession> session, NodeSession* node_session, QObject* parent = nullptr);
     ~WalletPayment() override;
 
     void setNodeSession(NodeSession* node_session);
     void setDisplayUnit(int unit);
+    void setAvailable(bool available);
+    void clearSavedPsbtDraft();
     //! Nothing that still runs is reported afterwards.
     void stop();
+
+    bool prepare(const Request& request, std::optional<SecureString> passphrase = std::nullopt);
+    void acceptPreparedPayment(const PreparedPayment& prepared);
+    void rejectStalePreparedPayment();
 
     WalletQmlModelTransaction* currentTransaction() const { return m_current_transaction; }
     QVariantMap currentTransactionFlow() const;
@@ -114,9 +135,9 @@ public:
     bool currentTransactionIsImportedPsbt() const { return m_current_transaction_source == CurrentTransactionSource::ImportedPsbt; }
     TransactionOperation transactionOperation() const { return m_transaction_operation; }
     bool transactionOperationBusy() const { return m_transaction_operation != TransactionOperation::Idle; }
-    Q_INVOKABLE bool prepareTransaction();
-    Q_INVOKABLE void approveExternalSignerTransaction();
-    Q_INVOKABLE bool prepareTransactionWithPassphrase(const QString& passphrase);
+    ExternalSignerApprovalState externalSignerApprovalState() const { return m_external_signer_approval_state; }
+    QString externalSignerApprovalError() const { return m_external_signer_approval_error; }
+    Q_INVOKABLE bool approveExternalSignerTransaction();
     Q_INVOKABLE bool sendTransaction();
     Q_INVOKABLE bool sendTransactionWithPassphrase(const QString& passphrase);
     Q_INVOKABLE bool broadcastCurrentTransaction();
@@ -140,9 +161,16 @@ Q_SIGNALS:
     void psbtSaveFinished(const QString& error);
     void transactionErrorChanged();
     void transactionNeedsUnlockChanged();
+    void externalSignerApprovalChanged();
     void externalSignerApprovalSucceeded();
     void externalSignerApprovalPartiallySucceeded();
     void externalSignerApprovalFailed(const QString& message, bool signerNotFound);
+    //! Emitted on the GUI thread when an ordinary Send preparation succeeds.
+    void draftPrepared(const WalletPayment::PreparedPayment& prepared);
+    //! Emitted on the GUI thread when an ordinary Send transaction succeeds.
+    void draftSent(const PaymentDraft& draft);
+    //! Emitted when a wallet unlock/relock operation may have changed lock state.
+    void securityStateChanged();
 
 private:
     enum class CurrentTransactionSource {
@@ -151,21 +179,25 @@ private:
         ImportedPsbt,
     };
 
+    bool available() const;
     void setTransactionOperation(TransactionOperation operation);
-    bool prepareTransactionInternal(std::optional<SecureString> passphrase);
+    void setExternalSignerApprovalState(ExternalSignerApprovalState state, const QString& error = {});
+    void resetExternalSignerApprovalState();
     bool sendTransactionInternal(std::optional<SecureString> passphrase = std::nullopt);
     void clearTransactionStatus();
     void setTransactionStatus(const QString& error, bool needs_unlock = false);
 
     const std::shared_ptr<WalletSession> m_session;
     NodeSession* m_node_session;
-    const Form m_form;
+    bool m_available{true};
     bool m_stopping{false};
     int m_display_unit{0};
     std::unique_ptr<execution::AsyncTask> m_external_signer_task;
     std::unique_ptr<execution::AsyncTask> m_send_task;
     std::unique_ptr<execution::AsyncTask> m_psbt_save_task;
     TransactionOperation m_transaction_operation{TransactionOperation::Idle};
+    ExternalSignerApprovalState m_external_signer_approval_state{ExternalSignerApprovalState::ExternalSignerInitial};
+    QString m_external_signer_approval_error;
     WalletQmlModelTransaction* m_current_transaction{nullptr};
     std::unique_ptr<PartiallySignedTransaction> m_current_psbt;
     QVariantMap m_current_transaction_raw_flow;
@@ -177,8 +209,16 @@ private:
     QString m_transaction_error;
     bool m_transaction_needs_unlock{false};
     PsbtQmlModel* m_imported_psbt_model;
-    //! What the form said when the payment under review was prepared or imported.
+    //! The Send draft that produced the currently reviewed ordinary payment.
     std::optional<PaymentDraft> m_reviewed_draft;
+    //! Live originating draft saved as one or more PSBTs, keyed by its
+    //! unsigned txids so sending or broadcasting a returned PSBT clears the
+    //! form only if it still matches.
+    struct SavedPsbtDraft {
+        PaymentDraft draft;
+        std::set<Txid> unsigned_txids;
+    };
+    std::optional<SavedPsbtDraft> m_saved_psbt_draft;
 };
 
 #endif // BITCOIN_QML_MODELS_WALLETPAYMENT_H

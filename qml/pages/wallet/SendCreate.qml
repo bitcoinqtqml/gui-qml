@@ -67,7 +67,7 @@ PageStack {
     function prepareTransactionForReview() {
         if (!root.wallet || root.wallet.payment.transactionOperationBusy) return
         root.clearPrepareTransactionError()
-        root.wallet.payment.prepareTransaction()
+        root.wallet.prepareTransaction()
     }
 
     Connections {
@@ -531,7 +531,12 @@ PageStack {
             function clearSentForm() {
                 if (!sent) return
                 sent = false
-                if (reviewWallet === root.wallet) root.clearSendFormPresentation()
+                if (reviewWallet !== root.wallet || !root.wallet) return
+                if (importedReview) {
+                    root.wallet.coinsListModel.update()
+                } else {
+                    root.clearSendFormPresentation()
+                }
             }
             // Qt 6.5 and older do not give focus back when a popup closes.
             property Item returnFocusItem: null
@@ -1411,7 +1416,7 @@ PageStack {
         busy: root.preparingWithPassphrase
         onSubmitted: (passphrase) => {
             if (!root.wallet) return
-            root.wallet.payment.prepareTransactionWithPassphrase(passphrase)
+            root.wallet.prepareTransactionWithPassphrase(passphrase)
         }
     }
 

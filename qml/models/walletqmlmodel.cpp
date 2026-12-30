@@ -530,7 +530,13 @@ WalletQmlModel::WalletQmlModel(std::shared_ptr<WalletSession> session, WalletPre
     connect(m_receive_address_model, &ReceiveAddressModel::availableAddressTypesChanged,
             this, &WalletQmlModel::availableReceiveAddressTypesChanged);
     m_detail_payment_request = new PaymentRequest(this);
-    m_payment = new WalletPayment(m_session, m_node_session, paymentForm(), this);
+    m_payment = new WalletPayment(m_session, m_node_session, this);
+    connect(m_payment, &WalletPayment::draftPrepared, this, &WalletQmlModel::applyPreparedPayment);
+    connect(m_payment, &WalletPayment::draftSent, this, &WalletQmlModel::clearSentDraft);
+    connect(m_payment, &WalletPayment::securityStateChanged, this, &WalletQmlModel::refreshSecurityState);
+    connect(m_send_recipients, &SendRecipientsListModel::listCleared, this, [this] {
+        if (m_payment) m_payment->clearSavedPsbtDraft();
+    });
     initializeFeeEstimator();
     if (m_session) {
         refreshSecurityState();
@@ -2379,6 +2385,7 @@ PaymentDraft WalletQmlModel::currentDraft() const
 {
     PaymentDraft draft{PaymentDraft::Of(*m_send_recipients, m_maximum_recipient)};
     draft.selected_coins = m_coin_control.ListSelected();
+    draft.custom_fee_enabled = m_custom_fee_enabled;
     if (m_custom_fee_enabled) {
         draft.custom_fee_rate = m_custom_fee_rate;
     } else {
@@ -2394,6 +2401,9 @@ WalletPayment::Request WalletQmlModel::paymentRequest() const
         request.error = error;
         return request;
     };
+    if (!m_session) {
+        return fail(tr("Enter at least one valid recipient to continue."));
+    }
     // Change could go to an address the rescan hasn't reached.
     if (newAddressesPaused()) {
         return fail(tr("This wallet's import hasn't finished, so it can't send yet."));
@@ -2436,47 +2446,39 @@ WalletPayment::Request WalletQmlModel::paymentRequest() const
     return request;
 }
 
-WalletPayment::Form WalletQmlModel::paymentForm()
+bool WalletQmlModel::prepareTransaction()
 {
-    return {
-        .available = [this] { return available(); },
-        .request = [this] { return paymentRequest(); },
-        .draft = [this] { return currentDraft(); },
-        .set_maximum_amount = [this](CAmount amount) {
-            QScopedValueRollback<bool> updating{m_updating_maximum, true};
-            m_maximum_recipient->amount()->setSatoshi(amount);
-        },
-        .fill = [this](const std::vector<PaymentDraft::Recipient>& recipients) {
-            m_send_recipients->clearPreservingSelectedCoins();
-            for (size_t i{0}; i < recipients.size(); ++i) {
-                if (i > 0) {
-                    m_send_recipients->add();
-                }
-                SendRecipient* recipient{m_send_recipients->currentRecipient()};
-                recipient->setAddress(recipients[i].address);
-                recipient->setLabel(recipients[i].label);
-                recipient->amount()->setSatoshi(recipients[i].amount);
-                recipient->setMessage(QString());
-            }
-            m_send_recipients->setCurrentIndex(0);
-            return std::pair{currentDraft(), m_send_recipients->recipients().at(0)->amount()->unit()};
-        },
-        .sent = [this](const std::optional<PaymentDraft>& sent, bool preserve_selected_coins) { clearSentDraft(sent, preserve_selected_coins); },
-        .discarded = [this] { m_send_recipients->clearPreservingSelectedCoins(); },
-        .security_changed = [this] { refreshSecurityState(); },
-    };
+    return m_payment && m_payment->prepare(paymentRequest());
 }
 
-void WalletQmlModel::clearSentDraft(const std::optional<PaymentDraft>& sent, bool preserve_selected_coins)
+bool WalletQmlModel::prepareTransactionWithPassphrase(const QString& passphrase)
+{
+    return m_payment && m_payment->prepare(
+        paymentRequest(),
+        std::optional<SecureString>{QmlUtil::SecureStringFromQString(passphrase)});
+}
+
+void WalletQmlModel::applyPreparedPayment(const WalletPayment::PreparedPayment& prepared)
+{
+    if (!m_payment) return;
+    if (currentDraft() != prepared.draft) {
+        m_payment->rejectStalePreparedPayment();
+        return;
+    }
+    if (prepared.maximum_amount && m_maximum_recipient) {
+        // Fee estimates can change between editing and opening review.
+        // Show the recipient's actual output amount in the form as well.
+        QScopedValueRollback<bool> updating{m_updating_maximum, true};
+        m_maximum_recipient->amount()->setSatoshi(*prepared.maximum_amount);
+    }
+    m_payment->acceptPreparedPayment(prepared);
+}
+
+void WalletQmlModel::clearSentDraft(const PaymentDraft& sent)
 {
     // The user may have started another payment since.
-    if (!sent || currentDraft() != *sent) return;
-    if (preserve_selected_coins) {
-        m_send_recipients->clearPreservingSelectedCoins();
-    } else {
-        m_send_recipients->clear();
-        clearSelectedCoins();
-    }
+    if (currentDraft() != sent) return;
+    m_send_recipients->clear();
 }
 
 QStringList WalletQmlModel::pendingRebroadcastTxids() const
@@ -2797,6 +2799,7 @@ void WalletQmlModel::subscribeToWalletSignals()
         if (m_stopping) return;
         m_unload_requested->store(true);
         if (m_receive_address_model) m_receive_address_model->setAvailable(false);
+        if (m_payment) m_payment->setAvailable(false);
         clearPendingRebroadcasts();
         clearRebroadcastFeedback();
         Q_EMIT availableChanged();

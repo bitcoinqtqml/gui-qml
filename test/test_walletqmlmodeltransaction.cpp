@@ -31,6 +31,7 @@ private Q_SLOTS:
     void txidTracksAssignedTransaction();
     void reviewedRecipientsStayBoundToPreparedOutputs();
     void isReviewedRecipientMatchesBech32CaseInsensitively();
+    void reviewedRecipientsConstructorUsesDisplayUnitWithoutDraft();
     void draftIgnoresTheAmountThatFollowsTheFee();
 };
 
@@ -206,6 +207,38 @@ void WalletQmlModelTransactionTests::isReviewedRecipientMatchesBech32CaseInsensi
     QVERIFY(transaction.captureReviewedRecipients(PaymentDraft::Of(recipients)));
     QVERIFY(transaction.isReviewedRecipient(lower));
     QVERIFY(transaction.isReviewedRecipient(upper));
+}
+
+void WalletQmlModelTransactionTests::reviewedRecipientsConstructorUsesDisplayUnitWithoutDraft()
+{
+    SelectParams(ChainType::REGTEST);
+    const CTxDestination dest{WitnessV0KeyHash{uint160{std::vector<unsigned char>(20, 9)}}};
+    const QString address{QString::fromStdString(EncodeDestination(dest))};
+    const std::vector<WalletQmlModelTransaction::ReviewedRecipient> recipients{
+        {address, QStringLiteral("Imported recipient"), 2'500, /*payment_request=*/false},
+    };
+
+    CMutableTransaction tx;
+    tx.vout.emplace_back(2'500, GetScriptForDestination(dest));
+
+    WalletQmlModelTransaction transaction{recipients, /*display_unit=*/3};
+    transaction.setWtx(MakeTransactionRef(std::move(tx)));
+    transaction.setTransactionFee(250);
+    QVERIFY(transaction.captureReviewedRecipients(recipients));
+
+    QCOMPARE(transaction.amountAmount()->unit(), BitcoinAmount::Unit::SAT);
+    QCOMPARE(transaction.feeAmount()->unit(), BitcoinAmount::Unit::SAT);
+    QCOMPARE(transaction.totalAmount()->unit(), BitcoinAmount::Unit::SAT);
+    QCOMPARE(transaction.amountAmount()->satoshi(), 2'500);
+    QCOMPARE(transaction.feeAmount()->satoshi(), 250);
+    QCOMPARE(transaction.totalAmount()->satoshi(), 2'750);
+    QCOMPARE(transaction.reviewedRecipients().size(), 1);
+    const QVariantMap row{transaction.reviewedRecipients().at(0).toMap()};
+    QCOMPARE(row.value(QStringLiteral("address")).toString(), address);
+    QCOMPARE(row.value(QStringLiteral("label")).toString(), QStringLiteral("Imported recipient"));
+    QCOMPARE(row.value(QStringLiteral("amount")).toString(), QLocale().toString(2500) + QStringLiteral(" sats"));
+    QCOMPARE(transaction.recipientLabels().value(address), QStringLiteral("Imported recipient"));
+    QVERIFY(transaction.isReviewedRecipient(address));
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

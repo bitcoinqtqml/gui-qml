@@ -1508,7 +1508,7 @@ void TransactionActivityModelTests::savesBatchRecipientNotesWhenSending()
     }
     {
         QSignalSpy prep_spy(f.wallet->payment(), &WalletPayment::prepareTransactionFinished);
-        QVERIFY2(f.wallet->payment()->prepareTransaction(), qPrintable(f.wallet->payment()->transactionError()));
+        QVERIFY2(f.wallet->prepareTransaction(), qPrintable(f.wallet->payment()->transactionError()));
         QTRY_COMPARE(prep_spy.count(), 1);
         QVERIFY2(prep_spy.last().at(0).toBool(), qPrintable(f.wallet->payment()->transactionError()));
     }

@@ -158,7 +158,7 @@ private Q_SLOTS:
             QVERIFY(!review_button->property("enabled").toBool());
             QCOMPARE(estimate_label->property("value").toString(), QString::fromUtf8("—"));
             QCOMPARE(custom_rate_row->property("errorText").toString(), QStringLiteral("Enter a fee rate of at least 1 sat/vB."));
-            QVERIFY(!wallet->payment()->prepareTransaction());
+            QVERIFY(!wallet->prepareTransaction());
             QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
         }
 
