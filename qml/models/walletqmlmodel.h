@@ -387,9 +387,10 @@ private:
         bool custom_fee_enabled{false};
         QString custom_fee_rate;
         unsigned int target_blocks{0};
+        bool from_imported_psbt{false};
     };
 
-    std::optional<PreparedSendDraft> captureSendDraft() const;
+    std::optional<PreparedSendDraft> captureSendDraft(bool from_imported_psbt = false) const;
     bool matchesSendDraft(const PreparedSendDraft& draft) const;
     void clearCompletedSendDraft();
     std::optional<SendFeePreview> selectedFeePreview() const;

@@ -318,7 +318,7 @@ PageStack {
     Connections {
         target: root.wallet ? root.wallet.recipients : null
         function onListCleared() {
-            root.manualCoinSelection = false
+            root.manualCoinSelection = root.selectedInputsActive
             root.draftChanged()
             root.clearPrepareTransactionError()
             sendPage.expandedRecipient = 0
