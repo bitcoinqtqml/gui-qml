@@ -23,6 +23,7 @@ TestCase {
     Component { id: detailComponent; TransactionDetail { width: 1180; height: 1100; wallet: testWalletModel } }
     Component { id: activityComponent; ActivityList { width: 1180; height: 1100; wallet: testWalletModel } }
     SignalSpy { id: transactionSpy; signalName: "showTransaction" }
+    SignalSpy { id: backSpy; signalName: "backRequested" }
 
     function entry(id, amount, ownership, overrides) {
         return Object.assign({id: id, index: Number(id.split(":")[1]), kind: "output", amountSat: amount,
@@ -53,10 +54,13 @@ TestCase {
         walletManager.initialized = true
         walletManager.setSelectedWalletObject(testWalletModel)
         optionsModel.thirdPartyTransactionUrls = ""
+        testTransactionActivityModel.resetDetailRequests()
         testWalletModel.lastLoadedPaymentRequestDetailId = ""
         testBumpModel.reset()
         transactionSpy.target = null
         transactionSpy.clear()
+        backSpy.target = null
+        backSpy.clear()
     }
     function test_speed_up_prompts_for_wallet_password() {
         testBumpModel.requireUnlock = true
@@ -397,5 +401,43 @@ TestCase {
         for (const key of ["Size", "Weight", "Version", "LockTime"]) {
             compare(findChild(details, "transaction" + key + "Row").loadedBodyItem.text, "Unavailable")
         }
+    }
+
+    function test_model_bound_detail_reacts_to_updates_and_emits_back_intent() {
+        const snapshot = transaction({depth: 0, amount: "0.00075800 BTC", detailsLoading: true})
+        testTransactionActivityModel.setRows([snapshot])
+        testTransactionActivityModel.requestTransactionDetails(snapshot.txid)
+
+        const page = createTemporaryObject(detailComponent, this, {
+            transactionId: snapshot.txid,
+            outputIndex: 1
+        })
+        verify(page !== null)
+        waitForRendering(page)
+
+        compare(page.txid, snapshot.txid)
+        compare(page.hasTransactionData, true)
+        compare(page.detailsLoading, true)
+        compare(page.depth, 0)
+        compare(findChild(page, "transactionDetailFlow").selectedEntryId, "output:1")
+
+        // Model refresh updates bound properties declaratively without touching page.transactionData.
+        testTransactionActivityModel.setRows([transaction({
+            txid: snapshot.txid,
+            depth: 4,
+            detailsLoading: false,
+            canBump: false,
+            amount: "0.00075800 BTC"
+        })])
+        compare(page.detailsLoading, false)
+        compare(page.depth, 4)
+        compare(page.canBump, false)
+        compare(findChild(page, "transactionConfirmationPill").text, "4 confirmations")
+
+        // Clicking back emits backRequested explicitly instead of popping implicitly.
+        backSpy.target = page
+        backSpy.clear()
+        mouseClick(findChild(page, "activityDetailsBackButton"))
+        compare(backSpy.count, 1)
     }
 }

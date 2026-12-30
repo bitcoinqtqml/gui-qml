@@ -187,6 +187,7 @@ void TransactionActivityModel::stop()
     m_stopped = true;
     m_timer.stop();
     if (m_read_task) m_read_task->stop();
+    m_pending = {};
     m_loading = m_details_loading = false;
     Q_EMIT loadingChanged();
 }
@@ -228,20 +229,75 @@ void TransactionActivityModel::poll()
     schedule();
 }
 
+TransactionActivityModel::DetailStatus TransactionActivityModel::computeDetailStatus() const
+{
+    if (m_detail_txid.isEmpty()) return DetailNone;
+    if (m_detail_missing) return m_detail_was_present ? DetailRemoved : DetailMissing;
+    if (!m_load_error.isEmpty() && !m_details_loading) return DetailError;
+    return m_detail_was_present ? DetailReady : DetailLoading;
+}
+
+QVariantMap TransactionActivityModel::selectedTransactionDetails() const
+{
+    return m_detail_txid.isEmpty() ? QVariantMap{} : transactionDetails(m_detail_txid, true);
+}
+
+void TransactionActivityModel::clearTransactionDetails()
+{
+    if (m_stopped) return;
+    const bool had_txid = !m_detail_txid.isEmpty();
+    if (!had_txid && !m_detail_was_present && !m_details_loading && !m_detail_missing && !m_detail_can_bump
+        && m_detail_flow.isEmpty() && !m_detail_flow_resolved && m_detail_labels.isEmpty()
+        && m_detail_raw_transaction.isEmpty() && !m_pending.details) {
+        return;
+    }
+    const DetailStatus previous_status = m_detail_status;
+    ++m_detail_generation;
+    m_detail_txid.clear();
+    m_detail_was_present = false;
+    m_detail_flow.clear();
+    m_detail_flow_resolved = false;
+    m_detail_labels.clear();
+    m_detail_raw_transaction.clear();
+    m_detail_can_bump = false;
+    m_detail_missing = false;
+    m_details_loading = false;
+    m_pending.details = false;
+    const bool settle_loading = m_loading && m_pending.empty() && (!m_read_task || !m_read_task->busy());
+    if (settle_loading) m_loading = false;
+    m_detail_status = computeDetailStatus();
+    if (had_txid) Q_EMIT detailTxidChanged();
+    if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
+    Q_EMIT transactionDetailsChanged();
+    if (settle_loading) Q_EMIT loadingChanged();
+}
+
 void TransactionActivityModel::requestTransactionDetails(const QString& txid)
 {
     if (m_stopped) return;
+    if (txid.isEmpty()) {
+        clearTransactionDetails();
+        return;
+    }
+    const DetailStatus previous_status = m_detail_status;
     ++m_detail_generation;
-    if (m_detail_txid != txid) {
+    const bool txid_changed = (m_detail_txid != txid);
+    const bool present = m_transactions.contains(txid);
+    if (txid_changed) {
         m_detail_flow.clear();
         m_detail_flow_resolved = false;
         m_detail_labels.clear();
         m_detail_raw_transaction.clear();
+        m_detail_can_bump = false;
+        m_detail_was_present = present;
+    } else {
+        m_detail_was_present = m_detail_was_present || present;
     }
     m_detail_txid = txid;
     if (m_detail_flow.isEmpty()) {
         m_detail_flow_resolved = false;
         m_detail_raw_transaction.clear();
+        m_detail_can_bump = false;
         const auto record = m_transactions.constFind(txid);
         if (record != m_transactions.cend()) {
             interfaces::WalletTx cached{};
@@ -256,33 +312,58 @@ void TransactionActivityModel::requestTransactionDetails(const QString& txid)
             m_detail_flow = BuildTransactionFlow(cached, {}, true);
         }
     }
-    m_detail_can_bump = false;
     m_detail_missing = false;
-    m_details_loading = !txid.isEmpty();
-    m_pending.details = !txid.isEmpty();
-    schedule();
+    m_details_loading = true;
+    m_pending.details = true;
+    const bool emit_loading = scheduleWork();
+    m_detail_status = computeDetailStatus();
+    if (txid_changed) Q_EMIT detailTxidChanged();
+    if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
     Q_EMIT transactionDetailsChanged();
+    if (emit_loading) Q_EMIT loadingChanged();
+}
+
+bool TransactionActivityModel::scheduleWork(bool* cleared_error)
+{
+    if (m_stopped || m_pending.empty() || !m_read_task) return false;
+    const bool clear_error = !m_load_error.isEmpty() && (m_pending.reload || m_pending.details);
+    if (cleared_error) *cleared_error = clear_error;
+    const bool emit_loading = !m_loading || clear_error;
+    if (emit_loading) {
+        m_loading = true;
+        if (clear_error) m_load_error.clear();
+    }
+    // Merge notifications in Work until the current snapshot is applied.
+    // Building a follow-up earlier would copy the stale transaction cache.
+    if (!m_read_task->busy() && !m_scheduled) {
+        m_scheduled = true;
+        QTimer::singleShot(0, this, &TransactionActivityModel::startWork);
+    }
+    return emit_loading;
 }
 
 void TransactionActivityModel::schedule()
 {
-    if (m_stopped || m_pending.empty() || !m_read_task) return;
-    if (!m_loading || !m_load_error.isEmpty()) {
-        m_loading = true;
-        if (m_pending.reload || m_pending.details) m_load_error.clear();
-        Q_EMIT loadingChanged();
-    }
-    // Merge notifications in Work until the current snapshot is applied.
-    // Building a follow-up earlier would copy the stale transaction cache.
-    if (m_read_task->busy() || m_scheduled) return;
-    m_scheduled = true;
-    QTimer::singleShot(0, this, &TransactionActivityModel::startWork);
+    const DetailStatus previous_status = m_detail_status;
+    bool cleared_error = false;
+    const bool emit_loading = scheduleWork(&cleared_error);
+    m_detail_status = computeDetailStatus();
+    if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
+    if (cleared_error && !m_detail_txid.isEmpty()) Q_EMIT transactionDetailsChanged();
+    if (emit_loading) Q_EMIT loadingChanged();
 }
 
 void TransactionActivityModel::startWork()
 {
     m_scheduled = false;
-    if (m_stopped || m_read_task->busy() || m_pending.empty()) return;
+    if (m_stopped || !m_read_task || m_read_task->busy()) return;
+    if (m_pending.empty()) {
+        if (m_loading) {
+            m_loading = false;
+            Q_EMIT loadingChanged();
+        }
+        return;
+    }
     const auto session = m_wallet_model->walletSession();
     if (!session) return;
     const Work work = std::exchange(m_pending, {});
@@ -299,20 +380,31 @@ void TransactionActivityModel::startWork()
     snapshot.can_bump = m_detail_can_bump;
     snapshot.detail_missing = m_detail_missing;
     const auto finish = [this, work, generation, detail_generation](std::optional<Snapshot> result) {
+        const DetailStatus previous_status = m_detail_status;
+        const bool previous_loading = m_loading;
+        const QString previous_load_error = m_load_error;
+        bool emit_details = false;
         if (generation != m_generation) {
             // A wallet notification or reload superseded this snapshot.
-            m_pending.merge(work);
+            Work retry_work = work;
+            retry_work.details = retry_work.details && !m_detail_txid.isEmpty();
+            m_pending.merge(retry_work);
         } else if (!result) {
-            if (detail_generation == m_detail_generation) {
+            const bool detail_current = (detail_generation == m_detail_generation);
+            const bool has_history_work = work.reload || work.labels || work.statuses || work.poll || !work.transactions.isEmpty();
+            if (detail_current || has_history_work) {
                 m_load_error = tr("Wallet activity could not be loaded. Please try again.");
+            }
+            if (detail_current) {
                 m_details_loading = false;
-                Q_EMIT transactionDetailsChanged();
+                emit_details = !m_detail_txid.isEmpty();
             }
         } else {
             m_transactions = std::move(result->records);
             m_retry = std::move(result->retry);
             m_last_tip = result->tip;
-            if (detail_generation == m_detail_generation) {
+            const bool detail_current = (detail_generation == m_detail_generation);
+            if (detail_current) {
                 m_detail_flow = std::move(result->flow);
                 m_detail_flow_resolved = result->flow_resolved;
                 m_detail_raw_transaction = std::move(result->raw_transaction);
@@ -320,12 +412,27 @@ void TransactionActivityModel::startWork()
                 m_detail_can_bump = result->can_bump;
                 m_detail_missing = result->detail_missing;
                 m_details_loading = false;
+                if (!m_detail_missing && !m_detail_txid.isEmpty() && m_transactions.contains(m_detail_txid)) {
+                    m_detail_was_present = true;
+                }
             }
-            if (result->rows_changed) rebuildRows();
-            else if (result->details_changed) Q_EMIT transactionDetailsChanged();
+            if (result->rows_changed) {
+                syncRows();
+                emit_details = true;
+            } else if (detail_current && result->details_changed) {
+                emit_details = true;
+            }
         }
+        m_detail_status = computeDetailStatus();
+        const bool status_changed = (m_detail_status != previous_status);
         m_loading = !m_pending.empty();
-        Q_EMIT loadingChanged();
+        if (status_changed) Q_EMIT detailStatusChanged();
+        if (emit_details && (!status_changed || detail_generation == m_detail_generation)) {
+            Q_EMIT transactionDetailsChanged();
+        }
+        if (m_loading != previous_loading || m_load_error != previous_load_error) {
+            Q_EMIT loadingChanged();
+        }
         schedule();
     };
     const bool accepted = session->run(*m_read_task,
@@ -443,14 +550,25 @@ TransactionActivityModel::Snapshot TransactionActivityModel::readSnapshot(
     const auto hash = uint256::FromHex(snapshot.detail_txid.toStdString());
     if (hash && !snapshot.records.contains(snapshot.detail_txid)) {
         read_record(wallet.getWalletTx(Txid::FromUint256(*hash)));
-        snapshot.rows_changed = true;
+        if (snapshot.records.contains(snapshot.detail_txid)) snapshot.rows_changed = true;
     }
     snapshot.detail_missing = !hash || !snapshot.records.contains(snapshot.detail_txid);
     snapshot.can_bump = false;
-    if (snapshot.detail_missing) { snapshot.flow.clear(); return snapshot; }
+    if (snapshot.detail_missing) {
+        snapshot.flow.clear();
+        snapshot.flow_resolved = false;
+        snapshot.raw_transaction.clear();
+        return snapshot;
+    }
     if (!snapshot.flow_resolved || snapshot.flow.isEmpty() || work.reload || !work.transactions.isEmpty()) {
         const auto wtx = wallet.getWalletTx(Txid::FromUint256(*hash));
-        if (!wtx.tx) { snapshot.detail_missing = true; snapshot.flow.clear(); return snapshot; }
+        if (!wtx.tx) {
+            snapshot.detail_missing = true;
+            snapshot.flow.clear();
+            snapshot.flow_resolved = false;
+            snapshot.raw_transaction.clear();
+            return snapshot;
+        }
         std::map<Txid, CTransactionRef> parents;
         std::vector<std::optional<CTxOut>> prevouts;
         if (!wtx.tx->IsCoinBase()) {
@@ -497,6 +615,12 @@ void TransactionActivityModel::setDisplayUnit(int unit)
 }
 
 void TransactionActivityModel::rebuildRows()
+{
+    syncRows();
+    Q_EMIT transactionDetailsChanged();
+}
+
+void TransactionActivityModel::syncRows()
 {
     QMap<QString, QVariantList> requests_by_address;
     auto* history = m_wallet_model->receiveRequests();
@@ -674,7 +798,6 @@ void TransactionActivityModel::rebuildRows()
         endRemoveRows();
     }
     if (old_count != rowCount() || old_requests != requestCount()) Q_EMIT countChanged();
-    Q_EMIT transactionDetailsChanged();
 }
 
 QVariantMap TransactionActivityModel::transactionDetails(const QString& txid, bool include_flow) const
@@ -728,7 +851,7 @@ QVariantMap TransactionActivityModel::transactionDetails(const QString& txid, bo
         result.insert("signalsRbf", flow.value("signalsRbf"));
         return result;
     }
-    if (include_flow && txid == m_detail_txid) return {
+    if (!txid.isEmpty() && include_flow && txid == m_detail_txid) return {
         {"txid", txid}, {"detailsLoading", m_details_loading},
         {"detailsError", m_detail_missing ? tr("This transaction is no longer available.") : m_load_error},
     };

@@ -12,12 +12,24 @@ import "../../components"
 Page {
     id: root
     objectName: "activityDetailsPage"
-    property var wallet: null
+    property WalletQmlModel wallet: null
+    readonly property TransactionActivityModel activityModel: wallet ? wallet.transactionActivityModel : null
+    property string transactionId: ""
     property var transactionData: ({})
     property int outputIndex: -1
     property bool detailsExpanded: false
     onTxidChanged: detailsExpanded = false
-    readonly property string txid: transactionData.txid || ""
+    readonly property bool liveModelUpdates: root.StackView.view === null
+        || root.StackView.status === StackView.Activating
+        || root.StackView.status === StackView.Active
+    readonly property bool activeModelBinding: root.activityModel !== null
+        && root.transactionId.length > 0
+        && root.liveModelUpdates
+        && root.activityModel.detailTxid === root.transactionId
+    readonly property bool hasTransactionData: !!transactionData && !!transactionData.txid
+    readonly property string txid: transactionId.length > 0
+        ? transactionId
+        : (transactionData && transactionData.txid ? transactionData.txid : "")
     readonly property bool detailsLoading: !!transactionData.detailsLoading
     readonly property string detailsError: transactionData.detailsError || ""
     readonly property string amount: transactionData.amount || ""
@@ -48,6 +60,15 @@ Page {
     readonly property real sidePadding: SizeClass.isCompact(width) ? Theme.space.pageCompact : Theme.space.pageRegular
     readonly property real detailContentWidth: Math.max(0, Math.min(1100, width - sidePadding * 2))
     signal showTransaction(string txid)
+    signal backRequested()
+
+    Binding {
+        target: root
+        property: "transactionData"
+        when: root.activeModelBinding
+        value: root.activeModelBinding ? root.activityModel.selectedTransactionDetails : ({})
+        restoreMode: Binding.RestoreNone
+    }
 
     background: Rectangle { color: Theme.color.background }
     padding: 0
@@ -63,7 +84,7 @@ Page {
         backButtonObjectName: "activityDetailsBackButton"
         backButtonText: SizeClass.isCompact(root.width) ? "" : qsTr("Activity")
         backButtonAccessibleName: qsTr("Back to Activity")
-        onBackClicked: if (root.StackView.view) root.StackView.view.pop()
+        onBackClicked: root.backRequested()
         title: root.title
         titleObjectName: "transactionDetailTitle"
         rightItem: OverflowMenuButton {
@@ -80,7 +101,7 @@ Page {
                     && root.txid.length > 0
                     && root.wallet.pendingRebroadcastTxids.indexOf(root.txid) >= 0
                 rawTransaction: function(txid) {
-                    return root.wallet ? root.wallet.transactionActivityModel.rawTransaction(txid) : ""
+                    return root.activityModel ? root.activityModel.rawTransaction(txid) : ""
                 }
                 onExplorerLinkRequested: function(url) { root.openExternalLink(url) }
                 onRebroadcastRequested: function(txid) {
@@ -188,7 +209,7 @@ Page {
                     tone: ToastBanner.Error
                     text: root.detailsError
                     actionText: qsTr("Try again")
-                    onActionTriggered: if (root.wallet) root.wallet.transactionActivityModel.requestTransactionDetails(root.txid)
+                    onActionTriggered: if (root.activityModel && root.txid.length > 0) root.activityModel.requestTransactionDetails(root.txid)
                 }
                 InfoBanner {
                     objectName: "speedUpBanner"
@@ -260,7 +281,7 @@ Page {
     SpeedUpComplete {
         id: speedUpComplete
         parent: Overlay.overlay
-        onClosed: if (root.wallet) root.wallet.transactionActivityModel.reload()
+        onClosed: if (root.activityModel) root.activityModel.reload()
         onDone: close()
         onViewNewTransaction: function(txid) {
             close()

@@ -4676,7 +4676,19 @@ class MockTransactionActivityModel : public QAbstractListModel
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
     Q_PROPERTY(bool loading MEMBER m_loading NOTIFY countChanged)
     Q_PROPERTY(QString loadError MEMBER m_load_error NOTIFY countChanged)
+    Q_PROPERTY(QString detailTxid READ detailTxid NOTIFY detailTxidChanged)
+    Q_PROPERTY(DetailStatus detailStatus READ detailStatus NOTIFY detailStatusChanged)
+    Q_PROPERTY(QVariantMap selectedTransactionDetails READ selectedTransactionDetails NOTIFY transactionDetailsChanged)
 public:
+    enum DetailStatus {
+        DetailNone,
+        DetailLoading,
+        DetailReady,
+        DetailError,
+        DetailMissing,
+        DetailRemoved,
+    };
+    Q_ENUM(DetailStatus)
     enum ActivityType { Send, Receive, Multiple, Consolidation, Split, InternalTransfer, Mined, Other };
     Q_ENUM(ActivityType)
     enum ActionDirection { SendAction, ReceiveAction, InternalAction };
@@ -4713,16 +4725,119 @@ public:
     }
     Q_INVOKABLE void setRows(const QVariantList& rows)
     {
+        const DetailStatus previous_status = m_detail_status;
         beginResetModel();
         m_rows = rows;
         endResetModel();
+        if (!m_requested_txid.isEmpty()) {
+            const bool present = !rowForTxid(m_requested_txid).isEmpty();
+            if (present) {
+                m_detail_was_present = true;
+                m_detail_missing = false;
+                m_details_loading = false;
+                m_detail_error.clear();
+            } else if (m_detail_was_present) {
+                m_detail_missing = true;
+                m_details_loading = false;
+                m_detail_error.clear();
+            }
+        }
+        m_detail_status = computeDetailStatus();
         Q_EMIT countChanged();
+        if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
         Q_EMIT transactionDetailsChanged();
     }
     Q_INVOKABLE void reload() {}
-    Q_INVOKABLE void requestTransactionDetails(const QString& txid) { m_requested_txid = txid; }
+    QString detailTxid() const { return m_requested_txid; }
+    DetailStatus detailStatus() const { return m_detail_status; }
+    QVariantMap selectedTransactionDetails() const
+    {
+        return m_requested_txid.isEmpty() ? QVariantMap{} : buildTransactionDetails(m_requested_txid, true);
+    }
+    Q_INVOKABLE void clearTransactionDetails()
+    {
+        ++m_clear_details_calls;
+        if (m_requested_txid.isEmpty() && m_detail_status == DetailNone) return;
+        const DetailStatus previous_status = m_detail_status;
+        m_requested_txid.clear();
+        m_detail_was_present = false;
+        m_details_loading = false;
+        m_detail_missing = false;
+        m_detail_error.clear();
+        m_detail_status = DetailNone;
+        m_request_history.append(QString{});
+        Q_EMIT detailTxidChanged();
+        if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
+        Q_EMIT transactionDetailsChanged();
+    }
+    Q_INVOKABLE void requestTransactionDetails(const QString& txid)
+    {
+        if (txid.isEmpty()) {
+            clearTransactionDetails();
+            return;
+        }
+        const DetailStatus previous_status = m_detail_status;
+        const bool changed = (m_requested_txid != txid);
+        const bool present = !rowForTxid(txid).isEmpty();
+        if (changed) {
+            m_detail_was_present = present;
+        } else {
+            m_detail_was_present = m_detail_was_present || present;
+        }
+        m_requested_txid = txid;
+        m_detail_missing = false;
+        m_detail_error.clear();
+        m_details_loading = !present;
+        m_request_history.append(txid);
+        m_detail_status = computeDetailStatus();
+        if (changed) Q_EMIT detailTxidChanged();
+        if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
+        Q_EMIT transactionDetailsChanged();
+    }
+    Q_INVOKABLE void finishDetailLookupMissing()
+    {
+        if (m_requested_txid.isEmpty()) return;
+        const DetailStatus previous_status = m_detail_status;
+        m_details_loading = false;
+        m_detail_missing = true;
+        m_detail_error.clear();
+        m_detail_status = computeDetailStatus();
+        if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
+        Q_EMIT transactionDetailsChanged();
+    }
+    Q_INVOKABLE void finishDetailLookupError(const QString& error)
+    {
+        if (m_requested_txid.isEmpty()) return;
+        const DetailStatus previous_status = m_detail_status;
+        m_details_loading = false;
+        m_detail_missing = false;
+        m_detail_error = error;
+        m_detail_status = computeDetailStatus();
+        if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
+        Q_EMIT transactionDetailsChanged();
+    }
     Q_INVOKABLE QString requestedTransaction() const { return m_requested_txid; }
-    Q_INVOKABLE QString rawTransaction(const QString& txid) const { return transactionDetails(txid).value("rawTransaction").toString(); }
+    Q_INVOKABLE QStringList detailRequestHistory() const { return m_request_history; }
+    Q_INVOKABLE int clearDetailsCalls() const { return m_clear_details_calls; }
+    Q_INVOKABLE int detailLookupCalls() const { return m_detail_lookup_calls; }
+    Q_INVOKABLE void resetDetailLookupCalls() { m_detail_lookup_calls = 0; }
+    Q_INVOKABLE void resetDetailRequests()
+    {
+        const bool had_txid = !m_requested_txid.isEmpty();
+        const DetailStatus previous_status = m_detail_status;
+        m_requested_txid.clear();
+        m_detail_was_present = false;
+        m_details_loading = false;
+        m_detail_missing = false;
+        m_detail_error.clear();
+        m_detail_status = DetailNone;
+        m_request_history.clear();
+        m_clear_details_calls = 0;
+        m_detail_lookup_calls = 0;
+        if (had_txid) Q_EMIT detailTxidChanged();
+        if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
+    }
+    Q_INVOKABLE QString rawTransaction(const QString& txid) const { return buildTransactionDetails(txid, false).value("rawTransaction").toString(); }
     Q_INVOKABLE bool hasTransaction(const QString& txid) const
     {
         ++m_menu_lookup_calls;
@@ -4752,18 +4867,78 @@ public:
     }
     Q_INVOKABLE QVariantMap transactionDetails(const QString& txid, bool include_flow = false) const
     {
-        Q_UNUSED(include_flow);
-        for (const auto& row : m_rows) if (row.toMap().value("txid").toString() == txid) return row.toMap();
-        return {};
+        ++m_detail_lookup_calls;
+        return buildTransactionDetails(txid, include_flow);
     }
 Q_SIGNALS:
     void countChanged();
+    void detailTxidChanged();
+    void detailStatusChanged();
     void transactionDetailsChanged();
 private:
+    QVariantMap rowForTxid(const QString& txid) const
+    {
+        if (txid.isEmpty()) return {};
+        for (const auto& row : m_rows) {
+            const auto map = row.toMap();
+            if (map.value(QStringLiteral("txid")).toString() == txid
+                && !map.value(QStringLiteral("isPendingRequest")).toBool()) {
+                return map;
+            }
+        }
+        return {};
+    }
+    DetailStatus computeDetailStatus() const
+    {
+        if (m_requested_txid.isEmpty()) return DetailNone;
+        if (m_detail_missing) return m_detail_was_present ? DetailRemoved : DetailMissing;
+        const QVariantMap row = rowForTxid(m_requested_txid);
+        const bool loading = row.contains(QStringLiteral("detailsLoading"))
+            ? row.value(QStringLiteral("detailsLoading")).toBool() : m_details_loading;
+        const QString error = row.contains(QStringLiteral("detailsError"))
+            ? row.value(QStringLiteral("detailsError")).toString() : m_detail_error;
+        if (!error.isEmpty() && !loading) return DetailError;
+        return m_detail_was_present ? DetailReady : DetailLoading;
+    }
+    QVariantMap buildTransactionDetails(const QString& txid, bool include_flow) const
+    {
+        if (txid.isEmpty()) return {};
+        const QVariantMap row = rowForTxid(txid);
+        if (!row.isEmpty()) {
+            QVariantMap result = row;
+            if (include_flow && txid == m_requested_txid) {
+                if (!result.contains(QStringLiteral("detailsLoading"))) {
+                    result.insert(QStringLiteral("detailsLoading"), m_details_loading);
+                }
+                if (!result.contains(QStringLiteral("detailsError"))) {
+                    result.insert(QStringLiteral("detailsError"),
+                        m_detail_missing ? tr("This transaction is no longer available.") : m_detail_error);
+                }
+            }
+            return result;
+        }
+        if (include_flow && txid == m_requested_txid) {
+            return {
+                {QStringLiteral("txid"), txid},
+                {QStringLiteral("detailsLoading"), m_details_loading},
+                {QStringLiteral("detailsError"),
+                    m_detail_missing ? tr("This transaction is no longer available.") : m_detail_error},
+            };
+        }
+        return {};
+    }
     QVariantList m_rows;
     bool m_loading{false};
     QString m_load_error;
     QString m_requested_txid;
+    bool m_detail_was_present{false};
+    bool m_details_loading{false};
+    bool m_detail_missing{false};
+    QString m_detail_error;
+    DetailStatus m_detail_status{DetailNone};
+    QStringList m_request_history;
+    int m_clear_details_calls{0};
+    mutable int m_detail_lookup_calls{0};
     mutable int m_menu_lookup_calls{0};
 };
 

@@ -213,7 +213,7 @@ Item {
             wallet: root.wallet
             onVisibleChanged: if (!visible) root.pageHidden(receivePage)
             onPaymentRequestCreated: {
-                activityPage.pop(null)
+                activityPage.returnToList()
                 root.requestTab(WalletView.Activity)
             }
             onAddressHistoryRequested: root.openSettingsRoute("addresses")
