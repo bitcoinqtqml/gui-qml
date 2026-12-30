@@ -57,6 +57,7 @@
 #include <qml/models/walletqmlmodeltransaction.h>
 #include <qml/controllers/paymenturicontroller.h>
 #include <qml/controllers/peerselectioncontroller.h>
+#include <qml/controllers/postonboardingwalletroutecontroller.h>
 #include <qml/paymenturihandler.h>
 #include <qml/qmlfiledialog.h>
 #include <qml/quithandler.h>
@@ -445,6 +446,12 @@ struct PeerSelectionControllerForeign {
     Q_GADGET
     QML_FOREIGN(PeerSelectionController)
     QML_NAMED_ELEMENT(PeerSelectionController)
+};
+
+struct PostOnboardingWalletRouteControllerForeign {
+    Q_GADGET
+    QML_FOREIGN(PostOnboardingWalletRouteController)
+    QML_NAMED_ELEMENT(PostOnboardingWalletRouteController)
 };
 
 struct PaymentUriHandlerForeign {

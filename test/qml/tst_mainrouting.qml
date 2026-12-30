@@ -60,7 +60,7 @@ TestCase {
         }
     }
 
-    function createMain(wallet_enabled, preinit_onboarding_ran, no_wallets_found, wallet_dir_loaded, initialized) {
+    function createMain(wallet_enabled, preinit_onboarding_ran, no_wallets_found, wallet_dir_loaded, initialized, flush_events) {
         const uris = paymentUris
         cleanup()
         for (const uri of uris) paymentUriHandler.queueForTest(uri)
@@ -76,7 +76,7 @@ TestCase {
         walletListModel.setWalletDirLoaded(wallet_dir_loaded === undefined ? true : wallet_dir_loaded)
         windowUnderTest = mainWindowComponent.createObject(null)
         verify(windowUnderTest !== null)
-        wait(0)
+        if (flush_events !== false) wait(0)
         return windowUnderTest
     }
 
@@ -382,6 +382,117 @@ TestCase {
         verify(findChild(window, "desktopWalletsPage") !== null)
         verify(findChild(window, "walletBadge") !== null)
         verify(findChild(window, "createWalletWizard") === null)
+    }
+
+    function test_preinit_onboarding_wallet_dir_loaded_before_manager_initialized() {
+        const window = createMain(true, true, true, false, false)
+        const route = findChild(window, "postOnboardingWalletRouteController")
+        verify(route !== null)
+        compare(route.pending, true)
+        compare(window.menuNavigationEnabled, false)
+
+        walletListModel.setWalletDirLoaded(true)
+        wait(0)
+        compare(route.resolved, false)
+        compare(findChild(window, "walletCreationModal").visible, false)
+
+        walletManager.setInitialized(true)
+        tryCompare(findChild(window, "walletCreationModal"), "visible", true)
+        compare(route.outcome, PostOnboardingWalletRouteController.OpenWalletCreation)
+        compare(route.resolved, true)
+        compare(route.pendingWalletCreation, false)
+        compare(findChild(window, "blockClockTabButton").checked, true)
+    }
+
+    function test_closing_final_wallet_after_onboarding_never_reopens_onboarding_modal() {
+        // Existing wallet discovered after onboarding: closing it later never opens onboarding modal.
+        let window = createMain(true, true, false, true, true)
+        const existingRoute = findChild(window, "postOnboardingWalletRouteController")
+        verify(existingRoute !== null)
+        tryCompare(existingRoute, "resolved", true)
+        compare(existingRoute.outcome, PostOnboardingWalletRouteController.KeepWalletShell)
+        compare(findChild(window, "walletCreationModal").visible, false)
+
+        walletManager.setOpenWallets([])
+        walletManager.setWalletLoaded(false)
+        walletManager.setNoWalletsFound(true)
+        wait(0)
+        compare(findChild(window, "walletCreationModal").visible, false)
+        compare(existingRoute.outcome, PostOnboardingWalletRouteController.KeepWalletShell)
+
+        // No wallets discovered after onboarding: creating/closing a wallet later never re-opens modal.
+        window = createMain(true, true, true, true, true)
+        const modal = findChild(window, "walletCreationModal")
+        tryCompare(modal, "visible", true)
+        modal.close()
+        tryCompare(modal, "visible", false)
+
+        walletManager.setNoWalletsFound(false)
+        walletManager.setOpenWallets([testWalletModel])
+        walletManager.setWalletLoaded(true)
+        wait(0)
+        walletManager.setOpenWallets([])
+        walletManager.setWalletLoaded(false)
+        walletManager.setNoWalletsFound(true)
+        wait(0)
+        compare(modal.visible, false)
+    }
+
+    function test_preinit_onboarding_existing_wallets_pre_ready_enables_menu_and_payment_uri() {
+        testSendRecipient.address.setAddress("")
+        paymentUris = ["bitcoin:bcrt1qprereadyonboarding"]
+        const window = createMain(true, true, false, true, true)
+        const route = findChild(window, "postOnboardingWalletRouteController")
+        verify(route !== null)
+        tryCompare(route, "resolved", true)
+        compare(route.outcome, PostOnboardingWalletRouteController.KeepWalletShell)
+        compare(window.menuNavigationEnabled, true)
+        compare(findChild(window, "walletCreationModal").visible, false)
+
+        const wallets = findChild(window, "desktopWalletsPage")
+        tryVerify(function() { return wallets.activeView !== null })
+        const review = findChild(wallets.activeView.sendPage, "sendPaymentRequestReviewPopup")
+        verify(review !== null)
+        tryCompare(review, "opened", true)
+        compare(review.address, "bcrt1qprereadyonboarding")
+        findChild(review, "paymentRequestReviewDiscardButton").clicked()
+        tryCompare(paymentUriHandler, "hasPendingRequest", false)
+    }
+
+    function test_no_wallet_notice_gives_way_to_wallet_creation_after_onboarding_pre_ready() {
+        paymentUris = ["bitcoin:bcrt1qprereadynowallet"]
+        const window = createMain(true, true, true, true, true, false)
+        const route = findChild(window, "postOnboardingWalletRouteController")
+        const notice = findChild(window, "paymentUriNoWalletPopup")
+        const creation = findChild(window, "walletCreationModal")
+        verify(route !== null)
+        verify(notice !== null)
+        verify(creation !== null)
+        compare(route.resolved, false)
+        compare(notice.visible, false)
+
+        let noticeShowCount = 0
+        function onNoticeAboutToShow() {
+            noticeShowCount += 1
+        }
+        notice.aboutToShow.connect(onNoticeAboutToShow)
+        try {
+            tryCompare(creation, "opened", true)
+            wait(0)
+            compare(route.resolved, true)
+            compare(route.outcome, PostOnboardingWalletRouteController.OpenWalletCreation)
+            compare(noticeShowCount, 0)
+            compare(notice.visible, false)
+            compare(paymentUriHandler.hasPendingRequest, true)
+
+            creation.close()
+            tryCompare(creation, "visible", false)
+            tryCompare(notice, "opened", true)
+            compare(noticeShowCount, 1)
+            compare(paymentUriHandler.hasPendingRequest, true)
+        } finally {
+            notice.aboutToShow.disconnect(onNoticeAboutToShow)
+        }
     }
 
     function test_background_import_success_offers_to_open_wallet() {
