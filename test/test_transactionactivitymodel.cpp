@@ -518,7 +518,8 @@ void TransactionActivityModelTests::detailSelectionABClearDiscardsLateAResult()
     flush_all();
     QCOMPARE(model->detailTxid(), QString{});
     QCOMPARE(model->detailStatus(), Model::DetailNone);
-    QVERIFY(model->selectedTransactionDetails().isEmpty());
+    QVERIFY(!model->selectedTransactionDetails()->hasDetails());
+    QVERIFY(model->selectedTransactionDetails()->txid().isEmpty());
     QCOMPARE(details_changed.count(), 0);
     QCOMPARE(txid_changed.count(), 0);
     QCOMPARE(status_changed.count(), 0);
@@ -614,7 +615,7 @@ void TransactionActivityModelTests::detailSelectionClearBeforeDispatchSettlesLoa
     QVERIFY(!model->loading());
     QCOMPARE(model->detailTxid(), Id(b));
     QCOMPARE(model->detailStatus(), Model::DetailReady);
-    QCOMPARE(model->selectedTransactionDetails().value("rawTransaction").toString(),
+    QCOMPARE(model->selectedTransactionDetails()->rawTransaction(),
              QString::fromStdString(EncodeHexTx(*b.tx)));
 }
 
@@ -642,7 +643,8 @@ void TransactionActivityModelTests::detailSelectionHandlesMissingTxidAndIdempote
 
     QCOMPARE(model->detailTxid(), QString{});
     QCOMPARE(model->detailStatus(), Model::DetailNone);
-    QVERIFY(model->selectedTransactionDetails().isEmpty());
+    QVERIFY(!model->selectedTransactionDetails()->hasDetails());
+    QVERIFY(model->selectedTransactionDetails()->txid().isEmpty());
     QVERIFY(model->transactionDetails(QString{}, true).isEmpty());
 
     // Clearing an already-empty selection is a no-op.
@@ -665,15 +667,15 @@ void TransactionActivityModelTests::detailSelectionHandlesMissingTxidAndIdempote
     QCOMPARE(model->detailTxid(), missing_txid);
     QCOMPARE(model->detailStatus(), Model::DetailLoading);
     QCOMPARE(signal_order, (QStringList{QStringLiteral("txid"), QStringLiteral("status"), QStringLiteral("details")}));
-    QVERIFY(model->selectedTransactionDetails().value("detailsLoading").toBool());
-    QVERIFY(model->selectedTransactionDetails().value("detailsError").toString().isEmpty());
+    QVERIFY(model->selectedTransactionDetails()->detailsLoading());
+    QVERIFY(model->selectedTransactionDetails()->detailsError().isEmpty());
 
     flush_all();
     QCOMPARE(model->detailTxid(), missing_txid);
     QCOMPARE(model->detailStatus(), Model::DetailMissing);
     QVERIFY(!model->hasTransaction(missing_txid));
-    QCOMPARE(model->selectedTransactionDetails().value("detailsLoading").toBool(), false);
-    QVERIFY(!model->selectedTransactionDetails().value("detailsError").toString().isEmpty());
+    QCOMPARE(model->selectedTransactionDetails()->detailsLoading(), false);
+    QVERIFY(!model->selectedTransactionDetails()->detailsError().isEmpty());
 
     // Explicit clear emits detailTxidChanged before detailStatusChanged and transactionDetailsChanged.
     signal_order.clear();
@@ -681,7 +683,8 @@ void TransactionActivityModelTests::detailSelectionHandlesMissingTxidAndIdempote
     QCOMPARE(model->detailTxid(), QString{});
     QCOMPARE(model->detailStatus(), Model::DetailNone);
     QCOMPARE(signal_order, (QStringList{QStringLiteral("txid"), QStringLiteral("status"), QStringLiteral("details")}));
-    QVERIFY(model->selectedTransactionDetails().isEmpty());
+    QVERIFY(!model->selectedTransactionDetails()->hasDetails());
+    QVERIFY(model->selectedTransactionDetails()->txid().isEmpty());
     QVERIFY(model->transactionDetails(missing_txid, true).isEmpty());
     QVERIFY(model->transactionDetails(QString{}, true).isEmpty());
 
@@ -693,7 +696,8 @@ void TransactionActivityModelTests::detailSelectionHandlesMissingTxidAndIdempote
     model->requestTransactionDetails(QString{});
     QCOMPARE(model->detailTxid(), QString{});
     QCOMPARE(model->detailStatus(), Model::DetailNone);
-    QVERIFY(model->selectedTransactionDetails().isEmpty());
+    QVERIFY(!model->selectedTransactionDetails()->hasDetails());
+    QVERIFY(model->selectedTransactionDetails()->txid().isEmpty());
     QVERIFY(!model->transactionDetails(Id(a), true).contains("flow"));
 }
 
@@ -726,8 +730,8 @@ void TransactionActivityModelTests::detailSelectionRemovedTransactionTransitions
     model->requestTransactionDetails(Id(a));
     flush_all();
     QCOMPARE(model->detailStatus(), Model::DetailReady);
-    QCOMPARE(model->selectedTransactionDetails().value("txid").toString(), Id(a));
-    QCOMPARE(model->selectedTransactionDetails().value("rawTransaction").toString(),
+    QCOMPARE(model->selectedTransactionDetails()->txid(), Id(a));
+    QCOMPARE(model->selectedTransactionDetails()->rawTransaction(),
              QString::fromStdString(EncodeHexTx(*a.tx)));
 
     QSignalSpy status_changed{model, &Model::detailStatusChanged};
@@ -741,15 +745,17 @@ void TransactionActivityModelTests::detailSelectionRemovedTransactionTransitions
     QVERIFY(!model->hasTransaction(Id(a)));
     // selectedTransactionDetails still retains txid and reports unavailable error;
     // observers rely on detailStatus == DetailRemoved rather than an empty txid.
-    const auto removed = model->selectedTransactionDetails();
-    QCOMPARE(removed.value("txid").toString(), Id(a));
-    QCOMPARE(removed.value("detailsLoading").toBool(), false);
-    QVERIFY(!removed.value("detailsError").toString().isEmpty());
+    const auto* removed = model->selectedTransactionDetails();
+    QVERIFY(!removed->hasDetails());
+    QCOMPARE(removed->txid(), Id(a));
+    QCOMPARE(removed->detailsLoading(), false);
+    QVERIFY(!removed->detailsError().isEmpty());
 
     model->clearTransactionDetails();
     QCOMPARE(model->detailTxid(), QString{});
     QCOMPARE(model->detailStatus(), Model::DetailNone);
-    QVERIFY(model->selectedTransactionDetails().isEmpty());
+    QVERIFY(!model->selectedTransactionDetails()->hasDetails());
+    QVERIFY(model->selectedTransactionDetails()->txid().isEmpty());
 
     // 2. Load B -> remove B -> CT_DELETED notification also transitions DetailReady -> DetailRemoved.
     model->requestTransactionDetails(Id(b));
@@ -807,7 +813,7 @@ void TransactionActivityModelTests::detailSelectionInitialMissingAndRetryableErr
     QCOMPARE(model->detailStatus(), Model::DetailLoading);
     flush_all();
     QCOMPARE(model->detailStatus(), Model::DetailMissing);
-    QVERIFY(!model->selectedTransactionDetails().value("detailsError").toString().isEmpty());
+    QVERIFY(!model->selectedTransactionDetails()->detailsError().isEmpty());
     // Retrying an initial missing ID goes back to DetailLoading -> DetailMissing.
     model->requestTransactionDetails(missing_txid);
     QCOMPARE(model->detailStatus(), Model::DetailLoading);
@@ -823,8 +829,8 @@ void TransactionActivityModelTests::detailSelectionInitialMissingAndRetryableErr
     flush_all();
     QCOMPARE(model->detailStatus(), Model::DetailError);
     QVERIFY(!model->loadError().isEmpty());
-    QCOMPARE(model->selectedTransactionDetails().value("detailsError").toString(), model->loadError());
-    QCOMPARE(model->selectedTransactionDetails().value("detailsLoading").toBool(), false);
+    QCOMPARE(model->selectedTransactionDetails()->detailsError(), model->loadError());
+    QCOMPARE(model->selectedTransactionDetails()->detailsLoading(), false);
     // Retrying once the read succeeds resolves to DetailReady.
     state->fail_tx_read = false;
     model->requestTransactionDetails(Id(b));
@@ -832,8 +838,8 @@ void TransactionActivityModelTests::detailSelectionInitialMissingAndRetryableErr
     QVERIFY(model->loadError().isEmpty());
     flush_all();
     QCOMPARE(model->detailStatus(), Model::DetailReady);
-    QVERIFY(model->selectedTransactionDetails().value("detailsError").toString().isEmpty());
-    QCOMPARE(model->selectedTransactionDetails().value("rawTransaction").toString(),
+    QVERIFY(model->selectedTransactionDetails()->detailsError().isEmpty());
+    QCOMPARE(model->selectedTransactionDetails()->rawTransaction(),
              QString::fromStdString(EncodeHexTx(*b.tx)));
 
     // 3. Retryable read failure on an already-loaded transaction -> DetailError (not DetailRemoved)
@@ -842,19 +848,19 @@ void TransactionActivityModelTests::detailSelectionInitialMissingAndRetryableErr
     model->reload();
     flush_all();
     QCOMPARE(model->detailStatus(), Model::DetailError);
-    QCOMPARE(model->selectedTransactionDetails().value("detailsError").toString(), model->loadError());
-    QCOMPARE(model->selectedTransactionDetails().value("rawTransaction").toString(),
+    QCOMPARE(model->selectedTransactionDetails()->detailsError(), model->loadError());
+    QCOMPARE(model->selectedTransactionDetails()->rawTransaction(),
              QString::fromStdString(EncodeHexTx(*b.tx)));
 
     state->fail_history = false;
     model->requestTransactionDetails(Id(b));
     QCOMPARE(model->detailStatus(), Model::DetailReady);
-    QVERIFY(model->selectedTransactionDetails().value("detailsLoading").toBool());
-    QVERIFY(model->selectedTransactionDetails().value("detailsError").toString().isEmpty());
+    QVERIFY(model->selectedTransactionDetails()->detailsLoading());
+    QVERIFY(model->selectedTransactionDetails()->detailsError().isEmpty());
     flush_all();
     QCOMPARE(model->detailStatus(), Model::DetailReady);
-    QCOMPARE(model->selectedTransactionDetails().value("detailsLoading").toBool(), false);
-    QVERIFY(model->selectedTransactionDetails().value("detailsError").toString().isEmpty());
+    QCOMPARE(model->selectedTransactionDetails()->detailsLoading(), false);
+    QVERIFY(model->selectedTransactionDetails()->detailsError().isEmpty());
 }
 
 void TransactionActivityModelTests::detailSelectionSameIdUpdateRefreshesWithoutClearingSelection()
@@ -882,16 +888,23 @@ void TransactionActivityModelTests::detailSelectionSameIdUpdateRefreshesWithoutC
 
     model->requestTransactionDetails(Id(a));
     flush_all();
-    const auto initial = model->selectedTransactionDetails();
+    auto* selected = model->selectedTransactionDetails();
     QCOMPARE(model->detailTxid(), Id(a));
     QCOMPARE(model->detailStatus(), Model::DetailReady);
-    QCOMPARE(initial.value("depth").toInt(), 0);
-    QCOMPARE(initial.value("canBump").toBool(), true);
-    QCOMPARE(initial.value("rawTransaction").toString(), QString::fromStdString(EncodeHexTx(*a.tx)));
+    QVERIFY(selected->hasDetails());
+    QCOMPARE(selected->depth(), 0);
+    QCOMPARE(selected->canBump(), true);
+    QCOMPARE(selected->rawTransaction(), QString::fromStdString(EncodeHexTx(*a.tx)));
 
     QSignalSpy txid_changed{model, &Model::detailTxidChanged};
     QSignalSpy status_changed{model, &Model::detailStatusChanged};
     QSignalSpy details_changed{model, &Model::transactionDetailsChanged};
+    QSignalSpy depth_changed{selected, &TransactionActivityDetails::depthChanged};
+    QSignalSpy can_bump_changed{selected, &TransactionActivityDetails::canBumpChanged};
+    QSignalSpy raw_tx_changed{selected, &TransactionActivityDetails::rawTransactionChanged};
+    QSignalSpy amount_changed{selected, &TransactionActivityDetails::amountChanged};
+    QSignalSpy flow_changed{selected, &TransactionActivityDetails::flowChanged};
+    QSignalSpy loading_changed{selected, &TransactionActivityDetails::detailsLoadingChanged};
 
     // Same-ID re-request preserves cached resolved details and bump eligibility while refreshing.
     model->requestTransactionDetails(Id(a));
@@ -899,12 +912,15 @@ void TransactionActivityModelTests::detailSelectionSameIdUpdateRefreshesWithoutC
     QCOMPARE(status_changed.count(), 0);
     QCOMPARE(model->detailTxid(), Id(a));
     QCOMPARE(model->detailStatus(), Model::DetailReady);
-    const auto refreshing = model->selectedTransactionDetails();
-    QCOMPARE(refreshing.value("detailsLoading").toBool(), true);
-    QCOMPARE(refreshing.value("canBump").toBool(), true);
-    QCOMPARE(refreshing.value("rawTransaction").toString(), QString::fromStdString(EncodeHexTx(*a.tx)));
+    QCOMPARE(selected->detailsLoading(), true);
+    QCOMPARE(selected->canBump(), true);
+    QCOMPARE(selected->rawTransaction(), QString::fromStdString(EncodeHexTx(*a.tx)));
+    QCOMPARE(loading_changed.count(), 1);
+    QCOMPARE(raw_tx_changed.count(), 0);
+    QCOMPARE(amount_changed.count(), 0);
     flush_all();
-    QCOMPARE(model->selectedTransactionDetails().value("detailsLoading").toBool(), false);
+    QCOMPARE(selected->detailsLoading(), false);
+    QCOMPARE(loading_changed.count(), 2);
     QVERIFY(details_changed.count() >= 2);
 
     // Same-ID wallet update refreshes confirmation depth, label, and bump eligibility in place.
@@ -920,11 +936,16 @@ void TransactionActivityModelTests::detailSelectionSameIdUpdateRefreshesWithoutC
     QCOMPARE(model->detailTxid(), Id(a));
     QCOMPARE(model->detailStatus(), Model::DetailReady);
     QVERIFY(details_changed.count() > details_count_before_update);
-    const auto updated = model->selectedTransactionDetails();
-    QCOMPARE(updated.value("depth").toInt(), 2);
-    QCOMPARE(updated.value("canBump").toBool(), false);
-    QCOMPARE(updated.value("flow").toMap().value("outputs").toList()[0].toMap().value("label").toString(),
+    QCOMPARE(selected->depth(), 2);
+    QCOMPARE(selected->canBump(), false);
+    QCOMPARE(selected->flow().value("outputs").toList()[0].toMap().value("label").toString(),
              QStringLiteral("Updated recipient"));
+    // Verify per-property NOTIFY accuracy: unchanged fields do not emit.
+    QCOMPARE(depth_changed.count(), 1);
+    QCOMPARE(can_bump_changed.count(), 1);
+    QCOMPARE(flow_changed.count(), 1);
+    QCOMPARE(raw_tx_changed.count(), 0);
+    QCOMPARE(amount_changed.count(), 0);
 }
 
 void TransactionActivityModelTests::largeDetailPreviewDoesNotWaitForInputReads()

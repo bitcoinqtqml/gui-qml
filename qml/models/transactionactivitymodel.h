@@ -7,6 +7,7 @@
 
 #include <qml/models/transaction.h>
 #include <qml/models/transactionactivity.h>
+#include <qml/models/transactionactivitydetails.h>
 
 #include <atomic>
 #include <memory>
@@ -41,7 +42,7 @@ class TransactionActivityModel : public QAbstractListModel
     Q_PROPERTY(int requestCount READ requestCount NOTIFY countChanged)
     Q_PROPERTY(QString detailTxid READ detailTxid NOTIFY detailTxidChanged)
     Q_PROPERTY(DetailStatus detailStatus READ detailStatus NOTIFY detailStatusChanged)
-    Q_PROPERTY(QVariantMap selectedTransactionDetails READ selectedTransactionDetails NOTIFY transactionDetailsChanged)
+    Q_PROPERTY(TransactionActivityDetails* selectedTransactionDetails READ selectedTransactionDetails CONSTANT)
 
 public:
     enum DetailStatus {
@@ -124,7 +125,7 @@ public:
     int requestCount() const { return rowCount() - transactionCount(); }
     QString detailTxid() const { return m_detail_txid; }
     DetailStatus detailStatus() const { return m_detail_status; }
-    QVariantMap selectedTransactionDetails() const;
+    TransactionActivityDetails* selectedTransactionDetails() const { return m_selected_details; }
 
     Q_INVOKABLE QString rawTransaction(const QString& txid) const;
     Q_INVOKABLE bool hasTransaction(const QString& txid) const;
@@ -193,6 +194,8 @@ private:
     void syncRows();
     void rebuildRows();
     DetailStatus computeDetailStatus() const;
+    QVariantMap buildDetailFlow(const QString& txid) const;
+    TransactionActivityDetails::Data buildSelectedTransactionDetails() const;
     QString formatAmount(CAmount amount, bool receive) const;
 
     WalletQmlModel* const m_wallet_model;
@@ -209,6 +212,7 @@ private:
     QMap<QString, QString> m_detail_labels;
     bool m_detail_can_bump{false}, m_detail_missing{false}, m_details_loading{false}, m_detail_was_present{false};
     DetailStatus m_detail_status{DetailNone};
+    TransactionActivityDetails* const m_selected_details;
     Work m_pending;
     std::unique_ptr<execution::AsyncTask> m_read_task;
     quint64 m_generation{0}, m_detail_generation{0};

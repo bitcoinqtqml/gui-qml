@@ -438,12 +438,17 @@ TestCase {
         compare(toast.tone, ToastBanner.Success)
         compare(toastText.text, "Transaction submitted for rebroadcast.")
 
-        // Repeated identical success restarts cleanly, and an error arriving right after
-        // is not dismissed by the earlier success timer.
+        // Repeated identical success emits rebroadcastFeedbackPresented and restarts cleanly,
+        // and an error arriving right after is not dismissed by the earlier success timer.
+        const presentedSpy = createTemporaryQmlObject('import QtTest 1.2; SignalSpy { signalName: "rebroadcastFeedbackPresented" }', this)
+        presentedSpy.target = testWalletModel
+        presentedSpy.clear()
         testWalletModel.completeRebroadcast("single", "")
+        compare(presentedSpy.count, 1)
         tryCompare(toast, "visible", true)
         compare(toast.tone, ToastBanner.Success)
         testWalletModel.completeRebroadcast("single", "Mempool full")
+        compare(presentedSpy.count, 2)
         tryCompare(toast, "tone", ToastBanner.Error)
         compare(toast.dismissAfter, 0)
         compare(toastText.text, "Could not rebroadcast transaction: Mempool full")
@@ -455,20 +460,23 @@ TestCase {
         // A subsequent success arriving while an error is displayed does not dismiss the error;
         // it queues behind the error and appears once the user dismisses the error.
         testWalletModel.completeRebroadcast("receive", "")
+        compare(presentedSpy.count, 2)
         verify(toast.visible)
         compare(toast.tone, ToastBanner.Error)
         compare(toast.dismissAfter, 0)
         compare(toastText.text, "Could not rebroadcast transaction: Mempool full")
         mouseClick(findChild(toast, "activityRebroadcastToastCloseButton"))
+        compare(presentedSpy.count, 3)
         tryCompare(toast, "tone", ToastBanner.Success)
         verify(toast.visible)
         compare(toast.dismissAfter, 1)
         compare(toastText.text, "Transaction submitted for rebroadcast.")
 
-        // Wallet switch clears the departing wallet's feedback immediately.
+        // Wallet switch clears the departing wallet's feedback immediately without presenting another notice.
         page.wallet = null
         tryCompare(toast, "visible", false)
         compare(testWalletModel.hasRebroadcastFeedback, false)
+        compare(presentedSpy.count, 3)
     }
 
     function test_rebroadcast_menu_syncs_updates_during_opening_animation() {
@@ -894,7 +902,7 @@ TestCase {
         compare(page.currentItem.amount, "0.00101000 BTC")
         compare(page.currentItem.txid, "batch")
         compare(page.currentItem.outputIndex, -1)
-        compare(page.currentItem.transactionData.label, "") // GUI group headings are never notes.
+        compare(testTransactionActivityModel.transactionDetails("batch").label, "") // GUI group headings are never notes.
         const updated = rows()
         updated[3].depth = 20
         testTransactionActivityModel.setRows(updated)
@@ -1795,6 +1803,7 @@ TestCase {
         compare(testTransactionActivityModel.detailStatus, TransactionActivityModel.DetailReady)
         testTransactionActivityModel.setRows(rows().filter(function(entry) { return entry.txid !== "batch" }))
         compare(testTransactionActivityModel.detailStatus, TransactionActivityModel.DetailRemoved)
+        compare(testTransactionActivityModel.selectedTransactionDetails.hasDetails, false)
         compare(testTransactionActivityModel.selectedTransactionDetails.txid, "batch")
         verify(testTransactionActivityModel.selectedTransactionDetails.detailsError.length > 0)
         testTransactionActivityModel.resetDetailRequests()

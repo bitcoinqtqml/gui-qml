@@ -144,7 +144,6 @@ private:
     Q_PROPERTY(QString rebroadcastFeedbackTxid READ rebroadcastFeedbackTxid NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(QString rebroadcastFeedbackError READ rebroadcastFeedbackError NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(bool rebroadcastFeedbackIsError READ rebroadcastFeedbackIsError NOTIFY rebroadcastFeedbackChanged)
-    Q_PROPERTY(int rebroadcastFeedbackSequence READ rebroadcastFeedbackSequence NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(PsbtQmlModel* importedPsbt READ importedPsbt CONSTANT)
     Q_PROPERTY(QVariantList availableReceiveAddressTypes READ availableReceiveAddressTypes NOTIFY availableReceiveAddressTypesChanged)
     //! Finishing an import a crash interrupted: "running", "failed", "incomplete", or empty.
@@ -246,7 +245,6 @@ public:
     QString rebroadcastFeedbackTxid() const;
     QString rebroadcastFeedbackError() const;
     bool rebroadcastFeedbackIsError() const;
-    int rebroadcastFeedbackSequence() const { return m_rebroadcast_feedback_sequence; }
     PsbtQmlModel* importedPsbt() const { return m_imported_psbt_model; }
     std::shared_ptr<WalletSession> walletSession() const { return m_session; }
     NodeSession* nodeSession() const { return m_node_session; }
@@ -344,6 +342,7 @@ Q_SIGNALS:
     void transactionNotification(const QString& title, const QString& body);
     void pendingRebroadcastTxidsChanged();
     void rebroadcastFeedbackChanged();
+    void rebroadcastFeedbackPresented();
     void transactionRebroadcastFinished(const QString& txid, const QString& error);
 
 private:
@@ -413,7 +412,6 @@ private:
     bool m_broadcast_pending{false};
     QSet<QString> m_pending_rebroadcast_txids;
     std::deque<RebroadcastNotice> m_rebroadcast_feedback;
-    int m_rebroadcast_feedback_sequence{0};
     CFeeRate m_dust_relay_fee{DUST_RELAY_TX_FEE};
     bool m_stopping{false};
     NodeSession* m_node_session{nullptr};

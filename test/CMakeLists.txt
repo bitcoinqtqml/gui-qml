@@ -173,6 +173,7 @@ add_executable(bitcoinqml_qmltests
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/filepaths.h
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/globalpreferences.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/preferencesstore.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/models/transactionactivitydetails.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/strand.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/localeformat.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/localeinteger.h

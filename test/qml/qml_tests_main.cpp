@@ -60,6 +60,7 @@
 #include <qml/datelocale.h>
 #include <qml/filepaths.h>
 #include <qml/models/globalpreferences.h>
+#include <qml/models/transactionactivitydetails.h>
 #include <qml/localeformat.h>
 #include <qml/motionpreference.h>
 #include <qml/controllers/paymenturicontroller.h>
@@ -2262,7 +2263,6 @@ private:
     Q_PROPERTY(QString rebroadcastFeedbackTxid READ rebroadcastFeedbackTxid NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(QString rebroadcastFeedbackError READ rebroadcastFeedbackError NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(bool rebroadcastFeedbackIsError READ rebroadcastFeedbackIsError NOTIFY rebroadcastFeedbackChanged)
-    Q_PROPERTY(int rebroadcastFeedbackSequence READ rebroadcastFeedbackSequence NOTIFY rebroadcastFeedbackChanged)
 
 public:
     enum class KeyScheme {
@@ -2915,25 +2915,24 @@ public:
     bool m_defer_rebroadcast{false};
     QStringList m_pending_rebroadcast_txids;
     QQueue<MockRebroadcastNotice> m_rebroadcast_feedback;
-    int m_rebroadcast_feedback_sequence{0};
     QStringList pendingRebroadcastTxids() const { return m_pending_rebroadcast_txids; }
     bool hasRebroadcastFeedback() const { return !m_rebroadcast_feedback.isEmpty(); }
     QString rebroadcastFeedbackTxid() const { return m_rebroadcast_feedback.isEmpty() ? QString{} : m_rebroadcast_feedback.head().txid; }
     QString rebroadcastFeedbackError() const { return m_rebroadcast_feedback.isEmpty() ? QString{} : m_rebroadcast_feedback.head().error; }
     bool rebroadcastFeedbackIsError() const { return !m_rebroadcast_feedback.isEmpty() && m_rebroadcast_feedback.head().isError(); }
-    int rebroadcastFeedbackSequence() const { return m_rebroadcast_feedback_sequence; }
     Q_INVOKABLE void dismissRebroadcastFeedback()
     {
         if (m_rebroadcast_feedback.isEmpty()) return;
         m_rebroadcast_feedback.dequeue();
-        ++m_rebroadcast_feedback_sequence;
         Q_EMIT rebroadcastFeedbackChanged();
+        if (!m_rebroadcast_feedback.isEmpty()) {
+            Q_EMIT rebroadcastFeedbackPresented();
+        }
     }
     Q_INVOKABLE void clearRebroadcastFeedback()
     {
         if (m_rebroadcast_feedback.isEmpty()) return;
         m_rebroadcast_feedback.clear();
-        ++m_rebroadcast_feedback_sequence;
         Q_EMIT rebroadcastFeedbackChanged();
     }
     Q_INVOKABLE void resetRebroadcastState()
@@ -2958,8 +2957,8 @@ public:
         MockRebroadcastNotice notice{txid, error};
         if (m_rebroadcast_feedback.isEmpty()) {
             m_rebroadcast_feedback.enqueue(std::move(notice));
-            ++m_rebroadcast_feedback_sequence;
             Q_EMIT rebroadcastFeedbackChanged();
+            Q_EMIT rebroadcastFeedbackPresented();
         } else if (m_rebroadcast_feedback.head().isError()) {
             if (notice.isError()) {
                 const auto insert_index = !m_rebroadcast_feedback.last().isError()
@@ -2973,8 +2972,8 @@ public:
             }
         } else {
             m_rebroadcast_feedback.head() = std::move(notice);
-            ++m_rebroadcast_feedback_sequence;
             Q_EMIT rebroadcastFeedbackChanged();
+            Q_EMIT rebroadcastFeedbackPresented();
         }
         Q_EMIT transactionRebroadcastFinished(txid, error);
     }
@@ -3055,6 +3054,7 @@ Q_SIGNALS:
     void rebroadcastTransactionCallsChanged();
     void pendingRebroadcastTxidsChanged();
     void rebroadcastFeedbackChanged();
+    void rebroadcastFeedbackPresented();
     void transactionRebroadcastFinished(const QString& txid, const QString& error);
     void walletUnloaded();
     void historyRecoveryChanged();
@@ -5372,8 +5372,13 @@ class MockTransactionActivityModel : public QAbstractListModel
     Q_PROPERTY(QString loadError MEMBER m_load_error NOTIFY countChanged)
     Q_PROPERTY(QString detailTxid READ detailTxid NOTIFY detailTxidChanged)
     Q_PROPERTY(DetailStatus detailStatus READ detailStatus NOTIFY detailStatusChanged)
-    Q_PROPERTY(QVariantMap selectedTransactionDetails READ selectedTransactionDetails NOTIFY transactionDetailsChanged)
+    Q_PROPERTY(TransactionActivityDetails* selectedTransactionDetails READ selectedTransactionDetails CONSTANT)
 public:
+    explicit MockTransactionActivityModel(QObject* parent = nullptr)
+        : QAbstractListModel(parent), m_selected_details(new TransactionActivityDetails(this))
+    {
+        QQmlEngine::setObjectOwnership(m_selected_details, QQmlEngine::CppOwnership);
+    }
     enum DetailStatus {
         DetailNone,
         DetailLoading,
@@ -5439,15 +5444,13 @@ public:
         m_detail_status = computeDetailStatus();
         Q_EMIT countChanged();
         if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
+        syncSelectedTransactionDetails();
         Q_EMIT transactionDetailsChanged();
     }
     Q_INVOKABLE void reload() {}
     QString detailTxid() const { return m_requested_txid; }
     DetailStatus detailStatus() const { return m_detail_status; }
-    QVariantMap selectedTransactionDetails() const
-    {
-        return m_requested_txid.isEmpty() ? QVariantMap{} : buildTransactionDetails(m_requested_txid, true);
-    }
+    TransactionActivityDetails* selectedTransactionDetails() const { return m_selected_details; }
     Q_INVOKABLE void clearTransactionDetails()
     {
         ++m_clear_details_calls;
@@ -5462,6 +5465,7 @@ public:
         m_request_history.append(QString{});
         Q_EMIT detailTxidChanged();
         if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
+        syncSelectedTransactionDetails();
         Q_EMIT transactionDetailsChanged();
     }
     Q_INVOKABLE void requestTransactionDetails(const QString& txid)
@@ -5486,6 +5490,7 @@ public:
         m_detail_status = computeDetailStatus();
         if (changed) Q_EMIT detailTxidChanged();
         if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
+        syncSelectedTransactionDetails();
         Q_EMIT transactionDetailsChanged();
     }
     Q_INVOKABLE void finishDetailLookupMissing()
@@ -5497,6 +5502,7 @@ public:
         m_detail_error.clear();
         m_detail_status = computeDetailStatus();
         if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
+        syncSelectedTransactionDetails();
         Q_EMIT transactionDetailsChanged();
     }
     Q_INVOKABLE void finishDetailLookupError(const QString& error)
@@ -5508,6 +5514,7 @@ public:
         m_detail_error = error;
         m_detail_status = computeDetailStatus();
         if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
+        syncSelectedTransactionDetails();
         Q_EMIT transactionDetailsChanged();
     }
     Q_INVOKABLE QString requestedTransaction() const { return m_requested_txid; }
@@ -5530,6 +5537,7 @@ public:
         m_detail_lookup_calls = 0;
         if (had_txid) Q_EMIT detailTxidChanged();
         if (m_detail_status != previous_status) Q_EMIT detailStatusChanged();
+        syncSelectedTransactionDetails();
     }
     Q_INVOKABLE QString rawTransaction(const QString& txid) const { return buildTransactionDetails(txid, false).value("rawTransaction").toString(); }
     Q_INVOKABLE bool hasTransaction(const QString& txid) const
@@ -5621,6 +5629,60 @@ private:
         }
         return {};
     }
+    void syncSelectedTransactionDetails()
+    {
+        TransactionActivityDetails::Data data;
+        if (!m_requested_txid.isEmpty()) {
+            const auto is_known = [](const QVariant& value) { return value.isValid() && !value.isNull(); };
+            const QVariantMap map = buildTransactionDetails(m_requested_txid, true);
+            data.txid = map.value(QStringLiteral("txid")).toString();
+            data.details_loading = map.value(QStringLiteral("detailsLoading")).toBool();
+            data.details_error = map.value(QStringLiteral("detailsError")).toString();
+            if (!rowForTxid(m_requested_txid).isEmpty()) {
+                data.has_details = true;
+                data.amount = map.value(QStringLiteral("amount")).toString();
+                const QVariant timestamp_value = map.value(QStringLiteral("timestamp"));
+                data.timestamp_known = is_known(timestamp_value);
+                data.timestamp = data.timestamp_known ? timestamp_value.toLongLong() : 0;
+                data.activity_type = map.value(QStringLiteral("activityType")).toInt();
+                data.status = map.value(QStringLiteral("status")).toInt();
+                data.depth = map.value(QStringLiteral("depth")).toInt();
+                data.blocks_to_maturity = map.value(QStringLiteral("blocksToMaturity")).toInt();
+                const QVariant block_height_value = map.value(QStringLiteral("blockHeight"));
+                data.block_height_known = is_known(block_height_value);
+                data.block_height = data.block_height_known ? block_height_value.toInt() : 0;
+                data.status_known = map.contains(QStringLiteral("statusKnown"))
+                    ? map.value(QStringLiteral("statusKnown")).toBool() : true;
+                data.is_inactive = map.value(QStringLiteral("isInactive")).toBool();
+                data.net_amount_sat = map.value(QStringLiteral("netAmountSat")).toLongLong();
+                data.replaced_by_txid = map.value(QStringLiteral("replacedByTxid")).toString();
+                data.can_bump = map.value(QStringLiteral("canBump")).toBool();
+                data.can_rebroadcast = map.value(QStringLiteral("canRebroadcast")).toBool();
+                data.fee_known = map.value(QStringLiteral("feeKnown")).toBool();
+                data.fee_sat = data.fee_known ? map.value(QStringLiteral("feeSat")).toLongLong() : 0;
+                const QVariant fee_rate_value = map.value(QStringLiteral("feeRateSatPerVb"));
+                data.fee_rate_known = is_known(fee_rate_value);
+                data.fee_rate_sat_per_vb = data.fee_rate_known ? fee_rate_value.toDouble() : 0.0;
+                data.size = is_known(map.value(QStringLiteral("size"))) ? map.value(QStringLiteral("size")).toLongLong() : 0;
+                data.virtual_size = is_known(map.value(QStringLiteral("virtualSize"))) ? map.value(QStringLiteral("virtualSize")).toLongLong() : 0;
+                data.weight = is_known(map.value(QStringLiteral("weight"))) ? map.value(QStringLiteral("weight")).toLongLong() : 0;
+                const QVariant version_value = map.value(QStringLiteral("version"));
+                data.version_known = is_known(version_value);
+                data.version = data.version_known ? version_value.toLongLong() : 0;
+                const QVariant lock_time_value = map.value(QStringLiteral("lockTime"));
+                data.lock_time_known = is_known(lock_time_value);
+                data.lock_time = data.lock_time_known ? lock_time_value.toLongLong() : 0;
+                const QVariant signals_rbf_value = map.value(QStringLiteral("signalsRbf"));
+                data.signals_rbf_known = is_known(signals_rbf_value);
+                data.signals_rbf = data.signals_rbf_known && signals_rbf_value.toBool();
+                data.raw_transaction = map.value(QStringLiteral("rawTransaction")).toString();
+                data.flow = map.value(QStringLiteral("flow")).toMap();
+                data.coinbase = data.flow.value(QStringLiteral("coinbase")).toBool();
+            }
+        }
+        m_selected_details->apply(data);
+    }
+    TransactionActivityDetails* const m_selected_details;
     QVariantList m_rows;
     bool m_loading{false};
     QString m_load_error;
@@ -7043,6 +7105,7 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
         qmlRegisterType<MockBitcoinAddress>("org.bitcoincore.qt", 1, 0, "BitcoinAddress");
         qmlRegisterType<MockActivityFilterProxyModel>("org.bitcoincore.qt", 1, 0, "ActivityFilterProxyModel");
         qmlRegisterUncreatableType<MockTransactionActivityModel>("org.bitcoincore.qt", 1, 0, "TransactionActivityModel", "Test fixture");
+        qmlRegisterUncreatableType<TransactionActivityDetails>("org.bitcoincore.qt", 1, 0, "TransactionActivityDetails", "Owned by TransactionActivityModel");
         qmlRegisterUncreatableType<MockAddressListModel>("org.bitcoincore.qt", 1, 0, "AddressListModel", "Test stub type");
         qmlRegisterUncreatableType<MockCoreSettingsModel>("org.bitcoincore.qt", 1, 0, "CoreSettingsModel", "Test stub type");
         qmlRegisterUncreatableType<MockCoreSettingEntryModel>("org.bitcoincore.qt", 1, 0, "CoreSettingEntryModel", "Test stub type");

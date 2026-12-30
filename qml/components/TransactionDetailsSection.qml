@@ -10,41 +10,59 @@ import "../controls"
 
 ColumnLayout {
     id: root
-    property var details: ({})
+    property string txid: ""
+    property bool timestampKnown: false
+    property double timestamp: 0
+    property bool feeKnown: false
+    property double feeSat: 0
+    property bool feeRateKnown: false
+    property double feeRateSatPerVb: 0
+    property bool statusKnown: false
+    property bool blockHeightKnown: false
+    property int blockHeight: 0
+    property int depth: 0
+    property double size: 0
+    property double virtualSize: 0
+    property double weight: 0
+    property bool versionKnown: false
+    property double version: 0
+    property bool lockTimeKnown: false
+    property double lockTime: 0
+    property bool signalsRbfKnown: false
+    property bool signalsRbf: false
+    property bool coinbase: false
+    property string rawTransaction: ""
     property bool showTransactionId: true
     property bool showBlock: true
     property bool showRawTransaction: true
     property bool hidesAmounts: false
     readonly property bool amountsHidden: hidesAmounts && ApplicationModels.optionsModel.hideAmounts
-    readonly property var flow: details.flow || ({})
-    readonly property bool coinbase: !!flow.coinbase
     readonly property string unavailable: qsTr("Unavailable")
-    readonly property bool feeRateKnown: details.feeRateSatPerVb !== undefined && details.feeRateSatPerVb !== null
     readonly property var overviewFields: [
-        {key: "Timestamp", title: qsTr("Timestamp"), value: details.timestamp !== undefined && details.timestamp !== null
-            ? Qt.formatDateTime(new Date(Number(details.timestamp) * 1000), "yyyy-MM-dd hh:mm:ss") : unavailable},
-        {key: "Fee", title: qsTr("Network fee"), value: coinbase ? qsTr("Not applicable")
-            : details.feeKnown ? qsTr("%1 sats").arg(Number(details.feeSat).toLocaleString(Qt.locale(), 'f', 0)) : unavailable,
-            amountValue: !coinbase && details.feeKnown, hidesAmount: root.hidesAmounts},
-        {key: "FeeRate", mono: true, title: qsTr("Fee rate"), value: coinbase ? qsTr("Not applicable")
-            : feeRateKnown ? qsTr("%1 sat/vB").arg(Number(details.feeRateSatPerVb).toLocaleString(Qt.locale(), 'f', 2)) : unavailable,
-            amountValue: !coinbase && feeRateKnown, hidesAmount: root.hidesAmounts},
-        {key: "Block", title: qsTr("Block"), value: details.statusKnown === false ? unavailable
-            : details.blockHeight !== undefined && details.blockHeight !== null && details.depth > 0 ? String(details.blockHeight)
-            : details.depth > 0 ? unavailable : qsTr("Not mined"), hidden: !root.showBlock}
+        {key: "Timestamp", title: qsTr("Timestamp"), value: root.timestampKnown
+            ? Qt.formatDateTime(new Date(root.timestamp * 1000), "yyyy-MM-dd hh:mm:ss") : unavailable},
+        {key: "Fee", title: qsTr("Network fee"), value: root.coinbase ? qsTr("Not applicable")
+            : root.feeKnown ? qsTr("%1 sats").arg(root.feeSat.toLocaleString(Qt.locale(), 'f', 0)) : unavailable,
+            amountValue: !root.coinbase && root.feeKnown, hidesAmount: root.hidesAmounts},
+        {key: "FeeRate", mono: true, title: qsTr("Fee rate"), value: root.coinbase ? qsTr("Not applicable")
+            : root.feeRateKnown ? qsTr("%1 sat/vB").arg(root.feeRateSatPerVb.toLocaleString(Qt.locale(), 'f', 2)) : unavailable,
+            amountValue: !root.coinbase && root.feeRateKnown, hidesAmount: root.hidesAmounts},
+        {key: "Block", title: qsTr("Block"), value: !root.statusKnown ? unavailable
+            : root.blockHeightKnown && root.depth > 0 ? String(root.blockHeight)
+            : root.depth > 0 ? unavailable : qsTr("Not mined"), hidden: !root.showBlock}
     ].filter(function(field) { return !field.hidden })
     readonly property var detailFields: [
-        {key: "Size", mono: true, title: qsTr("Size"), value: details.size > 0 ? qsTr("%1 bytes").arg(details.size) : unavailable,
-            amountValue: details.size > 0, hidesAmount: root.hidesAmounts},
-        {key: "VirtualSize", mono: true, title: qsTr("Virtual size"), value: details.virtualSize > 0 ? qsTr("%1 vB").arg(details.virtualSize) : unavailable,
-            amountValue: details.virtualSize > 0, hidesAmount: root.hidesAmounts},
-        {key: "Weight", mono: true, title: qsTr("Weight units"), value: details.weight > 0 ? qsTr("%1 WU").arg(details.weight) : unavailable,
-            amountValue: details.weight > 0, hidesAmount: root.hidesAmounts},
-        {key: "Version", mono: true, title: qsTr("Version"), value: details.version !== undefined && details.version !== null ? String(details.version) : unavailable},
-        {key: "LockTime", mono: true, title: qsTr("Locktime"), value: details.lockTime !== undefined && details.lockTime !== null ? String(details.lockTime) : unavailable},
-        {key: "Rbf", title: qsTr("Replace by fee"), value: coinbase ? qsTr("Not applicable")
-            : details.signalsRbf === undefined || details.signalsRbf === null ? unavailable
-            : details.signalsRbf ? qsTr("Signaled") : qsTr("Not signaled")}
+        {key: "Size", mono: true, title: qsTr("Size"), value: root.size > 0 ? qsTr("%1 bytes").arg(root.size) : unavailable,
+            amountValue: root.size > 0, hidesAmount: root.hidesAmounts},
+        {key: "VirtualSize", mono: true, title: qsTr("Virtual size"), value: root.virtualSize > 0 ? qsTr("%1 vB").arg(root.virtualSize) : unavailable,
+            amountValue: root.virtualSize > 0, hidesAmount: root.hidesAmounts},
+        {key: "Weight", mono: true, title: qsTr("Weight units"), value: root.weight > 0 ? qsTr("%1 WU").arg(root.weight) : unavailable,
+            amountValue: root.weight > 0, hidesAmount: root.hidesAmounts},
+        {key: "Version", mono: true, title: qsTr("Version"), value: root.versionKnown ? String(root.version) : unavailable},
+        {key: "LockTime", mono: true, title: qsTr("Locktime"), value: root.lockTimeKnown ? String(root.lockTime) : unavailable},
+        {key: "Rbf", title: qsTr("Replace by fee"), value: root.coinbase ? qsTr("Not applicable")
+            : !root.signalsRbfKnown ? unavailable
+            : root.signalsRbf ? qsTr("Signaled") : qsTr("Not signaled")}
     ]
 
     spacing: 28
@@ -58,7 +76,7 @@ ColumnLayout {
         FormRow {
             id: idRow
             objectName: "transactionIdRow"
-            visible: root.showTransactionId && !!root.details.txid
+            visible: root.showTransactionId && root.txid.length > 0
             Layout.fillWidth: true
             implicitWidth: 0
             minimumRowHeight: 56
@@ -69,7 +87,7 @@ ColumnLayout {
                 objectName: "transactionIdValue"
                 Layout.alignment: Qt.AlignLeft
                 Layout.preferredWidth: Math.min(naturalWidth, idRow.availableWidth)
-                address: root.details.txid || ""
+                address: root.txid
                 textStyle: Theme.text.monoCaption
                 surfaceLevel: 2
                 truncateWhenNeeded: true
@@ -107,8 +125,8 @@ ColumnLayout {
             showDivider: false
             trailingItem: CopyButton {
                 objectName: "transactionRawCopyButton"
-                enabled: !!root.details.rawTransaction
-                onCopyRequested: Clipboard.setText(root.details.rawTransaction || "")
+                enabled: root.rawTransaction.length > 0
+                onCopyRequested: Clipboard.setText(root.rawTransaction)
             }
             bodyItem: ScrollView {
                 id: rawScroll
@@ -121,7 +139,7 @@ ColumnLayout {
                     id: rawText
                     objectName: "transactionRawText"
                     width: rawScroll.availableWidth
-                    text: root.visible ? root.details.rawTransaction || "" : ""
+                    text: root.visible ? root.rawTransaction : ""
                     placeholderText: root.unavailable
                     wrapMode: TextEdit.WrapAnywhere
                     textStyle: Theme.text.monoCaption
