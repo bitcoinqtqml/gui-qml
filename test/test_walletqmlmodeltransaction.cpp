@@ -32,6 +32,7 @@ private Q_SLOTS:
     void reviewedRecipientsStayBoundToPreparedOutputs();
     void isReviewedRecipientMatchesBech32CaseInsensitively();
     void reviewedRecipientsConstructorUsesDisplayUnitWithoutDraft();
+    void nonAddressAndDuplicateOutputsMatchByIndex();
     void draftIgnoresTheAmountThatFollowsTheFee();
 };
 
@@ -239,6 +240,55 @@ void WalletQmlModelTransactionTests::reviewedRecipientsConstructorUsesDisplayUni
     QCOMPARE(row.value(QStringLiteral("amount")).toString(), QLocale().toString(2500) + QStringLiteral(" sats"));
     QCOMPARE(transaction.recipientLabels().value(address), QStringLiteral("Imported recipient"));
     QVERIFY(transaction.isReviewedRecipient(address));
+}
+
+void WalletQmlModelTransactionTests::nonAddressAndDuplicateOutputsMatchByIndex()
+{
+    SelectParams(ChainType::REGTEST);
+    const CTxDestination dest{WitnessV0KeyHash{uint160{std::vector<unsigned char>(20, 11)}}};
+    const QString address{QString::fromStdString(EncodeDestination(dest))};
+    const CScript op_return_script{CScript{} << OP_RETURN << std::vector<unsigned char>{0xde, 0xad, 0xbe, 0xef}};
+
+    CMutableTransaction tx;
+    tx.vout.emplace_back(1'000, GetScriptForDestination(dest));
+    tx.vout.emplace_back(2'000, GetScriptForDestination(dest));
+    tx.vout.emplace_back(300, op_return_script);
+
+    const std::vector<WalletQmlModelTransaction::ReviewedRecipient> recipients{
+        {address, QStringLiteral("First"), 1'000, false, {}, size_t{0}},
+        {address, QStringLiteral("Second"), 2'000, false, {}, size_t{1}},
+        {{}, QStringLiteral("Unspendable (OP_RETURN)"), 300, false, QStringLiteral("6a04deadbeef"), size_t{2}, QStringLiteral("6a04deadbeef")},
+    };
+
+    WalletQmlModelTransaction transaction{recipients, /*display_unit=*/3};
+    transaction.setWtx(MakeTransactionRef(std::move(tx)));
+    QVERIFY(transaction.captureReviewedRecipients(recipients));
+
+    const QVariantList rows = transaction.reviewedRecipients();
+    QCOMPARE(rows.size(), 3);
+    QCOMPARE(rows.at(0).toMap().value(QStringLiteral("amount")).toString(), QLocale().toString(1000) + QStringLiteral(" sats"));
+    QCOMPARE(rows.at(1).toMap().value(QStringLiteral("amount")).toString(), QLocale().toString(2000) + QStringLiteral(" sats"));
+    QCOMPARE(rows.at(2).toMap().value(QStringLiteral("address")).toString(), QString{});
+    QCOMPARE(rows.at(2).toMap().value(QStringLiteral("formattedAddress")).toString(), QStringLiteral("6a04deadbeef"));
+    QCOMPARE(rows.at(2).toMap().value(QStringLiteral("scriptHex")).toString(), QStringLiteral("6a04deadbeef"));
+    QCOMPARE(rows.at(2).toMap().value(QStringLiteral("label")).toString(), QStringLiteral("Unspendable (OP_RETURN)"));
+    QCOMPARE(rows.at(2).toMap().value(QStringLiteral("amount")).toString(), QLocale().toString(300) + QStringLiteral(" sats"));
+    QVERIFY(!transaction.recipientLabels().contains(QString{}));
+    QVERIFY(transaction.isReviewedRecipient(address));
+    QVERIFY(!transaction.isReviewedRecipient(QString{}));
+
+    // Separate wallet-owned and data outputs do not alter recipient amount or total.
+    QSignalSpy spy{&transaction, &WalletQmlModelTransaction::reviewedRecipientsChanged};
+    const CAmount amount_before = transaction.amountAmount()->satoshi();
+    const CAmount total_before = transaction.totalAmount()->satoshi();
+    QVERIFY(transaction.setWalletOwnedOutputs({{address, QString{}, 1'000, false, {}, size_t{0}}}));
+    QVERIFY(transaction.setDataOutputs({{{}, QStringLiteral("Unspendable (OP_RETURN)"), 300, false, QStringLiteral("6a04deadbeef"), size_t{2}, QStringLiteral("6a04deadbeef")}}));
+    QCOMPARE(spy.count(), 2);
+    QCOMPARE(transaction.walletOwnedOutputs().size(), 1);
+    QCOMPARE(transaction.dataOutputs().size(), 1);
+    QCOMPARE(transaction.dataOutputs().at(0).toMap().value(QStringLiteral("scriptHex")).toString(), QStringLiteral("6a04deadbeef"));
+    QCOMPARE(transaction.amountAmount()->satoshi(), amount_before);
+    QCOMPARE(transaction.totalAmount()->satoshi(), total_before);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

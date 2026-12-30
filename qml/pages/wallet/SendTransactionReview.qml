@@ -18,6 +18,9 @@ Page {
 
     property WalletQmlModel wallet: null
     readonly property WalletQmlModelTransaction transaction: wallet ? wallet.payment.currentTransaction : null
+    readonly property var reviewedRecipients: root.transaction ? root.transaction.reviewedRecipients : []
+    readonly property var walletOwnedOutputs: root.transaction ? root.transaction.walletOwnedOutputs : []
+    readonly property var dataOutputs: root.transaction ? root.transaction.dataOutputs : []
     readonly property bool importedPsbt: wallet && wallet.payment.currentTransactionIsImportedPsbt === true
     readonly property bool canSend: wallet && wallet.payment.currentTransactionCanSend && wallet.keySchemeKind !== WalletQmlModel.WatchOnly
     readonly property bool canBroadcast: wallet && wallet.payment.currentTransactionCanBroadcast
@@ -38,11 +41,21 @@ Page {
     function resetScrollPosition() {
         const flickable = scroll.contentItem as Flickable
         if (flickable) flickable.contentY = 0
+        if (recipientList.count > 0) recipientList.positionViewAtBeginning()
+        if (walletOwnedList.count > 0) walletOwnedList.positionViewAtBeginning()
+        if (dataOutputsList.count > 0) dataOutputsList.positionViewAtBeginning()
+    }
+
+    function openScriptInspector(titleText, hexText) {
+        scriptInspectPopup.scriptTitle = titleText
+        scriptInspectPopup.scriptHex = hexText
+        scriptInspectPopup.open()
     }
 
     onVisibleChanged: {
         if (!visible) {
             sweepAlert.close()
+            scriptInspectPopup.close()
             paymentCompleted = false
             saveStatus = ""
             saveError = false
@@ -74,10 +87,12 @@ Page {
 
     onWalletChanged: {
         sweepAlert.close()
+        scriptInspectPopup.close()
         sendPassphrasePopup.close()
     }
     onTransactionChanged: {
         sweepAlert.close()
+        scriptInspectPopup.close()
         resetScrollPosition()
     }
 
@@ -261,39 +276,172 @@ Page {
                 objectName: "sendTransactionReviewRecipients"
                 Layout.fillWidth: true
                 title: qsTr("Recipients")
-                Column {
-                    id: recipientColumn
+                ListView {
+                    id: recipientList
+                    objectName: "sendTransactionReviewRecipientList"
+                    readonly property int maxViewportHeight: 420
                     Layout.fillWidth: true
-                    spacing: 0
-
-                    Repeater {
-                        model: root.transaction ? root.transaction.reviewedRecipients : []
-                        delegate: FormRow {
-                            id: recipientRow
-                            required property int index
-                            required property var modelData
-                            objectName: "sendTransactionReviewRecipient" + index
-                            width: recipientColumn.width
-                            showDivider: index < (root.transaction ? root.transaction.reviewedRecipients.length - 1 : 0)
-                            minimumRowHeight: 72
-                            title: modelData.label
-                            description: modelData.formattedAddress
-                            titleTextStyle: Theme.text.subheading
-                            descriptionTextStyle: Theme.text.monoCaption
-                            descriptionColor: Theme.color.neutral9
-                            showLeadingItem: modelData.hasPaymentRequest
-                            leadingItem: ActivityRequestBadge {
-                                objectName: "sendTransactionReviewRecipient" + recipientRow.index + "RequestBadge"
-                                inactive: true
-                                surfaceColor: Theme.color.surface1
-                                statusText: qsTr("Payment request recipient")
+                    Layout.preferredHeight: Math.min(contentHeight > 0 ? contentHeight : count * 72, maxViewportHeight)
+                    implicitHeight: Layout.preferredHeight
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    interactive: contentHeight > height
+                    cacheBuffer: 144
+                    model: root.reviewedRecipients
+                    ScrollBar.vertical: ScrollBar {
+                        policy: recipientList.contentHeight > recipientList.height ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded
+                    }
+                    delegate: FormRow {
+                        id: recipientRow
+                        required property int index
+                        required property var modelData
+                        readonly property string scriptHex: modelData && modelData.scriptHex ? modelData.scriptHex : ""
+                        readonly property bool hasScript: scriptHex.length > 0
+                        objectName: "sendTransactionReviewRecipient" + index
+                        width: recipientList.width
+                        showDivider: index < recipientList.count - 1
+                        minimumRowHeight: 72
+                        bodySpacing: hasScript ? Theme.space.m : 0
+                        title: modelData && modelData.label ? modelData.label : ""
+                        description: modelData && modelData.formattedAddress ? modelData.formattedAddress : ""
+                        titleTextStyle: Theme.text.subheading
+                        descriptionTextStyle: Theme.text.monoCaption
+                        descriptionColor: Theme.color.neutral9
+                        descriptionWrapMode: Text.Wrap
+                        showLeadingItem: Boolean(modelData && modelData.hasPaymentRequest)
+                        leadingItem: ActivityRequestBadge {
+                            objectName: "sendTransactionReviewRecipient" + recipientRow.index + "RequestBadge"
+                            inactive: true
+                            surfaceColor: Theme.color.surface1
+                            statusText: qsTr("Payment request recipient")
+                        }
+                        trailingItem: BitcoinAmountDisplayLabel {
+                            objectName: "sendTransactionReviewRecipient" + recipientRow.index + "Amount"
+                            text: recipientRow.modelData && recipientRow.modelData.amount ? recipientRow.modelData.amount : ""
+                            animateUnitChanges: false
+                            textStyle: Theme.text.amountDescription
+                            color: Theme.color.neutral9
+                        }
+                        bodyItem: RowLayout {
+                            visible: recipientRow.hasScript
+                            Layout.preferredHeight: visible ? implicitHeight : 0
+                            spacing: Theme.space.m
+                            LinkButton {
+                                objectName: "sendTransactionReviewRecipient" + recipientRow.index + "InspectScriptButton"
+                                text: qsTr("Inspect script")
+                                onClicked: root.openScriptInspector(recipientRow.title, recipientRow.scriptHex)
                             }
-                            trailingItem: BitcoinAmountDisplayLabel {
-                                objectName: "sendTransactionReviewRecipient" + recipientRow.index + "Amount"
-                                text: recipientRow.modelData.amount
-                                animateUnitChanges: false
-                                textStyle: Theme.text.amountDescription
-                                color: Theme.color.neutral9
+                            CopyButton {
+                                objectName: "sendTransactionReviewRecipient" + recipientRow.index + "CopyScriptButton"
+                                copyText: qsTr("Copy script")
+                                onCopyRequested: Clipboard.setText(recipientRow.scriptHex)
+                            }
+                        }
+                    }
+                }
+            }
+
+            FormSection {
+                objectName: "sendTransactionReviewWalletOwnedOutputs"
+                visible: root.walletOwnedOutputs.length > 0
+                Layout.fillWidth: true
+                title: qsTr("Your wallet outputs")
+                description: qsTr("These outputs belong to this wallet, but the wallet cannot confirm whether they are change or receive addresses. They are excluded from the recipient total.")
+                ListView {
+                    id: walletOwnedList
+                    objectName: "sendTransactionReviewWalletOwnedList"
+                    readonly property int maxViewportHeight: 280
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(contentHeight > 0 ? contentHeight : count * 72, maxViewportHeight)
+                    implicitHeight: Layout.preferredHeight
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    interactive: contentHeight > height
+                    cacheBuffer: 144
+                    model: root.walletOwnedOutputs
+                    ScrollBar.vertical: ScrollBar {
+                        policy: walletOwnedList.contentHeight > walletOwnedList.height ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded
+                    }
+                    delegate: FormRow {
+                        id: walletOwnedRow
+                        required property int index
+                        required property var modelData
+                        objectName: "sendTransactionReviewWalletOwned" + index
+                        width: walletOwnedList.width
+                        showDivider: index < walletOwnedList.count - 1
+                        minimumRowHeight: 72
+                        title: modelData && modelData.label && modelData.label.length > 0 ? modelData.label : qsTr("Your wallet")
+                        description: modelData && modelData.formattedAddress ? modelData.formattedAddress : ""
+                        titleTextStyle: Theme.text.subheading
+                        descriptionTextStyle: Theme.text.monoCaption
+                        descriptionColor: Theme.color.neutral9
+                        descriptionWrapMode: Text.Wrap
+                        trailingItem: BitcoinAmountDisplayLabel {
+                            objectName: "sendTransactionReviewWalletOwned" + walletOwnedRow.index + "Amount"
+                            text: walletOwnedRow.modelData && walletOwnedRow.modelData.amount ? walletOwnedRow.modelData.amount : ""
+                            animateUnitChanges: false
+                            textStyle: Theme.text.amountDescription
+                            color: Theme.color.neutral9
+                        }
+                    }
+                }
+            }
+
+            FormSection {
+                objectName: "sendTransactionReviewDataOutputs"
+                visible: root.dataOutputs.length > 0
+                Layout.fillWidth: true
+                title: qsTr("Data outputs")
+                ListView {
+                    id: dataOutputsList
+                    objectName: "sendTransactionReviewDataOutputsList"
+                    readonly property int maxViewportHeight: 280
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(contentHeight > 0 ? contentHeight : count * 72, maxViewportHeight)
+                    implicitHeight: Layout.preferredHeight
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    interactive: contentHeight > height
+                    cacheBuffer: 144
+                    model: root.dataOutputs
+                    ScrollBar.vertical: ScrollBar {
+                        policy: dataOutputsList.contentHeight > dataOutputsList.height ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded
+                    }
+                    delegate: FormRow {
+                        id: dataOutputRow
+                        required property int index
+                        required property var modelData
+                        readonly property string scriptHex: modelData && modelData.scriptHex ? modelData.scriptHex : ""
+                        objectName: "sendTransactionReviewDataOutput" + index
+                        width: dataOutputsList.width
+                        showDivider: index < dataOutputsList.count - 1
+                        minimumRowHeight: 72
+                        title: modelData && modelData.label ? modelData.label : qsTr("Data output")
+                        description: modelData && modelData.formattedAddress ? modelData.formattedAddress : ""
+                        titleTextStyle: Theme.text.subheading
+                        descriptionTextStyle: Theme.text.monoCaption
+                        descriptionColor: Theme.color.neutral9
+                        descriptionWrapMode: Text.Wrap
+                        trailingItem: BitcoinAmountDisplayLabel {
+                            objectName: "sendTransactionReviewDataOutput" + dataOutputRow.index + "Amount"
+                            text: dataOutputRow.modelData && dataOutputRow.modelData.amount ? dataOutputRow.modelData.amount : ""
+                            animateUnitChanges: false
+                            textStyle: Theme.text.amountDescription
+                            color: Theme.color.neutral9
+                        }
+                        bodyItem: RowLayout {
+                            visible: dataOutputRow.scriptHex.length > 0
+                            Layout.preferredHeight: visible ? implicitHeight : 0
+                            spacing: Theme.space.m
+                            LinkButton {
+                                objectName: "sendTransactionReviewDataOutput" + dataOutputRow.index + "InspectScriptButton"
+                                text: qsTr("Inspect script")
+                                onClicked: root.openScriptInspector(dataOutputRow.title, dataOutputRow.scriptHex)
+                            }
+                            CopyButton {
+                                objectName: "sendTransactionReviewDataOutput" + dataOutputRow.index + "CopyScriptButton"
+                                copyText: qsTr("Copy script")
+                                onCopyRequested: Clipboard.setText(dataOutputRow.scriptHex)
                             }
                         }
                     }
@@ -411,6 +559,48 @@ Page {
             }
 
             Item { Layout.preferredHeight: 24 }
+        }
+    }
+
+    AlertPopup {
+        id: scriptInspectPopup
+        objectName: "sendTransactionReviewScriptPopup"
+        parent: Overlay.overlay
+        property string scriptTitle: ""
+        property string scriptHex: ""
+        title: scriptTitle.length > 0 ? scriptTitle : qsTr("Output script")
+        message: qsTr("%1 bytes").arg(Math.floor(scriptHex.length / 2))
+        content: ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Theme.space.m
+            ScrollView {
+                id: scriptInspectScroll
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(220, Math.max(48, scriptInspectText.contentHeight))
+                clip: true
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                SelectableText {
+                    id: scriptInspectText
+                    objectName: "sendTransactionReviewScriptText"
+                    width: scriptInspectScroll.availableWidth
+                    text: scriptInspectPopup.scriptHex
+                    wrapMode: TextEdit.WrapAnywhere
+                    textStyle: Theme.text.monoCaption
+                    Accessible.name: qsTr("Output script")
+                }
+            }
+            CopyButton {
+                objectName: "sendTransactionReviewScriptCopyButton"
+                Layout.alignment: Qt.AlignHCenter
+                copyText: qsTr("Copy full script")
+                enabled: scriptInspectPopup.scriptHex.length > 0
+                onCopyRequested: Clipboard.setText(scriptInspectPopup.scriptHex)
+            }
+        }
+        AlertAction {
+            text: qsTr("Close")
+            role: AlertAction.Cancel
+            buttonObjectName: "sendTransactionReviewScriptCloseButton"
         }
     }
 

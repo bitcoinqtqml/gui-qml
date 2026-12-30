@@ -564,14 +564,18 @@ public:
         return true;
     }
     bool delAddressBook(const CTxDestination&) override { return true; }
-    bool getAddress(const CTxDestination&, std::string* name, wallet::AddressPurpose* purpose) override
+    bool getAddress(const CTxDestination& dest, std::string* name, wallet::AddressPurpose* purpose) override
     {
+        if (get_address_fn) {
+            return get_address_fn(dest, name, purpose);
+        }
         if (purpose) *purpose = wallet::AddressPurpose::RECEIVE;
         if (name) {
             *name = get_address_label;
         }
         return get_address_result;
     }
+    std::function<bool(const CTxDestination&, std::string*, wallet::AddressPurpose*)> get_address_fn;
     std::vector<interfaces::WalletAddress> getAddresses() override { return wallet_addresses; }
     std::map<std::string, std::string> saved_receive_requests;
     std::vector<std::string> getAddressReceiveRequests() override
@@ -1146,6 +1150,10 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void importPsbtFromFile_finalizedLegacyWithoutParent();
     void importPsbtFromFile_blocksUnauthenticatedLegacyWitnessUtxoFee();
     void importPsbtFromFile_acceptsAllWalletOwnedOutputs();
+    void importPsbtFromFile_reviewsMoreThanTwentyFiveRecipients();
+    void importPsbtFromFile_reviewsNonStandardAndPositiveOpReturnOutputs();
+    void importPsbtFromFile_showsIntentionalOwnAddressWhileHidingChange();
+    void importPsbtFromFile_separatesUncertainInactiveWalletOutputs();
     void customFeeRateAcceptsLeadingDotAndRejectsOverflow();
     void rebroadcastTransactionTracksPendingAndDeduplicates();
     void rebroadcastTransactionHandlesErrorsExceptionsAndRetry();
@@ -5847,6 +5855,481 @@ void WalletQmlModelTests::importPsbtFromFile_acceptsAllWalletOwnedOutputs()
     QCOMPARE(model->payment()->currentTransaction()->amountAmount()->satoshi(), CAmount{1'500});
     QCOMPARE(model->sendRecipientList()->rowCount(), 1);
     QCOMPARE(model->sendRecipientList()->currentRecipient()->cAmount(), CAmount{0});
+}
+
+void WalletQmlModelTests::importPsbtFromFile_reviewsMoreThanTwentyFiveRecipients()
+{
+    auto [wallet, model] = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
+        w.fill_psbt_fn = [](const common::PSBTFillOptions&, size_t* n_signed, PartiallySignedTransaction&, bool& complete) {
+            if (n_signed) *n_signed = 0;
+            complete = false;
+            return std::nullopt;
+        };
+    });
+    QVERIFY(model);
+
+    constexpr size_t recipient_count{30};
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+    for (size_t i{0}; i < recipient_count; ++i) {
+        CKey key;
+        key.MakeNewKey(/*fCompressed=*/true);
+        const WitnessV0KeyHash dest{key.GetPubKey().GetID()};
+        mtx.vout.emplace_back(1'000 + static_cast<CAmount>(i), GetScriptForDestination(dest));
+    }
+    PartiallySignedTransaction psbt{mtx, /*version=*/2};
+    psbt.inputs[0].witness_utxo = CTxOut{100'000, CScript{} << OP_0 << std::vector<unsigned char>(20, 1)};
+
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    const QString path{WritePsbt(psbt, temp_dir, QStringLiteral("thirty-recipients.psbt"))};
+    QVERIFY(!path.isEmpty());
+
+    QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletPayment::PsbtImportResult::WalletCannotSign);
+    QVERIFY(model->payment()->currentTransaction() != nullptr);
+    QCOMPARE(model->payment()->currentTransaction()->reviewedRecipients().size(), static_cast<qsizetype>(recipient_count));
+    QCOMPARE(model->sendRecipientList()->count(), 1);
+    QVERIFY(model->sendRecipientList()->currentRecipient()->address()->address().isEmpty());
+}
+
+void WalletQmlModelTests::importPsbtFromFile_reviewsNonStandardAndPositiveOpReturnOutputs()
+{
+    auto [wallet, model] = MakePasswordWalletModel(nullptr, [](FakePasswordWallet& w) {
+        w.fill_psbt_fn = [](const common::PSBTFillOptions&, size_t* n_signed, PartiallySignedTransaction&, bool& complete) {
+            if (n_signed) *n_signed = 0;
+            complete = false;
+            return std::nullopt;
+        };
+    });
+    QVERIFY(model);
+
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    const auto check_round_trip = [&](const PartiallySignedTransaction& psbt, const QString& name) {
+        const QByteArray original{PsbtQmlModel::SerializePsbtRaw(psbt)};
+        const QString source_path{WritePsbt(psbt, temp_dir, name)};
+        QVERIFY(!source_path.isEmpty());
+        QCOMPARE(ImportPsbtFromFileAndWait(*model, source_path), WalletPayment::PsbtImportResult::WalletCannotSign);
+        QVERIFY(model->payment()->currentTransaction() != nullptr);
+        const QString saved_path{temp_dir.filePath(QStringLiteral("saved-") + name)};
+        QCOMPARE(SaveCurrentTransactionAsPsbtAndWait(*model, saved_path), QString{});
+        QFile saved_file{saved_path};
+        QVERIFY(saved_file.open(QIODevice::ReadOnly));
+        QCOMPARE(saved_file.readAll(), original);
+        QVERIFY(model->sendRecipientList()->currentRecipient()->address()->address().isEmpty());
+    };
+
+    // Two distinct 1-of-2 bare multisig outputs sharing the first key + positive-value OP_RETURN
+    // + duplicate standard address outputs. Full script hex must stay distinct and untruncated.
+    {
+        CKey k1;
+        CKey k2;
+        CKey k3;
+        k1.MakeNewKey(/*fCompressed=*/true);
+        k2.MakeNewKey(/*fCompressed=*/true);
+        k3.MakeNewKey(/*fCompressed=*/true);
+        const CScript bare_multisig_a{GetScriptForMultisig(1, {k1.GetPubKey(), k2.GetPubKey()})};
+        const CScript bare_multisig_b{GetScriptForMultisig(1, {k1.GetPubKey(), k3.GetPubKey()})};
+        const CScript burn_op_return{CScript{} << OP_RETURN << std::vector<unsigned char>(30, 0xab)};
+        const CScript std_script{GetScriptForDestination(DecodeDestination(VALID_MAINNET_ADDRESS.toStdString()))};
+        const auto script_hex = [](const CScript& s) {
+            return QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(s.data()), static_cast<qsizetype>(s.size())).toHex());
+        };
+
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+        mtx.vout.emplace_back(1'200, std_script);
+        mtx.vout.emplace_back(2'400, std_script);
+        mtx.vout.emplace_back(1'500, bare_multisig_a);
+        mtx.vout.emplace_back(1'600, bare_multisig_b);
+        mtx.vout.emplace_back(500, burn_op_return);
+        PartiallySignedTransaction psbt{mtx, /*version=*/2};
+        psbt.inputs[0].witness_utxo = CTxOut{10'000, CScript{} << OP_0 << std::vector<unsigned char>(20, 2)};
+
+        check_round_trip(psbt, QStringLiteral("nonstandard.psbt"));
+        const QVariantList rows = model->payment()->currentTransaction()->reviewedRecipients();
+        QCOMPARE(rows.size(), 5);
+        QCOMPARE(rows.at(0).toMap().value(QStringLiteral("address")).toString(), VALID_MAINNET_ADDRESS);
+        QCOMPARE(rows.at(1).toMap().value(QStringLiteral("address")).toString(), VALID_MAINNET_ADDRESS);
+        QCOMPARE(rows.at(2).toMap().value(QStringLiteral("label")).toString(), QStringLiteral("Bare multisig script"));
+        QCOMPARE(rows.at(2).toMap().value(QStringLiteral("formattedAddress")).toString(), script_hex(bare_multisig_a));
+        QCOMPARE(rows.at(3).toMap().value(QStringLiteral("label")).toString(), QStringLiteral("Bare multisig script"));
+        QCOMPARE(rows.at(3).toMap().value(QStringLiteral("formattedAddress")).toString(), script_hex(bare_multisig_b));
+        QVERIFY(rows.at(2).toMap().value(QStringLiteral("formattedAddress")).toString()
+            != rows.at(3).toMap().value(QStringLiteral("formattedAddress")).toString());
+        QCOMPARE(rows.at(4).toMap().value(QStringLiteral("label")).toString(), QStringLiteral("Unspendable (OP_RETURN)"));
+        QCOMPARE(rows.at(4).toMap().value(QStringLiteral("formattedAddress")).toString(), script_hex(burn_op_return));
+        QCOMPARE(model->payment()->currentTransaction()->amountAmount()->satoshi(), CAmount{7'200});
+    }
+
+    // Pure 0-sat OP_RETURN transaction is reviewable instead of rejected.
+    {
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 1});
+        mtx.vout.emplace_back(0, CScript{} << OP_RETURN << std::vector<unsigned char>{0x01, 0x02});
+        PartiallySignedTransaction psbt{mtx, /*version=*/2};
+        psbt.inputs[0].witness_utxo = CTxOut{1'000, CScript{} << OP_0 << std::vector<unsigned char>(20, 3)};
+
+        check_round_trip(psbt, QStringLiteral("zero-opreturn.psbt"));
+        const QVariantList rows = model->payment()->currentTransaction()->reviewedRecipients();
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.at(0).toMap().value(QStringLiteral("label")).toString(), QStringLiteral("Unspendable (OP_RETURN)"));
+        QCOMPARE(rows.at(0).toMap().value(QStringLiteral("scriptHex")).toString(), QStringLiteral("6a020102"));
+        QVERIFY(model->payment()->currentTransaction()->dataOutputs().isEmpty());
+        QCOMPARE(model->payment()->currentTransaction()->amountAmount()->satoshi(), CAmount{0});
+        QCOMPARE(model->payment()->currentTransaction()->feeAmount()->satoshi(), CAmount{1'000});
+    }
+
+    // Long scripts (>256 hex chars) sharing the same 300-hex prefix keep distinct full scriptHex.
+    {
+        std::vector<unsigned char> payload_a(160, 0xab);
+        std::vector<unsigned char> payload_b(160, 0xab);
+        payload_b.back() = 0xcd;
+        const CScript long_a{CScript{} << OP_RETURN << payload_a};
+        const CScript long_b{CScript{} << OP_RETURN << payload_b};
+        const auto script_hex = [](const CScript& s) {
+            return QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(s.data()), static_cast<qsizetype>(s.size())).toHex());
+        };
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 2});
+        mtx.vout.emplace_back(500, long_a);
+        mtx.vout.emplace_back(600, long_b);
+        PartiallySignedTransaction psbt{mtx, /*version=*/2};
+        psbt.inputs[0].witness_utxo = CTxOut{2'000, CScript{} << OP_0 << std::vector<unsigned char>(20, 4)};
+
+        check_round_trip(psbt, QStringLiteral("long-scripts.psbt"));
+        const QVariantList rows = model->payment()->currentTransaction()->reviewedRecipients();
+        QCOMPARE(rows.size(), 2);
+        const QString sum_a = rows.at(0).toMap().value(QStringLiteral("formattedAddress")).toString();
+        const QString sum_b = rows.at(1).toMap().value(QStringLiteral("formattedAddress")).toString();
+        QVERIFY(sum_a.endsWith(QStringLiteral("…")));
+        QCOMPARE(sum_a, sum_b);
+        const QString full_a = rows.at(0).toMap().value(QStringLiteral("scriptHex")).toString();
+        const QString full_b = rows.at(1).toMap().value(QStringLiteral("scriptHex")).toString();
+        QCOMPARE(full_a, script_hex(long_a));
+        QCOMPARE(full_b, script_hex(long_b));
+        QVERIFY(full_a != full_b);
+    }
+
+    // Mixed payment + 0-sat OP_RETURN keeps the data output inspectable in dataOutputs.
+    {
+        const CScript std_script{GetScriptForDestination(DecodeDestination(VALID_MAINNET_ADDRESS.toStdString()))};
+        const CScript data_script{CScript{} << OP_RETURN << std::vector<unsigned char>{0xde, 0xad, 0xbe, 0xef}};
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 3});
+        mtx.vout.emplace_back(1'500, std_script);
+        mtx.vout.emplace_back(0, data_script);
+        PartiallySignedTransaction psbt{mtx, /*version=*/2};
+        psbt.inputs[0].witness_utxo = CTxOut{2'000, CScript{} << OP_0 << std::vector<unsigned char>(20, 5)};
+
+        check_round_trip(psbt, QStringLiteral("mixed-opreturn.psbt"));
+        const QVariantList rows = model->payment()->currentTransaction()->reviewedRecipients();
+        const QVariantList data_rows = model->payment()->currentTransaction()->dataOutputs();
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.at(0).toMap().value(QStringLiteral("address")).toString(), VALID_MAINNET_ADDRESS);
+        QCOMPARE(data_rows.size(), 1);
+        QCOMPARE(data_rows.at(0).toMap().value(QStringLiteral("label")).toString(), QStringLiteral("Unspendable (OP_RETURN)"));
+        QCOMPARE(data_rows.at(0).toMap().value(QStringLiteral("scriptHex")).toString(), QStringLiteral("6a04deadbeef"));
+        QCOMPARE(model->payment()->currentTransaction()->amountAmount()->satoshi(), CAmount{1'500});
+        QCOMPARE(model->payment()->currentTransaction()->feeAmount()->satoshi(), CAmount{500});
+    }
+}
+
+void WalletQmlModelTests::importPsbtFromFile_showsIntentionalOwnAddressWhileHidingChange()
+{
+    ChainSelectionGuard chain_guard{ChainType::REGTEST};
+    node::NodeContext node_context;
+    auto chain = interfaces::MakeChain(node_context);
+    wallet::CWallet raw_wallet{chain.get(), "active", wallet::MakeInMemoryWalletDatabase()};
+    raw_wallet.SetWalletFlag(wallet::WALLET_FLAG_DESCRIPTORS | wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS);
+
+    const std::string tpub{"tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4FyWuejifB9jusQ46QzG87VKp"};
+    FlatSigningProvider ext_keys;
+    FlatSigningProvider int_keys;
+    std::string parse_error;
+    auto ext_parsed{Parse("wpkh(" + tpub + "/0/*)", ext_keys, parse_error, /*require_checksum=*/false)};
+    QVERIFY2(ext_parsed.size() == 1, parse_error.c_str());
+    auto int_parsed{Parse("wpkh(" + tpub + "/1/*)", int_keys, parse_error, /*require_checksum=*/false)};
+    QVERIFY2(int_parsed.size() == 1, parse_error.c_str());
+
+    CTxDestination own_receive_dest;
+    CTxDestination own_change_dest;
+    {
+        LOCK(raw_wallet.cs_wallet);
+        wallet::WalletDescriptor ext_desc{std::move(ext_parsed.front()), /*creation_time=*/0, /*range_start=*/0, /*range_end=*/10, /*next_index=*/0};
+        const auto ext_spkm = raw_wallet.AddWalletDescriptor(ext_desc, ext_keys, /*label=*/"", /*internal=*/false);
+        QVERIFY(ext_spkm.has_value());
+        raw_wallet.AddActiveScriptPubKeyMan(ext_spkm->get().GetID(), OutputType::BECH32, /*internal=*/false);
+        const auto d_recv = ext_spkm->get().GetNewDestination(OutputType::BECH32);
+        QVERIFY(d_recv.has_value());
+        own_receive_dest = *d_recv;
+        raw_wallet.SetAddressBook(own_receive_dest, "Savings", wallet::AddressPurpose::RECEIVE);
+
+        wallet::WalletDescriptor int_desc{std::move(int_parsed.front()), /*creation_time=*/0, /*range_start=*/0, /*range_end=*/10, /*next_index=*/0};
+        const auto int_spkm = raw_wallet.AddWalletDescriptor(int_desc, int_keys, /*label=*/"", /*internal=*/true);
+        QVERIFY(int_spkm.has_value());
+        raw_wallet.AddActiveScriptPubKeyMan(int_spkm->get().GetID(), OutputType::BECH32, /*internal=*/true);
+        const auto d_chg = int_spkm->get().GetNewDestination(OutputType::BECH32);
+        QVERIFY(d_chg.has_value());
+        own_change_dest = *d_chg;
+    }
+
+    const WitnessV0KeyHash ext_dest{uint160{std::vector<unsigned char>(20, 1)}};
+    const QString ext_addr{QString::fromStdString(EncodeDestination(ext_dest))};
+    const QString own_receive_addr{QString::fromStdString(EncodeDestination(own_receive_dest))};
+    const QString own_change_addr{QString::fromStdString(EncodeDestination(own_change_dest))};
+    const CScript ext_script{GetScriptForDestination(ext_dest)};
+    const CScript own_receive_script{GetScriptForDestination(own_receive_dest)};
+    const CScript own_change_script{GetScriptForDestination(own_change_dest)};
+    const COutPoint owned_in{Txid::FromUint256(uint256::ONE), 0};
+
+    class ActiveDescMockWallet final : public ReviewMockWallet
+    {
+    public:
+        explicit ActiveDescMockWallet(wallet::CWallet* w) : ReviewMockWallet{w}, m_w{w} {}
+        std::function<bool(const CTxIn&)> txin_is_mine_fn;
+        bool txinIsMine(const CTxIn& txin) override { return txin_is_mine_fn && txin_is_mine_fn(txin); }
+        bool txoutIsMine(const CTxOut& txout) override
+        {
+            LOCK(m_w->cs_wallet);
+            return m_w->IsMine(txout);
+        }
+        bool getAddress(const CTxDestination& dest, std::string* label, wallet::AddressPurpose* purpose) override
+        {
+            LOCK(m_w->cs_wallet);
+            const auto* entry = m_w->FindAddressBookEntry(dest);
+            if (!entry) return false;
+            if (label) *label = entry->GetLabel();
+            if (purpose && entry->purpose) *purpose = *entry->purpose;
+            return true;
+        }
+    private:
+        wallet::CWallet* m_w;
+    };
+
+    MockNode node;
+    ManualExecutor executor;
+    NodeSession node_session{executor, node};
+    auto backend = std::make_unique<ActiveDescMockWallet>(&raw_wallet);
+    backend->get_wallet_txs_fn = [] { return std::set<interfaces::WalletTx>{}; };
+    backend->list_coins_fn = [] { return interfaces::Wallet::CoinsList{}; };
+    backend->get_balance_fn = [] { return 10'000; };
+    backend->get_available_balance_fn = [](const wallet::CCoinControl&) { return 10'000; };
+    backend->get_required_fee_fn = [](unsigned int) { return 500; };
+    backend->get_default_address_type_fn = [] { return OutputType::BECH32; };
+    backend->handle_transaction_changed_fn = [](interfaces::Wallet::TransactionChangedFn) {
+        return std::unique_ptr<interfaces::Handler>{};
+    };
+    backend->txin_is_mine_fn = [owned_in](const CTxIn& txin) { return txin.prevout == owned_in; };
+
+    WalletQmlModel model{WalletSession::Create(executor, std::move(backend))};
+    model.setNodeSession(&node_session);
+    const auto shutdown_model = qScopeGuard([&] {
+        model.beginShutdown();
+        executor.drainWithGui();
+    });
+    executor.drainWithGui();
+
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(owned_in);
+    mtx.vout.emplace_back(2'000, ext_script);
+    mtx.vout.emplace_back(3'000, own_receive_script);
+    mtx.vout.emplace_back(4'500, own_change_script);
+    PartiallySignedTransaction psbt{mtx, /*version=*/2};
+    psbt.inputs[0].witness_utxo = CTxOut{10'000, own_change_script};
+
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    const QString path{WritePsbt(psbt, temp_dir, QStringLiteral("own-receive-and-change.psbt"))};
+    QVERIFY(!path.isEmpty());
+
+    QSignalSpy imported{model.payment(), &WalletPayment::psbtImportFinished};
+    QVERIFY(model.payment()->importPsbtFromFile(path));
+    executor.drainWithGui();
+    QCOMPARE(imported.count(), 1);
+    const QVariantList rows = model.payment()->currentTransaction()->reviewedRecipients();
+    QCOMPARE(rows.size(), 2);
+    QCOMPARE(rows.at(0).toMap().value(QStringLiteral("address")).toString(), ext_addr);
+    QCOMPARE(rows.at(1).toMap().value(QStringLiteral("address")).toString(), own_receive_addr);
+    QCOMPARE(rows.at(1).toMap().value(QStringLiteral("label")).toString(), QStringLiteral("Savings"));
+    QVERIFY(model.payment()->currentTransaction()->walletOwnedOutputs().isEmpty());
+    QCOMPARE(model.payment()->currentTransaction()->amountAmount()->satoshi(), CAmount{5'000});
+
+    const QVariantList flow_outputs = model.payment()->currentTransactionFlow().value(QStringLiteral("outputs")).toList();
+    QCOMPARE(flow_outputs.size(), 3);
+    QVERIFY(!flow_outputs.at(0).toMap().value(QStringLiteral("isChange")).toBool());
+    QVERIFY(!flow_outputs.at(1).toMap().value(QStringLiteral("isChange")).toBool());
+    QVERIFY(flow_outputs.at(2).toMap().value(QStringLiteral("isChange")).toBool());
+
+    // Without a raw CWallet pointer, an unlabeled owned output is uncertain (not assumed change).
+    auto [no_raw_wallet, no_raw_model] = MakePasswordWalletModel(nullptr, [&](FakePasswordWallet& w) {
+        w.txin_is_mine_fn = [owned_in](const CTxIn& txin) { return txin.prevout == owned_in; };
+        w.txout_is_mine_fn = [own_receive_script, own_change_script](const CTxOut& txout) {
+            return txout.scriptPubKey == own_receive_script || txout.scriptPubKey == own_change_script;
+        };
+        w.get_address_fn = [own_receive_dest](const CTxDestination& dest, std::string* label, wallet::AddressPurpose* purpose) {
+            if (dest == CTxDestination{own_receive_dest}) {
+                if (label) *label = "Savings";
+                if (purpose) *purpose = wallet::AddressPurpose::RECEIVE;
+                return true;
+            }
+            return false;
+        };
+        w.fill_psbt_fn = [](const common::PSBTFillOptions&, size_t* n_signed, PartiallySignedTransaction&, bool& complete) {
+            if (n_signed) *n_signed = 1;
+            complete = false;
+            return std::nullopt;
+        };
+    });
+    QCOMPARE(ImportPsbtFromFileAndWait(*no_raw_model, path), WalletPayment::PsbtImportResult::WalletCanSign);
+    QCOMPARE(no_raw_model->payment()->currentTransaction()->reviewedRecipients().size(), 2);
+    const QVariantList uncertain = no_raw_model->payment()->currentTransaction()->walletOwnedOutputs();
+    QCOMPARE(uncertain.size(), 1);
+    QCOMPARE(uncertain.at(0).toMap().value(QStringLiteral("address")).toString(), own_change_addr);
+    QCOMPARE(no_raw_model->payment()->currentTransaction()->amountAmount()->satoshi(), CAmount{5'000});
+    QVERIFY(!no_raw_model->payment()->currentTransactionFlow().value(QStringLiteral("outputs")).toList().at(2).toMap().value(QStringLiteral("isChange")).toBool());
+}
+
+void WalletQmlModelTests::importPsbtFromFile_separatesUncertainInactiveWalletOutputs()
+{
+    ChainSelectionGuard chain_guard{ChainType::REGTEST};
+    node::NodeContext node_context;
+    auto chain = interfaces::MakeChain(node_context);
+    wallet::CWallet raw_wallet{chain.get(), "inactive", wallet::MakeInMemoryWalletDatabase()};
+    raw_wallet.SetWalletFlag(wallet::WALLET_FLAG_DESCRIPTORS | wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS);
+
+    const std::string tpub{"tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4FyWuejifB9jusQ46QzG87VKp"};
+    FlatSigningProvider ext_keys;
+    FlatSigningProvider int_keys;
+    std::string parse_error;
+    auto ext_parsed{Parse("wpkh(" + tpub + "/0/*)", ext_keys, parse_error, /*require_checksum=*/false)};
+    QVERIFY2(ext_parsed.size() == 1, parse_error.c_str());
+    auto int_parsed{Parse("wpkh(" + tpub + "/1/*)", int_keys, parse_error, /*require_checksum=*/false)};
+    QVERIFY2(int_parsed.size() == 1, parse_error.c_str());
+
+    CTxDestination inactive_ext_unlabeled_dest;
+    CTxDestination inactive_ext_labeled_dest;
+    CTxDestination inactive_int_change_dest;
+    {
+        LOCK(raw_wallet.cs_wallet);
+        // Intentionally do NOT call AddActiveScriptPubKeyMan so IsInternalScriptPubKeyMan returns nullopt.
+        wallet::WalletDescriptor ext_desc{std::move(ext_parsed.front()), /*creation_time=*/0, /*range_start=*/0, /*range_end=*/10, /*next_index=*/0};
+        const auto ext_spkm = raw_wallet.AddWalletDescriptor(ext_desc, ext_keys, /*label=*/"", /*internal=*/false);
+        QVERIFY(ext_spkm.has_value());
+        const auto d0 = ext_spkm->get().GetNewDestination(OutputType::BECH32);
+        const auto d1 = ext_spkm->get().GetNewDestination(OutputType::BECH32);
+        QVERIFY(d0.has_value() && d1.has_value());
+        inactive_ext_unlabeled_dest = *d0;
+        inactive_ext_labeled_dest = *d1;
+        raw_wallet.SetAddressBook(inactive_ext_labeled_dest, "Old Receive", wallet::AddressPurpose::RECEIVE);
+
+        wallet::WalletDescriptor int_desc{std::move(int_parsed.front()), /*creation_time=*/0, /*range_start=*/0, /*range_end=*/10, /*next_index=*/0};
+        const auto int_spkm = raw_wallet.AddWalletDescriptor(int_desc, int_keys, /*label=*/"", /*internal=*/true);
+        QVERIFY(int_spkm.has_value());
+        const auto c0 = int_spkm->get().GetNewDestination(OutputType::BECH32);
+        QVERIFY(c0.has_value());
+        inactive_int_change_dest = *c0;
+    }
+
+    const WitnessV0KeyHash ext_dest{uint160{std::vector<unsigned char>(20, 0xaa)}};
+    const QString ext_addr{QString::fromStdString(EncodeDestination(ext_dest))};
+    const QString labeled_addr{QString::fromStdString(EncodeDestination(inactive_ext_labeled_dest))};
+    const QString inactive_ext_addr{QString::fromStdString(EncodeDestination(inactive_ext_unlabeled_dest))};
+    const QString inactive_int_addr{QString::fromStdString(EncodeDestination(inactive_int_change_dest))};
+    const CScript ext_script{GetScriptForDestination(ext_dest)};
+    const CScript inactive_ext_unlabeled_script{GetScriptForDestination(inactive_ext_unlabeled_dest)};
+    const CScript inactive_ext_labeled_script{GetScriptForDestination(inactive_ext_labeled_dest)};
+    const CScript inactive_int_change_script{GetScriptForDestination(inactive_int_change_dest)};
+    const COutPoint owned_in{Txid::FromUint256(uint256::ONE), 0};
+
+    class InactiveDescMockWallet final : public ReviewMockWallet
+    {
+    public:
+        explicit InactiveDescMockWallet(wallet::CWallet* w) : ReviewMockWallet{w}, m_w{w} {}
+        std::function<bool(const CTxIn&)> txin_is_mine_fn;
+        bool txinIsMine(const CTxIn& txin) override { return txin_is_mine_fn && txin_is_mine_fn(txin); }
+        bool txoutIsMine(const CTxOut& txout) override
+        {
+            LOCK(m_w->cs_wallet);
+            return m_w->IsMine(txout);
+        }
+        bool getAddress(const CTxDestination& dest, std::string* name, wallet::AddressPurpose* purpose) override
+        {
+            LOCK(m_w->cs_wallet);
+            const auto* entry = m_w->FindAddressBookEntry(dest);
+            if (!entry) return false;
+            if (name) *name = entry->GetLabel();
+            if (purpose && entry->purpose) *purpose = *entry->purpose;
+            return true;
+        }
+    private:
+        wallet::CWallet* m_w;
+    };
+
+    MockNode node;
+    ManualExecutor executor;
+    NodeSession node_session{executor, node};
+    auto backend = std::make_unique<InactiveDescMockWallet>(&raw_wallet);
+    backend->get_wallet_txs_fn = [] { return std::set<interfaces::WalletTx>{}; };
+    backend->list_coins_fn = [] { return interfaces::Wallet::CoinsList{}; };
+    backend->get_balance_fn = [] { return 50 * COIN; };
+    backend->get_available_balance_fn = [](const wallet::CCoinControl&) { return 50 * COIN; };
+    backend->get_required_fee_fn = [](unsigned int) { return 1'000; };
+    backend->get_default_address_type_fn = [] { return OutputType::BECH32; };
+    backend->handle_transaction_changed_fn = [](interfaces::Wallet::TransactionChangedFn) {
+        return std::unique_ptr<interfaces::Handler>{};
+    };
+    backend->txin_is_mine_fn = [owned_in](const CTxIn& txin) { return txin.prevout == owned_in; };
+
+    WalletQmlModel model{WalletSession::Create(executor, std::move(backend))};
+    model.setNodeSession(&node_session);
+    const auto shutdown_model = qScopeGuard([&] {
+        model.beginShutdown();
+        executor.drainWithGui();
+    });
+    executor.drainWithGui();
+
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(owned_in);
+    mtx.vout.emplace_back(25'000'000, ext_script);
+    mtx.vout.emplace_back(1'000'000, inactive_ext_labeled_script);
+    mtx.vout.emplace_back(5'000'000, inactive_ext_unlabeled_script);
+    mtx.vout.emplace_back(4'968'999'000, inactive_int_change_script);
+    PartiallySignedTransaction psbt{mtx, /*version=*/2};
+    psbt.inputs[0].witness_utxo = CTxOut{50 * COIN, inactive_int_change_script};
+
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    const QString path{WritePsbt(psbt, temp_dir, QStringLiteral("inactive-desc.psbt"))};
+    QVERIFY(!path.isEmpty());
+
+    QSignalSpy imported{model.payment(), &WalletPayment::psbtImportFinished};
+    QVERIFY(model.payment()->importPsbtFromFile(path));
+    executor.drainWithGui();
+    QCOMPARE(imported.count(), 1);
+    QVERIFY(model.payment()->currentTransaction() != nullptr);
+
+    const QVariantList rows = model.payment()->currentTransaction()->reviewedRecipients();
+    QCOMPARE(rows.size(), 2);
+    QCOMPARE(rows.at(0).toMap().value(QStringLiteral("address")).toString(), ext_addr);
+    QCOMPARE(rows.at(1).toMap().value(QStringLiteral("address")).toString(), labeled_addr);
+    QCOMPARE(rows.at(1).toMap().value(QStringLiteral("label")).toString(), QStringLiteral("Old Receive"));
+    QCOMPARE(model.payment()->currentTransaction()->amountAmount()->satoshi(), CAmount{26'000'000});
+
+    const QVariantList owned_rows = model.payment()->currentTransaction()->walletOwnedOutputs();
+    QCOMPARE(owned_rows.size(), 2);
+    QCOMPARE(owned_rows.at(0).toMap().value(QStringLiteral("address")).toString(), inactive_ext_addr);
+    QCOMPARE(owned_rows.at(1).toMap().value(QStringLiteral("address")).toString(), inactive_int_addr);
+
+    const QVariantList flow_outputs = model.payment()->currentTransactionFlow().value(QStringLiteral("outputs")).toList();
+    QCOMPARE(flow_outputs.size(), 4);
+    QVERIFY(!flow_outputs.at(0).toMap().value(QStringLiteral("isChange")).toBool());
+    QVERIFY(!flow_outputs.at(1).toMap().value(QStringLiteral("isChange")).toBool());
+    QCOMPARE(flow_outputs.at(2).toMap().value(QStringLiteral("ownership")).toString(), QStringLiteral("wallet"));
+    QVERIFY(!flow_outputs.at(2).toMap().value(QStringLiteral("isChange")).toBool());
+    QCOMPARE(flow_outputs.at(3).toMap().value(QStringLiteral("ownership")).toString(), QStringLiteral("wallet"));
+    QVERIFY(!flow_outputs.at(3).toMap().value(QStringLiteral("isChange")).toBool());
 }
 
 void WalletQmlModelTests::customFeeRateAcceptsLeadingDotAndRejectsOverflow()

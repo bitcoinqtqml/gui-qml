@@ -60,7 +60,7 @@ WalletQmlModelTransaction::WalletQmlModelTransaction(const std::vector<ReviewedR
 {
     for (const auto& recipient : recipients) {
         m_amount += recipient.amount;
-        if (!recipient.label.trimmed().isEmpty()) {
+        if (!recipient.address.isEmpty() && !recipient.label.trimmed().isEmpty()) {
             m_recipient_labels.insert(recipient.address, recipient.label);
         }
     }
@@ -120,26 +120,46 @@ QString WalletQmlModelTransaction::txid() const
     return m_wtx ? QString::fromStdString(m_wtx->GetHash().ToString()) : QString{};
 }
 
-QVariantList WalletQmlModelTransaction::reviewedRecipients() const
+QVariantList WalletQmlModelTransaction::formatOutputs(const std::vector<ReviewedRecipient>& outputs) const
 {
     QVariantList result;
-    result.reserve(m_reviewed_recipients.size());
-    for (const auto& recipient : m_reviewed_recipients) {
+    result.reserve(outputs.size());
+    for (const auto& recipient : outputs) {
         result.push_back(QVariantMap{
             {QStringLiteral("address"), recipient.address},
-            {QStringLiteral("formattedAddress"), BitcoinAddress::formattedAddress(recipient.address)},
+            {QStringLiteral("formattedAddress"), !recipient.display_destination.isEmpty()
+                ? recipient.display_destination
+                : BitcoinAddress::formattedAddress(recipient.address)},
             {QStringLiteral("label"), recipient.label},
             {QStringLiteral("amount"), formatWithUnit(recipient.amount, m_display_unit)},
             {QStringLiteral("hasPaymentRequest"), recipient.payment_request},
+            {QStringLiteral("scriptHex"), recipient.script_hex},
         });
     }
     return result;
 }
 
+QVariantList WalletQmlModelTransaction::reviewedRecipients() const
+{
+    return formatOutputs(m_reviewed_recipients);
+}
+
+QVariantList WalletQmlModelTransaction::walletOwnedOutputs() const
+{
+    return formatOutputs(m_wallet_owned_outputs);
+}
+
+QVariantList WalletQmlModelTransaction::dataOutputs() const
+{
+    return formatOutputs(m_data_outputs);
+}
+
 bool WalletQmlModelTransaction::isReviewedRecipient(const QString& address) const
 {
+    if (address.isEmpty()) return false;
     const CTxDestination target = DecodeDestination(address.toStdString());
     return std::any_of(m_reviewed_recipients.begin(), m_reviewed_recipients.end(), [&](const auto& recipient) {
+        if (recipient.address.isEmpty()) return false;
         if (recipient.address == address) return true;
         if (!IsValidDestination(target)) return false;
         return DecodeDestination(recipient.address.toStdString()) == target;
@@ -163,6 +183,23 @@ bool WalletQmlModelTransaction::captureReviewedRecipients(const std::vector<Revi
     captured.reserve(recipients.size());
     std::vector<bool> used(m_wtx->vout.size(), false);
     for (const auto& recipient : recipients) {
+        if (recipient.output_index.has_value()) {
+            const size_t idx = *recipient.output_index;
+            if (idx >= m_wtx->vout.size() || used[idx] || m_wtx->vout[idx].nValue != recipient.amount) {
+                return false;
+            }
+            used[idx] = true;
+            captured.push_back({
+                recipient.address,
+                recipient.label,
+                m_wtx->vout[idx].nValue,
+                recipient.payment_request,
+                recipient.display_destination,
+                recipient.output_index,
+                recipient.script_hex,
+            });
+            continue;
+        }
         const CTxDestination destination = DecodeDestination(recipient.address.toStdString());
         if (!IsValidDestination(destination)) return false;
         const CScript script = GetScriptForDestination(destination);
@@ -180,6 +217,42 @@ bool WalletQmlModelTransaction::captureReviewedRecipients(const std::vector<Revi
         captured.push_back({recipient.address, recipient.label, m_wtx->vout[match].nValue, recipient.payment_request});
     }
     m_reviewed_recipients = std::move(captured);
+    Q_EMIT reviewedRecipientsChanged();
+    return true;
+}
+
+bool WalletQmlModelTransaction::setWalletOwnedOutputs(std::vector<ReviewedRecipient> outputs)
+{
+    if (!m_wtx) return false;
+    std::vector<bool> used(m_wtx->vout.size(), false);
+    for (const auto& output : outputs) {
+        if (output.output_index.has_value()) {
+            const size_t idx = *output.output_index;
+            if (idx >= m_wtx->vout.size() || used[idx] || m_wtx->vout[idx].nValue != output.amount) {
+                return false;
+            }
+            used[idx] = true;
+        }
+    }
+    m_wallet_owned_outputs = std::move(outputs);
+    Q_EMIT reviewedRecipientsChanged();
+    return true;
+}
+
+bool WalletQmlModelTransaction::setDataOutputs(std::vector<ReviewedRecipient> outputs)
+{
+    if (!m_wtx) return false;
+    std::vector<bool> used(m_wtx->vout.size(), false);
+    for (const auto& output : outputs) {
+        if (output.output_index.has_value()) {
+            const size_t idx = *output.output_index;
+            if (idx >= m_wtx->vout.size() || used[idx] || m_wtx->vout[idx].nValue != output.amount) {
+                return false;
+            }
+            used[idx] = true;
+        }
+    }
+    m_data_outputs = std::move(outputs);
     Q_EMIT reviewedRecipientsChanged();
     return true;
 }

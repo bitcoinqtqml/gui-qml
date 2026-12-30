@@ -63,7 +63,10 @@ QVariantMap BuildTransactionFlow(const interfaces::WalletTx& wtx,
     const auto& tx = *wtx.tx;
     QVariantList inputs, outputs;
     CAmount total_input{0}, total_output{0}, grouped_amount{0};
-    const auto non_wallet_outputs = std::count(wtx.txout_is_mine.begin(), wtx.txout_is_mine.end(), false);
+    int non_wallet_outputs{0};
+    for (size_t i{0}; i < tx.vout.size(); ++i) {
+        if (!wtx.txout_is_mine[i] && !tx.vout[i].scriptPubKey.IsUnspendable()) ++non_wallet_outputs;
+    }
     const bool group_outputs = collapse_outputs && tx.vout.size() > 10 && non_wallet_outputs > 1;
     qsizetype group_index{-1};
     bool inputs_known{!tx.vin.empty()};
@@ -71,7 +74,7 @@ QVariantMap BuildTransactionFlow(const interfaces::WalletTx& wtx,
         const auto& output = tx.vout[i];
         if (!MoneyRange(output.nValue) || !MoneyRange(total_output + output.nValue)) return {};
         total_output += output.nValue;
-        if (group_outputs && !wtx.txout_is_mine[i]) {
+        if (group_outputs && !wtx.txout_is_mine[i] && !output.scriptPubKey.IsUnspendable()) {
             grouped_amount += output.nValue;
             if (group_index < 0) {
                 group_index = outputs.size();

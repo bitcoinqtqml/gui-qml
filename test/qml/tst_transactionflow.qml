@@ -377,7 +377,9 @@ TestCase {
         const flow = createTemporaryObject(flowComponent, this, { flow: data })
         verify(flow !== null)
         verify(waitForRendering(flow))
-        compare(flow.outputEntries.length, 2)
+        // The collapsed view keeps the data output visible alongside the group and fee.
+        compare(flow.outputEntries.length, 3)
+        compare(flow.outputEntries[1].kind, "data")
         mouseClick(findChild(flow, "transactionFlowOutputsToggle"))
         verify(waitForRendering(flow))
         compare(flow.outputEntries.length, 329)
@@ -400,7 +402,9 @@ TestCase {
         fuzzyCompare(path.ribbon.endY, output.y + output.height / 2, 0.01)
         mouseClick(findChild(flow, "transactionFlowOutputsToggle"))
         verify(waitForRendering(flow))
-        compare(flow.outputEntries.length, 2)
+        // The collapsed view keeps the data output visible alongside the group and fee.
+        compare(flow.outputEntries.length, 3)
+        compare(flow.outputEntries[1].kind, "data")
         compare(flow.ribbonObjects.length, flow.geometry.ribbons.length)
     }
 
@@ -440,5 +444,39 @@ TestCase {
         verify(waitForRendering(flow))
         if (data.tag === "text") tryVerify(function() { return output.height > oldHeight })
         tryVerify(function() { return flow.geometry.outputs[1].y >= output.y + output.height + 12 })
+    }
+
+    function test_collapsed_outputs_keep_data_output_visible() {
+        const outputs = []
+        for (let i = 0; i < 12; ++i) {
+            outputs.push({ id: "output:" + i, index: i, kind: "output", amountSat: 1000,
+                amountKnown: true, amount: "0.00001000 BTC", address: "bc1qext" + i,
+                ownership: "external", isChange: false })
+        }
+        outputs.push({ id: "output:12", index: 12, kind: "data", amountSat: 0,
+            amountKnown: true, amount: "0.00000000 BTC", address: "",
+            ownership: "external", isChange: false, dataType: "OP_RETURN", dataHex: "6a02beef" })
+        outputs.push({ id: "output:13", index: 13, kind: "output", amountSat: 50000,
+            amountKnown: true, amount: "0.00050000 BTC", address: "bc1qchange",
+            ownership: "wallet", isChange: true })
+        const flow = createTemporaryObject(flowComponent, this, {
+            flow: {
+                inputs: [{ id: "input:0", index: 0, kind: "input", amountSat: 63000,
+                    amountKnown: true, amount: "0.00063000 BTC", address: "bc1qin", ownership: "wallet" }],
+                outputs: outputs, inputCount: 1, outputCount: 14,
+                totalInputKnown: true, feeKnown: true, feeSat: 1000, feeAmount: "0.00001000 BTC", complete: true
+            }
+        })
+        verify(waitForRendering(flow))
+        compare(flow.canCollapseOutputs, true)
+        compare(flow.outputsExpanded, false)
+        const shown = flow.outputEntries
+        compare(shown.length, 4) // group + data + wallet change + fee
+        compare(shown[0].kind, "output-group")
+        compare(shown[0].outputCount, 12)
+        compare(shown[1].kind, "data")
+        compare(shown[1].id, "output:12")
+        compare(shown[2].ownership, "wallet")
+        compare(shown[3].kind, "fee")
     }
 }

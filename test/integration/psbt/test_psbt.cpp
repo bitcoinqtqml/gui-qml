@@ -349,6 +349,167 @@ private Q_SLOTS:
         QCOMPARE(wallet->sendRecipientList()->currentRecipient()->address()->address(), second_address);
         QCOMPARE(wallet->sendRecipientList()->currentRecipient()->amount()->satoshi(), COIN / 2);
     }
+
+    void largePsbtWithOwnReceiveAndChangeCanBeReviewed()
+    {
+        auto* recipient = qmltest::CreateWallet(m_app, "recipient");
+        QVERIFY(recipient);
+        auto* wallet = qmltest::CreateWallet(m_app, "wallet");
+        QVERIFY(wallet);
+        QVERIFY(qmltest::FundWallet(m_app, *wallet));
+
+        // Build a funded PSBT with 26 external outputs + 1 labeled own receive output.
+        std::string outputs_json = "{";
+        for (int i = 0; i < 26; ++i) {
+            if (i > 0) outputs_json += ", ";
+            outputs_json += "\"" + qmltest::NewAddress(m_app, recipient->name()).toStdString() + "\": 0.01";
+        }
+        const auto own_receive = qmltest::NewAddress(m_app, wallet->name());
+        qmltest::Rpc(m_app, "setlabel", qmltest::Json("[\"" + own_receive.toStdString() + "\", \"Savings\"]"), wallet->name());
+        outputs_json += ", \"" + own_receive.toStdString() + "\": 0.02}";
+
+        const auto params = qmltest::Json("[[], " + outputs_json + ", 0, {\"fee_rate\": 2}, true]");
+        const auto psbt_b64 = qmltest::Rpc(m_app, "walletcreatefundedpsbt", params, wallet->name()).find_value("psbt").get_str();
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath(QStringLiteral("large.psbt"));
+        QFile file{path};
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const auto bytes = QByteArray::fromBase64(QByteArray::fromStdString(psbt_b64));
+        QCOMPARE(file.write(bytes), bytes.size());
+        file.close();
+
+        // Keep an unrelated Send draft across import and export.
+        const auto draft_address = qmltest::NewAddress(m_app, recipient->name());
+        QVERIFY(qmltest::Click(m_app, "sendTabButton"));
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", draft_address));
+        QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "0.25"));
+
+        auto* import_path = qmltest::Find(m_app, "psbtImportPathField");
+        QVERIFY(import_path && import_path->setProperty("text", path));
+        QVERIFY(qmltest::Click(m_app, "sendOptionsButton"));
+        QVERIFY(qmltest::Click(m_app, "sendImportPsbtFromFileButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
+        auto* review_popup = qmltest::Find(m_app, "transactionReviewPopup");
+        QVERIFY(review_popup);
+        QTRY_VERIFY(review_popup->property("opened").toBool());
+        QVERIFY(wallet->payment()->currentTransaction());
+        QVERIFY(wallet->payment()->currentTransactionCanSend());
+        // 26 external outputs + 1 labeled own receive output; internal change is hidden from Recipients.
+        const QVariantList reviewed = wallet->payment()->currentTransaction()->reviewedRecipients();
+        QCOMPARE(reviewed.size(), 27);
+        bool saw_own_receive{false};
+        for (const QVariant& entry : reviewed) {
+            if (entry.toMap().value(QStringLiteral("address")).toString() == own_receive) {
+                saw_own_receive = true;
+                QCOMPARE(entry.toMap().value(QStringLiteral("label")).toString(), QStringLiteral("Savings"));
+            }
+        }
+        QVERIFY(saw_own_receive);
+
+        const auto exported_path = directory.filePath(QStringLiteral("large-exported.psbt"));
+        auto* save_path = qmltest::Find(m_app, "sendTransactionReviewSavePsbtPathField");
+        QVERIFY(save_path && save_path->setProperty("text", exported_path));
+        QVERIFY(qmltest::Click(m_app, "sendTransactionReviewSaveButton"));
+        QTRY_VERIFY(QFileInfo{exported_path}.size() > 0);
+        QFile exported{exported_path};
+        QVERIFY(exported.open(QIODevice::ReadOnly));
+        QCOMPARE(exported.readAll(), bytes);
+
+        QVERIFY(qmltest::Click(m_app, "sendTransactionReviewCloseButton"));
+        QTRY_VERIFY(!review_popup->property("visible").toBool());
+        QCOMPARE(wallet->sendRecipientList()->currentRecipient()->address()->address(), draft_address);
+        QCOMPARE(wallet->sendRecipientList()->currentRecipient()->amount()->satoshi(), COIN / 4);
+    }
+
+    void encryptedWalletSeparatesInactiveWalletOutputs()
+    {
+        auto* recipient = qmltest::CreateWallet(m_app, "recipient");
+        QVERIFY(recipient);
+        const auto address = qmltest::NewAddress(m_app, recipient->name());
+        auto* wallet = qmltest::CreateWallet(m_app, "encryptme");
+        QVERIFY(wallet);
+        QVERIFY(qmltest::FundWallet(m_app, *wallet));
+
+        // 1. In an unencrypted wallet holding 50 BTC, create two PSBTs:
+        //    a) 0.25 BTC to external payee + pre-encryption internal change.
+        //    b) 0.25 BTC to external payee + 0.10 BTC to an unlabeled pre-encryption external address.
+        const auto descriptors = qmltest::Rpc(m_app, "listdescriptors", qmltest::Json("[]"), wallet->name()).find_value("descriptors").get_array();
+        std::string bech32_ext_desc;
+        for (size_t i{0}; i < descriptors.size(); ++i) {
+            const auto& entry = descriptors[i];
+            if (!entry.find_value("internal").get_bool() && entry.find_value("active").get_bool()) {
+                const std::string desc = entry.find_value("desc").get_str();
+                if (desc.starts_with("wpkh(")) {
+                    bech32_ext_desc = desc;
+                    break;
+                }
+            }
+        }
+        QVERIFY(!bech32_ext_desc.empty());
+        const auto derived = qmltest::Rpc(m_app, "deriveaddresses", qmltest::Json("[\"" + bech32_ext_desc + "\", [50, 50]]"));
+        const std::string unlabeled_ext_addr = derived.get_array()[0].get_str();
+
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto write_psbt = [&](const std::string& params_json, const QString& filename) -> QString {
+            const auto psbt_b64 = qmltest::Rpc(m_app, "walletcreatefundedpsbt", qmltest::Json(params_json), wallet->name()).find_value("psbt").get_str();
+            QString path = directory.filePath(filename);
+            QFile file{path};
+            if (!file.open(QIODevice::WriteOnly)) return {};
+            const auto bytes = QByteArray::fromBase64(QByteArray::fromStdString(psbt_b64));
+            if (file.write(bytes) != bytes.size()) return {};
+            file.close();
+            return path;
+        };
+        const QString change_path = write_psbt(
+            "[[], {\"" + address.toStdString() + "\": 0.25}, 0, {\"fee_rate\": 2}, true]",
+            QStringLiteral("pre-encrypt-change.psbt"));
+        const QString ext_path = write_psbt(
+            "[[], {\"" + address.toStdString() + "\": 0.25, \"" + unlabeled_ext_addr + "\": 0.1}, 0, {\"fee_rate\": 2}, true]",
+            QStringLiteral("pre-encrypt-ext.psbt"));
+        QVERIFY(!change_path.isEmpty() && !ext_path.isEmpty());
+
+        // 2. Encrypt the wallet (deactivates its previous descriptors).
+        QSignalSpy encrypted{wallet, &WalletQmlModel::encryptFinished};
+        QVERIFY(wallet->encryptWallet(QStringLiteral("pass1234")));
+        QTRY_COMPARE_WITH_TIMEOUT(encrypted.count(), 1, 30'000);
+        QVERIFY2(encrypted.at(0).at(0).toBool(), qPrintable(encrypted.at(0).at(1).toString()));
+
+        // 3. Import both PSBTs -> uncertain inactive wallet outputs stay separate
+        //    from Recipients and excluded from Total amount.
+        QVERIFY(qmltest::Click(m_app, "sendTabButton"));
+        auto* import_path = qmltest::Find(m_app, "psbtImportPathField");
+        QVERIFY(import_path);
+        const auto check_import = [&](const QString& path, int expected_owned, int expected_flow_outputs) {
+            QVERIFY(import_path->setProperty("text", path));
+            QVERIFY(qmltest::Click(m_app, "sendOptionsButton"));
+            QVERIFY(qmltest::Click(m_app, "sendImportPsbtFromFileButton"));
+            QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
+            auto* review_popup = qmltest::Find(m_app, "transactionReviewPopup");
+            QVERIFY(review_popup);
+            QTRY_VERIFY(review_popup->property("opened").toBool());
+            auto* tx = wallet->payment()->currentTransaction();
+            QVERIFY(tx);
+            const QVariantList reviewed = tx->reviewedRecipients();
+            QCOMPARE(reviewed.size(), 1);
+            QCOMPARE(reviewed.at(0).toMap().value(QStringLiteral("address")).toString(), address);
+            QCOMPARE(tx->walletOwnedOutputs().size(), expected_owned);
+            QCOMPARE(tx->amountAmount()->satoshi(), COIN / 4);
+            QVERIFY(tx->totalAmount()->satoshi() < COIN);
+            const QVariantList flow_outputs = wallet->payment()->currentTransactionFlow().value(QStringLiteral("outputs")).toList();
+            QCOMPARE(flow_outputs.size(), expected_flow_outputs);
+            int change_count{0};
+            for (const QVariant& entry : flow_outputs) {
+                if (entry.toMap().value(QStringLiteral("isChange")).toBool()) ++change_count;
+            }
+            QCOMPARE(change_count, 0);
+            QVERIFY(qmltest::Click(m_app, "sendTransactionReviewCloseButton"));
+            QTRY_VERIFY(!review_popup->property("visible").toBool());
+        };
+        check_import(change_path, 1, 2);
+        check_import(ext_path, 2, 3);
+    }
 };
 
 std::unique_ptr<QObject> CreatePsbtTests(BitcoinQmlApplication& app, WalletMode)

@@ -92,8 +92,10 @@ TestCase {
         testRecipientsModel.totalAmountSatoshi = 0
         testWalletTransaction.reviewedRecipients = [{
             address: "bcrt1qsendtoaddress", formattedAddress: "bcrt1qsendtoaddress",
-            label: "recipient-1", amount: "0.00100000 BTC", hasPaymentRequest: false
+            label: "recipient-1", amount: "0.00100000 BTC", hasPaymentRequest: false, scriptHex: ""
         }]
+        testWalletTransaction.walletOwnedOutputs = []
+        testWalletTransaction.dataOutputs = []
         testWalletTransaction.reviewTargetBlocks = 6
         testWalletTransaction.reviewFeeRate = "2.5"
         optionsModel.displayUnit = BitcoinAmount.BTC
@@ -847,8 +849,12 @@ TestCase {
         compare(findChild(popup.contentItem, "sendTransactionReviewRecipient1"), null)
         testWalletTransaction.reviewedRecipients = testWalletTransaction.reviewedRecipients.concat([{
             address: "bcrt1qsecondaddress", formattedAddress: "bcrt1qsecondaddress",
-            label: "recipient-2", amount: "0.00200000 BTC", hasPaymentRequest: true
+            label: "recipient-2", amount: "0.00200000 BTC", hasPaymentRequest: true, scriptHex: ""
         }])
+        tryVerify(function() {
+            const item = findChild(popup.contentItem, "sendTransactionReviewRecipient1")
+            return item !== null && item.height > 0
+        })
         const second = findChild(popup.contentItem, "sendTransactionReviewRecipient1")
         verify(second !== null)
         compare(findChild(second, "sendTransactionReviewRecipient1Title").text, "recipient-2")
@@ -2975,5 +2981,142 @@ TestCase {
 
         psbtDialog.close()
         compare(page.paymentRequestReady, true)
+    }
+
+    function test_large_recipient_list_bounds_live_delegates_and_reaches_last_row() {
+        const recipients = []
+        for (let i = 0; i < 150; ++i) {
+            recipients.push({
+                address: "bcrt1qrecipient" + i,
+                formattedAddress: "bcrt1qrecipient" + i,
+                label: "Recipient " + i,
+                amount: "0.00010000 BTC",
+                hasPaymentRequest: false,
+                scriptHex: ""
+            })
+        }
+        testWalletTransaction.reviewedRecipients = recipients
+
+        const review = createTemporaryObject(reviewComponent, testCase.Window.window.contentItem,
+            {width: 900, height: 800, visible: true})
+        verify(review !== null)
+        const list = findChild(review, "sendTransactionReviewRecipientList")
+        verify(list !== null)
+        tryVerify(function() { return list.count === 150 && list.height > 0 && list.height <= list.maxViewportHeight })
+        tryVerify(function() {
+            const first = findChild(list, "sendTransactionReviewRecipient0")
+            return first !== null && first.height > 0
+        })
+
+        function countLiveDelegates() {
+            let count = 0
+            for (let i = 0; i < 150; ++i) {
+                if (findChild(list, "sendTransactionReviewRecipient" + i) !== null) {
+                    count += 1
+                }
+            }
+            return count
+        }
+
+        const initialDelegates = countLiveDelegates()
+        verify(initialDelegates > 0 && initialDelegates < 30,
+               "Expected bounded delegates (<30), got " + initialDelegates)
+        compare(findChild(list, "sendTransactionReviewRecipient149"), null)
+
+        list.positionViewAtIndex(149, ListView.End)
+        tryVerify(function() {
+            const last = findChild(list, "sendTransactionReviewRecipient149")
+            return last !== null && last.height > 0
+        })
+        const lastRow = findChild(list, "sendTransactionReviewRecipient149")
+        compare(findChild(lastRow, "sendTransactionReviewRecipient149Title").text, "Recipient 149")
+        compare(findChild(lastRow, "sendTransactionReviewRecipient149Amount").text, "0.00010000 BTC")
+
+        const finalDelegates = countLiveDelegates()
+        verify(finalDelegates > 0 && finalDelegates < 30,
+               "Expected bounded delegates after scrolling (<30), got " + finalDelegates)
+    }
+
+    function test_script_inspection_and_copy_for_non_address_and_mixed_data_outputs() {
+        const longScriptA = "6a" + "ab".repeat(160)
+        const zeroOpReturn = "6a04deadbeef"
+        testWalletTransaction.reviewedRecipients = [{
+            address: "",
+            formattedAddress: longScriptA.slice(0, 256) + "…",
+            label: "Unspendable (OP_RETURN)",
+            amount: "0.00000500 BTC",
+            hasPaymentRequest: false,
+            scriptHex: longScriptA
+        }]
+        testWalletTransaction.walletOwnedOutputs = [{
+            address: "bcrt1quncertainwallet",
+            formattedAddress: "bcrt1quncertainwallet",
+            label: "",
+            amount: "0.05000000 BTC",
+            hasPaymentRequest: false,
+            scriptHex: ""
+        }]
+        testWalletTransaction.dataOutputs = [{
+            address: "",
+            formattedAddress: zeroOpReturn,
+            label: "Unspendable (OP_RETURN)",
+            amount: "0.00000000 BTC",
+            hasPaymentRequest: false,
+            scriptHex: zeroOpReturn
+        }]
+
+        const page = makeVisibleSendPage()
+        const popup = findChild(page, "transactionReviewPopup")
+        verify(popup !== null)
+        popup.reviewWallet = testWalletModel
+        popup.importedReview = true
+        popup.open()
+        tryCompare(popup, "opened", true)
+
+        const ownedSection = findChild(popup.contentItem, "sendTransactionReviewWalletOwnedOutputs")
+        verify(ownedSection !== null)
+        compare(ownedSection.visible, true)
+        tryVerify(function() {
+            const row = findChild(ownedSection, "sendTransactionReviewWalletOwned0")
+            return row !== null && row.height > 0
+        })
+        compare(findChild(ownedSection, "sendTransactionReviewWalletOwned0Title").text, "Your wallet")
+
+        const dataSection = findChild(popup.contentItem, "sendTransactionReviewDataOutputs")
+        verify(dataSection !== null)
+        compare(dataSection.visible, true)
+        tryVerify(function() {
+            const row = findChild(dataSection, "sendTransactionReviewDataOutput0")
+            return row !== null && row.height > 0
+        })
+
+        tryVerify(function() {
+            const btn = findChild(popup.contentItem, "sendTransactionReviewRecipient0CopyScriptButton")
+            return btn !== null
+        })
+        const copyBtn = findChild(popup.contentItem, "sendTransactionReviewRecipient0CopyScriptButton")
+        copyBtn.clicked()
+        compare(Clipboard.currentText, longScriptA)
+
+        const inspectBtn = findChild(popup.contentItem, "sendTransactionReviewRecipient0InspectScriptButton")
+        verify(inspectBtn !== null)
+        inspectBtn.clicked()
+        const scriptPopup = findChild(popup.contentItem, "sendTransactionReviewScriptPopup")
+        verify(scriptPopup !== null)
+        tryCompare(scriptPopup, "opened", true)
+        compare(findChild(scriptPopup.contentItem, "sendTransactionReviewScriptText").text, longScriptA)
+        Clipboard.currentText = ""
+        findChild(scriptPopup.contentItem, "sendTransactionReviewScriptCopyButton").clicked()
+        compare(Clipboard.currentText, longScriptA)
+        findChild(scriptPopup.contentItem, "sendTransactionReviewScriptCloseButton").clicked()
+        tryCompare(scriptPopup, "opened", false)
+
+        const dataInspectBtn = findChild(dataSection, "sendTransactionReviewDataOutput0InspectScriptButton")
+        verify(dataInspectBtn !== null)
+        dataInspectBtn.clicked()
+        tryCompare(scriptPopup, "opened", true)
+        compare(findChild(scriptPopup.contentItem, "sendTransactionReviewScriptText").text, zeroOpReturn)
+        findChild(scriptPopup.contentItem, "sendTransactionReviewScriptCloseButton").clicked()
+        tryCompare(scriptPopup, "opened", false)
     }
 }

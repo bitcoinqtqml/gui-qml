@@ -14,6 +14,8 @@
 #include <QMap>
 #include <QVariantList>
 
+#include <cstddef>
+#include <optional>
 #include <vector>
 
 class WalletQmlModelTransaction : public QObject
@@ -28,6 +30,8 @@ class WalletQmlModelTransaction : public QObject
     Q_PROPERTY(QString label READ label CONSTANT)
     Q_PROPERTY(QString txid READ txid NOTIFY txidChanged)
     Q_PROPERTY(QVariantList reviewedRecipients READ reviewedRecipients NOTIFY reviewedRecipientsChanged)
+    Q_PROPERTY(QVariantList walletOwnedOutputs READ walletOwnedOutputs NOTIFY reviewedRecipientsChanged)
+    Q_PROPERTY(QVariantList dataOutputs READ dataOutputs NOTIFY reviewedRecipientsChanged)
     Q_PROPERTY(int reviewTargetBlocks READ reviewTargetBlocks CONSTANT)
     Q_PROPERTY(QString reviewFeeRate READ reviewFeeRate CONSTANT)
 public:
@@ -36,6 +40,9 @@ public:
         QString label;
         CAmount amount{0};
         bool payment_request{false};
+        QString display_destination{};
+        std::optional<size_t> output_index{};
+        QString script_hex{};
     };
 
     WalletQmlModelTransaction(const PaymentDraft& draft, BitcoinAmount::Unit unit, QObject* parent = nullptr);
@@ -50,6 +57,8 @@ public:
     QString label() const;
     QString txid() const;
     QVariantList reviewedRecipients() const;
+    QVariantList walletOwnedOutputs() const;
+    QVariantList dataOutputs() const;
     bool isReviewedRecipient(const QString& address) const;
     int reviewTargetBlocks() const { return m_review_target_blocks; }
     QString reviewFeeRate() const { return m_review_fee_rate; }
@@ -67,6 +76,8 @@ public:
     //! Pairs the recipients with the outputs that pay them. False if one has none.
     bool captureReviewedRecipients(const PaymentDraft& draft);
     bool captureReviewedRecipients(const std::vector<ReviewedRecipient>& recipients);
+    bool setWalletOwnedOutputs(std::vector<ReviewedRecipient> outputs);
+    bool setDataOutputs(std::vector<ReviewedRecipient> outputs);
     void setReviewFeeDetails(int target_blocks, const QString& fee_rate);
 
     void reassignAmounts(int nChangePosRet); // synchronize review totals with the transaction outputs
@@ -80,12 +91,15 @@ Q_SIGNALS:
 
 private:
     static QString formatWithUnit(CAmount value, int display_unit);
+    QVariantList formatOutputs(const std::vector<ReviewedRecipient>& outputs) const;
 
     QString m_address;
     QString m_label;
     // Keep the reviewed notes even if the send form is edited or reset later.
     QMap<QString, QString> m_recipient_labels;
     std::vector<ReviewedRecipient> m_reviewed_recipients;
+    std::vector<ReviewedRecipient> m_wallet_owned_outputs;
+    std::vector<ReviewedRecipient> m_data_outputs;
     int m_review_target_blocks{0};
     QString m_review_fee_rate;
     CAmount m_amount;

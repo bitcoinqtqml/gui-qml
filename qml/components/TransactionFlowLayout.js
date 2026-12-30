@@ -5,7 +5,7 @@
 .pragma library
 
 function outputGroup(outputs) {
-    const grouped = outputs.filter(function(entry) { return entry.ownership !== "wallet" })
+    const grouped = outputs.filter(function(entry) { return entry.ownership !== "wallet" && entry.kind !== "data" })
     if (grouped.length < 2) return null
     const total = sum(grouped)
     return {
@@ -19,10 +19,10 @@ function outputGroup(outputs) {
 function outputs(flow, group) {
     const entries = []
     let grouped = false
-    // Replace the first non-wallet output with the summary, preserving the
-    // order of wallet outputs. The fee is always a separate node.
+    // Replace the first non-wallet spendable output with the summary, preserving
+    // the order of wallet and data (e.g. OP_RETURN) outputs. The fee is always a separate node.
     for (const entry of flow.outputs || []) {
-        if (!group || entry.ownership === "wallet") entries.push(entry)
+        if (!group || entry.ownership === "wallet" || entry.kind === "data") entries.push(entry)
         else if (!grouped) {
             entries.push(group)
             grouped = true
