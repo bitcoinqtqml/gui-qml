@@ -18,6 +18,8 @@ PageStack {
     property bool hadDetailOpen: false
     property bool transitioningDetail: false
 
+    signal repeatPaymentRequestRequested(WalletQmlModel requestWallet, string requestId)
+
     replaceEnter: Transition {
         NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.motion.fade(Theme.motion.exit); easing.type: Theme.motion.easing.enter }
     }
@@ -145,6 +147,9 @@ PageStack {
         target: stackView.currentDetail
         function onShowTransaction(txid) { stackView.replaceTransaction(txid) }
         function onBackRequested() { stackView.returnToList() }
+        function onRepeatPaymentRequestRequested(requestWallet, requestId) {
+            stackView.repeatPaymentRequestRequested(requestWallet, requestId)
+        }
     }
     Connections {
         target: stackView.activityModel
@@ -158,12 +163,6 @@ PageStack {
             }
         }
     }
-    Connections {
-        target: ApplicationModels.walletManager
-        function onClosePaymentRequestDetailRequested(wallet) {
-            if (wallet === stackView.wallet) paymentRequestModal.requestClose()
-        }
-    }
     Binding {
         target: stackView.wallet
         property: "displayUnit"
@@ -171,7 +170,16 @@ PageStack {
         when: stackView.wallet !== null
     }
 
-    PaymentRequestModal { id: paymentRequestModal; parent: Overlay.overlay; wallet: stackView.wallet }
+    PaymentRequestModal {
+        id: paymentRequestModal
+        parent: Overlay.overlay
+        wallet: stackView.wallet
+        onCompleted: function(outcome, requestWallet, requestId) {
+            if (outcome === PaymentRequestModal.Repeat) {
+                stackView.repeatPaymentRequestRequested(requestWallet, requestId)
+            }
+        }
+    }
 
     RebroadcastFeedback {
         id: rebroadcastFeedback

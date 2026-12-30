@@ -23,6 +23,7 @@ Item {
     }
 
     required property WalletQmlModel wallet
+    required property WalletNavigationController navigationController
     property int currentTab: WalletView.Activity
     // True while this is the wallet shown in the window.
     property bool active: false
@@ -36,6 +37,7 @@ Item {
     readonly property alias sendPage: sendPage
     readonly property alias receivePage: receivePage
     readonly property alias settingsStack: settingsStack
+    readonly property bool settingsVisible: root.active && settingsStack !== null && settingsStack.visible
 
     // The shell shows a wallet tab or the wallet settings for these requests
     // when this view is active.
@@ -68,6 +70,13 @@ Item {
         sendPage.openPsbtFileImport()
     }
 
+    function repeatPaymentRequest(requestWallet: WalletQmlModel, requestId: string) {
+        if (!root.active || !requestWallet || requestWallet !== root.wallet || !root.wallet.available || !requestId) return
+        if (!root.wallet.usePaymentRequestAsTemplate(requestId)) return
+        receivePage.prepareForReceive()
+        root.requestTab(WalletView.Receive)
+    }
+
     function openSettingsRoute(route, argument) {
         if (route === "addresses") {
             settingsStack.openAddressHistory()
@@ -77,21 +86,11 @@ Item {
             settingsStack.openSignVerifyMessage(argument)
         } else if (route === "backup") {
             settingsStack.resetToRoot()
+            root.navigationController.requestWalletBackup(root.wallet)
+            return
         }
         root.settingsRequested()
-        // The backup dialog belongs to the settings page, so start it once
-        // the page is shown, unless this wallet was hidden in the meantime.
-        if (route === "backup") {
-            const hiddenCount = root.hiddenCount
-            Qt.callLater(function() {
-                if (root && root.active && hiddenCount === root.hiddenCount) settingsStack.startBackup()
-            })
-        }
     }
-
-    // Counts how often this view or one of its pages stopped being shown,
-    // so deferred opens can tell they are stale.
-    property int hiddenCount: 0
 
     // Popups and menus are not closed when the item that declares them is
     // hidden; popups parented to Overlay.overlay are not even hidden with it.
@@ -102,7 +101,9 @@ Item {
     // Hiding an item does not take keyboard focus from it either, so typing
     // after a switch would still edit the hidden page.
     function pageHidden(page) {
-        root.hiddenCount++
+        if (page === settingsStack && root.navigationController) {
+            root.navigationController.cancelPendingBackup(root.wallet)
+        }
         root.closePopupsIn(page)
         root.releaseFocusFrom(page)
     }
@@ -135,7 +136,6 @@ Item {
     }
 
     function closeOwnedPopups() {
-        root.hiddenCount++
         root.closePopupsIn(root)
         if (settingsStack.parent !== settingsHome) root.closePopupsIn(settingsStack)
     }
@@ -165,10 +165,12 @@ Item {
 
     onActiveChanged: {
         if (active) return
+        if (root.navigationController) root.navigationController.cancelPendingBackup(root.wallet)
         sendPage.interruptPaymentRequest()
         root.closeOwnedPopups()
     }
     Component.onDestruction: {
+        if (root.navigationController) root.navigationController.cancelPendingBackup(root.wallet)
         sendPage.interruptPaymentRequest()
         root.closeOwnedPopups()
         // StackView updates its implicit size when entries are removed. Clear
@@ -179,12 +181,9 @@ Item {
     }
 
     Connections {
-        target: ApplicationModels.walletManager
-        function onOpenReceiveRequested(wallet) {
-            if (wallet === root.wallet) root.requestTab(WalletView.Receive)
-        }
-        function onOpenWalletSettingsRequested(wallet) {
-            if (wallet === root.wallet) root.openSettingsRoute("wallet")
+        target: root.navigationController
+        function onStartBackupRequested(wallet) {
+            if (wallet === root.wallet && root.settingsVisible && settingsStack) settingsStack.startBackup()
         }
     }
 
@@ -198,6 +197,9 @@ Item {
             id: activityPage
             wallet: root.wallet
             onVisibleChanged: if (!visible) root.pageHidden(activityPage)
+            onRepeatPaymentRequestRequested: function(requestWallet, requestId) {
+                root.repeatPaymentRequest(requestWallet, requestId)
+            }
         }
         SendCreate {
             id: sendPage
@@ -217,6 +219,9 @@ Item {
                 root.requestTab(WalletView.Activity)
             }
             onAddressHistoryRequested: root.openSettingsRoute("addresses")
+            onRepeatPaymentRequestRequested: function(requestWallet, requestId) {
+                root.repeatPaymentRequest(requestWallet, requestId)
+            }
         }
     }
 

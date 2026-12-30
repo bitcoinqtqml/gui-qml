@@ -1967,24 +1967,6 @@ void WalletManager::setImportProgress(int progress)
     Q_EMIT importProgressChanged();
 }
 
-void WalletManager::requestOpenWalletSettings(WalletQmlModel* wallet)
-{
-    if (!wallet) return;
-    Q_EMIT openWalletSettingsRequested(wallet);
-}
-
-void WalletManager::requestOpenReceive(WalletQmlModel* wallet)
-{
-    if (!wallet) return;
-    Q_EMIT openReceiveRequested(wallet);
-}
-
-void WalletManager::requestClosePaymentRequestDetail(WalletQmlModel* wallet)
-{
-    if (!wallet) return;
-    Q_EMIT closePaymentRequestDetailRequested(wallet);
-}
-
 QString WalletManager::normalizeWalletPath(const QString& path) const
 {
     return NormalizeWalletPathHelper(path);

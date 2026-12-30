@@ -2981,6 +2981,13 @@ void WalletManagerTests::openWalletsModelTracksOpenUnloadAndCloseIncrementally()
     QCOMPARE(gamma_model->name(), QStringLiteral("gamma_wallet"));
     QCOMPARE(QQmlEngine::objectOwnership(gamma_model), QQmlEngine::CppOwnership);
 
+    QPersistentModelIndex alpha_index(model->index(0, 0));
+    QPersistentModelIndex beta_index(model->index(1, 0));
+    QPersistentModelIndex gamma_index(model->index(2, 0));
+    QVERIFY(alpha_index.isValid());
+    QVERIFY(beta_index.isValid());
+    QVERIFY(gamma_index.isValid());
+
     // External unload removes the wallet immediately when available flips false,
     // before the queued walletUnloaded handler drops it from openWallets.
     QTRY_VERIFY(alpha_state.hasUnload());
@@ -3001,8 +3008,13 @@ void WalletManagerTests::openWalletsModelTracksOpenUnloadAndCloseIncrementally()
     QCOMPARE(removed_spy.count(), 1);
     QCOMPARE(reset_spy.count(), 0);
     QCOMPARE(model->rowCount(), 2);
-    QCOMPARE(model->data(model->index(0, 0), OpenWalletsModel::WalletRole).value<WalletQmlModel*>(), beta_model);
-    QCOMPARE(model->data(model->index(1, 0), OpenWalletsModel::WalletRole).value<WalletQmlModel*>(), gamma_model);
+    QVERIFY(!alpha_index.isValid());
+    QVERIFY(beta_index.isValid());
+    QCOMPARE(beta_index.row(), 0);
+    QCOMPARE(model->data(beta_index, OpenWalletsModel::WalletRole).value<WalletQmlModel*>(), beta_model);
+    QVERIFY(gamma_index.isValid());
+    QCOMPARE(gamma_index.row(), 1);
+    QCOMPARE(model->data(gamma_index, OpenWalletsModel::WalletRole).value<WalletQmlModel*>(), gamma_model);
 
     // Closing the selected wallet updates selection before removing its row.
     manager.setSelectedWallet("beta_wallet", "sqlite");
@@ -3022,7 +3034,19 @@ void WalletManagerTests::openWalletsModelTracksOpenUnloadAndCloseIncrementally()
     QCOMPARE(selected_during_remove, gamma_model);
     QCOMPARE(reset_spy.count(), 0);
     QCOMPARE(model->rowCount(), 1);
-    QCOMPARE(model->data(model->index(0, 0), OpenWalletsModel::WalletRole).value<WalletQmlModel*>(), gamma_model);
+    QVERIFY(!beta_index.isValid());
+    QVERIFY(gamma_index.isValid());
+    QCOMPARE(gamma_index.row(), 0);
+    QCOMPARE(model->data(gamma_index, OpenWalletsModel::WalletRole).value<WalletQmlModel*>(), gamma_model);
+
+    // WalletManager exposes no UI navigation relay methods or signals.
+    const QMetaObject& meta = WalletManager::staticMetaObject;
+    QCOMPARE(meta.indexOfMethod("requestOpenWalletSettings(WalletQmlModel*)"), -1);
+    QCOMPARE(meta.indexOfMethod("requestOpenReceive(WalletQmlModel*)"), -1);
+    QCOMPARE(meta.indexOfMethod("requestClosePaymentRequestDetail(WalletQmlModel*)"), -1);
+    QCOMPARE(meta.indexOfSignal("openWalletSettingsRequested(WalletQmlModel*)"), -1);
+    QCOMPARE(meta.indexOfSignal("openReceiveRequested(WalletQmlModel*)"), -1);
+    QCOMPARE(meta.indexOfSignal("closePaymentRequestDetailRequested(WalletQmlModel*)"), -1);
 
     // Unloading all wallets removes remaining rows incrementally without reset.
     removed_spy.clear();

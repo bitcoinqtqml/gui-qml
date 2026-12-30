@@ -49,6 +49,7 @@ add_executable(bitcoinqml_unit_tests
   test_paymenturicontroller.cpp
   test_peerselectioncontroller.cpp
   test_postonboardingwalletroutecontroller.cpp
+  test_walletnavigationcontroller.cpp
   test_paymenturihandler.cpp
   test_paymenturiserver.cpp
   test_amountparse.cpp
@@ -178,6 +179,7 @@ add_executable(bitcoinqml_qmltests
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/controllers/paymenturicontroller.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/controllers/peerselectioncontroller.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/controllers/postonboardingwalletroutecontroller.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../qml/controllers/walletnavigationcontroller.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/paymenturihandler.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/qmlcachepolicy.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../qml/qrimageprovider.cpp

@@ -12,7 +12,7 @@ import "../../components"
 Page {
     id: root
     objectName: "requestPaymentPage"
-    property var wallet: null
+    property WalletQmlModel wallet: null
     property var request: wallet ? wallet.currentPaymentRequest : null
     property var clipboard: Clipboard
     property var presentedRequest: null
@@ -26,6 +26,7 @@ Page {
     readonly property alias draftCard: card
     signal addressHistoryRequested()
     signal paymentRequestCreated()
+    signal repeatPaymentRequestRequested(WalletQmlModel requestWallet, string requestId)
     background: Rectangle { color: Theme.color.background }
     padding: 0
 
@@ -48,6 +49,13 @@ Page {
     }
 
     property bool pendingCardReset: false
+    property bool destroyedPage: false
+
+    function prepareForReceive() {
+        if (root.destroyedPage) return
+        root.pendingCardReset = true
+        Qt.callLater(root.syncVisibleState)
+    }
 
     function prepareReceivingAddress() {
         const type = root.request && !root.request.id && root.wallet && root.wallet.receivingAddress.address === ""
@@ -56,7 +64,7 @@ Page {
     }
 
     function syncVisibleState() {
-        if (!root) return
+        if (!root || root.destroyedPage) return
         if (root.pendingCardReset) {
             root.pendingCardReset = false
             card.resetFields()
@@ -75,6 +83,7 @@ Page {
         if (visible) Qt.callLater(root.syncVisibleState)
     }
     Component.onCompleted: Qt.callLater(root.syncVisibleState)
+    Component.onDestruction: root.destroyedPage = true
 
     Item {
         objectName: "requestHistoryCount"
@@ -224,9 +233,14 @@ Page {
         id: requestModal
         parent: Overlay.overlay
         wallet: root.wallet
-        onClosed: {
-            if (root.presentedRequest && root.request === root.presentedRequest) root.request.clear()
+        onCompleted: function(outcome, requestWallet, requestId) {
+            const presented = root.presentedRequest
             root.presentedRequest = null
+            if (outcome === PaymentRequestModal.Repeat) {
+                root.repeatPaymentRequestRequested(requestWallet, requestId)
+                return
+            }
+            if (presented && root.request === presented) root.request.clear()
             card.resetFields()
             if (root.visible) root.prepareReceivingAddress()
         }
@@ -283,14 +297,6 @@ Page {
                 //: Error shown when an address cannot be generated after unlocking the wallet.
                 errorText = root.wallet.receivingAddress.unlockError || qsTr("The receiving address could not be created.")
             }
-        }
-    }
-    Connections {
-        target: ApplicationModels.walletManager
-        function onOpenReceiveRequested(wallet) {
-            if (wallet !== root.wallet) return
-            root.pendingCardReset = true
-            Qt.callLater(root.syncVisibleState)
         }
     }
     onNewAddressesPausedChanged: {

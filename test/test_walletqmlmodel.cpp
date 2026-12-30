@@ -3717,7 +3717,11 @@ void WalletQmlModelTests::usePaymentRequestAsTemplatePreservesAddressType()
 
     QVERIFY(EnsureReceivingAddressAndWait(*model));
     const int generated = wallet->get_new_destination_calls;
-    model->usePaymentRequestAsTemplate(QStringLiteral("1"));
+    const QString previous_address = model->receivingAddress()->address();
+    QVERIFY(!model->usePaymentRequestAsTemplate(QStringLiteral("999")));
+    QCOMPARE(model->receivingAddress()->address(), previous_address);
+
+    QVERIFY(model->usePaymentRequestAsTemplate(QStringLiteral("1")));
 
     QVERIFY(model->receivingAddress()->address().isEmpty());
     QVERIFY(model->currentPaymentRequest()->id().isEmpty());

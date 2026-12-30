@@ -149,9 +149,6 @@ public:
     Q_INVOKABLE QString walletNameAvailabilityError(const QString& name) const;
     Q_INVOKABLE bool openWalletLocation(WalletQmlModel* wallet);
     Q_INVOKABLE void clearWalletLocationOpenError();
-    Q_INVOKABLE void requestOpenWalletSettings(WalletQmlModel* wallet);
-    Q_INVOKABLE void requestOpenReceive(WalletQmlModel* wallet);
-    Q_INVOKABLE void requestClosePaymentRequestDetail(WalletQmlModel* wallet);
     //! Starts again the rescan that finishes an interrupted import, after it failed.
     Q_INVOKABLE void retryHistoryRecovery(WalletQmlModel* wallet);
 
@@ -215,10 +212,7 @@ Q_SIGNALS:
     void walletMigrationSucceeded();
     void walletMigrationFailed();
     void lastImportedWalletInfoChanged();
-    void openWalletSettingsRequested(WalletQmlModel* wallet);
     void walletDisplayNamesChanged();
-    void openReceiveRequested(WalletQmlModel* wallet);
-    void closePaymentRequestDetailRequested(WalletQmlModel* wallet);
     void walletLocationOpenErrorChanged();
     void importProgressChanged();
     void importHistoryStartChanged();

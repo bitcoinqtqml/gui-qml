@@ -61,6 +61,7 @@ Page {
     readonly property real detailContentWidth: Math.max(0, Math.min(1100, width - sidePadding * 2))
     signal showTransaction(string txid)
     signal backRequested()
+    signal repeatPaymentRequestRequested(WalletQmlModel requestWallet, string requestId)
 
     Binding {
         target: root
@@ -115,7 +116,17 @@ Page {
         if (requestId) paymentRequestModal.openRequest(requestId)
     }
 
-    PaymentRequestModal { id: paymentRequestModal; objectName: "transactionPaymentRequestModal"; parent: Overlay.overlay; wallet: root.wallet }
+    PaymentRequestModal {
+        id: paymentRequestModal
+        objectName: "transactionPaymentRequestModal"
+        parent: Overlay.overlay
+        wallet: root.wallet
+        onCompleted: function(outcome, requestWallet, requestId) {
+            if (outcome === PaymentRequestModal.Repeat) {
+                root.repeatPaymentRequestRequested(requestWallet, requestId)
+            }
+        }
+    }
 
     function openExternalLink(link) {
         externalLinkPopup.link = link
