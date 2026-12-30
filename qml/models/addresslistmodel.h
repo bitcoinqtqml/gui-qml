@@ -149,6 +149,7 @@ private:
     struct InFlightLabelSave {
         QString label;
         uint64_t request_id{0};
+        uint64_t pending_revision{0};
     };
 
     struct Snapshot {
@@ -158,6 +159,7 @@ private:
 
     const AddressEntry* findEntry(const QString& address) const;
     QString submittedOrSavedLabel(const AddressEntry& entry) const;
+    uint64_t ensurePendingNoteForCommit(const QString& address, const QString& label);
     bool hasPaymentRequestForAddress(const QString& address) const;
     void notifyLabelRolesChanged(const QString& address, const QList<int>& roles);
     void reconcileSelection();

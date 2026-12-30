@@ -580,30 +580,25 @@ public:
             return false;
         }
         if (const Entry* existing = findEntry(address)) {
-            const auto flight_it = m_in_flight_labels.constFind(address);
-            if (flight_it != m_in_flight_labels.constEnd()) {
-                if (flight_it.value().label == label) return true;
+            const auto flight_it = m_in_flight_labels.find(address);
+            if (flight_it != m_in_flight_labels.end()) {
+                if (flight_it.value().label == label) {
+                    flight_it.value().pending_revision = ensurePendingNoteForCommit(address, label);
+                    if (m_selected_address == address) reconcileSelection();
+                    return true;
+                }
             } else if (existing->label == label) {
                 clearPendingNote(address);
                 return true;
             }
         }
-        const auto existing_pending = m_pending_notes.constFind(address);
-        uint64_t submitted_revision = 0;
-        if (existing_pending != m_pending_notes.constEnd() && existing_pending.value().text == label) {
-            submitted_revision = existing_pending.value().revision;
-        } else {
-            submitted_revision = m_next_note_revision++;
-            m_pending_notes.insert(address, PendingNote{.text = label, .revision = submitted_revision});
-            notifyLabelRolesChanged(address, {PendingLabelRole});
-            Q_EMIT pendingNotesChanged();
-        }
+        const uint64_t submitted_revision = ensurePendingNoteForCommit(address, label);
         const uint64_t request_id = m_next_label_save_id++;
-        m_in_flight_labels.insert(address, InFlightLabelSave{.label = label, .request_id = request_id});
+        m_in_flight_labels.insert(address, InFlightLabelSave{.label = label, .request_id = request_id, .pending_revision = submitted_revision});
         notifyLabelRolesChanged(address, {PendingLabelRole});
         if (m_selected_address == address) reconcileSelection();
 
-        QueuedLabelSave save{.address = address, .label = label, .submitted_revision = submitted_revision, .request_id = request_id};
+        QueuedLabelSave save{.address = address, .label = label, .request_id = request_id};
         if (m_hold_label_saves) {
             m_queued_label_saves.push_back(std::move(save));
             return true;
@@ -789,12 +784,12 @@ private:
     struct InFlightLabelSave {
         QString label;
         uint64_t request_id{0};
+        uint64_t pending_revision{0};
     };
 
     struct QueuedLabelSave {
         QString address;
         QString label;
-        uint64_t submitted_revision{0};
         uint64_t request_id{0};
     };
 
@@ -802,6 +797,19 @@ private:
     {
         const auto flight_it = m_in_flight_labels.constFind(entry.address);
         return flight_it != m_in_flight_labels.constEnd() ? flight_it.value().label : entry.label;
+    }
+
+    uint64_t ensurePendingNoteForCommit(const QString& address, const QString& label)
+    {
+        const auto existing_pending = m_pending_notes.constFind(address);
+        if (existing_pending != m_pending_notes.constEnd() && existing_pending.value().text == label) {
+            return existing_pending.value().revision;
+        }
+        const uint64_t revision = m_next_note_revision++;
+        m_pending_notes.insert(address, PendingNote{.text = label, .revision = revision});
+        notifyLabelRolesChanged(address, {PendingLabelRole});
+        Q_EMIT pendingNotesChanged();
+        return revision;
     }
 
     void finishLabelSave(const QueuedLabelSave& save, bool succeed)
@@ -830,14 +838,15 @@ private:
         }
         if (const auto flight_it = m_in_flight_labels.constFind(save.address);
             flight_it != m_in_flight_labels.constEnd() && flight_it.value().request_id == save.request_id) {
+            const uint64_t matched_revision = flight_it.value().pending_revision;
             m_in_flight_labels.erase(flight_it);
             notifyLabelRolesChanged(save.address, {PendingLabelRole});
-        }
-        if (const auto it = m_pending_notes.constFind(save.address);
-            it != m_pending_notes.constEnd() && it.value().revision == save.submitted_revision) {
-            m_pending_notes.erase(it);
-            notifyLabelRolesChanged(save.address, {PendingLabelRole});
-            Q_EMIT pendingNotesChanged();
+            if (const auto it = m_pending_notes.constFind(save.address);
+                it != m_pending_notes.constEnd() && it.value().revision == matched_revision) {
+                m_pending_notes.erase(it);
+                notifyLabelRolesChanged(save.address, {PendingLabelRole});
+                Q_EMIT pendingNotesChanged();
+            }
         }
         reconcileSelection();
     }
