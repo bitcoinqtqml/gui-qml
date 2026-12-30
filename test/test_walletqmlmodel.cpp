@@ -3505,7 +3505,7 @@ void WalletQmlModelTests::reconciliationBatchesActivityRebuilds()
     QVERIFY(executor.pending() > 0);
     QCOMPARE(activity->requestCount(), REQUEST_COUNT);
     QVERIFY(activity->paymentRequestUri(QStringLiteral("1")).isEmpty());
-    QSignalSpy rebuilt{activity, &TransactionActivityModel::transactionDetailsChanged};
+    QSignalSpy rebuilt{activity, &TransactionActivityModel::detailSourceUpdated};
     executor.drainWithGui();
     QVERIFY(!model.receiveRequestReconciliationPending());
     QVERIFY(model.receiveRequests()->entryById(QStringLiteral("1"))->payment_received);

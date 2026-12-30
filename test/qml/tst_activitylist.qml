@@ -902,7 +902,7 @@ TestCase {
         compare(page.currentItem.amount, "0.00101000 BTC")
         compare(page.currentItem.txid, "batch")
         compare(page.currentItem.outputIndex, -1)
-        compare(testTransactionActivityModel.transactionDetails("batch").label, "") // GUI group headings are never notes.
+        compare(testTransactionActivityModel.rowDataForTxid("batch").label, "") // GUI group headings are never notes.
         const updated = rows()
         updated[3].depth = 20
         testTransactionActivityModel.setRows(updated)
@@ -1815,23 +1815,20 @@ TestCase {
         compare(page.currentItem.txid, "batch")
         compare(page.currentItem.detailStatus, TransactionActivityDetails.DetailReady)
         compare(testTransactionActivityModel.trackedLiveDetailCount(), 1)
-        compare(testTransactionActivityModel.detailLookupCalls(), 0)
+        compare(testTransactionActivityModel.detailResolveCalls(), 1)
 
-        // Normal refreshes update the page-owned TransactionActivityDetails directly without
-        // ActivityList rebuilding the detail map via transactionDetails().
+        // Normal refreshes update the page-owned TransactionActivityDetails directly.
         const updated = rows()
         updated[3].depth = 15
         testTransactionActivityModel.setRows(updated)
         compare(page.depth, 2)
         compare(page.currentItem.depth, 15)
-        compare(testTransactionActivityModel.detailLookupCalls(), 0)
 
         // Removing the open transaction transitions its details object to DetailRemoved
         // and pops cleanly back to the list.
         testTransactionActivityModel.setRows(rows().filter(function(entry) { return entry.txid !== "batch" }))
         compare(page.depth, 1)
         compare(page.currentItem.objectName, "activityPage")
-        compare(testTransactionActivityModel.detailLookupCalls(), 0)
         tryVerify(function() { return testTransactionActivityModel.trackedLiveDetailCount() === 0 })
     }
 

@@ -116,7 +116,7 @@ public:
     virtual std::unique_ptr<DetailTask> createDetailTask() = 0;
     virtual QMetaObject::Connection observeDetailSource(
         TransactionActivityDetails* observer,
-        std::function<void(const QSet<QString>& changed_txids, bool reload_all)> on_changed) = 0;
+        std::function<void(const QSet<QString>& changed_txids, bool reload_all, bool resolve_details)> on_changed) = 0;
 };
 
 Q_DECLARE_INTERFACE(TransactionActivityDetailsSource, "org.bitcoincore.qt.TransactionActivityDetailsSource/1.0")
@@ -268,7 +268,7 @@ Q_SIGNALS:
 private:
     void cancelPending();
     void resetTarget(bool clear_displayed);
-    void refreshFromSource(bool request_resolve);
+    void refreshFromSource(bool request_resolve, bool defer_removal = false);
     void applyResolvedCanBump(bool can_bump);
     TransactionActivityDetailsSource::DetailStatus computeStatus(bool has_row) const;
     TransactionActivityDetailsSource* source() const;
@@ -278,6 +278,8 @@ private:
     std::unique_ptr<TransactionActivityDetailsSource::DetailTask> m_detail_task;
     QString m_txid;
     bool m_active{true};
+    bool m_reactivation_pending{false};
+    bool m_seen_in_source{false};
     bool m_was_present{false};
     bool m_details_loading{false};
     bool m_resolved_missing{false};
@@ -285,6 +287,7 @@ private:
     bool m_resolved_can_bump{false};
     QString m_resolved_error;
     QString m_resolved_raw_transaction;
+    QVariantMap m_resolved_row_preview;
     QVariantMap m_resolved_flow;
     QMap<QString, QString> m_resolved_labels;
     Data m_data;

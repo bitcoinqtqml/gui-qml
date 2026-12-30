@@ -4,6 +4,8 @@
 
 #include <qml/models/transactionactivitydetails.h>
 
+#include <QMetaObject>
+
 TransactionActivityDetails::TransactionActivityDetails(QObject* parent)
     : QObject(parent)
 {
@@ -41,10 +43,16 @@ void TransactionActivityDetails::setActivityModel(QAbstractItemModel* model)
     if (auto* src = source()) {
         m_source_connection = src->observeDetailSource(
             this,
-            [this](const QSet<QString>& changed_txids, bool reload_all) {
+            [this](const QSet<QString>& changed_txids, bool reload_all, bool resolve_details) {
                 if (!m_active || m_txid.isEmpty()) return;
                 if (!reload_all && !changed_txids.contains(m_txid)) return;
-                refreshFromSource(reload_all || changed_txids.contains(m_txid));
+                auto* current_src = source();
+                const bool source_failed = current_src && !current_src->detailSourceLoadError().isEmpty();
+                const bool should_resolve = resolve_details && !source_failed;
+                refreshFromSource(should_resolve);
+                if (!should_resolve && !source_failed && m_flow_resolved) {
+                    refreshBumpEligibility();
+                }
             });
     }
     Q_EMIT activityModelChanged();
@@ -82,6 +90,7 @@ void TransactionActivityDetails::setActive(bool active)
     m_active = active;
     Q_EMIT activeChanged();
     if (!m_active) {
+        m_reactivation_pending = false;
         cancelPending();
         if (m_details_loading) {
             m_details_loading = false;
@@ -93,8 +102,8 @@ void TransactionActivityDetails::setActive(bool active)
     }
     if (!m_txid.isEmpty() && source()) {
         const bool needs_resolve = !m_flow_resolved || m_resolved_missing || !m_resolved_error.isEmpty();
-        refreshFromSource(needs_resolve);
-        if (!needs_resolve) {
+        refreshFromSource(needs_resolve, /*defer_removal=*/true);
+        if (!needs_resolve && !m_reactivation_pending) {
             refreshBumpEligibility();
         }
     }
@@ -103,6 +112,7 @@ void TransactionActivityDetails::setActive(bool active)
 void TransactionActivityDetails::retry()
 {
     if (!m_active || m_txid.isEmpty() || !source()) return;
+    m_seen_in_source = false;
     m_resolved_missing = false;
     m_resolved_error.clear();
     refreshFromSource(/*request_resolve=*/true);
@@ -128,7 +138,9 @@ void TransactionActivityDetails::refreshBumpEligibility()
 
 void TransactionActivityDetails::resetTarget(bool clear_displayed)
 {
+    m_reactivation_pending = false;
     cancelPending();
+    m_seen_in_source = false;
     m_was_present = false;
     m_details_loading = false;
     m_resolved_missing = false;
@@ -136,6 +148,7 @@ void TransactionActivityDetails::resetTarget(bool clear_displayed)
     m_resolved_can_bump = false;
     m_resolved_error.clear();
     m_resolved_raw_transaction.clear();
+    m_resolved_row_preview.clear();
     m_resolved_flow.clear();
     m_resolved_labels.clear();
     if (clear_displayed) {
@@ -148,7 +161,7 @@ void TransactionActivityDetails::resetTarget(bool clear_displayed)
 TransactionActivityDetailsSource::DetailStatus TransactionActivityDetails::computeStatus(bool has_row) const
 {
     if (m_txid.isEmpty()) return TransactionActivityDetailsSource::DetailNone;
-    if (m_resolved_missing || (m_was_present && !has_row)) {
+    if (m_resolved_missing || (m_seen_in_source && !has_row)) {
         return m_was_present
             ? TransactionActivityDetailsSource::DetailRemoved
             : TransactionActivityDetailsSource::DetailMissing;
@@ -159,7 +172,7 @@ TransactionActivityDetailsSource::DetailStatus TransactionActivityDetails::compu
         : TransactionActivityDetailsSource::DetailLoading;
 }
 
-void TransactionActivityDetails::refreshFromSource(bool request_resolve)
+void TransactionActivityDetails::refreshFromSource(bool request_resolve, bool defer_removal)
 {
     auto* src = source();
     if (!src || m_txid.isEmpty()) {
@@ -173,22 +186,41 @@ void TransactionActivityDetails::refreshFromSource(bool request_resolve)
     QVariantMap row_data;
     src->populateDetailPreview(m_txid, has_row, preview_flow, row_data);
     if (has_row) {
+        m_seen_in_source = true;
         m_was_present = true;
         m_resolved_missing = false;
+        m_resolved_row_preview.clear();
+    } else if (!m_seen_in_source && !m_resolved_row_preview.isEmpty() && !m_resolved_missing) {
+        row_data = m_resolved_row_preview;
+    }
+    const bool removed_from_source = m_seen_in_source && !has_row;
+    if (defer_removal && removed_from_source) {
+        if (!m_reactivation_pending) {
+            m_reactivation_pending = true;
+            // Emit DetailRemoved after the active binding settles so a
+            // navigation pop cannot re-enter visible/active evaluation.
+            QMetaObject::invokeMethod(this, [this] {
+                if (!m_reactivation_pending) return;
+                m_reactivation_pending = false;
+                if (!m_active || m_txid.isEmpty() || !source()) return;
+                refreshFromSource(/*request_resolve=*/false, /*defer_removal=*/false);
+            }, Qt::QueuedConnection);
+        }
+        return;
     }
     const bool stopped = src->detailSourceStopped();
     const QString source_error = src->detailSourceLoadError();
     if (!source_error.isEmpty() && m_resolved_error.isEmpty() && !request_resolve) {
         m_resolved_error = source_error;
     }
-    const bool will_resolve = request_resolve && !stopped && m_active && !(m_was_present && !has_row);
+    const bool will_resolve = request_resolve && !stopped && m_active && !removed_from_source;
     if (will_resolve) {
         m_details_loading = true;
         m_resolved_error.clear();
         m_resolved_missing = false;
-    } else if (stopped) {
+    } else if (stopped || (!source_error.isEmpty() && !request_resolve)) {
         m_details_loading = false;
-        m_detail_task.reset();
+        if (stopped) m_detail_task.reset();
     }
     const QVariantMap& base_flow = m_flow_resolved ? m_resolved_flow : preview_flow;
     Data next = src->buildDetailData(
@@ -197,7 +229,7 @@ void TransactionActivityDetails::refreshFromSource(bool request_resolve)
     next.txid = m_txid;
     next.details_loading = m_details_loading;
     next.details_error = m_resolved_error;
-    if (m_was_present && !has_row) {
+    if (removed_from_source) {
         next.details_error = tr("This transaction is no longer available.");
         next.has_details = false;
     }
@@ -247,6 +279,7 @@ void TransactionActivityDetails::applyResolved(
         m_flow_resolved = false;
         m_resolved_flow.clear();
         m_resolved_raw_transaction.clear();
+        m_resolved_row_preview.clear();
         m_resolved_labels.clear();
         m_resolved_can_bump = false;
     } else {
@@ -266,13 +299,20 @@ void TransactionActivityDetails::applyResolved(
     QVariantMap preview_flow;
     QVariantMap row_data;
     src->populateDetailPreview(m_txid, has_row, preview_flow, row_data);
-    if (!has_row && !resolved.row_preview.isEmpty() && !resolved.missing) {
-        row_data = resolved.row_preview;
-        has_row = true;
+    if (has_row) {
+        m_seen_in_source = true;
+        m_resolved_row_preview.clear();
+    } else if (!resolved.row_preview.isEmpty() && !resolved.missing) {
+        m_resolved_row_preview = resolved.row_preview;
+        row_data = m_resolved_row_preview;
+    } else if (!m_seen_in_source && !m_resolved_row_preview.isEmpty() && !resolved.missing) {
+        row_data = m_resolved_row_preview;
     }
-    if (has_row && !resolved.missing) {
+    const bool has_effective_row = has_row || !row_data.isEmpty();
+    if (has_effective_row && !resolved.missing) {
         m_was_present = true;
     }
+    const bool removed_from_source = m_seen_in_source && !has_row;
     const QVariantMap& base_flow = m_flow_resolved ? m_resolved_flow : preview_flow;
     Data next = src->buildDetailData(
         m_txid, row_data, base_flow, m_resolved_labels,
@@ -280,7 +320,7 @@ void TransactionActivityDetails::applyResolved(
     next.txid = m_txid;
     next.details_loading = m_details_loading;
     next.details_error = m_resolved_error;
-    if (m_was_present && !has_row) {
+    if (removed_from_source || (m_was_present && m_resolved_missing)) {
         next.details_error = tr("This transaction is no longer available.");
         next.has_details = false;
     }
