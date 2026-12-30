@@ -1838,6 +1838,49 @@ TestCase {
         }
     }
 
+    function test_wallet_switch_during_send_clears_form_on_return() {
+        const page = makeVisibleSendPage()
+        page.width = testCase.width
+        page.height = testCase.height
+        const popup = findChild(page, "transactionReviewPopup")
+        verify(popup !== null)
+        try {
+            testSendRecipient.address.setAddress("bcrt1qfirstwallet")
+            testSendRecipient.amount.satoshi = 100000000
+            page.manualCoinSelection = true
+            testCoinsListModel.toggleCoinSelection(0)
+            compare(testCoinsListModel.selectedCoinsCount, 1)
+
+            page.openTransactionReview()
+            tryCompare(popup, "opened", true)
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Sending)
+
+            // Switching to another wallet closes the review.
+            page.wallet = testSecondWalletModel
+            tryCompare(popup, "visible", false)
+            compare(page.manualCoinSelection, false)
+
+            // Wallet A's send completes in the background while wallet B is selected.
+            testRecipientsModel.clearToFront()
+            testSendRecipient.address.setAddress("")
+            testSendRecipient.amount.satoshi = 0
+            testWalletModel.clearSelectedCoins()
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            testWalletModel.sendTransactionFinished(true, testWalletTransaction.txid, false, "")
+
+            // Returning to wallet A shows a cleared form ready for a new payment.
+            page.wallet = testWalletModel
+            compare(page.recipient.address.address, "")
+            compare(page.recipient.amount.satoshi, 0)
+            compare(page.manualCoinSelection, false)
+            compare(testCoinsListModel.selectedCoinsCount, 0)
+        } finally {
+            testWalletModel.setTransactionOperationForTest(WalletQmlModel.Idle)
+            page.wallet = testWalletModel
+            if (popup.opened) popup.close()
+        }
+    }
+
     // A password prompt authorizes only the transaction it was opened for.
     // Importing another PSBT behind it closes it and rejects a submit.
     function test_send_password_prompt_rejects_replaced_transaction() {

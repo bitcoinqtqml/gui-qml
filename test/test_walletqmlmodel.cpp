@@ -1153,6 +1153,7 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void sendDraftSweepsWalletNotifiesOnEffectiveChange();
     void transactionOperationTracksPrepareSendImportBroadcastAndShutdown();
     void prepareTransactionRejectsFormEditWhileInFlight();
+    void sendTransactionClearsMatchingDraftInModelWithoutUi();
     void bumpTransactionOnLockedWalletRequiresPassword();
     void bumpTransactionWithPassphraseUnlocksCommitsAndRelocks();
     void bumpTransactionWithWrongPassphraseDoesNotSign();
@@ -7170,6 +7171,125 @@ void WalletQmlModelTests::prepareTransactionRejectsFormEditWhileInFlight()
     QVERIFY(!prepared.last().at(0).toBool());
     QCOMPARE(prepared.last().at(2).toString(), QStringLiteral("The payment was changed while it was being prepared. Review it again."));
     QCOMPARE(model.transactionOperation(), Op::Idle);
+
+    model.beginShutdown();
+    executor.drainWithGui();
+}
+
+void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
+{
+    using Op = WalletQmlModel::TransactionOperation;
+    ChainSelectionGuard chain_guard{ChainType::REGTEST};
+    MockNode node;
+    ManualExecutor executor;
+    NodeSession node_session{executor, node};
+    auto backend = MakeReviewWallet();
+    auto* wallet = backend.get();
+    wallet->get_available_balance_fn = [](const wallet::CCoinControl&) { return CAmount{100'000}; };
+    wallet->create_transaction_fn = [](const std::vector<wallet::CRecipient>& recipients,
+                                       const wallet::CCoinControl&,
+                                       bool,
+                                       int& change_pos,
+                                       CAmount& fee) -> util::Result<CTransactionRef> {
+        change_pos = -1;
+        fee = 250;
+        CMutableTransaction tx;
+        for (const auto& rec : recipients) {
+            tx.vout.emplace_back(rec.nAmount, GetScriptForDestination(rec.dest));
+        }
+        return util::Result<CTransactionRef>{MakeTransactionRef(std::move(tx))};
+    };
+
+    WalletQmlModel model{WalletSession::Create(executor, std::move(backend))};
+    model.setNodeSession(&node_session);
+    executor.drainWithGui();
+
+    // 1. Completing a send without any UI clears matching recipients and selected coins.
+    SetValidRecipient(model, VALID_REGTEST_ADDRESS);
+    model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(10'000);
+    const COutPoint selected_coin{Txid::FromUint256(uint256::ONE), 0};
+    model.selectCoin(selected_coin);
+    QSignalSpy prepared{&model, &WalletQmlModel::prepareTransactionFinished};
+    QVERIFY(model.prepareTransaction());
+    executor.drainWithGui();
+    QCOMPARE(prepared.count(), 1);
+    QVERIFY(prepared.last().at(0).toBool());
+
+    QSignalSpy sent{&model, &WalletQmlModel::sendTransactionFinished};
+    QVERIFY(model.sendTransaction());
+    QCOMPARE(model.transactionOperation(), Op::Sending);
+    executor.drainWithGui();
+    QCOMPARE(sent.count(), 1);
+    QVERIFY(sent.last().at(0).toBool());
+    QCOMPARE(model.sendRecipientList()->count(), 1);
+    QVERIFY(model.sendRecipientList()->currentRecipient()->address()->address().isEmpty());
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{0});
+    QVERIFY(model.listSelectedCoins().empty());
+
+    // 2. Editing the form while the send is in flight preserves the newer draft and selected coin.
+    SetValidRecipient(model, VALID_REGTEST_ADDRESS);
+    model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(10'000);
+    model.selectCoin(selected_coin);
+    prepared.clear();
+    QVERIFY(model.prepareTransaction());
+    executor.drainWithGui();
+    QCOMPARE(prepared.count(), 1);
+    QVERIFY(prepared.last().at(0).toBool());
+
+    sent.clear();
+    QVERIFY(model.sendTransaction());
+    QCOMPARE(model.transactionOperation(), Op::Sending);
+    model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(20'000);
+    executor.drainWithGui();
+    QCOMPARE(sent.count(), 1);
+    QVERIFY(sent.last().at(0).toBool());
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{20'000});
+    QCOMPARE(model.listSelectedCoins().size(), size_t{1});
+
+    // 3. Broadcasting an imported PSBT does not wipe recipients.
+    CKey key1;
+    CKey key2;
+    key1.MakeNewKey(true);
+    key2.MakeNewKey(true);
+    const CScript witness_script{GetScriptForMultisig(2, {key1.GetPubKey(), key2.GetPubKey()})};
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 1});
+    mtx.vout.emplace_back(1'500, GetScriptForDestination(DecodeDestination(VALID_REGTEST_ADDRESS.toStdString())));
+    PartiallySignedTransaction psbt{mtx, /*version=*/2};
+    psbt.inputs[0].witness_utxo = CTxOut{2'000, GetScriptForDestination(WitnessV0ScriptHash(witness_script))};
+    psbt.inputs[0].witness_script = witness_script;
+    FillableSigningProvider provider;
+    QVERIFY(provider.AddCScript(witness_script));
+    QVERIFY(provider.AddKey(key1));
+    QVERIFY(provider.AddKey(key2));
+    const auto txdata{PrecomputePSBTData(psbt)};
+    QVERIFY(txdata.has_value());
+    QVERIFY(SignPSBTInput(provider, psbt, 0, &*txdata, /*options=*/{}).has_value());
+    QVERIFY(FinalizePSBT(psbt));
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    const QString psbt_path{temp_dir.filePath(QStringLiteral("complete.psbt"))};
+    QFile psbt_file{psbt_path};
+    QVERIFY(psbt_file.open(QIODevice::WriteOnly));
+    const QByteArray raw_psbt{PsbtQmlModel::SerializePsbtRaw(psbt)};
+    QCOMPARE(psbt_file.write(raw_psbt), raw_psbt.size());
+    psbt_file.close();
+
+    QSignalSpy imported{&model, &WalletQmlModel::psbtImportFinished};
+    QVERIFY(model.importPsbtFromFile(psbt_path));
+    executor.drainWithGui();
+    QCOMPARE(imported.count(), 1);
+    QVERIFY(model.currentTransactionCanBroadcast());
+
+    node.broadcast_transaction_fn = [](CTransactionRef, CAmount, CFeeRate, std::string&) { return node::TransactionError::OK; };
+    QSignalSpy broadcast{&model, &WalletQmlModel::broadcastTransactionFinished};
+    QVERIFY(model.broadcastCurrentTransaction());
+    executor.drainWithGui();
+    QCOMPARE(broadcast.count(), 1);
+    QVERIFY(broadcast.last().at(0).toBool());
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{1'500});
 
     model.beginShutdown();
     executor.drainWithGui();

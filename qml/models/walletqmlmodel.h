@@ -380,6 +380,18 @@ private:
                            const std::optional<SendFeePreview>& custom_estimate,
                            quint64 request_id);
     std::optional<CAmount> selectedFeeEstimate() const;
+    struct PreparedSendDraft {
+        std::vector<wallet::CRecipient> recipients;
+        int maximum_index{-1};
+        std::set<COutPoint> selected_coins;
+        bool custom_fee_enabled{false};
+        QString custom_fee_rate;
+        unsigned int target_blocks{0};
+    };
+
+    std::optional<PreparedSendDraft> captureSendDraft() const;
+    bool matchesSendDraft(const PreparedSendDraft& draft) const;
+    void clearCompletedSendDraft();
     std::optional<SendFeePreview> selectedFeePreview() const;
     void notifyFeePreviewChanged();
     void setTransactionOperation(TransactionOperation operation);
@@ -468,6 +480,7 @@ private:
     bool m_updating_maximum{false};
     std::unique_ptr<PartiallySignedTransaction> m_current_psbt;
     QVariantMap m_current_transaction_raw_flow;
+    std::optional<PreparedSendDraft> m_prepared_send_draft;
     CurrentTransactionSource m_current_transaction_source{CurrentTransactionSource::None};
     bool m_current_transaction_can_send{false};
     bool m_current_transaction_sweeps_wallet{false};

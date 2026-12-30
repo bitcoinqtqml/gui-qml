@@ -288,6 +288,7 @@ PageStack {
     onWalletChanged: {
         if (root.fileImport) root.fileImport.cancel()
         root.cancelImporter()
+        root.manualCoinSelection = false
         reviewSweepAlert.invalidate()
         reviewPassphrasePopup.close()
         if (transactionReviewPopup.opened) {
@@ -313,6 +314,7 @@ PageStack {
     Connections {
         target: root.wallet ? root.wallet.recipients : null
         function onListCleared() {
+            root.manualCoinSelection = false
             root.draftChanged()
             root.clearPrepareTransactionError()
             sendPage.expandedRecipient = 0

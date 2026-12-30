@@ -978,6 +978,7 @@ void WalletQmlModel::beginShutdown(bool remove_wallet)
     m_preferences.beginShutdown();
     clearPendingRebroadcasts();
     clearRebroadcastFeedback();
+    m_prepared_send_draft.reset();
     setTransactionOperation(TransactionOperation::Idle);
     if (was_available) Q_EMIT availableChanged();
     m_receive_payment_poll_timer.stop();
@@ -1116,6 +1117,58 @@ void WalletQmlModel::setTransactionOperation(TransactionOperation operation)
     if (m_transaction_operation == operation) return;
     m_transaction_operation = operation;
     Q_EMIT transactionOperationChanged();
+}
+
+std::optional<WalletQmlModel::PreparedSendDraft> WalletQmlModel::captureSendDraft() const
+{
+    if (!m_send_recipients) return std::nullopt;
+    const auto recipients = BuildRecipients(*m_send_recipients, m_maximum_recipient);
+    if (!recipients.has_value()) return std::nullopt;
+    const auto selected_coins = m_coin_control.ListSelected();
+    return PreparedSendDraft{
+        .recipients = *recipients,
+        .maximum_index = m_maximum_recipient ? static_cast<int>(m_send_recipients->recipients().indexOf(m_maximum_recipient)) : -1,
+        .selected_coins = std::set<COutPoint>(selected_coins.begin(), selected_coins.end()),
+        .custom_fee_enabled = m_custom_fee_enabled,
+        .custom_fee_rate = m_custom_fee_rate,
+        .target_blocks = feeTargetBlocks(),
+    };
+}
+
+bool WalletQmlModel::matchesSendDraft(const PreparedSendDraft& draft) const
+{
+    const auto current = captureSendDraft();
+    if (!current) return false;
+    const bool fee_unchanged = current->custom_fee_enabled == draft.custom_fee_enabled
+        && (!draft.custom_fee_enabled || current->custom_fee_rate == draft.custom_fee_rate)
+        && (draft.custom_fee_enabled || current->target_blocks == draft.target_blocks);
+    if (current->maximum_index != draft.maximum_index
+        || current->recipients.size() != draft.recipients.size()
+        || current->selected_coins != draft.selected_coins
+        || !fee_unchanged) {
+        return false;
+    }
+    for (size_t i{0}; i < draft.recipients.size(); ++i) {
+        if (current->recipients[i].dest != draft.recipients[i].dest) return false;
+        if (static_cast<int>(i) != draft.maximum_index
+            && current->recipients[i].nAmount != draft.recipients[i].nAmount) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void WalletQmlModel::clearCompletedSendDraft()
+{
+    if (m_prepared_send_draft) {
+        if (matchesSendDraft(*m_prepared_send_draft)) {
+            if (m_send_recipients) m_send_recipients->clear();
+            clearSelectedCoins();
+        }
+        m_prepared_send_draft.reset();
+        return;
+    }
+    clearSelectedCoins();
 }
 
 void WalletQmlModel::useMaximum()
@@ -2736,9 +2789,15 @@ bool WalletQmlModel::prepareTransactionInternal(std::optional<SecureString> pass
     }
     const unsigned int review_target_blocks = feeTargetBlocks();
     const QString review_fee_rate = estimatedFeeRate();
-    const QString prepared_custom_fee_rate = m_custom_fee_rate;
     const auto selected_coins = m_coin_control.ListSelected();
-    std::set<COutPoint> prepared_selected_coins(selected_coins.begin(), selected_coins.end());
+    PreparedSendDraft prepared_draft{
+        .recipients = *vec_send,
+        .maximum_index = maximum_index,
+        .selected_coins = std::set<COutPoint>(selected_coins.begin(), selected_coins.end()),
+        .custom_fee_enabled = custom_fee_enabled,
+        .custom_fee_rate = m_custom_fee_rate,
+        .target_blocks = review_target_blocks,
+    };
 
     struct PrepareResult {
         bool ok{false};
@@ -2824,9 +2883,7 @@ bool WalletQmlModel::prepareTransactionInternal(std::optional<SecureString> pass
             return out;
         },
         [this, maximum_index, review_target_blocks, review_fee_rate,
-         custom_fee_enabled, prepared_custom_fee_rate,
-         prepared_selected_coins = std::move(prepared_selected_coins),
-         prepared = *vec_send](PrepareResult out) {
+         prepared_draft = std::move(prepared_draft)](PrepareResult out) mutable {
             setTransactionOperation(TransactionOperation::Idle);
             if (m_stopping) return;
             if (out.refresh_security) refreshSecurityState();
@@ -2837,27 +2894,7 @@ bool WalletQmlModel::prepareTransactionInternal(std::optional<SecureString> pass
             }
             // The form can be edited while the wallet prepares the payment.
             // Never show a review that mixes the two.
-            const auto current = m_send_recipients
-                ? BuildRecipients(*m_send_recipients, m_maximum_recipient)
-                : std::nullopt;
-            const int current_maximum = (m_send_recipients && m_maximum_recipient)
-                ? m_send_recipients->recipients().indexOf(m_maximum_recipient)
-                : -1;
-            const auto current_coins = m_coin_control.ListSelected();
-            const std::set<COutPoint> current_selected_coins(current_coins.begin(), current_coins.end());
-            const bool fee_unchanged = m_custom_fee_enabled == custom_fee_enabled
-                && (!custom_fee_enabled || m_custom_fee_rate == prepared_custom_fee_rate)
-                && (custom_fee_enabled || feeTargetBlocks() == review_target_blocks);
-            bool unchanged = current
-                && current_maximum == maximum_index
-                && current->size() == prepared.size()
-                && current_selected_coins == prepared_selected_coins
-                && fee_unchanged;
-            for (size_t i{0}; unchanged && i < prepared.size(); ++i) {
-                unchanged = (*current)[i].dest == prepared[i].dest
-                    && (static_cast<int>(i) == maximum_index || (*current)[i].nAmount == prepared[i].nAmount);
-            }
-            if (!unchanged) {
+            if (!matchesSendDraft(prepared_draft)) {
                 const QString err = tr("The payment was changed while it was being prepared. Review it again.");
                 setTransactionStatus(err);
                 Q_EMIT prepareTransactionFinished(false, false, err);
@@ -2886,11 +2923,13 @@ bool WalletQmlModel::prepareTransactionInternal(std::optional<SecureString> pass
                 m_current_transaction = nullptr;
                 m_current_transaction_raw_flow.clear();
                 m_current_transaction_can_send = false;
+                m_prepared_send_draft.reset();
                 const QString err = tr("Unable to match the prepared transaction's recipients.");
                 setTransactionStatus(err);
                 Q_EMIT prepareTransactionFinished(false, false, err);
                 return;
             }
+            m_prepared_send_draft = std::move(prepared_draft);
             m_current_transaction->setTransactionFee(out.fee);
             m_current_transaction->setReviewFeeDetails(review_target_blocks, review_fee_rate);
             if (maximum_index >= 0) {
@@ -3088,6 +3127,7 @@ bool WalletQmlModel::broadcastCurrentTransaction()
             guard->setTransactionOperation(TransactionOperation::Idle);
             if (guard->m_stopping) return;
             if (error != node::TransactionError::OK) {
+                guard->m_prepared_send_draft.reset();
                 guard->setTransactionStatus(error_message);
                 Q_EMIT guard->broadcastTransactionFinished(false, {}, error_message);
                 return;
@@ -3102,7 +3142,7 @@ bool WalletQmlModel::broadcastCurrentTransaction()
             guard->m_broadcast_tx.reset();
             guard->m_current_transaction_review_message.clear();
             guard->clearTransactionStatus();
-            guard->clearSelectedCoins();
+            guard->clearCompletedSendDraft();
             Q_EMIT guard->currentTransactionChanged();
             Q_EMIT guard->broadcastTransactionFinished(true, txid, {});
         });
@@ -3282,6 +3322,7 @@ bool WalletQmlModel::sendTransactionInternal(std::optional<SecureString> passphr
             if (m_stopping) return;
             if (out.refresh_security) refreshSecurityState();
             if (!out.ok || !out.signed_tx) {
+                if (!out.needs_unlock) m_prepared_send_draft.reset();
                 setTransactionStatus(out.error, out.needs_unlock);
                 Q_EMIT sendTransactionFinished(false, {}, out.needs_unlock, out.error);
                 return;
@@ -3300,7 +3341,7 @@ bool WalletQmlModel::sendTransactionInternal(std::optional<SecureString> passphr
                 m_current_transaction_source = CurrentTransactionSource::None;
             }
             clearTransactionStatus();
-            clearSelectedCoins();
+            clearCompletedSendDraft();
             Q_EMIT sendTransactionFinished(true, txid, false, {});
         },
         [this](std::exception_ptr) {
@@ -3612,6 +3653,7 @@ bool WalletQmlModel::importPsbtFromFile(const QString& path)
                 m_current_transaction->setTransactionFee(*out.fee);
             }
             m_current_transaction->setDisplayUnit(m_display_unit);
+            m_prepared_send_draft.reset();
             m_current_psbt = std::move(out.psbt);
             m_current_transaction_raw_flow = std::move(out.raw_flow);
             m_current_transaction_source = CurrentTransactionSource::ImportedPsbt;
@@ -3742,6 +3784,7 @@ void WalletQmlModel::discardCurrentTransaction()
     delete m_current_transaction;
     m_current_transaction = nullptr;
     m_current_psbt.reset();
+    m_prepared_send_draft.reset();
     m_current_transaction_raw_flow.clear();
     m_current_transaction_source = CurrentTransactionSource::None;
     m_current_transaction_can_send = false;
