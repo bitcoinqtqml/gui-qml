@@ -73,9 +73,9 @@ QDateTime StartOfNextExistingDay(QDate date)
 ActivityFilterProxyModel::ActivityFilterProxyModel(QObject* parent)
     : QSortFilterProxyModel(parent)
 {
+    // The source lists pending rows first, then the newest. Without a sort
+    // column this keeps its order.
     setDynamicSortFilter(true);
-    setSortCaseSensitivity(Qt::CaseInsensitive);
-    sort(0, Qt::DescendingOrder);
     // Translator changes send LanguageChange to the application object only.
     if (QCoreApplication::instance()) QCoreApplication::instance()->installEventFilter(this);
 
@@ -172,7 +172,9 @@ void ActivityFilterProxyModel::setSourceModel(QAbstractItemModel* source_model)
     QSortFilterProxyModel::setSourceModel(source_model);
     if (source_model) {
         m_source_connections << connect(source_model, &QAbstractItemModel::modelReset, this, &ActivityFilterProxyModel::updateAvailableMaxAmount);
-        m_source_connections << connect(source_model, &QAbstractItemModel::rowsInserted, this, &ActivityFilterProxyModel::updateAvailableMaxAmount);
+        m_source_connections << connect(source_model, &QAbstractItemModel::rowsInserted, this, [this](const QModelIndex&, int first, int last) {
+            setAvailableMaxAmount(std::max(m_available_max_amount, largestAmount(first, last)));
+        });
         m_source_connections << connect(source_model, &QAbstractItemModel::rowsRemoved, this, &ActivityFilterProxyModel::updateAvailableMaxAmount);
         m_source_connections << connect(source_model, &QAbstractItemModel::dataChanged, this,
             [this](const QModelIndex&, const QModelIndex&, const QList<int>& roles) {
@@ -180,10 +182,7 @@ void ActivityFilterProxyModel::setSourceModel(QAbstractItemModel* source_model)
                 // Notify views when source changes affect the proxy's derived
                 // section and date roles.
                 const auto changed = [&roles](int role) { return roles.isEmpty() || roles.contains(role); };
-                if (changed(TransactionActivityModel::TimestampRole) || changed(TransactionActivityModel::IsPendingRole)) {
-                    invalidate();
-                    if (rowCount()) Q_EMIT dataChanged(index(0, 0), index(rowCount() - 1, 0), {SectionKeyRole, SectionLabelRole, DateTimeLabelRole});
-                }
+                if (changed(TransactionActivityModel::TimestampRole) || changed(TransactionActivityModel::IsPendingRole)) refreshDateLabels();
             });
         m_source_connections << connect(source_model, &QObject::destroyed, this, [this] {
             m_available_max_amount = 0;
@@ -191,7 +190,6 @@ void ActivityFilterProxyModel::setSourceModel(QAbstractItemModel* source_model)
         });
     }
     updateAvailableMaxAmount();
-    sort(0, Qt::DescendingOrder);
     Q_EMIT countChanged();
 }
 
@@ -204,19 +202,12 @@ void ActivityFilterProxyModel::setSearchText(const QString& search_text)
 {
     if (m_search_text == search_text) return;
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-    beginFilterChange();
-#endif
-
     m_search_text = search_text;
-
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-    endFilterChange(QSortFilterProxyModel::Direction::Rows);
-#else
-    invalidateFilter();
-#endif
+    m_search = search_text.trimmed();
+    m_compact_search = m_search;
+    m_compact_search.removeIf([](QChar ch) { return ch.isSpace(); });
+    refilter();
     Q_EMIT searchTextChanged();
-    Q_EMIT countChanged();
 }
 
 ActivityFilterProxyModel::DateFilter ActivityFilterProxyModel::dateFilter() const
@@ -228,21 +219,11 @@ void ActivityFilterProxyModel::setDateFilter(DateFilter date_filter)
 {
     if (m_date_filter == date_filter) return;
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-    beginFilterChange();
-#endif
-
     m_date_filter = date_filter;
-    m_last_filter_date = currentDate();
-
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-    endFilterChange(QSortFilterProxyModel::Direction::Rows);
-#else
-    invalidateFilter();
-#endif
+    updateDateBounds();
+    refilter();
     scheduleMidnightRefresh();
     Q_EMIT dateFilterChanged();
-    Q_EMIT countChanged();
 }
 
 ActivityFilterProxyModel::TypeFilter ActivityFilterProxyModel::typeFilter() const
@@ -264,18 +245,10 @@ void ActivityFilterProxyModel::setTypeFilters(const QList<int>& types)
     std::sort(normalized.begin(), normalized.end());
     if (m_type_filters == normalized) return;
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-    beginFilterChange();
-#endif
     m_type_filters = normalized;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-    endFilterChange(QSortFilterProxyModel::Direction::Rows);
-#else
-    invalidateFilter();
-#endif
+    refilter();
     Q_EMIT typeFilterChanged();
     Q_EMIT typeFiltersChanged();
-    Q_EMIT countChanged();
 }
 
 int ActivityFilterProxyModel::displayUnit() const
@@ -315,34 +288,31 @@ bool ActivityFilterProxyModel::setAmountRange(qint64 minimum, qint64 maximum)
     const bool min_changed = m_min_amount != minimum;
     const bool max_changed = m_max_amount != maximum;
     if (!min_changed && !max_changed) return true;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-    beginFilterChange();
-#endif
     m_min_amount = minimum;
     m_max_amount = maximum;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-    endFilterChange(QSortFilterProxyModel::Direction::Rows);
-#else
-    invalidateFilter();
-#endif
+    refilter();
     if (min_changed) Q_EMIT minAmountChanged();
     if (max_changed) Q_EMIT maxAmountChanged();
-    Q_EMIT countChanged();
     return true;
+}
+
+CAmount ActivityFilterProxyModel::largestAmount(int first, int last) const
+{
+    CAmount largest{0};
+    for (int row = first; row <= last; ++row) {
+        largest = std::max(largest, CAmount(qAbs(sourceModel()->index(row, 0).data(TransactionActivityModel::NetAmountSatRole).toLongLong())));
+    }
+    return largest;
+}
+
+void ActivityFilterProxyModel::setAvailableMaxAmount(CAmount maximum)
+{
+    if (std::exchange(m_available_max_amount, maximum) != maximum) Q_EMIT availableMaxAmountChanged();
 }
 
 void ActivityFilterProxyModel::updateAvailableMaxAmount()
 {
-    CAmount maximum{0};
-    if (sourceModel()) {
-        for (int row = 0; row < sourceModel()->rowCount(); ++row) {
-            const auto index = sourceModel()->index(row, 0);
-            maximum = std::max(maximum, CAmount(qAbs(index.data(TransactionActivityModel::NetAmountSatRole).toLongLong())));
-        }
-    }
-    if (m_available_max_amount == maximum) return;
-    m_available_max_amount = maximum;
-    Q_EMIT availableMaxAmountChanged();
+    setAvailableMaxAmount(sourceModel() ? largestAmount(0, sourceModel()->rowCount() - 1) : 0);
 }
 
 QDate ActivityFilterProxyModel::rangeStart() const
@@ -368,24 +338,17 @@ bool ActivityFilterProxyModel::applyCustomRange(const QString& start_iso, const 
     const bool filter_changed = m_date_filter != CustomRange;
     if (!range_changed && !filter_changed) return true;
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-    beginFilterChange();
-#endif
     m_range_start = start;
     m_range_end = end;
     m_date_filter = CustomRange;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-    endFilterChange(QSortFilterProxyModel::Direction::Rows);
-#else
-    invalidateFilter();
-#endif
+    updateDateBounds();
+    refilter();
 
     // Both dates and the date filter move together, so the view refilters once
     // instead of passing through the intermediate half-applied ranges two
     // separate setters would have published.
     if (range_changed) Q_EMIT rangeChanged();
     if (filter_changed) Q_EMIT dateFilterChanged();
-    Q_EMIT countChanged();
     return true;
 }
 
@@ -397,7 +360,11 @@ int ActivityFilterProxyModel::count() const
 int ActivityFilterProxyModel::requestCount() const
 {
     int requests{0};
-    for (int row = 0; row < rowCount(); ++row) requests += index(row, 0).data(TransactionActivityModel::IsPendingRequestRole).toBool();
+    for (int row = 0; row < rowCount(); ++row) {
+        const auto item = index(row, 0);
+        if (!item.data(TransactionActivityModel::IsPendingRole).toBool()) break; // all pending rows come first
+        requests += item.data(TransactionActivityModel::IsPendingRequestRole).toBool();
+    }
     return requests;
 }
 
@@ -418,8 +385,8 @@ CAmount ActivityFilterProxyModel::pendingBalanceSat() const
     CAmount total{0};
     for (int row = 0; row < rowCount(); ++row) {
         const auto item = index(row, 0);
-        if (item.data(TransactionActivityModel::IsPendingRole).toBool()
-            && !item.data(TransactionActivityModel::IsPendingRequestRole).toBool()) {
+        if (!item.data(TransactionActivityModel::IsPendingRole).toBool()) break; // all pending rows come first
+        if (!item.data(TransactionActivityModel::IsPendingRequestRole).toBool()) {
             total += item.data(TransactionActivityModel::NetAmountSatRole).toLongLong();
         }
     }
@@ -453,10 +420,7 @@ bool ActivityFilterProxyModel::typeMatches(const QModelIndex& source_index, Type
     case Sent: {
         if (type == TransactionActivityModel::Mined) return false;
         const int direction = filter == Received ? TransactionActivityModel::ReceiveAction : TransactionActivityModel::SendAction;
-        for (const auto& action : source_index.data(TransactionActivityModel::ActionsRole).toList()) {
-            if (action.toMap().value("direction").toInt() == direction) return true;
-        }
-        return false;
+        return source_index.data(TransactionActivityModel::ActionDirectionsRole).toInt() & (1 << direction);
     }
     default: return false;
     }
@@ -465,6 +429,7 @@ bool ActivityFilterProxyModel::typeMatches(const QModelIndex& source_index, Type
 bool ActivityFilterProxyModel::filterAcceptsRow(int source_row, const QModelIndex& source_parent) const
 {
     if (!sourceModel()) return false;
+    if (m_date_filter == DateAll && m_type_filters.isEmpty() && m_min_amount < 0 && m_max_amount < 0 && m_search.isEmpty()) return true;
 
     const QModelIndex source_index = sourceModel()->index(source_row, 0, source_parent);
     if (!source_index.isValid()) return false;
@@ -485,40 +450,10 @@ bool ActivityFilterProxyModel::filterAcceptsRow(int source_row, const QModelInde
     const auto amount = qAbs(source_index.data(TransactionActivityModel::NetAmountSatRole).toLongLong());
     if ((m_min_amount >= 0 && amount < m_min_amount) || (m_max_amount >= 0 && amount > m_max_amount)) return false;
 
-    const QString search = m_search_text.trimmed();
-    if (!search.isEmpty()) {
-        QString compact = search;
-        compact.removeIf([](QChar ch) { return ch.isSpace(); });
-        const auto matches_term = [&](const QString& field) {
-            return field.contains(search, Qt::CaseInsensitive)
-                || (!compact.isEmpty() && compact != search && field.contains(compact, Qt::CaseInsensitive));
-        };
-        const QString address = source_index.data(TransactionActivityModel::AddressRole).toString();
-        const QString label = source_index.data(TransactionActivityModel::LabelRole).toString();
-        const QString txid = source_index.data(TransactionActivityModel::TxidRole).toString();
-        const QString children = source_index.data(TransactionActivityModel::SearchTextRole).toString();
-        if (!matches_term(children) &&
-            !matches_term(address) &&
-            !matches_term(label) &&
-            !matches_term(txid)) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-bool ActivityFilterProxyModel::lessThan(const QModelIndex& left_index, const QModelIndex& right_index) const
-{
-    const bool left_pending = left_index.data(TransactionActivityModel::IsPendingRole).toBool();
-    const bool right_pending = right_index.data(TransactionActivityModel::IsPendingRole).toBool();
-    if (left_pending != right_pending) return !left_pending;
-    const qint64 left_timestamp = sourceModel()->data(left_index, TransactionActivityModel::TimestampRole).toLongLong();
-    const qint64 right_timestamp = sourceModel()->data(right_index, TransactionActivityModel::TimestampRole).toLongLong();
-    if (left_timestamp == right_timestamp) {
-        return left_index.data(TransactionActivityModel::IdRole).toString() < right_index.data(TransactionActivityModel::IdRole).toString();
-    }
-    return left_timestamp < right_timestamp;
+    if (m_search.isEmpty()) return true;
+    const QString text = source_index.data(TransactionActivityModel::SearchTextRole).toString();
+    return text.contains(m_search, Qt::CaseInsensitive)
+        || (m_compact_search != m_search && text.contains(m_compact_search, Qt::CaseInsensitive));
 }
 
 QDate ActivityFilterProxyModel::currentDate() const
@@ -548,66 +483,53 @@ void ActivityFilterProxyModel::refreshRelativeDateFilter()
     if (!relative) return;
     const QDate today = currentDate();
     if (today != m_last_filter_date) {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-        beginFilterChange();
-#endif
-        m_last_filter_date = today;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-        endFilterChange(QSortFilterProxyModel::Direction::Rows);
-#else
-        invalidateFilter();
-#endif
-        Q_EMIT countChanged();
+        updateDateBounds();
+        refilter();
     }
     scheduleMidnightRefresh();
 }
 
-bool ActivityFilterProxyModel::dateMatches(qint64 timestamp) const
+void ActivityFilterProxyModel::updateDateBounds()
 {
-    if (m_date_filter == DateAll) return true;
-    if (timestamp <= 0) return false;
-
-    const QDate current_date = currentDate();
-    QDate start_date;
-    QDate end_date;
+    const QDate today = m_last_filter_date = currentDate();
+    QDate first, end;
     switch (m_date_filter) {
+    case DateAll: break;
     case Today:
-        start_date = current_date;
-        end_date = current_date.addDays(1);
+        first = today;
+        end = today.addDays(1);
         break;
     case ThisWeek:
-        start_date = current_date.addDays(-(current_date.dayOfWeek() - 1));
-        end_date = start_date.addDays(7);
+        first = today.addDays(-(today.dayOfWeek() - 1));
+        end = first.addDays(7);
         break;
     case ThisMonth:
-        start_date = QDate(current_date.year(), current_date.month(), 1);
-        end_date = start_date.addMonths(1);
+        first = QDate(today.year(), today.month(), 1);
+        end = first.addMonths(1);
         break;
     case ThisYear:
-        start_date = QDate(current_date.year(), 1, 1);
-        end_date = start_date.addYears(1);
+        first = QDate(today.year(), 1, 1);
+        end = first.addYears(1);
         break;
-    case CustomRange: {
-        const QDateTime row_time = QDateTime::fromSecsSinceEpoch(timestamp);
-        if (m_range_start.isValid()) {
-            const QDateTime lower = StartOfFirstExistingDay(m_range_start);
-            if (lower.isValid() && row_time < lower) return false;
-        }
-        // The end date is inclusive; step past any skipped local civil day.
-        if (m_range_end.isValid()) {
-            const QDateTime upper = StartOfNextExistingDay(m_range_end);
-            if (upper.isValid() && row_time >= upper) return false;
-        }
-        return true;
+    case CustomRange: // its last day is included
+        first = m_range_start;
+        end = m_range_end.addDays(1);
+        break;
     }
-    case DateAll:
-        return true;
-    }
+    m_from = first.isValid() ? StartOfFirstExistingDay(first).toSecsSinceEpoch() : 0;
+    m_until = end.isValid() ? StartOfFirstExistingDay(end).toSecsSinceEpoch() : 0;
+}
 
-    const QDateTime start_of_range = StartOfFirstExistingDay(start_date);
-    const QDateTime end_of_range = StartOfFirstExistingDay(end_date);
-    const QDateTime row_time = QDateTime::fromSecsSinceEpoch(timestamp);
-    return row_time >= start_of_range && row_time < end_of_range;
+bool ActivityFilterProxyModel::dateMatches(qint64 timestamp) const
+{
+    return m_date_filter == DateAll || (timestamp > 0 && timestamp >= m_from && timestamp < m_until);
+}
+
+void ActivityFilterProxyModel::refilter()
+{
+    // One change for the views. invalidateFilter() announces each run of rows
+    // it hides, which is thousands of changes in a long history.
+    invalidate();
 }
 
 struct ActivityFilterProxyModel::CsvRow {

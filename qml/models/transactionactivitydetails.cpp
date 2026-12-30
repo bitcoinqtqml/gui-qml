@@ -156,7 +156,6 @@ void TransactionActivityDetails::resetTarget(bool clear_displayed)
     m_resolved_raw_transaction.clear();
     m_resolved_row_preview.clear();
     m_resolved_flow.clear();
-    m_resolved_labels.clear();
     if (clear_displayed) {
         Data empty;
         empty.txid = m_txid;
@@ -230,7 +229,7 @@ void TransactionActivityDetails::refreshFromSource(bool request_resolve, bool de
     }
     const QVariantMap& base_flow = m_flow_resolved ? m_resolved_flow : preview_flow;
     Data next = src->buildDetailData(
-        m_txid, row_data, base_flow, m_resolved_labels,
+        m_txid, row_data, base_flow,
         m_flow_resolved, m_resolved_raw_transaction, m_resolved_can_bump);
     next.txid = m_txid;
     next.details_loading = m_details_loading;
@@ -286,7 +285,6 @@ void TransactionActivityDetails::applyResolved(
         m_resolved_flow.clear();
         m_resolved_raw_transaction.clear();
         m_resolved_row_preview.clear();
-        m_resolved_labels.clear();
         m_resolved_can_bump = false;
     } else {
         m_resolved_missing = false;
@@ -296,7 +294,6 @@ void TransactionActivityDetails::applyResolved(
             m_resolve_stale = false;
             m_resolved_flow = resolved.flow;
             m_resolved_raw_transaction = resolved.raw_transaction;
-            m_resolved_labels = resolved.labels;
             m_resolved_can_bump = resolved.can_bump;
         }
     }
@@ -322,7 +319,7 @@ void TransactionActivityDetails::applyResolved(
     const bool removed_from_source = m_seen_in_source && !has_row;
     const QVariantMap& base_flow = m_flow_resolved ? m_resolved_flow : preview_flow;
     Data next = src->buildDetailData(
-        m_txid, row_data, base_flow, m_resolved_labels,
+        m_txid, row_data, base_flow,
         m_flow_resolved, m_resolved_raw_transaction, m_resolved_can_bump);
     next.txid = m_txid;
     next.details_loading = m_details_loading;

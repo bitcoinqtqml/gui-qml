@@ -3630,8 +3630,9 @@ void WalletQmlModelTests::openingRequestRemainsResponsiveDuringLargeHistoryScan(
     timer.restart();
     QVERIFY(UpdatePaymentRequestAndWait(model, QStringLiteral("1"), 0, {}, {}, QStringLiteral("Private note")));
     QVERIFY2(timer.elapsed() < 250, "Editing a saved request blocked on wallet history");
-    // Requests, Receive and Addresses share the one read.
+    // Requests, Receive, Addresses and Activity all share the one read.
     model.receiveAddress()->setActive(true);
+    QTRY_COMPARE(model.transactionActivityModel()->rowCount(), HISTORY_SIZE);
     QTRY_VERIFY(!model.receivingAddress()->address().isEmpty());
     QCOMPARE(history_reads.load(), 1);
 }

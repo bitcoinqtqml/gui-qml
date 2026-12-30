@@ -141,12 +141,14 @@ Q_SIGNALS:
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
     bool filterAcceptsRow(int source_row, const QModelIndex& source_parent) const override;
-    bool lessThan(const QModelIndex& left_index, const QModelIndex& right_index) const override;
     virtual QDate currentDate() const;
     void refreshRelativeDateFilter();
 
 private:
     bool typeMatches(const QModelIndex& source_index, TypeFilter type) const;
+    void refilter();
+    CAmount largestAmount(int first, int last) const;
+    void setAvailableMaxAmount(CAmount maximum);
     void updateAvailableMaxAmount();
     void invalidatePendingBalance();
     void refreshDateLabels();
@@ -156,9 +158,11 @@ private:
     static bool writeCsv(const QString& path, int display_unit, const QList<CsvRow>& rows);
     std::optional<execution::AsyncTask> m_export_task;
     void scheduleMidnightRefresh();
+    void updateDateBounds();
     bool dateMatches(qint64 timestamp) const;
 
     QString m_search_text;
+    QString m_search, m_compact_search; // trimmed, and without spaces
     DateFilter m_date_filter{DateAll};
     QList<int> m_type_filters;
     int m_display_unit{0};
@@ -170,6 +174,7 @@ private:
     QDate m_range_start;
     QDate m_range_end;
     QDate m_last_filter_date;
+    qint64 m_from{0}, m_until{0}; // what the date filter lets through, in seconds
     QTimer m_midnight_timer;
     GroupBy m_group_by{Month};
 };
