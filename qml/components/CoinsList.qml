@@ -191,7 +191,6 @@ ColumnLayout {
             required property bool groupFirst
             required property bool groupLast
             property int surfaceLevel: root.selectionMode ? 1 : 0
-            property bool suppressNextRowClick: false
             objectName: "coinSelectionItem_" + index
             readonly property bool marked: root.selectionMode ? selected : root.markedIds.indexOf(coinId) >= 0
             width: list.width
@@ -200,13 +199,7 @@ ColumnLayout {
                     ? (label.length > 0 ? 72 : 52) : (label.length > 0 ? 92 : 72))
             height: implicitHeight
             leftPadding: Theme.space.cardInset; rightPadding: Theme.space.cardInset
-            onClicked: {
-                if (suppressNextRowClick) {
-                    suppressNextRowClick = false
-                    return
-                }
-                root.toggleRow(index, coinId, locked, marked)
-            }
+            onClicked: root.toggleRow(index, coinId, locked, marked)
             MouseArea {
                 anchors.fill: parent
                 z: 2
@@ -268,11 +261,9 @@ ColumnLayout {
                         Accessible.name: coinRow.Accessible.name
                         Behavior on x { enabled: !Theme.motion.reduced; NumberAnimation { duration: Theme.motion.moderate; easing.type: Theme.motion.easing.move } }
                         Behavior on opacity { enabled: Theme.motion.animated; NumberAnimation { duration: Theme.motion.normal; easing.type: Theme.motion.easing.enter } }
-                        onClicked: {
-                            coinRow.suppressNextRowClick = true
-                            root.toggleRow(coinRow.index, coinRow.coinId, coinRow.locked, coinRow.marked)
-                            Qt.callLater(function() { if (coinRow) coinRow.suppressNextRowClick = false })
-                        }
+                        // CheckBox accepts pointer and Space events directly, so clicks
+                        // here never bubble to the enclosing ItemDelegate.
+                        onClicked: root.toggleRow(coinRow.index, coinRow.coinId, coinRow.locked, coinRow.marked)
                     }
                 }
                 ColumnLayout {
