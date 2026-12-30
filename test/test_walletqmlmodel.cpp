@@ -7558,6 +7558,92 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{3'500});
     QCOMPARE(model.listSelectedCoins().size(), size_t{1});
 
+    // 9. Importing a finalized, externally funded PSBT with an authenticated fee and an output
+    //    above the loaded wallet's balance still captures draft identity independently of balance
+    //    validation and clears the paid recipient on broadcast completion.
+    QString external_large_psbt_path;
+    make_psbt_file(external_large_psbt_path, QStringLiteral("external_large.psbt"), 25 * COIN, 3, /*sign_complete=*/true);
+    QVERIFY(!external_large_psbt_path.isEmpty());
+    QCOMPARE(model.balanceSatoshi(), 10 * COIN);
+    imported.clear();
+    QVERIFY(model.importPsbtFromFile(external_large_psbt_path));
+    executor.drainWithGui();
+    QCOMPARE(imported.count(), 1);
+    QVERIFY(model.currentTransactionCanBroadcast());
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), 25 * COIN);
+    QVERIFY(!model.sendRecipientList()->currentRecipient()->isValid());
+
+    node.broadcast_transaction_fn = [](CTransactionRef, CAmount, CFeeRate, std::string&) { return node::TransactionError::OK; };
+    broadcast.clear();
+    QVERIFY(model.broadcastCurrentTransaction());
+    executor.drainWithGui();
+    QCOMPARE(broadcast.count(), 1);
+    QVERIFY(broadcast.last().at(0).toBool());
+    QVERIFY(model.sendRecipientList()->currentRecipient()->address()->address().isEmpty());
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{0});
+    QCOMPARE(model.listSelectedCoins().size(), size_t{1});
+
+    model.discardCurrentTransaction();
+    QVERIFY(model.sendRecipientList()->currentRecipient()->address()->address().isEmpty());
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{0});
+    QCOMPARE(model.listSelectedCoins().size(), size_t{1});
+
+    // 10. Editing the draft after importing an above-balance PSBT preserves the genuinely newer edit.
+    imported.clear();
+    QVERIFY(model.importPsbtFromFile(external_large_psbt_path));
+    executor.drainWithGui();
+    QCOMPARE(imported.count(), 1);
+    QVERIFY(model.currentTransactionCanBroadcast());
+    model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(30 * COIN);
+    QVERIFY(!model.sendRecipientList()->currentRecipient()->isValid());
+
+    broadcast.clear();
+    QVERIFY(model.broadcastCurrentTransaction());
+    executor.drainWithGui();
+    QCOMPARE(broadcast.count(), 1);
+    QVERIFY(broadcast.last().at(0).toBool());
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), 30 * COIN);
+    QCOMPARE(model.listSelectedCoins().size(), size_t{1});
+
+    model.discardCurrentTransaction();
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->address()->address(), VALID_REGTEST_ADDRESS);
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), 30 * COIN);
+    QCOMPARE(model.listSelectedCoins().size(), size_t{1});
+
+    // 11. A balance drop between capture and send completion still clears the unchanged sent draft.
+    wallet->get_wallet_tx_details_fn = [](const Txid&, interfaces::WalletTxStatus& status, bool& in_mempool) {
+        status.depth_in_main_chain = 0;
+        in_mempool = true;
+        interfaces::WalletTx wtx;
+        wtx.tx = MakeTransactionRef(CMutableTransaction{});
+        return wtx;
+    };
+    SetValidRecipient(model, VALID_REGTEST_ADDRESS);
+    model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(10'000);
+    QVERIFY(model.sendRecipientList()->currentRecipient()->isValid());
+    prepared.clear();
+    QVERIFY(model.prepareTransaction());
+    executor.drainWithGui();
+    QCOMPARE(prepared.count(), 1);
+    QVERIFY(prepared.last().at(0).toBool());
+
+    wallet->get_balance_fn = [] { return CAmount{5'000}; };
+    Q_EMIT model.walletSession()->statusChanged();
+    executor.drainWithGui();
+    QCOMPARE(model.balanceSatoshi(), CAmount{5'000});
+    QVERIFY(!model.sendRecipientList()->currentRecipient()->isValid());
+
+    sent.clear();
+    QVERIFY(model.sendTransaction());
+    executor.drainWithGui();
+    QCOMPARE(sent.count(), 1);
+    QVERIFY(sent.last().at(0).toBool());
+    QVERIFY(model.sendRecipientList()->currentRecipient()->address()->address().isEmpty());
+    QCOMPARE(model.sendRecipientList()->currentRecipient()->amount()->satoshi(), CAmount{0});
+    QVERIFY(model.listSelectedCoins().empty());
+
     model.beginShutdown();
     executor.drainWithGui();
 }

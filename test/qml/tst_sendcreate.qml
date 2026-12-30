@@ -1845,8 +1845,9 @@ TestCase {
 
     function test_imported_psbt_send_and_broadcast_clear_paid_recipient_on_done_data() {
         return [
-            { tag: "walletCanSign", result: WalletQmlModel.WalletCanSign },
-            { tag: "walletCannotSign", result: WalletQmlModel.WalletCannotSign },
+            { tag: "walletCanSign", result: WalletQmlModel.WalletCanSign, amount: 1500 },
+            { tag: "walletCannotSign", result: WalletQmlModel.WalletCannotSign, amount: 1500 },
+            { tag: "exceedsLoadedWalletBalance", result: WalletQmlModel.WalletCannotSign, amount: 2500000000 },
         ]
     }
 
@@ -1866,12 +1867,15 @@ TestCase {
             testCoinsListModel.toggleCoinSelection(0)
             compare(testCoinsListModel.selectedCoinsCount, 1)
 
+            if (data.tag === "exceedsLoadedWalletBalance") {
+                verify(data.amount > testWalletModel.balanceSatoshi)
+            }
             page.startPsbtImport(testWalletModel, "file:///tmp/test.psbt")
             compare(testWalletModel.transactionOperation, WalletQmlModel.ImportingPsbt)
-            testWalletModel.completePsbtImportForTest(data.result, "bcrt1qimportedpaid", 1500)
+            testWalletModel.completePsbtImportForTest(data.result, "bcrt1qimportedpaid", data.amount)
             tryCompare(popup, "opened", true)
             compare(page.recipient.address.address, "bcrt1qimportedpaid")
-            compare(page.recipient.amount.satoshi, 1500)
+            compare(page.recipient.amount.satoshi, data.amount)
             compare(page.manualCoinSelection, true)
             compare(testCoinsListModel.selectedCoinsCount, 1)
 

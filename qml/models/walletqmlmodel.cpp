@@ -618,6 +618,31 @@ std::optional<SendFeePreview> EstimateCustomPreviewFee(interfaces::Wallet& walle
     return std::nullopt;
 }
 
+std::optional<std::vector<wallet::CRecipient>> CaptureDraftRecipients(const SendRecipientsListModel& recipients)
+{
+    std::vector<wallet::CRecipient> vec_send;
+    vec_send.reserve(recipients.recipients().size());
+
+    for (const auto* recipient : recipients.recipients()) {
+        if (recipient == nullptr) {
+            return std::nullopt;
+        }
+
+        const CTxDestination destination = DecodeDestination(recipient->address()->address().toStdString());
+        if (!IsValidDestination(destination)) {
+            return std::nullopt;
+        }
+
+        vec_send.push_back({destination, recipient->cAmount(), false});
+    }
+
+    if (vec_send.empty()) {
+        return std::nullopt;
+    }
+
+    return vec_send;
+}
+
 std::optional<std::vector<wallet::CRecipient>> BuildRecipients(const SendRecipientsListModel& recipients, const SendRecipient* maximum_recipient = nullptr)
 {
     std::vector<wallet::CRecipient> vec_send;
@@ -1124,7 +1149,7 @@ void WalletQmlModel::setTransactionOperation(TransactionOperation operation)
 std::optional<WalletQmlModel::PreparedSendDraft> WalletQmlModel::captureSendDraft(bool from_imported_psbt) const
 {
     if (!m_send_recipients) return std::nullopt;
-    const auto recipients = BuildRecipients(*m_send_recipients, m_maximum_recipient);
+    const auto recipients = CaptureDraftRecipients(*m_send_recipients);
     if (!recipients.has_value()) return std::nullopt;
     const auto selected_coins = m_coin_control.ListSelected();
     return PreparedSendDraft{
