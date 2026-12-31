@@ -103,6 +103,7 @@ public:
     bool signerPathValidationPending() const { return m_signer_validation_pending; }
     QString signerPathError() const { return m_signer_validation_error; }
     Q_INVOKABLE void requestExternalSignerPathValidation(const QString& path);
+    void closeAdmission();
     void beginShutdown();
 
     int dbcacheSizeMiB() const { return m_dbcache_size_mib; }
@@ -263,6 +264,7 @@ private:
     quint64 m_command_revision{0};
     quint64 m_preference_revision{0};
     bool m_stopping{false};
+    bool m_shutdown_drain_started{false};
     bool m_validation_pending{false};
     bool m_signer_validation_pending{false};
     QString m_error;

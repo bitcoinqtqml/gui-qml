@@ -116,13 +116,20 @@ OptionsQmlModel::~OptionsQmlModel()
     m_datadir_task.stop();
 }
 
-void OptionsQmlModel::beginShutdown()
+void OptionsQmlModel::closeAdmission()
 {
     if (m_stopping) return;
     m_stopping = true;
     m_signer_task.stop();
     m_datadir_task.stop();
     refreshCoreSettingStatuses();
+}
+
+void OptionsQmlModel::beginShutdown()
+{
+    closeAdmission();
+    if (m_shutdown_drain_started) return;
+    m_shutdown_drain_started = true;
     const bool posted = m_preferences.strand().post([alive = m_alive] {
         guithread::PostToGui([alive] {
             if (auto* self = alive->load(std::memory_order_acquire)) {

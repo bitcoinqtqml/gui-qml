@@ -208,29 +208,27 @@ AppMode SetupAppMode()
     return AppMode(mode, WalletEnabledFromArgs());
 }
 
-void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipboard, UrlOpener& url_opener, BitcoinUriModel& bitcoin_uri_model, GlobalPreferences& global_preferences);
-
 bool InitErrorMessageBox(
     const bilingual_str& message,
     QmlQuitHandler& quit_handler,
     const std::function<void(QQmlApplicationEngine&)>& engine_created)
 {
     qCritical().noquote() << QString::fromStdString(message.original);
-    static AppMode error_app_mode = SetupAppMode();
-    static BuildInfo error_build_info;
-    static Clipboard error_clipboard;
-    static UrlOpener error_url_opener;
-    static BitcoinUriModel error_bitcoin_uri_model;
-    static GlobalPreferences error_preferences;
-    RegisterQmlTypes(error_app_mode, error_build_info, error_clipboard, error_url_opener, error_bitcoin_uri_model, error_preferences);
+    AppMode error_app_mode = SetupAppMode();
+    GlobalPreferences error_preferences;
+    RegisterQmlTypesOnce();
 
+    // Declared after the local models so reverse destruction tears down the
+    // engine while every referenced model is still alive.
     const auto engine = CreateInitErrorEngine();
+    engine->rootContext()->setContextProperty(QStringLiteral("appMode"), &error_app_mode);
+    engine->rootContext()->setContextProperty(QStringLiteral("globalPreferences"), &error_preferences);
     engine_created(*engine);
 
     engine->rootContext()->setContextProperty("message", QString::fromStdString(message.translated));
     engine->load(QUrl(QStringLiteral("qrc:///qml/pages/initerrormessage.qml")));
     if (engine->rootObjects().isEmpty()) {
-        return EXIT_FAILURE;
+        return false;
     }
     auto* window = qobject_cast<QQuickWindow*>(engine->rootObjects().first());
     if (window) ExecStartupDialog(*engine, *window, quit_handler);
@@ -333,55 +331,48 @@ QString StartupMotionMode()
     return SystemPrefersReducedMotion() ? QStringLiteral("reduced") : QStringLiteral("full");
 }
 
-void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipboard, UrlOpener& url_opener, BitcoinUriModel& bitcoin_uri_model, GlobalPreferences& global_preferences)
+template <typename T>
+T* ContextSingleton(QQmlEngine* qml_engine, const char* name)
+{
+    if (!qml_engine) return nullptr;
+    auto* instance = qml_engine->rootContext()->contextProperty(QString::fromLatin1(name)).value<T*>();
+    if (instance) QQmlEngine::setObjectOwnership(instance, QQmlEngine::CppOwnership);
+    return instance;
+}
+
+} // namespace
+
+void RegisterQmlTypesOnce()
 {
     static bool registered{false};
-    static AppMode* app_mode_instance{nullptr};
-    static BuildInfo* build_info_instance{nullptr};
-    static Clipboard* clipboard_instance{nullptr};
-    static UrlOpener* url_opener_instance{nullptr};
-    static BitcoinUriModel* bitcoin_uri_model_instance{nullptr};
-    static GlobalPreferences* global_preferences_instance{nullptr};
     if (registered) return;
-    app_mode_instance = &app_mode;
-    build_info_instance = &build_info;
-    clipboard_instance = &clipboard;
-    url_opener_instance = &url_opener;
-    bitcoin_uri_model_instance = &bitcoin_uri_model;
-    global_preferences_instance = &global_preferences;
 
     qmlRegisterSingletonType<ApplicationModels>("org.bitcoincore.qt", 1, 0, "ApplicationModels",
         [](QQmlEngine* qml_engine, QJSEngine*) -> QObject* { return new ApplicationModels(qml_engine); });
-    qmlRegisterSingletonType<AppMode>("org.bitcoincore.qt", 1, 0, "AppMode", [](QQmlEngine*, QJSEngine*) -> QObject* {
-        QQmlEngine::setObjectOwnership(app_mode_instance, QQmlEngine::CppOwnership);
-        return app_mode_instance;
+    qmlRegisterSingletonType<AppMode>("org.bitcoincore.qt", 1, 0, "AppMode", [](QQmlEngine* qml_engine, QJSEngine*) -> QObject* {
+        return ContextSingleton<AppMode>(qml_engine, "appMode");
     });
     qmlRegisterSingletonType<BuildInfo>("org.bitcoincore.qt", 1, 0, "BuildInfo", [](QQmlEngine*, QJSEngine*) -> QObject* {
-        QQmlEngine::setObjectOwnership(build_info_instance, QQmlEngine::CppOwnership);
-        return build_info_instance;
+        return new BuildInfo;
     });
     qmlRegisterSingletonType<DateLocale>("org.bitcoincore.qt", 1, 0, "DateLocale", [](QQmlEngine*, QJSEngine*) -> QObject* {
         return new DateLocale;
     });
     qmlRegisterSingletonType<Clipboard>("org.bitcoincore.qt", 1, 0, "Clipboard", [](QQmlEngine*, QJSEngine*) -> QObject* {
-        QQmlEngine::setObjectOwnership(clipboard_instance, QQmlEngine::CppOwnership);
-        return clipboard_instance;
+        return new Clipboard;
     });
     qmlRegisterSingletonType<UrlOpener>("org.bitcoincore.qt", 1, 0, "UrlOpener", [](QQmlEngine*, QJSEngine*) -> QObject* {
-        QQmlEngine::setObjectOwnership(url_opener_instance, QQmlEngine::CppOwnership);
-        return url_opener_instance;
+        return new UrlOpener;
     });
     qmlRegisterUncreatableType<BitcoinUriFileImport>("org.bitcoincore.qt", 1, 0, "BitcoinUriFileImport", "Created by BitcoinUri");
-    qmlRegisterSingletonType<BitcoinUriModel>("org.bitcoincore.qt", 1, 0, "BitcoinUri", [](QQmlEngine*, QJSEngine*) -> QObject* {
-        QQmlEngine::setObjectOwnership(bitcoin_uri_model_instance, QQmlEngine::CppOwnership);
-        return bitcoin_uri_model_instance;
+    qmlRegisterSingletonType<BitcoinUriModel>("org.bitcoincore.qt", 1, 0, "BitcoinUri", [](QQmlEngine* qml_engine, QJSEngine*) -> QObject* {
+        return ContextSingleton<BitcoinUriModel>(qml_engine, "bitcoinUriModel");
     });
     qmlRegisterSingletonType<FilePaths>("org.bitcoincore.qt", 1, 0, "FilePaths", [](QQmlEngine*, QJSEngine*) -> QObject* {
         return new FilePaths{};
     });
-    qmlRegisterSingletonType<GlobalPreferences>("org.bitcoincore.qt", 1, 0, "GlobalPreferences", [](QQmlEngine*, QJSEngine*) -> QObject* {
-        QQmlEngine::setObjectOwnership(global_preferences_instance, QQmlEngine::CppOwnership);
-        return global_preferences_instance;
+    qmlRegisterSingletonType<GlobalPreferences>("org.bitcoincore.qt", 1, 0, "GlobalPreferences", [](QQmlEngine* qml_engine, QJSEngine*) -> QObject* {
+        return ContextSingleton<GlobalPreferences>(qml_engine, "globalPreferences");
     });
     qmlRegisterSingletonType<MotionPreference>("org.bitcoincore.qt", 1, 0, "MotionPreference", [](QQmlEngine*, QJSEngine*) -> QObject* {
         return new MotionPreference(StartupMotionMode());
@@ -391,7 +382,11 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
     });
     qmlRegisterType<QmlFileDialog>("org.bitcoincore.qt", 1, 0, "AppFileDialog");
     qmlRegisterType<IntegerInputValidator>("org.bitcoincore.qt", 1, 0, "IntegerInputValidator");
-    qmlRegisterSingletonInstance<LocaleFormat>("org.bitcoincore.qt", 1, 0, "LocaleFormat", &LocaleFormat::instance());
+    qmlRegisterSingletonType<LocaleFormat>("org.bitcoincore.qt", 1, 0, "LocaleFormat", [](QQmlEngine* qml_engine, QJSEngine*) -> QObject* {
+        auto* proxy = LocaleFormat::createEngineProxy(qml_engine);
+        QQmlEngine::setObjectOwnership(proxy, QQmlEngine::CppOwnership);
+        return proxy;
+    });
     qmlRegisterType<BlockClockDial>("org.bitcoincore.qt", 1, 0, "BlockClockDial");
     qmlRegisterType<LineGraph>("org.bitcoincore.qt", 1, 0, "LineGraph");
     qmlRegisterType<DescriptorHighlighter>("org.bitcoincore.qt", 1, 0, "DescriptorHighlighter");
@@ -436,6 +431,8 @@ void RegisterQmlTypes(AppMode& app_mode, BuildInfo& build_info, Clipboard& clipb
 
     registered = true;
 }
+
+namespace {
 
 enum class PreInitOnboardingStatus {
     NOT_SHOWN,
@@ -765,14 +762,18 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     LoadBundledFonts();
 
     AppMode app_mode = SetupAppMode();
-    BuildInfo build_info;
-    Clipboard clipboard;
     UrlOpener url_opener;
     BitcoinUriModel bitcoin_uri_model{thread_pool};
     PreferencesStore global_store{thread_pool, QStringLiteral(QAPP_APP_NAME_DEFAULT "-global"),
                                   bootstrap_gui_settings.organization_name, bootstrap_gui_settings.format, bootstrap_gui_settings.scope};
     GlobalPreferences global_preferences;
-    RegisterQmlTypes(app_mode, build_info, clipboard, url_opener, bitcoin_uri_model, global_preferences);
+    RegisterQmlTypesOnce();
+    const auto attach_app_engine = [this, &app_mode, &bitcoin_uri_model, &global_preferences](QQmlApplicationEngine& engine) {
+        engine.rootContext()->setContextProperty(QStringLiteral("appMode"), &app_mode);
+        engine.rootContext()->setContextProperty(QStringLiteral("bitcoinUriModel"), &bitcoin_uri_model);
+        engine.rootContext()->setContextProperty(QStringLiteral("globalPreferences"), &global_preferences);
+        qmlEngineCreated(engine);
+    };
 
     PaymentUriHandler payment_uri_handler;
     payment_uri_handler.queueRequests(payment_uri_args);
@@ -812,7 +813,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     PreInitOnboardingContext pre_init_onboarding_context;
     const PreInitOnboardingStatus pre_init_onboarding_status{
         RunPreInitOnboarding(thread_pool, pre_init_onboarding_context, command_line_args, init->canListenIpc(), quit_handler,
-                            [this](QQmlApplicationEngine& engine) { qmlEngineCreated(engine); },
+                            attach_app_engine,
                             [this](QQmlApplicationEngine& engine) { onboardingCreated(engine); })
     };
     switch (pre_init_onboarding_status) {
@@ -1001,7 +1002,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         payment_uri_server.stopAccepting();
         // Stop settings persistence before disabling windows so focus loss on
         // an edited field during quit does not commit an unconfirmed draft.
-        if (options_model_ptr) options_model_ptr->beginShutdown();
+        if (options_model_ptr) options_model_ptr->closeAdmission();
         for (auto* window : QGuiApplication::allWindows()) {
             if (auto* quick_window = qobject_cast<QQuickWindow*>(window)) quick_window->contentItem()->setEnabled(false);
         }
@@ -1081,7 +1082,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     QScopedPointer<const NetworkStyle> network_style{NetworkStyle::instantiate(Params().GetChainType())};
     assert(!network_style.isNull());
     auto engine = CreateMainEngine(network_style.data());
-    qmlEngineCreated(*engine);
+    attach_app_engine(*engine);
 
     engine->rootContext()->setContextProperty("networkTrafficTower", &network_traffic_tower);
     engine->rootContext()->setContextProperty("networkStatusModel", &network_status_model);

@@ -23,6 +23,7 @@ class LocaleFormat : public QObject
 
 public:
     static LocaleFormat& instance();
+    static LocaleFormat* createEngineProxy(QObject* parent);
 
     // An empty language falls back to the Gregorian system/default locale.
     static void setLanguage(const QString& language);
@@ -32,7 +33,7 @@ public:
     static QString format(const QDate& date, const QString& pattern);
     static QString formatShortDateTime(const QDateTime& date_time);
 
-    bool hasLanguage() const { return !m_language.isEmpty(); }
+    bool hasLanguage() const { return !instance().m_language.isEmpty(); }
     QString name() const;
     QString shortDateTimePattern() const;
 
@@ -47,7 +48,7 @@ Q_SIGNALS:
     void localeChanged();
 
 private:
-    LocaleFormat() = default;
+    explicit LocaleFormat(QObject* parent = nullptr) : QObject(parent) {}
     QString m_language;
 };
 

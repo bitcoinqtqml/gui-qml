@@ -42,6 +42,7 @@ private Q_SLOTS:
     void dismissedStartupDialogAllowsFinalDrain();
     void repeatedNativeQuitAllowsOnboardingExitAndFinalDrain();
     void nativeQuitRejectsSettingsRecoveryDialog();
+    void preQuitSkipsQmlStartupDialogEventLoop();
 };
 
 void BootstrapBeforeExecTests::nativeQuitRejectsSettingsRecoveryDialog()
@@ -53,6 +54,17 @@ void BootstrapBeforeExecTests::nativeQuitRejectsSettingsRecoveryDialog()
     QVERIFY(quit_handler.isQuitRequested());
     // A subsequent prompt must not enter another event loop after quitting.
     QCOMPARE(ExecStartupDialog(dialog, quit_handler), int(QDialog::Rejected));
+}
+
+void BootstrapBeforeExecTests::preQuitSkipsQmlStartupDialogEventLoop()
+{
+    QmlQuitHandler quit_handler;
+    SendApplicationQuitEvent();
+    QVERIFY(quit_handler.isQuitRequested());
+    QQmlApplicationEngine engine;
+    QQuickWindow window;
+    // Must return immediately without entering a nested event loop.
+    ExecStartupDialog(engine, window, quit_handler);
 }
 
 void BootstrapBeforeExecTests::dismissedStartupDialogAllowsFinalDrain_data()

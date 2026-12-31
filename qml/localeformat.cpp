@@ -32,6 +32,13 @@ LocaleFormat& LocaleFormat::instance()
     return format;
 }
 
+LocaleFormat* LocaleFormat::createEngineProxy(QObject* parent)
+{
+    auto* proxy = new LocaleFormat(parent);
+    connect(&instance(), &LocaleFormat::localeChanged, proxy, &LocaleFormat::localeChanged);
+    return proxy;
+}
+
 void LocaleFormat::setLanguage(const QString& language)
 {
     LocaleFormat& self = instance();
