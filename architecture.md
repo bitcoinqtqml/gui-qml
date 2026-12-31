@@ -28,6 +28,7 @@ Keep commits independently buildable and reviewable. Separate mechanical moves f
 
 | Owner | Responsibility | Boundary |
 | --- | --- | --- |
+| Shared wallet data, when needed | One owner per wallet for expensive reads, immutable records, indexes and change notifications used by several models | Core decides wallet policy. Consumers own presentation and user intent. Data objects never depend on the views that consume them |
 | Models and domain helpers, `qml/models/` | Wallet and node facts, operations, capability checks, validation, persistence through gateways, typed properties and observable collections | No page names, visual items, popup logic or knowledge of which tab is visible |
 | Presentation controllers, `qml/controllers/` | Multi-step routing, competing intents, readiness, interruption, acknowledgment and retry across views | Qt-only, free of Core headers and visual item pointers. Accept typed facts and emit actions. Test without a window |
 | Pages, components and controls | Bindings, layout, visual transitions, focus, input and simple local navigation | Forward intent. Do not own backend pending flags, business rules, duplicate collections or ordering protocols |
@@ -36,6 +37,17 @@ Keep commits independently buildable and reviewable. Separate mechanical moves f
 A simple control can call a model directly. Add a controller when a workflow needs coordination. Prefer one controller per independent presentation lifetime. Rebuilding a view must not repeat a command or lose its result. Avoid pass-through controllers, parallel caches and generic job frameworks. A selection that belongs to one window or form must not leak into another through a process-wide singleton.
 
 **Reference flow (Current).** [PaymentUriHandler](qml/paymenturihandler.h) owns queued requests and in-flight delivery. [PaymentUriController](qml/controllers/paymenturicontroller.cpp) combines window readiness, wallet availability, overlays and Send readiness. [MainWindow](qml/pages/MainWindow.qml) binds those inputs and performs navigation and delivery. Only resolution of the delivered item may advance the queue. An interruption must preserve the request, and an unrelated clipboard action must never acknowledge it. Test the real controller in C++ and exercise the QML wiring with that same type.
+
+### Shared wallet data
+
+**Required.** Introduce a wallet-scoped data class when independent reads cause demonstrated cost or conflicting answers. Give it a concrete domain name and inject it into its consumers. A single model can own data that only it uses. No common base class or registry is required.
+
+**Proposed examples.** `WalletHistory` owns transaction records, address labels and lookups by transaction ID and address. `TransactionActivityModel` combines these with payment requests and exposes Qt roles. `WalletCoins` owns outputs, locks and Core-reported balances. It may consume history changes to decide when to refresh. `CoinsListModel` owns sorting, filtering and grouping. The Send draft owns its selected outpoints and maximum recipient.
+
+- **One writer per fact.** Publish related changes together on the GUI thread. Keep indexes and totals reproducible from their inputs. A full read and incremental updates for the same wallet state must agree. Distinguish Core's trusted balance, the amount available for automatic selection and the sum of explicitly selected outputs.
+- **One reason for each copy.** Immutable records may be shared across consumers and worker reads. Explain the lifetime and invalidation of any additional copy. Bound GUI work for a one-record change, including container copies, sorting and notifications.
+- **Separate freshness from task execution.** A successful initial load does not imply all later notifications have been applied. Preserve pending IDs and stronger refresh requests across bursts and failures. Use the existing task policies below. `Coalesce` replaces queued work, so the owner must retain any invalidations that must survive replacement.
+- **Keep user intent independent.** A refresh must never turn a restricted input selection into permission to spend other coins. Recheck changing facts before applying a delayed result. Core remains authoritative for spendability, preparation and submission.
 
 ### State transitions and QML
 
@@ -267,6 +279,7 @@ For the full matrix reproduce the workflow's binary locations, compatible releas
 
 | Change | Broad deterministic coverage | Focused UI or boundary evidence |
 | --- | --- | --- |
+| Shared wallet data | Use `ManualExecutor` to deliver changes during initial load, refresh, failure, retry and unload. Compare incremental results with a fresh read after replacement, reorg, maturity and lock changes. Check that idle work stays bounded | Exercise a payment arriving during address restoration and loss of the last selected input during Send Max. Verify the displayed address and actual prepared inputs. Measure large histories with many unsettled transactions as well as confirmed ones |
 | Receive and repeat | Delay preferences, deduplicate equivalent ensures, preserve explicit next and type choice, validate payment against the original address, retry unlock, cancel, unload | Repeat from Receive and Activity, preserve metadata and type, allocate one fresh address, prevent a later close from clearing the draft |
 | Open wallets and recovery | Notification before enumeration, duplicate handle, failed adoption, migration rollback, external unload, close and reopen with the same name, delayed rescan abort | Unaffected views retain identity and drafts. Check selected-wallet fallback and shutdown with an active recovery |
 | Activity, selection and files | A → B → clear with a late A result, filtered selection at unchanged count, same-ID replacement, missing data, stale import, size limit and rejected export | No wrong transaction during transitions. Check actual paste/drop, preserved scroll, file contents, display units and failure without partial replacement |
@@ -319,6 +332,7 @@ For the full matrix reproduce the workflow's binary locations, compatible releas
 | External signer I/O & cancellation | Hardware operations may hold wallet locks across device I/O. A stuck child can outlive UI cancellation | Capture immutable signer inputs under lock, run device I/O outside it and revalidate. Add bounded cancellation and cleanup for signer subprocesses |
 | Fee and sweep preview | App fee and sweep previews can become stale. Revalidate before commitment | Read-only preparation result for fees, sweep and insufficient funds using Core rules |
 | Multi-key signing capabilities | Avoid inferring unsupported signing capabilities from a coarse wallet category | Typed multi-key capability queries if a concrete UX needs them |
+| Wallet state notifications | Mempool exits and external coin locks can change GUI state without a corresponding wallet transaction update. Bound fallback checks and revalidate before use | Expose scoped notifications for affected transaction IDs and locked or unlocked outpoints, with documented ordering and teardown |
 | Incremental history reads | Full history reads and incomplete replacement hints increase refresh cost. Bound presentation work and reconcile affected rows | Consistent paged or incremental reads with cancellation and explicit replacement identity |
 | Path-scoped wallet discovery | The proposed datadir cannot be inspected through a loader tied to the active configuration | Read-only directory inspection with explicit path and network |
 | Chain-attachment locking | Catch-up scans may delay validation callbacks and other wallets. An extra GUI worker cannot resolve shared lock contention | Narrow locking during chain attachment with upstream ordering and recovery tests |
