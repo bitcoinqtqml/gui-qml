@@ -1034,6 +1034,7 @@ PageStack {
             AlertAction {
                 text: qsTr("Cancel")
                 role: AlertAction.Cancel
+                buttonObjectName: "sendUriImportCancelButton"
             }
 
             AlertAction {
@@ -1121,6 +1122,7 @@ PageStack {
                                 }
                                 BitcoinAmountDisplayLabel {
                                     objectName: "sendAvailableAmount"
+                                    displayUnit: ApplicationModels.optionsModel ? ApplicationModels.optionsModel.displayUnit : 0
                                     amount: availableAmount.localizedDisplay
                                     unit: availableAmount.unitLabel
                                     textStyle: Theme.text.amountDescription
@@ -1280,7 +1282,7 @@ PageStack {
                                     trailingItem: NeutralButton {
                                         objectName: "sendSelectInputsButton"
                                         buttonSize: NeutralButton.Medium
-                                        text: qsTr("Select coins")
+                                        text: qsTr("Select coins…")
                                         onClicked: coinSelectionPopup.open()
                                     }
                                 }

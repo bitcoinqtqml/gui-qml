@@ -27,6 +27,7 @@ SettingsPage {
 
     SearchBar {
         id: searchField
+        objectName: "languageSearchBar"
         Layout.fillWidth: true
         fieldObjectName: "languageSearch"
         placeholderText: qsTr("Search…")

@@ -17,7 +17,7 @@ FormSection {
     property var flow: ({})
     property string transactionId: ""
     property int displayUnit: BitcoinAmount.BTC
-    property bool hidesAmounts: false
+    property bool amountsHidden: false
     property bool outputsExpanded: false
     property string walletName: qsTr("Your wallet")
     property string selectedEntryId: ""
@@ -172,7 +172,7 @@ FormSection {
                                 objectName: "transactionFlowInput_" + index
                                 entry: root.inputEntries[index] || ({})
                                 displayUnit: root.displayUnit
-                                hidesAmount: root.hidesAmounts
+                                amountHidden: root.amountsHidden
                                 input: true
                                 width: root.inputCardWidth
                                 onImplicitHeightChanged: if (measurementUpdate) measurementUpdate.restart()
@@ -192,7 +192,7 @@ FormSection {
                                 objectName: "transactionFlowOutput_" + index
                                 entry: root.outputEntries[index] || ({})
                                 displayUnit: root.displayUnit
-                                hidesAmount: root.hidesAmounts
+                                amountHidden: root.amountsHidden
                                 width: root.outputCardWidth
                                 onImplicitHeightChanged: if (measurementUpdate) measurementUpdate.restart()
                                 x: root.geometry.outputX

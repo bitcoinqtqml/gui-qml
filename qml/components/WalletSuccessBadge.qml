@@ -83,7 +83,7 @@ Item {
 
     SequentialAnimation {
         id: entrance
-        NumberAnimation { target: root; property: "opacity"; from: 0; to: 1; duration: 280; easing.type: Easing.OutCubic }
-        NumberAnimation { target: checkCanvas; property: "progress"; from: 0; to: 1; duration: 400; easing.type: Easing.OutCubic }
+        NumberAnimation { target: root; property: "opacity"; from: 0; to: 1; duration: Theme.motion.fade(280); easing.type: Theme.motion.easing.enter }
+        NumberAnimation { target: checkCanvas; property: "progress"; from: 0; to: 1; duration: Theme.motion.travel(400); easing.type: Theme.motion.easing.enter }
     }
 }

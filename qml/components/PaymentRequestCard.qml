@@ -21,6 +21,7 @@ Pane {
     property bool showRecipientName: false
     property var clipboard: Clipboard
     readonly property int amountUnit: ApplicationModels.optionsModel.displayUnit
+    readonly property bool hideAmounts: ApplicationModels.optionsModel ? ApplicationModels.optionsModel.amountsHidden : true
     property string amountErrorText: ""
     property string actionErrorText: ""
     property string addressErrorText: ""
@@ -326,7 +327,7 @@ Pane {
         LinkButton {
             id: customizeButton
             objectName: "requestPaymentCustomizeButton"
-            text: qsTr("Customize")
+            text: qsTr("Customize…")
             iconSource: "qrc:/icons/slider.horizontal.svg"
             onClicked: fieldsMenu.opened ? fieldsMenu.close() : fieldsMenu.open()
 
@@ -437,7 +438,7 @@ Pane {
                 Layout.maximumWidth: Infinity
                 Layout.bottomMargin: Theme.space.xs
                 amount: receivedAmount.displayWithUnit
-                hidesAmount: true
+                amountHidden: root.hideAmounts
                 iconComponent: ActivityIcon {
                     objectName: "requestPaymentReceivedIcon"
                     paymentRequest: true
@@ -572,7 +573,7 @@ Pane {
                     PaymentRequestField {
                         id: amountInput
                         objectName: "requestPaymentAmountField"
-                        hidesAmount: root.saved
+                        amountHidden: root.saved && root.hideAmounts
                         visible: root.modalView || root.showAmount
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
@@ -629,8 +630,9 @@ Pane {
                         objectName: "requestPaymentEmptyRow"
                         visible: !root.modalView && !root.hasPublicFields
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 56
+                        Layout.preferredHeight: Math.max(56, addDetailsButton.implicitHeight + Theme.space.l)
                         LinkButton {
+                            id: addDetailsButton
                             objectName: "requestPaymentAddDetailsButton"
                             anchors.centerIn: parent
                             text: qsTr("Add details to your payment request")
@@ -750,6 +752,7 @@ Pane {
             onDismissClicked: root.pickedAddressCancelled()
         }
         LinkButton {
+            objectName: "requestPaymentRetryAddressButton"
             visible: !root.modalView && !root.pickedAddressPaid && !!root.wallet && !!root.wallet.receiveAddress
                 && !root.wallet.receiveAddress.hasUsableAddress
             enabled: !root.wallet || !root.wallet.receiveAddress || !root.wallet.receiveAddress.busy

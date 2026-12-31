@@ -168,6 +168,56 @@ private Q_SLOTS:
         QCOMPARE(restart.size(), 2);
     }
 
+    void amountsHiddenConcealsUntilSettingsReady()
+    {
+        {
+            Fixture fixture;
+            ManualExecutor executor;
+            NodeSession session{executor, fixture.node};
+            PreferencesStore preferences{executor};
+            OptionsQmlModel model{session, preferences, fixture.args};
+            QSignalSpy hidden_spy(&model, &OptionsQmlModel::amountsHiddenChanged);
+
+            QVERIFY(!model.settingsReady());
+            QVERIFY(!model.hideAmounts());
+            QVERIFY(model.amountsHidden());
+
+            executor.drain();
+            QCoreApplication::processEvents();
+            QVERIFY(model.settingsReady());
+            QVERIFY(!model.hideAmounts());
+            QVERIFY(!model.amountsHidden());
+            QCOMPARE(hidden_spy.size(), 1);
+
+            model.setHideAmounts(true);
+            QVERIFY(model.amountsHidden());
+            QCOMPARE(hidden_spy.size(), 2);
+            executor.drain();
+            QCoreApplication::processEvents();
+        }
+        {
+            Fixture fixture;
+            QSettings settings;
+            settings.setValue(SettingsKeys::HIDE_AMOUNTS, true);
+            settings.sync();
+            ManualExecutor executor;
+            NodeSession session{executor, fixture.node};
+            PreferencesStore preferences{executor};
+            OptionsQmlModel model{session, preferences, fixture.args};
+            QSignalSpy hidden_spy(&model, &OptionsQmlModel::amountsHiddenChanged);
+
+            QVERIFY(!model.settingsReady());
+            QVERIFY(model.amountsHidden());
+
+            executor.drain();
+            QCoreApplication::processEvents();
+            QVERIFY(model.settingsReady());
+            QVERIFY(model.hideAmounts());
+            QVERIFY(model.amountsHidden());
+            QCOMPARE(hidden_spy.size(), 0);
+        }
+    }
+
     void failedLanguageSavePreservesGuiFallback()
     {
         Fixture fixture;

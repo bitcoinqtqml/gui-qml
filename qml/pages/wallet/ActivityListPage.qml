@@ -17,6 +17,7 @@ Page {
     property bool exportSucceeded: true
     property bool ready: false
     property real bottomFeedbackInset: 0
+    readonly property bool hideAmounts: ApplicationModels.optionsModel ? ApplicationModels.optionsModel.amountsHidden : true
     readonly property bool activitySourceEmpty: !wallet || wallet.transactionActivityModel.count === 0
     readonly property bool typeFilterActive: activityFilterProxy.typeFilters.length > 0
     readonly property bool dateFilterActive: activityFilterProxy.dateFilter !== ActivityFilterProxyModel.DateAll
@@ -528,8 +529,9 @@ Page {
                     required property string section
                     readonly property bool isPending: section === qsTranslate("ActivityFilterProxyModel", "Pending")
                     width: listView.width
-                    height: 56
+                    height: Math.max(56, sectionHeaderRow.implicitHeight + Theme.space.xxl)
                     RowLayout {
+                        id: sectionHeaderRow
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.leftMargin: root.activitySideInset + Theme.space.xs
@@ -546,7 +548,7 @@ Page {
                         }
                         BitcoinAmountDisplayLabel {
                             objectName: sectionHeader.isPending ? "activityPendingBalance" : ""
-                            hidesAmount: true
+                            amountHidden: root.hideAmounts
                             visible: sectionHeader.isPending && activityFilterProxy.pendingBalanceSat !== 0
                             text: visible ? activityFilterProxy.pendingBalance : ""
                             textStyle: Theme.text.amountDescription
@@ -569,6 +571,7 @@ Page {
                         visible: !activityDelegate.pooled
                         pooled: activityDelegate.pooled
                         isCompact: activitySettings.activityDisplayDensity === "compact"
+                        amountHidden: root.hideAmounts
                         x: root.activitySideInset
                         width: root.activityContentWidth
                         activityId: activityDelegate.model.activityId
@@ -1025,7 +1028,7 @@ Page {
 
             BitcoinAmountDisplayLabel {
                 id: activityAmountRangeLabel
-                hidesAmount: true
+                amountHidden: root.hideAmounts
                 objectName: "activityAmountRangeLabel"
                 Layout.fillWidth: true
                 text: qsTr("%1 to %2").arg(lowerAmountFormatter.display).arg(upperAmountFormatter.displayWithUnit)
@@ -1036,7 +1039,7 @@ Page {
                 id: amountSlider
                 objectName: "activityAmountRangeSlider"
                 Layout.fillWidth: true
-                valuesHidden: ApplicationModels.optionsModel.hideAmounts
+                valuesHidden: root.hideAmounts
                 minValue: 0
                 maxValue: activityFilterProxy.availableMaxAmount
                 Accessible.name: qsTr("Activity amount range")

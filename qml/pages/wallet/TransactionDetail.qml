@@ -19,6 +19,7 @@ Page {
     property int outputIndex: -1
     property real bottomFeedbackInset: 0
     property bool detailsExpanded: false
+    readonly property bool hideAmounts: ApplicationModels.optionsModel ? ApplicationModels.optionsModel.amountsHidden : true
     onTxidChanged: detailsExpanded = false
     readonly property bool liveModelUpdates: root.visible && (root.StackView.view === null
         || root.StackView.status === StackView.Activating
@@ -164,7 +165,7 @@ Page {
                     Layout.fillWidth: true
                     Layout.bottomMargin: 8
                     amount: root.amount
-                    hidesAmount: true
+                    amountHidden: root.hideAmounts
                     amountColor: root.inactive ? Theme.color.neutral7 : root.incoming ? Theme.color.txIncoming : Theme.color.neutral9
                     subtitle: root.actionLabel + (detailsObject.timestampKnown
                         ? " · " + LocaleFormat.formatShortDateTime(new Date(detailsObject.timestamp * 1000)) : "")
@@ -257,7 +258,7 @@ Page {
                     flow: root.flow
                     transactionId: root.txid
                     displayUnit: ApplicationModels.optionsModel.displayUnit
-                    hidesAmounts: true
+                    amountsHidden: root.hideAmounts
                     walletName: root.wallet && root.wallet.name ? root.wallet.name : qsTr("Your wallet")
                     selectedEntryId: root.outputIndex >= 0 ? "output:" + root.outputIndex : ""
                     onPaymentRequestRequested: function(requestId) { root.openPaymentRequestDetail(requestId) }
@@ -272,7 +273,7 @@ Page {
                 TransactionDetailsSection {
                     visible: root.detailsExpanded
                     Layout.fillWidth: true
-                    hidesAmounts: true
+                    amountsHidden: root.hideAmounts
                     txid: root.txid
                     timestampKnown: detailsObject.timestampKnown
                     timestamp: detailsObject.timestamp

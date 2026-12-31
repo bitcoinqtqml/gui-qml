@@ -19,6 +19,7 @@ ColumnLayout {
     spacing: Theme.space.xxl
 
     ToastBanner {
+        objectName: "developerRestartNotice"
         shown: root.showRestartNotice
         Layout.fillWidth: true
         text: qsTr("Restart the application for these changes to take effect.")
@@ -31,6 +32,7 @@ ColumnLayout {
 
         TextFieldRow {
             id: dbcacheRow
+            objectName: "developerDbcacheRow"
             Layout.fillWidth: true
             title: qsTr("Database cache size (MiB)")
             dividerColor: Theme.color.surface(root.surfaceLevel + 2)
@@ -58,6 +60,7 @@ ColumnLayout {
 
         TextFieldRow {
             id: scriptThreadsRow
+            objectName: "developerScriptThreadsRow"
             Layout.fillWidth: true
             title: qsTr("Script verification threads")
             showDivider: false

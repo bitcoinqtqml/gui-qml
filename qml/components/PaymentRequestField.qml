@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
-import org.bitcoincore.qt 1.0
 import "../controls"
 
 // A payment request detail: shows the saved value until edited.
@@ -11,8 +10,7 @@ TextFieldRow {
     id: root
     property alias label: root.title
     property bool editable: true
-    property bool hidesAmount: false
-    readonly property bool amountHidden: hidesAmount && ApplicationModels.optionsModel.hideAmounts
+    property bool amountHidden: false
     readonly property bool concealAmount: amountHidden && (!editable || !field.activeFocus)
     echoMode: concealAmount ? TextInput.NoEcho : TextInput.Normal
 
@@ -35,7 +33,7 @@ TextFieldRow {
         anchors.leftMargin: root.field.leftPadding
         anchors.rightMargin: root.field.rightPadding
         visible: root.concealAmount
-        hidesAmount: true
+        amountHidden: true
         textStyle: root.fieldTextStyle
         horizontalAlignment: root.textAlignment
         color: root.editable ? Theme.color.neutral9 : Theme.color.disabledContent

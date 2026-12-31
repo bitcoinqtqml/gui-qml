@@ -13,6 +13,7 @@ import "../controls"
 // HWI with no device connected needs a different fix than a broken path.
 FormSection {
     id: root
+    objectName: root.namePrefix + "Section"
 
     // Prefix for the objectNames of the rows, so two instances stay apart.
     property string namePrefix: "externalSigner"
@@ -107,6 +108,7 @@ FormSection {
 
             LabeledTextField {
                 id: pathInput
+                objectName: root.namePrefix + "PathField"
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 Layout.alignment: Qt.AlignTop

@@ -4731,6 +4731,7 @@ class MockOptionsModel : public QObject
     Q_PROPERTY(QString thirdPartyTransactionUrls MEMBER m_third_party_transaction_urls NOTIFY thirdPartyTransactionUrlsChanged)
     Q_PROPERTY(QString moneyFontChoice MEMBER m_money_font_choice NOTIFY moneyFontChoiceChanged)
     Q_PROPERTY(bool hideAmounts MEMBER m_hide_amounts NOTIFY hideAmountsChanged)
+    Q_PROPERTY(bool amountsHidden READ amountsHidden NOTIFY amountsHiddenChanged)
     Q_PROPERTY(QString externalSignerPath MEMBER m_external_signer_path NOTIFY externalSignerPathChanged)
     Q_PROPERTY(QFont moneyFont READ moneyFont NOTIFY moneyFontChanged)
 
@@ -4803,6 +4804,8 @@ public:
     {
         QQmlEngine::setObjectOwnership(&m_core_settings, QQmlEngine::CppOwnership);
         connect(&m_core_settings, &MockCoreSettingsModel::changed, this, &MockOptionsModel::syncCoreSettingsFromDocument);
+        connect(this, &MockOptionsModel::settingsReadyChanged, this, &MockOptionsModel::amountsHiddenChanged);
+        connect(this, &MockOptionsModel::hideAmountsChanged, this, &MockOptionsModel::amountsHiddenChanged);
         m_core_settings.setListen(m_listen);
         m_core_settings.setNatpmp(m_natpmp);
         m_core_settings.setServer(m_server);
@@ -4811,6 +4814,7 @@ public:
         m_core_settings.setStatuses(coreSettingStatuses());
     }
 
+    bool amountsHidden() const { return !m_settings_ready || m_hide_amounts; }
     bool listen() const { return m_core_settings.listen(); }
     void setListen(bool value) { m_core_settings.setListen(value); }
     bool natpmp() const { return m_core_settings.natpmp(); }
@@ -5154,6 +5158,7 @@ Q_SIGNALS:
     void thirdPartyTransactionUrlsChanged();
     void moneyFontChoiceChanged();
     void hideAmountsChanged();
+    void amountsHiddenChanged();
     void externalSignerPathChanged();
     void moneyFontChanged();
 

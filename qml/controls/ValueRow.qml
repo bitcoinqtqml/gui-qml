@@ -17,8 +17,9 @@ FormRow {
     property bool amountValue: false
     property var valueTextStyle: amountValue ? Theme.text.amountDescription : Theme.text.description
     property string valueUnit: ""
-    property bool animateUnitChanges: true
-    property bool hidesAmount: false
+    property bool animateUnitChanges: false
+    property bool amountHidden: false
+    property int displayUnit: 0
     // Long values (paths, warnings) wrap inside valueMaximumWidth instead of eliding.
     property bool valueWrap: false
     property string valueObjectName: root.objectName.length > 0 ? root.objectName + "Value" : ""
@@ -49,7 +50,8 @@ FormRow {
             amount: root.value
             unit: root.value === "—" ? "" : root.valueUnit
             animateUnitChanges: root.animateUnitChanges
-            hidesAmount: root.hidesAmount
+            amountHidden: root.amountHidden
+            displayUnit: root.displayUnit
             color: root.valueColor
             textStyle: root.valueTextStyle
             horizontalAlignment: Text.AlignRight

@@ -59,7 +59,7 @@ DialogPopup {
                     required property string banUntil
                     required property int index
                     width: bannedPeersList.width
-                    height: 72
+                    height: Math.max(72, implicitContentHeight + topPadding + bottomPadding)
                     leftPadding: mirrored ? Theme.space.ml : Theme.space.l
                     rightPadding: mirrored ? Theme.space.l : Theme.space.ml
                     topPadding: 10

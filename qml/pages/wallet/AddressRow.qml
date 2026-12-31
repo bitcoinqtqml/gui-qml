@@ -25,6 +25,7 @@ AbstractButton {
     required property int index
 
     property bool showDivider: true
+    property bool amountHidden: true
 
     signal noteDraftEdited(string address, string label)
     signal noteDraftDiscarded(string address)
@@ -176,7 +177,7 @@ AbstractButton {
                     objectName: "addressRowAmountText"
                     Layout.fillWidth: true
                     text: root.displayAmount
-                    hidesAmount: true
+                    amountHidden: root.amountHidden
                     color: root.hasAmount ? Theme.color.txIncoming : Theme.color.neutral7
                     textStyle: Theme.text.amountDescription
                     horizontalAlignment: Text.AlignRight

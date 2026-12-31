@@ -35,29 +35,28 @@ ColumnLayout {
     property bool showTransactionId: true
     property bool showBlock: true
     property bool showRawTransaction: true
-    property bool hidesAmounts: false
-    readonly property bool amountsHidden: hidesAmounts && ApplicationModels.optionsModel.hideAmounts
+    property bool amountsHidden: false
     readonly property string unavailable: qsTr("Unavailable")
     readonly property var overviewFields: [
         {key: "Timestamp", title: qsTr("Timestamp"), value: root.timestampKnown
             ? Qt.formatDateTime(new Date(root.timestamp * 1000), "yyyy-MM-dd hh:mm:ss") : unavailable},
         {key: "Fee", title: qsTr("Network fee"), value: root.coinbase ? qsTr("Not applicable")
             : root.feeKnown ? qsTr("%1 sats").arg(root.feeSat.toLocaleString(Qt.locale(), 'f', 0)) : unavailable,
-            amountValue: !root.coinbase && root.feeKnown, hidesAmount: root.hidesAmounts},
+            amountValue: !root.coinbase && root.feeKnown},
         {key: "FeeRate", mono: true, title: qsTr("Fee rate"), value: root.coinbase ? qsTr("Not applicable")
             : root.feeRateKnown ? qsTr("%1 sat/vB").arg(root.feeRateSatPerVb.toLocaleString(Qt.locale(), 'f', 2)) : unavailable,
-            amountValue: !root.coinbase && root.feeRateKnown, hidesAmount: root.hidesAmounts},
+            amountValue: !root.coinbase && root.feeRateKnown},
         {key: "Block", title: qsTr("Block"), value: !root.statusKnown ? unavailable
             : root.blockHeightKnown && root.depth > 0 ? String(root.blockHeight)
             : root.depth > 0 ? unavailable : qsTr("Not mined"), hidden: !root.showBlock}
     ].filter(function(field) { return !field.hidden })
     readonly property var detailFields: [
         {key: "Size", mono: true, title: qsTr("Size"), value: root.size > 0 ? qsTr("%1 bytes").arg(root.size) : unavailable,
-            amountValue: root.size > 0, hidesAmount: root.hidesAmounts},
+            amountValue: root.size > 0},
         {key: "VirtualSize", mono: true, title: qsTr("Virtual size"), value: root.virtualSize > 0 ? qsTr("%1 vB").arg(root.virtualSize) : unavailable,
-            amountValue: root.virtualSize > 0, hidesAmount: root.hidesAmounts},
+            amountValue: root.virtualSize > 0},
         {key: "Weight", mono: true, title: qsTr("Weight units"), value: root.weight > 0 ? qsTr("%1 WU").arg(root.weight) : unavailable,
-            amountValue: root.weight > 0, hidesAmount: root.hidesAmounts},
+            amountValue: root.weight > 0},
         {key: "Version", mono: true, title: qsTr("Version"), value: root.versionKnown ? String(root.version) : unavailable},
         {key: "LockTime", mono: true, title: qsTr("Locktime"), value: root.lockTimeKnown ? String(root.lockTime) : unavailable},
         {key: "Rbf", title: qsTr("Replace by fee"), value: root.coinbase ? qsTr("Not applicable")
@@ -100,6 +99,7 @@ ColumnLayout {
             objectName: "transactionOverviewGrid"
             fields: root.overviewFields
             wideColumns: 4
+            amountsHidden: root.amountsHidden
         }
     }
 
@@ -113,6 +113,7 @@ ColumnLayout {
             fields: root.detailFields
             wideColumns: 3
             lastRowDivider: root.showRawTransaction
+            amountsHidden: root.amountsHidden
         }
         FormRow {
             objectName: "transactionRawRow"

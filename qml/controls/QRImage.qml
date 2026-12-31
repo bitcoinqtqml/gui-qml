@@ -8,10 +8,13 @@ Image {
     id: root
 
     property string code: ""
-    property color backgroundColor: "black"
-    property color foregroundColor: "white"
+    property color backgroundColor: Theme.color.qrBackground
+    property color foregroundColor: Theme.color.qrForeground
 
     fillMode: Image.PreserveAspectFit
     smooth: false
+    Accessible.role: Accessible.Graphic
+    Accessible.name: code.length > 0 ? qsTr("QR code") : ""
+    Accessible.ignored: code.length === 0
     source: code.length === 0 ? "" : `image://qr/${encodeURIComponent(root.code)}?&fg=${encodeURIComponent(root.foregroundColor)}&bg=${encodeURIComponent(root.backgroundColor)}`
 }

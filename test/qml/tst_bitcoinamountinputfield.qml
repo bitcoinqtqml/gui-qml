@@ -82,4 +82,21 @@ TestCase {
         compare(field.field.text, "0.5")
         compare(field.amount.satoshi, 50000000)
     }
+
+    function test_unit_toggle_emits_signal_without_mutating_options() {
+        const previousUnit = ApplicationModels.optionsModel.displayUnit
+        const field = createTemporaryObject(fieldComponent, testWindow.contentItem, {
+            unitToggleObjectName: "testUnitToggle"
+        })
+        let requestedUnits = []
+        field.displayUnitChangeRequested.connect(function(nextUnit) { requestedUnits.push(nextUnit) })
+
+        const toggle = findChild(field, "testUnitToggle")
+        verify(toggle !== null)
+        toggle.clicked()
+
+        compare(requestedUnits.length, 1)
+        compare(requestedUnits[0], BitcoinAmount.SAT)
+        compare(ApplicationModels.optionsModel.displayUnit, previousUnit)
+    }
 }

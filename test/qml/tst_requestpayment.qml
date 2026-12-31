@@ -28,9 +28,11 @@ TestCase {
         id: paymentFieldComponent
 
         PaymentRequestField {
+            property bool optInHide: false
             width: 480
             label: "Requested amount"
             fieldObjectName: "resizingPaymentInput"
+            amountHidden: optInHide && optionsModel.hideAmounts
             unitControl: AmountUnitButton {
                 unit: BitcoinAmount.BTC
             }
@@ -45,7 +47,7 @@ TestCase {
         optionsModel.hideAmounts = true
         try {
             const field = createTemporaryObject(paymentFieldComponent, this, {
-                hidesAmount: true, value: data.value, placeholderText: "0"
+                optInHide: true, value: data.value, placeholderText: "0"
             })
             verify(waitForRendering(field))
             compare(field.field.placeholderText, "")

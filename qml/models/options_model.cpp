@@ -169,6 +169,7 @@ void OptionsQmlModel::setPending(bool pending)
 void OptionsQmlModel::applyResult(RuntimeNodeSettings::Result& result)
 {
     const bool initial = !m_ready;
+    const bool was_amounts_hidden = amountsHidden();
     const auto before = dirtySections();
     const bool dbcache_changed = m_dbcache_size_mib != result.dbcache;
     const bool mempool_changed = m_max_mempool_size_mb != result.mempool;
@@ -217,10 +218,11 @@ void OptionsQmlModel::applyResult(RuntimeNodeSettings::Result& result)
     if (custom_data_dir_changed) Q_EMIT customDataDirStringChanged(m_custom_datadir_string);
     if (languages_changed) Q_EMIT availableLanguagesChanged();
     if (language_changed) Q_EMIT languageChanged();
-    if (result.display) emitPreferenceChanges(*result.display);
+    if (result.display) emitPreferenceChanges(*result.display, /*emit_amounts_hidden=*/false);
     refreshCoreSettingStatuses();
     emitDirtySignals(before);
     if (initial) Q_EMIT settingsReadyChanged();
+    if (amountsHidden() != was_amounts_hidden) Q_EMIT amountsHiddenChanged();
 }
 
 void OptionsQmlModel::updateCommittedState(const RuntimeNodeSettings::Result& result)
@@ -844,11 +846,14 @@ void OptionsQmlModel::finishCommand(const QString& error, std::exception_ptr fai
     if (--m_pending_commands == 0) setPending(false);
 }
 
-void OptionsQmlModel::emitPreferenceChanges(const NetworkPreferences& previous)
+void OptionsQmlModel::emitPreferenceChanges(const NetworkPreferences& previous, bool emit_amounts_hidden)
 {
     if (previous.display_unit != m_display.display_unit) Q_EMIT displayUnitChanged(m_display.display_unit);
     if (previous.transaction_urls != m_display.transaction_urls) Q_EMIT thirdPartyTransactionUrlsChanged();
-    if (previous.hide_amounts != m_display.hide_amounts) Q_EMIT hideAmountsChanged();
+    if (previous.hide_amounts != m_display.hide_amounts) {
+        Q_EMIT hideAmountsChanged();
+        if (emit_amounts_hidden && m_ready) Q_EMIT amountsHiddenChanged();
+    }
     if (previous.money_font != m_display.money_font) {
         Q_EMIT moneyFontChoiceChanged();
         Q_EMIT moneyFontChanged();
@@ -993,6 +998,7 @@ void OptionsQmlModel::setHideAmounts(bool hide)
     if (!m_ready || m_stopping || m_validation_pending || hide == m_display.hide_amounts) return;
     m_display.hide_amounts = hide;
     Q_EMIT hideAmountsChanged();
+    Q_EMIT amountsHiddenChanged();
     persistPreference(NetworkPreferences::Field::HideAmounts);
 }
 

@@ -40,6 +40,7 @@ AlertPopup {
 
     content: PasswordTextField {
         id: passphraseField
+        objectName: root.popupObjectName.length > 0 ? root.popupObjectName + "PasswordField" : ""
         Layout.fillWidth: true
         label: qsTr("Password")
         fieldObjectName: root.passphraseFieldObjectName

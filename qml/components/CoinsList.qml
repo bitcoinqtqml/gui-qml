@@ -12,9 +12,11 @@ ColumnLayout {
     property var wallet
     property var coins: wallet ? wallet.coinsListModel : null
     property bool selectionMode: true
+    property int displayUnit: ApplicationModels.optionsModel ? ApplicationModels.optionsModel.displayUnit : BitcoinAmount.BTC
+    property bool hideAmounts: ApplicationModels.optionsModel ? ApplicationModels.optionsModel.amountsHidden : true
     // Masks coin amounts and totals while Hide amounts is on; off while
     // picking coins to send.
-    property bool hidesAmounts: false
+    readonly property bool amountsHidden: !selectionMode && hideAmounts
     property bool walletSelectionActive: false
     property var markedIds: []
     property string errorText: ""
@@ -33,15 +35,15 @@ ColumnLayout {
     spacing: Theme.space.l
     onWalletChanged: { markedIds = []; walletSelectionActive = false; pendingLockedCoinId = ""; errorText = "" }
 
-    BitcoinAmount { id: targetAmount; unit: ApplicationModels.optionsModel.displayUnit; satoshi: root.target }
-    BitcoinAmount { id: selectedAmountText; unit: ApplicationModels.optionsModel.displayUnit; satoshi: root.selectedAmount }
-    BitcoinAmount { id: remainingAmountText; unit: ApplicationModels.optionsModel.displayUnit; satoshi: root.remainingAmount }
-    BitcoinAmount { id: changeAmountText; unit: ApplicationModels.optionsModel.displayUnit; satoshi: root.changeAmount }
-    BitcoinAmount { id: totalAmountText; unit: ApplicationModels.optionsModel.displayUnit; satoshi: root.coins ? root.coins.totalSatoshi : 0 }
-    BitcoinAmount { id: spendableAmountText; unit: ApplicationModels.optionsModel.displayUnit; satoshi: root.coins ? root.coins.totalSatoshi - root.coins.lockedSatoshi : 0 }
-    BitcoinAmount { id: lockedAmountText; unit: ApplicationModels.optionsModel.displayUnit; satoshi: root.coins ? root.coins.lockedSatoshi : 0 }
-    BitcoinAmount { id: lowerAmountText; unit: ApplicationModels.optionsModel.displayUnit; satoshi: amountSlider.lowerValue }
-    BitcoinAmount { id: upperAmountText; unit: ApplicationModels.optionsModel.displayUnit; satoshi: amountSlider.upperValue }
+    BitcoinAmount { id: targetAmount; unit: root.displayUnit; satoshi: root.target }
+    BitcoinAmount { id: selectedAmountText; unit: root.displayUnit; satoshi: root.selectedAmount }
+    BitcoinAmount { id: remainingAmountText; unit: root.displayUnit; satoshi: root.remainingAmount }
+    BitcoinAmount { id: changeAmountText; unit: root.displayUnit; satoshi: root.changeAmount }
+    BitcoinAmount { id: totalAmountText; unit: root.displayUnit; satoshi: root.coins ? root.coins.totalSatoshi : 0 }
+    BitcoinAmount { id: spendableAmountText; unit: root.displayUnit; satoshi: root.coins ? root.coins.totalSatoshi - root.coins.lockedSatoshi : 0 }
+    BitcoinAmount { id: lockedAmountText; unit: root.displayUnit; satoshi: root.coins ? root.coins.lockedSatoshi : 0 }
+    BitcoinAmount { id: lowerAmountText; unit: root.displayUnit; satoshi: amountSlider.lowerValue }
+    BitcoinAmount { id: upperAmountText; unit: root.displayUnit; satoshi: amountSlider.upperValue }
 
     function toggleRow(row, coinId, locked, marked) {
         if (selectionMode && locked && !marked) {
@@ -169,8 +171,9 @@ ColumnLayout {
         section.criteria: ViewSection.FullString
         section.delegate: Item {
             required property string section
-            width: list.width; height: 44
+            width: list.width; height: Math.max(44, sectionLabel.implicitHeight + Theme.space.m)
             CoreText {
+                id: sectionLabel
                 anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.bottomMargin: 8
                 anchors.leftMargin: Theme.space.xs; anchors.rightMargin: Theme.space.xs
                 text: parent.section; horizontalAlignment: Text.AlignLeft; wrap: false; elide: Text.ElideMiddle
@@ -219,7 +222,7 @@ ColumnLayout {
                 }
             }
             Accessible.name: (label.length ? label + " " : "") + address + " "
-                + (root.hidesAmounts && ApplicationModels.optionsModel.hideAmounts ? qsTr("Hidden amount") : rowAmount.displayWithUnit)
+                + (root.amountsHidden ? qsTr("Hidden amount") : rowAmount.displayWithUnit)
             Accessible.checkable: root.selectionMode || root.walletSelectionActive
             Accessible.checked: marked
             background: GroupedRowBackground {
@@ -234,7 +237,7 @@ ColumnLayout {
                 dividerLeftInset: coinRow.leftPadding
                 dividerRightInset: coinRow.rightPadding
             }
-            BitcoinAmount { id: rowAmount; satoshi: coinRow.amountSatoshi; unit: ApplicationModels.optionsModel.displayUnit }
+            BitcoinAmount { id: rowAmount; satoshi: coinRow.amountSatoshi; unit: root.displayUnit }
             contentItem: RowLayout {
                 spacing: 0
                 Item {
@@ -305,8 +308,9 @@ ColumnLayout {
                     }
                     BitcoinAmountDisplayLabel {
                         Layout.preferredWidth: Math.min(190, implicitWidth); Layout.alignment: Qt.AlignVCenter
+                        animateUnitChanges: false
                         amount: rowAmount.localizedDisplay; unit: rowAmount.unitLabel; horizontalAlignment: Text.AlignRight
-                        hidesAmount: root.hidesAmounts
+                        amountHidden: root.amountsHidden
                         textStyle: Theme.text.amountDescription; wrap: false
                     }
                 }
@@ -326,11 +330,11 @@ ColumnLayout {
         Layout.fillWidth: true
         surfaceLevel: root.selectionMode ? 1 : 0
         rowSpacing: 0
-        ValueRow { Layout.fillWidth: true; amountValue: true; hidesAmount: root.hidesAmounts; title: root.selectionMode ? qsTr("Target amount") : qsTr("Total in coins"); value: root.selectionMode ? (root.target > 0 ? targetAmount.localizedDisplay : "—") : totalAmountText.localizedDisplay; valueUnit: root.selectionMode ? targetAmount.unitLabel : totalAmountText.unitLabel; dividerColor: Theme.color.surfaceDivider }
-        ValueRow { Layout.fillWidth: true; amountValue: true; hidesAmount: root.hidesAmounts; title: root.selectionMode ? qsTr("Amount selected") : qsTr("Spendable"); value: root.selectionMode ? selectedAmountText.localizedDisplay : spendableAmountText.localizedDisplay; valueUnit: root.selectionMode ? selectedAmountText.unitLabel : spendableAmountText.unitLabel; showDivider: !root.selectionMode || root.remainingAmount > 0 || root.changeAmount > 0; dividerColor: Theme.color.surfaceDivider }
-        ValueRow { Layout.fillWidth: true; amountValue: true; hidesAmount: root.hidesAmounts; visible: root.selectionMode && root.remainingAmount > 0; title: qsTr("Remaining to select"); value: remainingAmountText.localizedDisplay; valueUnit: remainingAmountText.unitLabel; showDivider: root.changeAmount > 0; dividerColor: Theme.color.surfaceDivider }
-        ValueRow { Layout.fillWidth: true; amountValue: true; hidesAmount: root.hidesAmounts; visible: root.selectionMode && root.changeAmount > 0; title: qsTr("Change"); value: root.target > 0 ? changeAmountText.localizedDisplay : "—"; valueUnit: changeAmountText.unitLabel; showDivider: false }
-        ValueRow { Layout.fillWidth: true; amountValue: true; hidesAmount: root.hidesAmounts; visible: !root.selectionMode; title: qsTr("Locked"); value: lockedAmountText.localizedDisplay; valueUnit: lockedAmountText.unitLabel; showDivider: false }
+        ValueRow { Layout.fillWidth: true; amountValue: true; amountHidden: root.amountsHidden; title: root.selectionMode ? qsTr("Target amount") : qsTr("Total in coins"); value: root.selectionMode ? (root.target > 0 ? targetAmount.localizedDisplay : "—") : totalAmountText.localizedDisplay; valueUnit: root.selectionMode ? targetAmount.unitLabel : totalAmountText.unitLabel; dividerColor: Theme.color.surfaceDivider }
+        ValueRow { Layout.fillWidth: true; amountValue: true; amountHidden: root.amountsHidden; title: root.selectionMode ? qsTr("Amount selected") : qsTr("Spendable"); value: root.selectionMode ? selectedAmountText.localizedDisplay : spendableAmountText.localizedDisplay; valueUnit: root.selectionMode ? selectedAmountText.unitLabel : spendableAmountText.unitLabel; showDivider: !root.selectionMode || root.remainingAmount > 0 || root.changeAmount > 0; dividerColor: Theme.color.surfaceDivider }
+        ValueRow { Layout.fillWidth: true; amountValue: true; amountHidden: root.amountsHidden; visible: root.selectionMode && root.remainingAmount > 0; title: qsTr("Remaining to select"); value: remainingAmountText.localizedDisplay; valueUnit: remainingAmountText.unitLabel; showDivider: root.changeAmount > 0; dividerColor: Theme.color.surfaceDivider }
+        ValueRow { Layout.fillWidth: true; amountValue: true; amountHidden: root.amountsHidden; visible: root.selectionMode && root.changeAmount > 0; title: qsTr("Change"); value: root.target > 0 ? changeAmountText.localizedDisplay : "—"; valueUnit: changeAmountText.unitLabel; showDivider: false }
+        ValueRow { Layout.fillWidth: true; amountValue: true; amountHidden: root.amountsHidden; visible: !root.selectionMode; title: qsTr("Locked"); value: lockedAmountText.localizedDisplay; valueUnit: lockedAmountText.unitLabel; showDivider: false }
     }
 
     RowLayout {
@@ -388,10 +392,10 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.margins: Theme.space.ml
             spacing: Theme.space.m
-            BitcoinAmountDisplayLabel { id: coinBrowserAmountRangeLabel; objectName: "coinBrowserAmountRangeLabel"; Layout.fillWidth: true; text: qsTr("%1 to %2").arg(lowerAmountText.display).arg(upperAmountText.displayWithUnit); hidesAmount: root.hidesAmounts; textStyle: Theme.text.amountDescription; horizontalAlignment: Text.AlignLeft }
+            BitcoinAmountDisplayLabel { id: coinBrowserAmountRangeLabel; objectName: "coinBrowserAmountRangeLabel"; Layout.fillWidth: true; animateUnitChanges: false; text: qsTr("%1 to %2").arg(lowerAmountText.display).arg(upperAmountText.displayWithUnit); amountHidden: root.amountsHidden; textStyle: Theme.text.amountDescription; horizontalAlignment: Text.AlignLeft }
             RangeSlider {
                 id: amountSlider; objectName: "coinBrowserAmountRangeSlider"; Layout.fillWidth: true
-                valuesHidden: root.hidesAmounts && ApplicationModels.optionsModel.hideAmounts
+                valuesHidden: root.amountsHidden
                 minValue: root.coins && root.coins.availableMinAmount !== undefined ? root.coins.availableMinAmount : 0
                 maxValue: root.coins && root.coins.availableMaxAmount !== undefined ? root.coins.availableMaxAmount : 0
                 Accessible.name: qsTr("Coin amount range")

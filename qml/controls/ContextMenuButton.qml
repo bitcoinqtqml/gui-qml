@@ -43,9 +43,9 @@ AbstractButton {
     opacity: enabled ? 1.0 : 0.5
 
     Layout.fillWidth: true
-    Layout.preferredHeight: Theme.size.control
+    Layout.preferredHeight: implicitHeight
     Layout.minimumHeight: Theme.size.control
-    implicitHeight: Theme.size.control
+    implicitHeight: Math.max(Theme.size.control, contentItem.implicitHeight + topPadding + bottomPadding)
 
     onClicked: {
         if (root.autoClose) root._closeEnclosingMenu()

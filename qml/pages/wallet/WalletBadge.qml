@@ -97,7 +97,8 @@ Button {
                 objectName: "walletBadgeBalanceText"
                 Layout.fillWidth: true
                 visible: !root.loading && !root.noWalletLoaded
-                hidesAmount: true
+                amountHidden: ApplicationModels.optionsModel ? ApplicationModels.optionsModel.amountsHidden : true
+                displayUnit: ApplicationModels.optionsModel ? ApplicationModels.optionsModel.displayUnit : 0
                 amount: root.balance
                 unit: ApplicationModels.optionsModel.displayUnit === BitcoinAmount.SAT
                     ? ApplicationModels.optionsModel.displayUnitLabelForAmount(root.balanceSatoshi) : ApplicationModels.optionsModel.displayUnitLabel

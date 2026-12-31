@@ -302,7 +302,7 @@ DialogPopup {
 
                     width: actionRow.stacked ? actionRow.width
                         : Math.max(0, (actionRow.width - actionRow.spacing * (root.visibleActions.length - 1)) / root.visibleActions.length)
-                    height: Theme.size.controlLarge
+                    height: Math.max(Theme.size.controlLarge, neutralButton.implicitHeight, primaryButton.implicitHeight)
 
                     function triggerAction() {
                         if (alertAction) root.trigger(alertAction)

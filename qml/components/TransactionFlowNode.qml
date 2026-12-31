@@ -17,7 +17,7 @@ Rectangle {
     property bool input: false
     property bool interactive: true
     property bool selected: false
-    property bool hidesAmount: false
+    property bool amountHidden: false
     readonly property bool compact: width < 340
     readonly property var requests: entry.paymentRequests || []
     readonly property bool hasData: entry.kind === "data" && entry.dataType === "OP_RETURN"
@@ -48,7 +48,7 @@ Rectangle {
     implicitHeight: Math.max(80, content.height + 24)
     height: implicitHeight
     Accessible.role: Accessible.Grouping
-    Accessible.name: title + ", " + (hidesAmount && ApplicationModels.optionsModel.hideAmounts ? qsTr("Hidden amount") : amountText)
+    Accessible.name: qsTr("%1, %2").arg(title).arg(amountHidden ? qsTr("Hidden amount") : amountText)
 
     ColumnLayout {
         id: content
@@ -82,7 +82,7 @@ Rectangle {
                 visible: !root.compact
                 // Amounts being reviewed or confirmed never roll through other digits.
                 animateUnitChanges: false
-                hidesAmount: root.hidesAmount
+                amountHidden: root.amountHidden
                 text: root.amountText
                 textStyle: Theme.text.amountCaption
             }
@@ -92,7 +92,7 @@ Rectangle {
             displayUnit: root.displayUnit
             visible: root.compact
             animateUnitChanges: false
-            hidesAmount: root.hidesAmount
+            amountHidden: root.amountHidden
             Layout.fillWidth: true
             text: root.amountText
             textStyle: Theme.text.amountCaption
