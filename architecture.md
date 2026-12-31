@@ -69,6 +69,7 @@ Prefer designs that make invalid state combinations impossible and allow model b
 - **Edit policy split between a delegate and its model.** Let QML report edits, commit and discard. The model decides which changes need saving and which completion can clear a draft. Test saving B over A, committing A again before B finishes, then delivering the earlier result. After both saves complete, the displayed and persisted values should both be A.
 - **Parallel pending flags and repeated cleanup.** Derive availability from the operation state, including every dismissal path. Use the existing executor or `AsyncTask` policy that fits the effect. Centralize common completion handling in the owner where practical. Exercise rejection, failure, cancellation and shutdown separately. Closing a view cannot undo an accepted write.
 - **Manual QObject retirement and release.** Watch for retired-object collections, repeated pointer handoffs and QML destruction handlers that must call a model in a particular order. Prefer Qt parent ownership and component lifetimes. Keep a stable identity while a consumer can still display the object, including during transitions and when hidden. Load expensive data on demand. Justify any additional cache or explicit lifetime protocol with a measured cost or a concrete correctness requirement, and test cleanup when navigation is interrupted.
+- **Custom synchronization in feature code.** Apply [ownership before synchronization](#ownership-before-synchronization) before adding a gate or token to coordinate independent lifetimes.
 - **Polling for missing notifications.** When a recurring query compensates for a missing wallet or node event, identify the missing guarantee and record an upstream follow-up. Prefer event-driven invalidation and revalidation at the point of use. For necessary polling, document the freshness requirement, bound the work and cadence, avoid overlap, and stop when demand ends.
 
 ### User experience is part of the contract
@@ -85,6 +86,16 @@ Prefer designs that make invalid state combinations impossible and allow model b
 ## 3. Execution, lifetime and shutdown
 
 The GUI thread owns Qt models and publishes results. Keep runtime Core calls, blocking I/O, filesystem probes, settings persistence, subprocesses, unbounded computation and large releases off it. A GUI getter must be cheap, deterministic and free of I/O. A method declared asynchronous still needs review of input copying, result application and destruction.
+
+### Ownership before synchronization
+
+**Required.** Treat custom gates, cancellation tokens, lifetime flags, pending request registries, condition variables and thread ID checks in feature code as signs that ownership may be split. Before adding one, trace the operation from submission through shutdown.
+
+1. Identify who owes the caller a result, who owns each resource and what keeps it alive until the last use. If the view disappears, who finishes or cancels the work?
+2. First try moving responsibility to the resource owner, aligning lifetimes or ordering work on an existing strand. For example, a worker waiting for a Core question needs an answer even if the dialog never opens. Account for the request from the moment the callback accepts it.
+3. If synchronization remains necessary, describe the exact ordering that can fail, why simpler ownership cannot prevent it and how shutdown releases every waiter. Add a deterministic regression test that forces that ordering and verifies the outcome without relying on sleeps.
+
+Keep low-level synchronization inside the session, executor or other resource owner that can enforce the guarantee. Feature models should normally express operations through those APIs and expose their state to QML.
 
 ### Choose an execution domain
 
