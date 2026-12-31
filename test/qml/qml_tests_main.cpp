@@ -2786,6 +2786,19 @@ private:
     std::optional<MockPreparedDraft> m_prepared_draft;
 };
 
+class MockWalletSecurityModel : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool busy MEMBER m_busy NOTIFY busyChanged)
+
+public:
+    explicit MockWalletSecurityModel(QObject* parent = nullptr) : QObject(parent) {}
+    bool m_busy{false};
+
+Q_SIGNALS:
+    void busyChanged();
+};
+
 class MockWalletQmlModel : public QObject
 {
     Q_OBJECT
@@ -2802,6 +2815,7 @@ private:
     Q_PROPERTY(QString balance MEMBER m_balance NOTIFY balanceChanged)
     Q_PROPERTY(qint64 balanceSatoshi MEMBER m_balance_satoshi NOTIFY balanceChanged)
     Q_PROPERTY(QObject* transactionActivityModel READ transactionActivityModel CONSTANT)
+    Q_PROPERTY(QObject* security READ security CONSTANT)
     Q_PROPERTY(QString historyRecovery MEMBER m_history_recovery NOTIFY historyRecoveryChanged)
     Q_PROPERTY(int historyRecoveryProgress MEMBER m_history_recovery_progress NOTIFY historyRecoveryChanged)
     Q_PROPERTY(bool newAddressesPaused READ newAddressesPaused NOTIFY historyRecoveryChanged)
@@ -2890,6 +2904,7 @@ public:
         : m_receive_address_model(&m_receiving_address)
     {
         QQmlEngine::setObjectOwnership(&m_payment, QQmlEngine::CppOwnership);
+        QQmlEngine::setObjectOwnership(&m_security, QQmlEngine::CppOwnership);
         QQmlEngine::setObjectOwnership(&m_receiving_address, QQmlEngine::CppOwnership);
         QQmlEngine::setObjectOwnership(&m_receive_address_model, QQmlEngine::CppOwnership);
         QQmlEngine::setObjectOwnership(&m_receive_requests, QQmlEngine::CppOwnership);
@@ -2952,6 +2967,8 @@ public:
     QObject* transactionActivityModel() const { return m_transaction_activity_model; }
     QObject* bumpModel() const { return m_bump_model; }
     MockWalletPayment* payment() { return &m_payment; }
+    MockWalletSecurityModel m_security;
+    QObject* security() { return &m_security; }
     QObject* recipients() const { return m_recipients; }
     QObject* coinsListModel() const { return m_coins_list_model; }
     QObject* currentPaymentRequest() const { return m_current_payment_request; }
@@ -3997,6 +4014,7 @@ class MockWalletManager : public QObject
     Q_PROPERTY(bool noWalletsFound MEMBER m_no_wallets_found NOTIFY noWalletsFoundChanged)
     Q_PROPERTY(bool walletLoadInProgress MEMBER m_wallet_load_in_progress NOTIFY walletLoadInProgressChanged)
     Q_PROPERTY(bool walletImportInProgress MEMBER m_wallet_import_in_progress NOTIFY walletImportInProgressChanged)
+    Q_PROPERTY(bool walletOperationInProgress READ walletOperationInProgress NOTIFY walletOperationInProgressChanged)
     Q_PROPERTY(bool holdImport MEMBER m_hold_import)
     Q_PROPERTY(int importWalletCalls MEMBER m_import_wallet_calls)
     Q_PROPERTY(QString importingWalletName MEMBER m_importing_wallet_name NOTIFY walletImportInProgressChanged)
@@ -4009,6 +4027,7 @@ class MockWalletManager : public QObject
     Q_PROPERTY(QString walletCreateError MEMBER m_wallet_create_error NOTIFY walletCreateErrorChanged)
     Q_PROPERTY(bool walletMigrationInProgress MEMBER m_wallet_migration_in_progress NOTIFY walletMigrationInProgressChanged)
     Q_PROPERTY(QString walletMigrationError MEMBER m_wallet_migration_error NOTIFY walletMigrationErrorChanged)
+    Q_PROPERTY(bool walletMigrationNeedsPassphrase MEMBER m_wallet_migration_needs_passphrase NOTIFY walletMigrationNeedsPassphraseChanged)
     Q_PROPERTY(QString lastImportedWalletName MEMBER m_last_imported_wallet_name NOTIFY lastImportedWalletInfoChanged)
     Q_PROPERTY(QString lastImportedWalletKeyScheme MEMBER m_last_imported_wallet_key_scheme NOTIFY lastImportedWalletInfoChanged)
     Q_PROPERTY(QString lastSelectedWalletName READ lastSelectedWalletName NOTIFY lastSelectedWalletNameChanged)
@@ -4033,7 +4052,23 @@ public:
         : QObject(parent)
         , m_open_wallets_model(new MockOpenWalletsModel(this))
     {
+        connect(this, &MockWalletManager::walletLoadInProgressChanged, this, &MockWalletManager::syncWalletOperationInProgress);
+        connect(this, &MockWalletManager::walletImportInProgressChanged, this, &MockWalletManager::syncWalletOperationInProgress);
+        connect(this, &MockWalletManager::walletMigrationInProgressChanged, this, &MockWalletManager::syncWalletOperationInProgress);
     }
+
+    bool walletOperationInProgress() const
+    {
+        return m_wallet_load_in_progress || m_wallet_import_in_progress || m_wallet_migration_in_progress;
+    }
+    void syncWalletOperationInProgress()
+    {
+        const bool busy = walletOperationInProgress();
+        if (m_wallet_operation_in_progress == busy) return;
+        m_wallet_operation_in_progress = busy;
+        Q_EMIT walletOperationInProgressChanged();
+    }
+    bool m_wallet_operation_in_progress{false};
 
     int m_retry_history_recovery_calls{0};
     Q_INVOKABLE void retryHistoryRecovery(QObject*) { ++m_retry_history_recovery_calls; }
@@ -4060,6 +4095,7 @@ public:
     QString m_wallet_create_error;
     bool m_wallet_migration_in_progress{false};
     QString m_wallet_migration_error;
+    bool m_wallet_migration_needs_passphrase{false};
     QString m_last_imported_wallet_name;
     QString m_last_imported_wallet_key_scheme;
     QObject* m_selected_wallet{nullptr};
@@ -4096,10 +4132,8 @@ public:
     {
         m_wallet_load_error.clear();
         m_wallet_load_warnings.clear();
-        m_wallet_load_in_progress = false;
         Q_EMIT walletLoadErrorChanged();
         Q_EMIT walletLoadWarningsChanged();
-        Q_EMIT walletLoadInProgressChanged();
     }
     Q_INVOKABLE void clearWalletCreateStatus()
     {
@@ -4108,14 +4142,15 @@ public:
     }
     Q_INVOKABLE void clearWalletMigrationStatus()
     {
-        m_wallet_migration_in_progress = false;
         m_wallet_migration_error.clear();
-        Q_EMIT walletMigrationInProgressChanged();
+        m_wallet_migration_needs_passphrase = false;
         Q_EMIT walletMigrationErrorChanged();
+        Q_EMIT walletMigrationNeedsPassphraseChanged();
     }
-    Q_INVOKABLE void createWatchOnlyWallet(const QString& /*name*/, const QString& import_text, double birth_time = -1,
+    Q_INVOKABLE bool createWatchOnlyWallet(const QString& /*name*/, const QString& import_text, double birth_time = -1,
                                            const QString& address_type = {})
     {
+        if (walletOperationInProgress()) return false;
         clearWalletLoadStatus();
         m_last_watch_only_import = import_text;
         m_last_watch_only_birth_time = birth_time;
@@ -4123,9 +4158,10 @@ public:
         if (m_hold_watch_only_import) {
             m_wallet_load_in_progress = true;
             Q_EMIT walletLoadInProgressChanged();
-            return;
+            return true;
         }
         Q_EMIT walletCreateSucceeded(reportedWallet());
+        return true;
     }
     Q_INVOKABLE void cancelViewOnlyImport()
     {
@@ -4134,15 +4170,18 @@ public:
         m_wallet_load_error = QStringLiteral("The import was cancelled, and its wallet was deleted.");
         Q_EMIT walletLoadInProgressChanged();
         Q_EMIT walletLoadErrorChanged();
+        Q_EMIT walletLoadFailed(m_wallet_load_error);
     }
     Q_INVOKABLE QString lastWatchOnlyImport() const { return m_last_watch_only_import; }
     Q_INVOKABLE double lastWatchOnlyBirthTime() const { return m_last_watch_only_birth_time; }
     Q_INVOKABLE QString lastWatchOnlyAddressType() const { return m_last_watch_only_address_type; }
-    Q_INVOKABLE void createSingleSigWallet(const QString&, const QString&)
+    Q_INVOKABLE bool createSingleSigWallet(const QString&, const QString&)
     {
+        if (walletOperationInProgress()) return false;
         clearWalletCreateStatus();
         clearWalletLoadStatus();
         Q_EMIT walletCreateSucceeded(reportedWallet());
+        return true;
     }
     Q_INVOKABLE bool createExternalSignerWallet(const QString&)
     {
@@ -4150,21 +4189,25 @@ public:
         Q_EMIT walletLoadSucceeded(reportedWallet());
         return true;
     }
-    Q_INVOKABLE void importWallet(const QString&)
+    Q_INVOKABLE bool importWallet(const QString&)
     {
+        if (walletOperationInProgress()) return false;
         clearWalletLoadStatus();
         ++m_import_wallet_calls;
         if (m_hold_import) {
             m_wallet_import_in_progress = true;
             Q_EMIT walletImportInProgressChanged();
-            return;
+            return true;
         }
         Q_EMIT walletImportSucceeded(reportedWallet());
+        return true;
     }
-    Q_INVOKABLE void migrateWallet(const QString&, const QString& = QString())
+    Q_INVOKABLE bool migrateWallet(const QString&, const QString& = QString())
     {
+        if (walletOperationInProgress()) return false;
         clearWalletMigrationStatus();
         Q_EMIT walletMigrationSucceeded();
+        return true;
     }
     Q_INVOKABLE void setOpenWallets(const QList<QObject*>& wallets)
     {
@@ -4231,10 +4274,14 @@ public:
         m_open_wallet_location_error.clear();
         clearWalletLocationOpenError();
         clearWalletLoadStatus();
+        m_wallet_load_in_progress = false;
+        Q_EMIT walletLoadInProgressChanged();
         m_wallet_import_error.clear();
         Q_EMIT walletImportErrorChanged();
         clearWalletCreateStatus();
         clearWalletMigrationStatus();
+        m_wallet_migration_in_progress = false;
+        Q_EMIT walletMigrationInProgressChanged();
         m_wallet_import_in_progress = false;
         m_hold_import = false;
         m_import_wallet_calls = 0;
@@ -4332,11 +4379,15 @@ Q_SIGNALS:
     void noWalletsFoundChanged();
     void walletLoadInProgressChanged();
     void walletImportInProgressChanged();
+    void walletOperationInProgressChanged();
     void walletLoadErrorChanged();
     void walletLoadWarningsChanged();
     void walletCreateErrorChanged();
+    void walletCreateFailed(const QString& error);
+    void walletLoadFailed(const QString& error);
     void walletMigrationInProgressChanged();
     void walletMigrationErrorChanged();
+    void walletMigrationNeedsPassphraseChanged();
     void lastImportedWalletInfoChanged();
     void lastSelectedWalletNameChanged();
     void lastClosedWalletNameChanged();

@@ -75,18 +75,17 @@ SettingsPage {
     Connections {
         target: root.signVerifyModel
         function onSigningFinished(success) {
-            signPassphrasePopup.busy = false
             if (success) {
                 signPassphrasePopup.errorText = ""
                 signPassphrasePopup.close()
                 return
             }
-            if (root.signVerifyModel.signingNeedsUnlock) {
+            if (root.signVerifyModel && root.signVerifyModel.signingNeedsUnlock) {
                 signPassphrasePopup.errorText = ""
                 signPassphrasePopup.open()
                 return
             }
-            if (signPassphrasePopup.opened) {
+            if (signPassphrasePopup.opened && root.signVerifyModel) {
                 signPassphrasePopup.errorText = root.signVerifyModel.signingError
             }
         }
@@ -187,6 +186,7 @@ SettingsPage {
                         Layout.fillWidth: true
                         text: qsTr("Sign message")
                         enabled: !!root.signVerifyModel
+                            && !root.signVerifyModel.signing
                             && root.signVerifyModel.isLegacyP2PKHAddress(signAddressModel.address)
                         onClicked: root.submitSign()
                     }
@@ -326,19 +326,18 @@ SettingsPage {
         descriptionText: qsTr("Enter the wallet password to sign this message.")
         confirmText: qsTr("Unlock and sign")
         busyConfirmText: qsTr("Signing…")
+        busy: root.signVerifyModel ? root.signVerifyModel.signing : false
         onSubmitted: (passphrase) => {
+            if (!root.signVerifyModel) return
             signPassphrasePopup.errorText = ""
-            signPassphrasePopup.busy = true
             if (!root.signVerifyModel.signMessageWithPassphrase(
                     signAddressModel.address,
                     signMessageText.text,
                     passphrase)) {
-                signPassphrasePopup.busy = false
                 signPassphrasePopup.errorText = root.signVerifyModel.signingError
             }
         }
         onClosed: {
-            signPassphrasePopup.busy = false
             signPassphrasePopup.errorText = ""
             if (root.signVerifyModel && !root.signingComplete) {
                 root.signVerifyModel.clearSigningStatus()

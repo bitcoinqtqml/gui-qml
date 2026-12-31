@@ -105,6 +105,7 @@ class WalletManager : public QObject
     Q_PROPERTY(bool noWalletsFound READ noWalletsFound NOTIFY noWalletsFoundChanged)
     Q_PROPERTY(bool walletLoadInProgress READ walletLoadInProgress NOTIFY walletLoadInProgressChanged)
     Q_PROPERTY(bool walletImportInProgress READ walletImportInProgress NOTIFY walletImportInProgressChanged)
+    Q_PROPERTY(bool walletOperationInProgress READ walletOperationInProgress NOTIFY walletOperationInProgressChanged)
     Q_PROPERTY(QString importingWalletName READ importingWalletName NOTIFY walletImportInProgressChanged)
     Q_PROPERTY(QString walletLoadError READ walletLoadError NOTIFY walletLoadErrorChanged)
     Q_PROPERTY(QString walletLoadWarnings READ walletLoadWarnings NOTIFY walletLoadWarningsChanged)
@@ -114,6 +115,7 @@ class WalletManager : public QObject
     Q_PROPERTY(QString walletCreateError READ walletCreateError NOTIFY walletCreateErrorChanged)
     Q_PROPERTY(bool walletMigrationInProgress READ walletMigrationInProgress NOTIFY walletMigrationInProgressChanged)
     Q_PROPERTY(QString walletMigrationError READ walletMigrationError NOTIFY walletMigrationErrorChanged)
+    Q_PROPERTY(bool walletMigrationNeedsPassphrase READ walletMigrationNeedsPassphrase NOTIFY walletMigrationNeedsPassphraseChanged)
     Q_PROPERTY(QString lastImportedWalletName READ lastImportedWalletName NOTIFY lastImportedWalletInfoChanged)
     Q_PROPERTY(QString lastImportedWalletKeyScheme READ lastImportedWalletKeyScheme NOTIFY lastImportedWalletInfoChanged)
     Q_PROPERTY(QString walletLocationOpenError READ walletLocationOpenError NOTIFY walletLocationOpenErrorChanged)
@@ -136,16 +138,16 @@ public:
     Q_INVOKABLE void closeWallet(const QString& path);
     Q_INVOKABLE QString walletDisplayName(const QString& path) const;
     Q_INVOKABLE bool setWalletDisplayName(const QString& path, const QString& display_name);
-    Q_INVOKABLE void createSingleSigWallet(const QString &name, const QString &passphrase);
+    Q_INVOKABLE bool createSingleSigWallet(const QString &name, const QString &passphrase);
     Q_INVOKABLE bool createExternalSignerWallet(const QString& name);
     //! birth_time is when undated descriptors were created, in seconds, or -1 if unknown.
     //! address_type ("bech32", ...) is for a key that does not say its own.
-    Q_INVOKABLE void createWatchOnlyWallet(const QString& name, const QString& import_text, qint64 birth_time = -1,
+    Q_INVOKABLE bool createWatchOnlyWallet(const QString& name, const QString& import_text, qint64 birth_time = -1,
                                            const QString& address_type = {});
-    Q_INVOKABLE void importWallet(const QString& path);
+    Q_INVOKABLE bool importWallet(const QString& path);
     Q_INVOKABLE void clearWalletCreateStatus();
     Q_INVOKABLE void clearWalletLoadStatus();
-    Q_INVOKABLE void migrateWallet(const QString& path, const QString& passphrase = QString());
+    Q_INVOKABLE bool migrateWallet(const QString& path, const QString& passphrase = QString());
     Q_INVOKABLE void clearWalletMigrationStatus();
     Q_INVOKABLE QVariantMap describeViewOnlyImport(const QString& import_text, const QString& address_type = {}) const;
     //! Stops a view-only import. Its wallet is deleted.
@@ -172,6 +174,7 @@ public:
     void setNoWalletsFound(bool no_wallets_found);
     bool walletLoadInProgress() const { return m_wallet_load_in_progress; }
     bool walletImportInProgress() const { return !m_importing_wallet_name.isEmpty(); }
+    bool walletOperationInProgress() const { return m_wallet_load_in_progress || walletImportInProgress() || m_wallet_migration_in_progress; }
     QString importingWalletName() const { return m_importing_wallet_name; }
     QString walletLoadError() const { return m_wallet_load_error; }
     QString walletLoadWarnings() const { return m_wallet_load_warnings; }
@@ -181,6 +184,7 @@ public:
     QString walletCreateError() const { return m_wallet_create_error; }
     bool walletMigrationInProgress() const { return m_wallet_migration_in_progress; }
     QString walletMigrationError() const { return m_wallet_migration_error; }
+    bool walletMigrationNeedsPassphrase() const { return m_wallet_migration_needs_passphrase; }
     QString lastImportedWalletName() const { return m_last_imported_wallet_name; }
     QString lastImportedWalletKeyScheme() const { return m_last_imported_wallet_key_scheme; }
     QString walletLocationOpenError() const { return m_wallet_location_open_error; }
@@ -201,9 +205,12 @@ Q_SIGNALS:
                                 const QString& error);
     void walletLoadInProgressChanged();
     void walletImportInProgressChanged();
+    void walletOperationInProgressChanged();
     void walletLoadErrorChanged();
     void walletLoadWarningsChanged();
     void walletCreateErrorChanged();
+    void walletCreateFailed(const QString& error);
+    void walletLoadFailed(const QString& error);
     void walletInfoChanged(const QString& name,
                            qint64 balance,
                            int keySchemeKind);
@@ -215,6 +222,7 @@ Q_SIGNALS:
     void walletCreateSucceeded(WalletQmlModel* wallet);
     void walletMigrationInProgressChanged();
     void walletMigrationErrorChanged();
+    void walletMigrationNeedsPassphraseChanged();
     void walletMigrationRequired(const QString& path);
     void walletMigrationPassphraseRequired(const QString& path);
     void walletMigrationSucceeded();
@@ -252,7 +260,7 @@ private:
         std::unique_ptr<interfaces::Wallet> wallet,
         std::function<void(WalletManager&, LoadedWallet, bool ready)> on_gui_complete);
     using WalletSetupFn = std::function<QString(interfaces::Wallet& wallet)>;
-    void createWalletAsync(const QString& name,
+    bool createWalletAsync(const QString& name,
                            SecureString passphrase,
                            uint64_t wallet_creation_flags,
                            WalletLoadAction load_action,
@@ -283,15 +291,17 @@ private:
     QString walletLocationPath(const QString& name) const;
     void syncBackupFileGuard();
     void setWalletCreateError(const QString& error);
+    void failWalletCreate(const QString& error);
+    void failWalletLoad(const QString& error);
     void setWalletLoadInProgress(bool in_progress);
     void setImportingWalletName(const QString& wallet_name);
     void failWalletImport(const QString& error, bool shutdown_requested = false);
-    bool walletWorkerBusy() const { return m_wallet_load_in_progress || walletImportInProgress() || m_wallet_migration_in_progress; }
     void setWalletLoadError(const QString& error);
     void setWalletImportError(const QString& error);
     void setWalletLoadWarnings(const QString& warnings);
     void setWalletMigrationInProgress(bool in_progress);
     void setWalletMigrationError(const QString& error);
+    void setWalletMigrationNeedsPassphrase(bool needs_passphrase);
     void setLastImportedWalletInfo(const QString& wallet_name, const QString& key_scheme);
     void clearLastImportedWalletInfo();
     void publishWalletInfo(WalletQmlModel* wallet_model);
@@ -339,6 +349,7 @@ private:
     QString m_wallet_create_error;
     bool m_wallet_migration_in_progress{false};
     QString m_wallet_migration_error;
+    bool m_wallet_migration_needs_passphrase{false};
     QString m_last_imported_wallet_name;
     QString m_last_imported_wallet_key_scheme;
     QString m_wallet_location_open_error;

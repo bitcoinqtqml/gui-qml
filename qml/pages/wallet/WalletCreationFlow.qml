@@ -83,14 +83,15 @@ Item {
         importFileDialog.open()
     }
 
-    // The wallet manager drops an import while busy, without reporting a result.
-    readonly property bool walletWorkerBusy: ApplicationModels.walletManager.walletLoadInProgress
-        || ApplicationModels.walletManager.walletImportInProgress
+    readonly property bool walletOperationInProgress: ApplicationModels.walletManager.walletOperationInProgress
 
     function importFile(path) {
-        if (!path || root.importingWallet || root.walletWorkerBusy) return
+        if (!path || root.importingWallet || root.walletOperationInProgress) return
         root.importingWallet = true
-        ApplicationModels.walletManager.importWallet(ApplicationModels.walletManager.normalizeWalletPath(path))
+        if (!ApplicationModels.walletManager.importWallet(ApplicationModels.walletManager.normalizeWalletPath(path))) {
+            root.importingWallet = false
+            return
+        }
         if (root.importingWallet && root.currentItem
                 && root.currentItem.objectName === "walletImportErrorPage") {
             pages.pop(StackView.Immediate)
@@ -168,16 +169,14 @@ Item {
             if (form) form.clearSecrets()
             root.showReady()
         }
-        function onWalletCreateErrorChanged() {
-            if (root.creatingWallet && ApplicationModels.walletManager.walletCreateError.length > 0)
-                root.creatingWallet = false
+        function onWalletCreateFailed(error) {
+            if (root.creatingWallet) root.creatingWallet = false
         }
         function onOpenWalletsChanged() {
             root.closeIfCompletedWalletClosed()
         }
-        function onWalletLoadErrorChanged() {
-            if (root.creatingWallet && ApplicationModels.walletManager.walletLoadError.length > 0)
-                root.creatingWallet = false
+        function onWalletLoadFailed(error) {
+            if (root.creatingWallet) root.creatingWallet = false
         }
         function onWalletImportFailed() {
             if (!root.importingWallet) return
@@ -202,9 +201,9 @@ Item {
         buttonSidePadding: SizeClass.isCompact(width) ? 16 : 24
         visible: root.currentOnboardingPage !== null && root.currentOnboardingPage.usesSharedNavigation === true
         height: visible ? implicitHeight : 0
-        title: visible ? root.currentOnboardingPage.title : ""
-        showBackButton: visible && root.currentOnboardingPage.showBackButton
-        showCloseButton: visible && root.currentOnboardingPage.showCloseButton
+        title: visible && root.currentOnboardingPage ? root.currentOnboardingPage.title : ""
+        showBackButton: visible && root.currentOnboardingPage ? root.currentOnboardingPage.showBackButton : false
+        showCloseButton: visible && root.currentOnboardingPage ? root.currentOnboardingPage.showCloseButton : false
         onBackClicked: root.goBack()
         onCloseClicked: {
             if (root.currentOnboardingPage) root.currentOnboardingPage.closeClicked()
@@ -285,9 +284,13 @@ Item {
             onCreateRequested: function(name, importText, passphrase, birthTime, addressType) {
                 root.completedWatchOnly = watchOnly
                 root.completedEncrypted = !watchOnly && passphrase.length > 0
+                // Set before the call so a synchronous completion signal is observed;
+                // clear immediately if admission rejects the request.
                 root.creatingWallet = true
-                if (watchOnly) ApplicationModels.walletManager.createWatchOnlyWallet(name, importText, birthTime, addressType)
-                else ApplicationModels.walletManager.createSingleSigWallet(name, passphrase)
+                const accepted = watchOnly
+                    ? ApplicationModels.walletManager.createWatchOnlyWallet(name, importText, birthTime, addressType)
+                    : ApplicationModels.walletManager.createSingleSigWallet(name, passphrase)
+                if (!accepted) root.creatingWallet = false
             }
         }
     }
@@ -302,7 +305,7 @@ Item {
     Component {
         id: importError
         WalletImportErrorPage {
-            secondaryButtonEnabled: !root.importingWallet && !root.walletWorkerBusy
+            secondaryButtonEnabled: !root.importingWallet && !root.walletOperationInProgress
             onCancel: root.finished(false, null)
             onRetryRequested: root.chooseImportFile()
         }

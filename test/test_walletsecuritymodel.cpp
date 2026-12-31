@@ -63,20 +63,78 @@ private Q_SLOTS:
         auto session = WalletSession::Create(executor, std::move(fake));
         WalletSecurityModel model{session};
         QSignalSpy finished_spy{&model, &WalletSecurityModel::encryptFinished};
+        QSignalSpy busy_spy{&model, &WalletSecurityModel::busyChanged};
 
         QVERIFY(!model.isEncrypted());
         QVERIFY(model.encryptWallet(QStringLiteral("strong-pass")));
         QVERIFY(model.busy());
+        QCOMPARE(busy_spy.count(), 1);
+        // Busy rejection returns false without mutating error or emitting a terminal signal.
         QVERIFY(!model.encryptWallet(QStringLiteral("second-pass")));
+        QCOMPARE(finished_spy.count(), 0);
+        QVERIFY(model.error().isEmpty());
+        QVERIFY(model.busy());
 
         executor.drain();
         QTRY_COMPARE(finished_spy.count(), 1);
         QCOMPARE(finished_spy.at(0).at(0).toBool(), true);
+        QVERIFY(!model.busy());
+        QCOMPARE(busy_spy.count(), 2);
         QVERIFY(model.isEncrypted());
         QVERIFY(model.isLocked());
         QVERIFY(model.error().isEmpty());
         QCOMPARE(fake_ptr->encrypt_calls, 1);
         QCOMPARE(fake_ptr->current_passphrase, std::string("strong-pass"));
+    }
+
+    void encryptWalletValidationFailureEmitsEachTimeAndRetrySucceeds()
+    {
+        ManualExecutor executor;
+        auto fake = std::make_unique<FakeSecurityWallet>();
+        auto session = WalletSession::Create(executor, std::move(fake));
+        WalletSecurityModel model{session};
+        QSignalSpy finished_spy{&model, &WalletSecurityModel::encryptFinished};
+
+        QVERIFY(!model.encryptWallet(QString{}));
+        QVERIFY(!model.encryptWallet(QString{}));
+        QCOMPARE(finished_spy.count(), 2);
+        QCOMPARE(finished_spy.at(0).at(0).toBool(), false);
+        QCOMPARE(finished_spy.at(1).at(0).toBool(), false);
+        QVERIFY(!model.error().isEmpty());
+
+        QVERIFY(model.encryptWallet(QStringLiteral("retry-pass")));
+        executor.drain();
+        QTRY_COMPARE(finished_spy.count(), 3);
+        QCOMPARE(finished_spy.at(2).at(0).toBool(), true);
+        QVERIFY(model.error().isEmpty());
+        QVERIFY(model.isEncrypted());
+    }
+
+    void changeWalletPassphraseBusyRejectionDoesNotDisturbActiveCall()
+    {
+        ManualExecutor executor;
+        auto fake = std::make_unique<FakeSecurityWallet>();
+        fake->crypted = true;
+        fake->locked = true;
+        auto* fake_ptr = fake.get();
+        auto session = WalletSession::Create(executor, std::move(fake));
+        WalletSecurityModel model{session};
+        executor.drain();
+        QTRY_VERIFY(model.isEncrypted());
+
+        QSignalSpy finished_spy{&model, &WalletSecurityModel::passphraseChangeFinished};
+        QVERIFY(model.changeWalletPassphrase(QStringLiteral("secret"), QStringLiteral("next-pass")));
+        QVERIFY(model.busy());
+        QVERIFY(!model.changeWalletPassphrase(QStringLiteral("other"), QStringLiteral("other-next")));
+        QCOMPARE(finished_spy.count(), 0);
+        QVERIFY(model.error().isEmpty());
+        QVERIFY(model.busy());
+
+        executor.drain();
+        QTRY_COMPARE(finished_spy.count(), 1);
+        QCOMPARE(finished_spy.at(0).at(0).toBool(), true);
+        QCOMPARE(fake_ptr->change_calls, 1);
+        QCOMPARE(fake_ptr->current_passphrase, std::string("next-pass"));
     }
 
     void changeWalletPassphraseSurfacesIncorrectPasswordAndSucceedsOnRetry()

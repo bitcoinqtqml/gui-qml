@@ -48,6 +48,9 @@ void WalletSecurityModel::refreshState()
 
 bool WalletSecurityModel::encryptWallet(const QString& passphrase)
 {
+    // A busy rejection must not clear error state or emit a terminal signal
+    // that disrupts the in-flight operation.
+    if (busy()) return false;
     clearError();
     if (!m_session || !m_command_task) {
         const QString err = tr("No wallet is selected.");
@@ -92,12 +95,18 @@ bool WalletSecurityModel::encryptWallet(const QString& passphrase)
         setError(err);
         Q_EMIT encryptFinished(false, err);
     });
-    if (!accepted) QmlUtil::ClearSecureString(*secure_pass);
+    if (!accepted) {
+        QmlUtil::ClearSecureString(*secure_pass);
+        return false;
+    }
     return accepted;
 }
 
 bool WalletSecurityModel::changeWalletPassphrase(const QString& old_passphrase, const QString& new_passphrase)
 {
+    // A busy rejection must not clear error state or emit a terminal signal
+    // that disrupts the in-flight operation.
+    if (busy()) return false;
     clearError();
     if (!m_session || !m_command_task) {
         const QString err = tr("No wallet is selected.");
@@ -147,6 +156,7 @@ bool WalletSecurityModel::changeWalletPassphrase(const QString& old_passphrase, 
     if (!accepted) {
         QmlUtil::ClearSecureString(*old_secure);
         QmlUtil::ClearSecureString(*new_secure);
+        return false;
     }
     return accepted;
 }

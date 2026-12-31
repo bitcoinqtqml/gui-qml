@@ -85,8 +85,6 @@ SettingsPage {
         }
     }
 
-    property bool awaitingSave: false
-
     Connections {
         target: root.wallet
 
@@ -96,14 +94,12 @@ SettingsPage {
         }
 
         function onEncryptFinished(success, error) {
-            if (!root.awaitingSave || root.updating) return
-            root.awaitingSave = false
+            if (root.updating) return
             root.handleSaveResult(success)
         }
 
         function onPassphraseChangeFinished(success, error) {
-            if (!root.awaitingSave || !root.updating) return
-            root.awaitingSave = false
+            if (!root.updating) return
             root.handleSaveResult(success)
         }
     }
@@ -198,6 +194,7 @@ SettingsPage {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: root.updating ? qsTr("Update password") : qsTr("Set password")
                 enabled: ApplicationModels.walletManager.initialized
+                    && !(root.wallet && root.wallet.security && root.wallet.security.busy)
                     && newPassword.text !== ""
                     && confirmPassword.text !== ""
                     && newPassword.text === confirmPassword.text
@@ -205,13 +202,12 @@ SettingsPage {
                         ? currentPassword.text !== ""
                         : acknowledgement.checked)
                 onClicked: {
+                    if (!root.wallet) return
                     root.clearResult()
-                    root.awaitingSave = true
                     const accepted = root.updating
                         ? root.wallet.changeWalletPassphrase(currentPassword.text, newPassword.text)
                         : root.wallet.encryptWallet(newPassword.text)
                     if (!accepted) {
-                        root.awaitingSave = false
                         root.handleSaveResult(false)
                     }
                 }

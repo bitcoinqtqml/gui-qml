@@ -58,6 +58,7 @@
 #include <qml/models/walletlistmodel.h>
 #include <qml/models/walletqmlmodel.h>
 #include <qml/models/walletqmlmodeltransaction.h>
+#include <qml/models/walletsecuritymodel.h>
 #include <qml/controllers/paymenturicontroller.h>
 #include <qml/controllers/peerselectioncontroller.h>
 #include <qml/controllers/postonboardingwalletroutecontroller.h>
@@ -405,6 +406,12 @@ struct WalletBackupModelForeign {
 struct WalletDescriptorsModelForeign {
     Q_GADGET
     QML_FOREIGN(WalletDescriptorsModel)
+    QML_ANONYMOUS
+};
+
+struct WalletSecurityModelForeign {
+    Q_GADGET
+    QML_FOREIGN(WalletSecurityModel)
     QML_ANONYMOUS
 };
 
