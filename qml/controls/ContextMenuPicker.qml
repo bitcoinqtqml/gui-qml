@@ -56,14 +56,30 @@ Item {
         const iconHeight = icon.toString() !== "" ? iconSize + 12 : 0
         return Math.max(subtitleHeight, iconHeight)
     }
+    property int _delegateRevision: 0
+
     readonly property int rowsHeight: {
+        const rev = _delegateRevision
+        const count = Math.min(model.length, _repeater.count)
         let total = 0
-        for (let i = 0; i < model.length; ++i) total += _rowHeight(model[i])
+        if (rev >= 0) {
+            for (let i = 0; i < model.length; ++i) {
+                const item = i < count ? _repeater.itemAt(i) : null
+                total += item ? Math.ceil(item.implicitHeight) : _rowHeight(model[i])
+            }
+        }
         return total
     }
     function _rowOffset(index) {
+        const rev = _delegateRevision
+        const count = _repeater.count
         let offset = 0
-        for (let i = 0; i < index; ++i) offset += _rowHeight(model[i])
+        if (rev >= 0) {
+            for (let i = 0; i < index; ++i) {
+                const item = i < count ? _repeater.itemAt(i) : null
+                offset += item ? Math.ceil(item.implicitHeight) : _rowHeight(model[i])
+            }
+        }
         return offset
     }
     function _rowObjectName(item) {
@@ -112,6 +128,8 @@ Item {
             Repeater {
                 id: _repeater
                 model: root.model
+                onItemAdded: root._delegateRevision += 1
+                onItemRemoved: root._delegateRevision += 1
 
                 delegate: ContextMenuButton {
                     id: _row
@@ -126,7 +144,16 @@ Item {
                     objectName: root._rowObjectName(rowData)
                     highlightSelected: false
                     selected: root.multiSelect ? root.selectedValues.indexOf(rowValue) >= 0 : root.currentValue === rowValue
-                    readonly property int _effectiveHeight: root._rowHeight(rowData)
+                    readonly property int _minHeight: root._rowHeight(rowData)
+                    readonly property bool _readyForWrap: root.visible
+                        && rowsContainer.width > 0
+                        && rowTitleText.width > 0
+                        && (_row.subtitle === "" || rowSubtitleText.width > 0)
+                    readonly property int _contentHeight: _readyForWrap
+                        ? Math.ceil(rowTitleText.contentHeight)
+                            + (_row.subtitle !== "" ? textColumn.spacing + Math.ceil(rowSubtitleText.contentHeight) : 0)
+                        : 0
+                    readonly property int _effectiveHeight: Math.max(_minHeight, _contentHeight + Theme.space.xs * 2)
 
                     Accessible.name: rowText
                     Accessible.checkable: true
@@ -159,11 +186,14 @@ Item {
                         }
 
                         ColumnLayout {
+                            id: textColumn
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             Layout.alignment: Qt.AlignVCenter
                             spacing: Theme.space.xxs
 
                             CoreText {
+                                id: rowTitleText
                                 Layout.fillWidth: true
                                 text: _row.rowText
                                 horizontalAlignment: Text.AlignLeft
@@ -174,14 +204,14 @@ Item {
                             }
 
                             CoreText {
+                                id: rowSubtitleText
                                 objectName: _row.subtitleObjectName
                                 visible: _row.subtitle !== ""
                                 Layout.fillWidth: true
                                 text: _row.subtitle
                                 horizontalAlignment: Text.AlignLeft
                                 textStyle: Theme.text.caption
-                                wrap: false
-                                elide: Text.ElideRight
+                                wrap: true
                                 color: Theme.color.neutral6
                             }
                         }
