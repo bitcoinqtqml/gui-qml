@@ -5156,7 +5156,7 @@ class MockNodeModel : public QObject
     Q_PROPERTY(bool runtimeDialogVisible MEMBER m_runtime_dialog_visible NOTIFY runtimeDialogChanged)
     Q_PROPERTY(QString runtimeDialogTitle MEMBER m_runtime_dialog_title NOTIFY runtimeDialogChanged)
     Q_PROPERTY(QString runtimeDialogMessage MEMBER m_runtime_dialog_message NOTIFY runtimeDialogChanged)
-    Q_PROPERTY(QString runtimeDialogIcon MEMBER m_runtime_dialog_icon NOTIFY runtimeDialogChanged)
+    Q_PROPERTY(RuntimeDialogSeverity runtimeDialogSeverity MEMBER m_runtime_dialog_severity NOTIFY runtimeDialogChanged)
     Q_PROPERTY(unsigned int runtimeDialogButtons MEMBER m_runtime_dialog_buttons NOTIFY runtimeDialogChanged)
     Q_PROPERTY(bool runtimeDialogQuestion MEMBER m_runtime_dialog_question NOTIFY runtimeDialogChanged)
     Q_PROPERTY(unsigned int lastRuntimeDialogAnswer MEMBER m_last_runtime_dialog_answer NOTIFY runtimeDialogChanged)
@@ -5174,6 +5174,13 @@ class MockNodeModel : public QObject
     Q_PROPERTY(QString lastBannedAddress MEMBER m_last_banned_address NOTIFY peerActionCallsChanged)
 
 public:
+    enum class RuntimeDialogSeverity {
+        Info,
+        Warning,
+        Error,
+    };
+    Q_ENUM(RuntimeDialogSeverity)
+
     bool m_network_action_ready{true};
     bool m_network_action_pending{false};
     QString m_network_action_error;
@@ -5199,7 +5206,7 @@ public:
     bool m_runtime_dialog_visible{false};
     QString m_runtime_dialog_title;
     QString m_runtime_dialog_message;
-    QString m_runtime_dialog_icon{QStringLiteral("image://images/info-filled")};
+    RuntimeDialogSeverity m_runtime_dialog_severity{RuntimeDialogSeverity::Info};
     unsigned int m_runtime_dialog_buttons{0};
     bool m_runtime_dialog_question{false};
     unsigned int m_last_runtime_dialog_answer{0};
@@ -5278,7 +5285,7 @@ public:
     {
         m_runtime_dialog_title = title;
         m_runtime_dialog_message = message;
-        m_runtime_dialog_icon = question ? QStringLiteral("image://images/alert-filled") : QStringLiteral("image://images/info-filled");
+        m_runtime_dialog_severity = question ? RuntimeDialogSeverity::Warning : RuntimeDialogSeverity::Info;
         m_runtime_dialog_buttons = buttons;
         m_runtime_dialog_question = question;
         m_runtime_dialog_visible = true;
@@ -7245,6 +7252,22 @@ public:
         Q_EMIT countChanged();
     }
 
+    void appendRawHtml(int category, const QString& html, const QString& plain)
+    {
+        beginInsertRows({}, count(), count());
+        m_rows.append(QVariantMap{
+            {QStringLiteral("timestamp"), QStringLiteral("12:00:00")},
+            {QStringLiteral("content"), html},
+            {QStringLiteral("plainContent"), plain},
+            {QStringLiteral("category"), category},
+            {QStringLiteral("entry"), m_next_entry++},
+            {QStringLiteral("command"), QString{}},
+            {QStringLiteral("walletName"), QString{}},
+        });
+        endInsertRows();
+        Q_EMIT countChanged();
+    }
+
     void removeFront(int count)
     {
         count = std::min(count, int(m_rows.size()));
@@ -7278,7 +7301,6 @@ class MockRpcConsoleModel : public QObject
     Q_PROPERTY(QStringList availableCommands READ availableCommands CONSTANT)
     Q_PROPERTY(QString recallWarning READ recallWarning NOTIFY recallWarningChanged)
     Q_PROPERTY(QAbstractListModel* outputModel READ outputModel CONSTANT)
-    Q_PROPERTY(QColor keyColor MEMBER m_key_color)
     Q_PROPERTY(QString lastSubmittedCommand MEMBER m_last_submitted NOTIFY testStateChanged)
     Q_PROPERTY(QString lastSubmittedWallet MEMBER m_last_wallet NOTIFY testStateChanged)
     Q_PROPERTY(int lastRecalledRow MEMBER m_last_recalled_row NOTIFY testStateChanged)
@@ -7343,6 +7365,11 @@ public:
         m_output.appendEntry(category, text, command, wallet_name);
     }
 
+    Q_INVOKABLE void appendRawHtmlForTest(int category, const QString& html, const QString& plain)
+    {
+        m_output.appendRawHtml(category, html, plain);
+    }
+
     Q_INVOKABLE void trimForTest(int count) { m_output.removeFront(count); }
 
     Q_INVOKABLE void resetForTest()
@@ -7381,7 +7408,6 @@ private:
     bool m_accept_commands{true};
     QString m_next_warning;
     QString m_recall_warning;
-    QColor m_key_color;
     QString m_last_submitted;
     QString m_last_wallet;
     int m_last_recalled_row{-1};
@@ -7777,6 +7803,7 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
         qmlRegisterUncreatableType<MockWalletQmlModel>("org.bitcoincore.qt", 1, 0, "WalletQmlModel", "Test stub type");
         qmlRegisterUncreatableType<MockWalletPayment>("org.bitcoincore.qt", 1, 0, "WalletPayment", "Test stub type");
         qmlRegisterUncreatableType<MockWalletListModel>("org.bitcoincore.qt", 1, 0, "WalletListModel", "Test stub type");
+        qmlRegisterUncreatableType<MockNodeModel>("org.bitcoincore.qt", 1, 0, "NodeModel", "Test stub type");
         qmlRegisterUncreatableType<MockWalletQmlModelTransaction>(
             "org.bitcoincore.qt",
             1,

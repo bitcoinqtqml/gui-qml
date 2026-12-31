@@ -261,6 +261,8 @@ private Q_SLOTS:
     void jsonReplyKeyColoringSkipsStringsContainingColons();
     void jsonReplyPreservesNestedFormatting_data();
     void jsonReplyPreservesNestedFormatting();
+    void oversizedUtf8ReplyTruncatesOnCharacterBoundary();
+    void oversizedReplyDoesNotSplitSurrogatePairAtCutoff();
     void renderedTextMatchesPlainContent();
     void rowsOfOneReplyShareAnEntry();
     void commandRowsCarryTheFilteredCommand();
@@ -874,7 +876,7 @@ void RpcConsoleModelTests::jsonReplyPreservesNestedFormatting_data()
     QTest::newRow("empty-object") << QStringLiteral("{}") << QStringLiteral("{}");
     QTest::newRow("empty-array") << QStringLiteral("[]") << QStringLiteral("[]");
     const QString indent{QStringLiteral("&nbsp;&nbsp;")};
-    const QString key{QStringLiteral("<span style='color:#123456'>\"")};
+    const QString key{QStringLiteral("<span class='rpc-key'>\"")};
     QTest::newRow("mixed-containers") << QStringLiteral(R"({"a":[1,{"b":[]}],"z":{}})")
         << "{\n" + indent + key + "a\"</span>: [\n" + indent.repeated(2) + "1,\n" +
            indent.repeated(2) + "{\n" + indent.repeated(3) + key + "b\"</span>: []\n" +
@@ -899,7 +901,6 @@ void RpcConsoleModelTests::jsonReplyPreservesNestedFormatting()
     StructuredReplyNode mock{std::move(reply)};
     TestNodeSession ts{mock};
     RpcConsoleModel model{ts.session};
-    QVERIFY(model.setProperty("keyColor", QColor{"#123456"}));
     submitAndSettle(model, "getsomething");
     auto* out{model.outputModel()};
     const int content_role{roleForName(out, "content")};
@@ -1279,6 +1280,52 @@ void RpcConsoleModelTests::historyNavigationPreservesRecalledWalletConfirmation(
     QTRY_VERIFY(!model.executing());
     QCOMPARE(mock.lastUri(), QStringLiteral("/wallet/beta"));
     QVERIFY(model.recallWarning().isEmpty());
+}
+
+void RpcConsoleModelTests::oversizedUtf8ReplyTruncatesOnCharacterBoundary()
+{
+    // 60,000 4-byte UTF-8 emojis (240,000 bytes > 50,000 * 4 bytes).
+    QString emoji = QString::fromUtf8("\xF0\x9F\x9A\x80");
+    std::string raw;
+    raw.reserve(60'000 * 4);
+    for (int i = 0; i < 60'000; ++i) raw.append("\xF0\x9F\x9A\x80", 4);
+    StructuredReplyNode mock{UniValue{raw}};
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
+    submitAndSettle(model, "getemoji");
+    auto* out{model.outputModel()};
+    QVERIFY(out->rowCount() >= 2);
+    const int plain_role{roleForName(out, "plainContent")};
+    QStringList lines;
+    for (int row{1}; row < out->rowCount(); ++row) {
+        lines << out->data(out->index(row, 0), plain_role).toString();
+    }
+    const QString joined = lines.join(QLatin1Char('\n'));
+    QVERIFY(joined.contains(QStringLiteral("[Output truncated at 50000 characters")));
+    QVERIFY(!joined.contains(QChar::ReplacementCharacter));
+    QVERIFY(joined.contains(emoji));
+}
+
+void RpcConsoleModelTests::oversizedReplyDoesNotSplitSurrogatePairAtCutoff()
+{
+    // 49,999 ASCII chars place the 4-byte emoji's UTF-16 surrogate pair across index 49,999..50,000.
+    std::string raw(49'999, 'a');
+    raw.append("\xF0\x9F\x98\x80", 4);
+    raw.append("xyz");
+    StructuredReplyNode mock{UniValue{raw}};
+    TestNodeSession ts{mock};
+    RpcConsoleModel model{ts.session};
+    submitAndSettle(model, "getsurrogate");
+    auto* out{model.outputModel()};
+    QVERIFY(out->rowCount() >= 2);
+    const int plain_role{roleForName(out, "plainContent")};
+    const QString first_line = out->data(out->index(1, 0), plain_role).toString();
+    QVERIFY(!first_line.isEmpty());
+    QVERIFY(!first_line.back().isHighSurrogate());
+    QVERIFY(!first_line.contains(QChar::ReplacementCharacter));
+    QCOMPARE(first_line.size(), 49'999);
+    const QString notice = out->data(out->index(2, 0), plain_role).toString();
+    QVERIFY(notice.contains(QStringLiteral("[Output truncated at 50000 characters")));
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

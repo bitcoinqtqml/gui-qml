@@ -56,6 +56,7 @@ Item {
     property color requestColor:     contentColor
     property color errorColor:       contentColor
     property color requestTimestampColor: timestampColor
+    property color syntaxKeyColor:   "transparent"
     property color selectionColor:    Theme.color.selection
     property color selectedTextColor: Theme.color.selectedText
     property color hoverColor:        Theme.color.neutral2
@@ -516,6 +517,8 @@ Item {
         }
     }
 
+    onVisibleChanged: if (!visible && autoScrollTimer) autoScrollTimer.stop()
+
     // ── Signal ───────────────────────────────────────────────────────────
 
     signal scrolled(real y)
@@ -590,7 +593,10 @@ Item {
             // required pins the reference so optional role lookups resolve safely.
             required property var model
             required property int index
-            readonly property string rowContent: rowRoot.model["content"] ?? ""
+            readonly property string rawRowContent: rowRoot.model["content"] ?? ""
+            readonly property string rowContent: root.contentTextFormat === Text.RichText && root.syntaxKeyColor.a > 0
+                ? "<style>.rpc-key{color:" + root.syntaxKeyColor + ";}</style>" + rawRowContent
+                : rawRowContent
             readonly property int rowCategory: Number(rowRoot.model["category"] ?? -1)
             readonly property color effectiveContentColor: rowCategory === 0
                                                           ? root.requestColor
@@ -755,7 +761,7 @@ Item {
                 return
             }
             root._extendSelectionTo(mouse.x, mouse.y)
-            autoScrollTimer.running = mouse.y < 0 || mouse.y > height
+            autoScrollTimer.running = root.visible && (mouse.y < 0 || mouse.y > height)
         }
         onReleased: autoScrollTimer.stop()
         onCanceled: autoScrollTimer.stop()

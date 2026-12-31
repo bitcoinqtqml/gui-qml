@@ -7,6 +7,7 @@ import QtQuick.Window 2.15
 import QtTest 1.2
 import org.bitcoincore.qt 1.0
 
+import "../../qml/controls"
 import "../../qml/pages/node"
 
 TestCase {
@@ -338,5 +339,51 @@ TestCase {
         verify(page !== null)
         page.destroy()
         wait(0)
+    }
+
+    function test_syntax_key_color_updates_with_theme_and_ignores_escaped_markup() {
+        const originalPalette = Theme.paletteId
+        try {
+            Theme.paletteId = "core-light"
+            const page = createPage()
+            const output = findChild(page, "consoleOutputArea")
+            verify(output !== null)
+            const unicodeTail = "héllo_世界_" + "x".repeat(200)
+            const html = "<span class='rpc-key'>\"key\"</span>: \"&lt;span class='rpc-key'&gt;&lt;b&gt;bold&lt;/b&gt;&lt;script&gt;alert(1)&lt;/script&gt;" + unicodeTail + "\""
+            const rowIndex = output.count
+            rpcConsoleModel.appendRawHtmlForTest(
+                1,
+                html,
+                "\"key\": \"<span class='rpc-key'><b>bold</b><script>alert(1)</script>" + unicodeTail + "\"")
+            const lightColor = String(Theme.color.syntaxKey).toLowerCase()
+            verify(String(output.syntaxKeyColor).toLowerCase() === lightColor)
+
+            let content = null
+            tryVerify(function() {
+                content = findChild(output, "consoleOutputArea_content_" + rowIndex)
+                return content !== null && content.height > 0
+            })
+            // Ensure CSS prefix does not leak and escaped markup remains literal text.
+            const renderedPlain = content.getText(0, content.length)
+            verify(renderedPlain.indexOf(".rpc-key") === -1)
+            verify(renderedPlain.indexOf("<b>bold</b>") !== -1)
+            verify(renderedPlain.indexOf("<script>alert(1)</script>") !== -1)
+            verify(renderedPlain.indexOf("héllo_世界_") !== -1)
+            // Verify rich-text styling uses the theme's syntaxKeyColor via TextEdit public API.
+            const lightFormatted = content.getFormattedText(0, content.length).toLowerCase()
+            verify(lightFormatted.indexOf(lightColor) !== -1)
+
+            Theme.paletteId = "core-dark"
+            const darkColor = String(Theme.color.syntaxKey).toLowerCase()
+            verify(darkColor !== lightColor)
+            tryVerify(function() {
+                return String(output.syntaxKeyColor).toLowerCase() === darkColor
+            })
+            tryVerify(function() {
+                return content.getFormattedText(0, content.length).toLowerCase().indexOf(darkColor) !== -1
+            })
+        } finally {
+            Theme.paletteId = originalPalette
+        }
     }
 }

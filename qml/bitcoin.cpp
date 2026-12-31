@@ -393,6 +393,7 @@ void RegisterQmlTypesOnce()
     qmlRegisterUncreatableType<PeerDetailsModel>("org.bitcoincore.qt", 1, 0, "PeerDetailsModel", "");
     qmlRegisterUncreatableType<DebugLogModel>("org.bitcoincore.qt", 1, 0, "DebugLogModel", "");
     qmlRegisterUncreatableType<RpcConsoleModel>("org.bitcoincore.qt", 1, 0, "RpcConsoleModel", "");
+    qmlRegisterUncreatableType<NodeModel>("org.bitcoincore.qt", 1, 0, "NodeModel", "Owned by the application");
     qmlRegisterType<PaymentUriController>("org.bitcoincore.qt", 1, 0, "PaymentUriController");
     qmlRegisterType<PeerSelectionController>("org.bitcoincore.qt", 1, 0, "PeerSelectionController");
     qmlRegisterType<PostOnboardingWalletRouteController>("org.bitcoincore.qt", 1, 0, "PostOnboardingWalletRouteController");

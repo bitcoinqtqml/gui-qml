@@ -62,9 +62,11 @@ AlertPopup {
     message: ApplicationModels.nodeModel.runtimeDialogMessage
     messageObjectName: "nodeRuntimeDialogMessage"
     messageAlignment: Text.AlignLeft
-    iconSource: ApplicationModels.nodeModel.runtimeDialogIcon
-    tone: iconSource.toString().indexOf("error") >= 0 ? AlertPopup.Error
-        : iconSource.toString().indexOf("alert") >= 0 ? AlertPopup.Warning
+    iconSource: ApplicationModels.nodeModel.runtimeDialogSeverity === NodeModel.Error ? "image://images/error"
+        : ApplicationModels.nodeModel.runtimeDialogSeverity === NodeModel.Warning ? "image://images/alert-filled"
+        : "image://images/info-filled"
+    tone: ApplicationModels.nodeModel.runtimeDialogSeverity === NodeModel.Error ? AlertPopup.Error
+        : ApplicationModels.nodeModel.runtimeDialogSeverity === NodeModel.Warning ? AlertPopup.Warning
         : AlertPopup.Default
     implicitWidth: Math.max(480, horizontalActionsWidth + 40)
     actionList: {

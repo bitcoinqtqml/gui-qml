@@ -65,11 +65,18 @@ class NodeModel : public QObject
     Q_PROPERTY(bool runtimeDialogVisible READ runtimeDialogVisible NOTIFY runtimeDialogChanged)
     Q_PROPERTY(QString runtimeDialogTitle READ runtimeDialogTitle NOTIFY runtimeDialogChanged)
     Q_PROPERTY(QString runtimeDialogMessage READ runtimeDialogMessage NOTIFY runtimeDialogChanged)
-    Q_PROPERTY(QString runtimeDialogIcon READ runtimeDialogIcon NOTIFY runtimeDialogChanged)
+    Q_PROPERTY(RuntimeDialogSeverity runtimeDialogSeverity READ runtimeDialogSeverity NOTIFY runtimeDialogChanged)
     Q_PROPERTY(unsigned int runtimeDialogButtons READ runtimeDialogButtons NOTIFY runtimeDialogChanged)
     Q_PROPERTY(bool runtimeDialogQuestion READ runtimeDialogQuestion NOTIFY runtimeDialogChanged)
 
 public:
+    enum class RuntimeDialogSeverity {
+        Info,
+        Warning,
+        Error,
+    };
+    Q_ENUM(RuntimeDialogSeverity)
+
     // Pass false while appInitMain can still install backend services.
     // NodeSession owns the normal node executor and drains it before appShutdown().
     explicit NodeModel(NodeSession& session, bool backend_ready = true);
@@ -118,7 +125,7 @@ public:
     bool runtimeDialogVisible() const { return m_runtime_dialog_visible; }
     QString runtimeDialogTitle() const { return m_runtime_dialog_title; }
     QString runtimeDialogMessage() const { return m_runtime_dialog_message; }
-    QString runtimeDialogIcon() const { return m_runtime_dialog_icon; }
+    RuntimeDialogSeverity runtimeDialogSeverity() const { return m_runtime_dialog_severity; }
     unsigned int runtimeDialogButtons() const { return m_runtime_dialog_buttons; }
     bool runtimeDialogQuestion() const { return m_runtime_dialog_question; }
 
@@ -275,7 +282,7 @@ private:
     bool m_runtime_dialog_question{false};
     QString m_runtime_dialog_title;
     QString m_runtime_dialog_message;
-    QString m_runtime_dialog_icon;
+    RuntimeDialogSeverity m_runtime_dialog_severity{RuntimeDialogSeverity::Info};
     unsigned int m_runtime_dialog_buttons{0};
     std::shared_ptr<RuntimeDialogRequest> m_runtime_dialog_active;
     std::deque<std::shared_ptr<RuntimeDialogRequest>> m_runtime_dialog_queue;
