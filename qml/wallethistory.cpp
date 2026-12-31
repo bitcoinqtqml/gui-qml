@@ -22,8 +22,9 @@
 #include <utility>
 
 namespace {
-//! A long run of announcements is read in parts, so the list keeps moving and
-//! other work on the wallet gets its turn.
+//! The most transactions one turn on the wallet strand reads, whatever asks for
+//! them. The rest follows in later turns, so the list keeps moving and other
+//! work on the wallet gets in between.
 constexpr qsizetype MAX_READS{500};
 //! How often what Core does not announce is looked up.
 constexpr int REFRESH_INTERVAL_MS{1000};
@@ -192,10 +193,9 @@ CAmount WalletHistory::received(const QString& address) const
 }
 
 struct WalletHistory::Request {
-    bool reload{false}, labels{false}, refresh{false};
-    QStringList changed;            // always read
-    std::vector<RecordPtr> unsettled; // read if the tip moved
-    std::vector<RecordPtr> watched;   // read on a refresh, or if replaced
+    bool reload{false}, labels{false};
+    QStringList changed, recheck;   // read these
+    std::vector<RecordPtr> watched; // and those of these that a changed one replaced
     QString probe;                  // any known transaction, to learn the tip
     QHash<QString, RecordPtr> known; // reload: a shared copy, to find what changed
     Tip tip;
@@ -207,6 +207,8 @@ struct WalletHistory::Result {
     std::vector<Update> updates;
     std::vector<RecordPtr> records; // anything else
     QStringList missing;
+    QStringList unread;             // replaced, but there was no room left
+    bool early{false};              // a record is from a block above the tip
     QHash<QString, QString> labels;
     std::optional<Tip> tip;
 };
@@ -263,7 +265,9 @@ void WalletHistory::labelsChanged()
 
 void WalletHistory::refresh()
 {
-    m_refresh = true;
+    // A long round is finished before another one starts.
+    if (m_recheck.isEmpty()) m_recheck = m_index.watched;
+    m_probe = true;
     next();
 }
 
@@ -289,6 +293,12 @@ WalletHistory::Result WalletHistory::read(interfaces::Wallet& wallet, const Requ
         result.labels_read = true;
     }
 
+    // A block that comes in during this read can put a transaction above the tip.
+    const auto look_at = [&](const HistoryRecord& record) {
+        const int height = result.tip ? result.tip->height : request.tip.height;
+        result.early |= record.place != HistoryRecord::Place::Confirmed && record.height > height;
+    };
+
     if (request.reload) {
         const auto add = [&](std::optional<HistoryRecord> record) {
             if (!record) return;
@@ -298,6 +308,7 @@ WalletHistory::Result WalletHistory::read(interfaces::Wallet& wallet, const Requ
             if (!same) result.updates.push_back({before, after});
             result.index.newest_first.push_back(after);
             result.index.link(after);
+            look_at(*after);
         };
         for (const auto& tx : wallet.getWalletTxs()) {
             if (!tx.tx) continue;
@@ -325,8 +336,12 @@ WalletHistory::Result WalletHistory::read(interfaces::Wallet& wallet, const Requ
         for (const auto& id : txids) {
             const auto txid = ParseTxid(id);
             if (!txid) continue;
-            if (auto record = readTransaction(wallet, *txid)) result.records.push_back(std::move(record));
-            else result.missing.append(id);
+            if (auto record = readTransaction(wallet, *txid)) {
+                look_at(*record);
+                result.records.push_back(std::move(record));
+            } else {
+                result.missing.append(id);
+            }
         }
     };
     if (const auto probe = ParseTxid(request.probe.isEmpty() ? request.changed.value(0) : request.probe)) {
@@ -334,15 +349,7 @@ WalletHistory::Result WalletHistory::read(interfaces::Wallet& wallet, const Requ
         quick_status(*probe, status);
     }
     read_all(request.changed);
-    // Whatever moved the tip may have moved any of these. So did a block above
-    // the tip, which came and went between two reads.
-    const bool moved = result.tip && *result.tip != request.tip;
-    QStringList stale;
-    for (const auto& record : request.unsettled) {
-        if (moved || (result.tip && record->height > result.tip->height)) stale.append(record->activity.txid);
-    }
-    read_all(stale);
-    if (moved) return result;
+    read_all(request.recheck);
     // A transaction that spends the same coin as one just read was replaced.
     std::unordered_set<COutPoint, SaltedOutpointHasher> spent;
     for (const auto& record : result.records) {
@@ -350,14 +357,16 @@ WalletHistory::Result WalletHistory::read(interfaces::Wallet& wallet, const Requ
         for (const auto& input : record->transaction->vin) spent.insert(input.prevout);
     }
     QSet<QString> already_read{request.changed.begin(), request.changed.end()};
-    already_read.unite({stale.begin(), stale.end()});
-    QStringList unsure;
+    already_read.unite({request.recheck.begin(), request.recheck.end()});
+    QStringList replaced;
     for (const auto& record : request.watched) {
         const auto& inputs = record->transaction->vin;
-        const bool replaced = std::any_of(inputs.begin(), inputs.end(), [&](const auto& input) { return spent.contains(input.prevout); });
-        if ((request.refresh || replaced) && !already_read.contains(record->activity.txid)) unsure.append(record->activity.txid);
+        const bool conflicts = std::any_of(inputs.begin(), inputs.end(), [&](const auto& input) { return spent.contains(input.prevout); });
+        if (conflicts && !already_read.contains(record->activity.txid)) replaced.append(record->activity.txid);
     }
-    read_all(unsure);
+    const auto room = std::min(replaced.size(), MAX_READS - request.changed.size() - request.recheck.size());
+    read_all(replaced.first(room));
+    result.unread = replaced.sliced(room);
     return result;
 }
 
@@ -366,38 +375,42 @@ void WalletHistory::next()
     if (!m_started || m_stopped) return;
     // Once a read failed, it says so until one works.
     if (waiting() && !m_failed) setState(true, false);
-    if (m_reading) return;
-    if (!waiting() && (!m_refresh || m_index.newest_first.empty())) return;
+    if (m_read_task->busy()) return;
+    if (!waiting() && m_recheck.isEmpty() && (!m_probe || m_index.newest_first.empty())) return;
 
     Request request;
     request.reload = std::exchange(m_reload, false);
     request.labels = std::exchange(m_read_labels, false);
     request.tip = m_tip;
+    m_probe = false;
     if (request.reload) {
         m_changed.clear();
-        m_refresh = false;
+        m_recheck.clear();
         request.known = m_index.by_id;
     } else {
-        for (auto it = m_changed.begin(); it != m_changed.end() && request.changed.size() < MAX_READS;) {
-            request.changed.append(*it);
-            it = m_changed.erase(it);
+        // What was announced goes first.
+        const auto take = [&](QSet<QString>& from, QStringList& to) {
+            for (auto it = from.begin(); it != from.end() && request.changed.size() + request.recheck.size() < MAX_READS;) {
+                to.append(*it);
+                it = from.erase(it);
+            }
+        };
+        take(m_changed, request.changed);
+        for (const auto& txid : std::as_const(request.changed)) m_recheck.remove(txid);
+        take(m_recheck, request.recheck);
+        if (!request.changed.isEmpty()) {
+            for (const auto& txid : std::as_const(m_index.watched)) request.watched.push_back(find(txid));
         }
-        request.refresh = std::exchange(m_refresh, false);
-        for (const auto& txid : std::as_const(m_index.watched)) request.watched.push_back(find(txid));
-        for (const auto& txid : std::as_const(m_index.unsettled)) request.unsettled.push_back(find(txid));
         if (!m_index.newest_first.empty()) request.probe = m_index.newest_first.back()->activity.txid;
     }
 
-    m_reading = true;
     const auto accepted = m_session->run(*m_read_task,
         [request](interfaces::Wallet& wallet) { return read(wallet, request); },
         [this](Result result) {
-            m_reading = false;
             if (result.reload && m_reload) return next(); // asked for again meanwhile
             apply(std::move(result));
         },
         [this, request](std::exception_ptr) {
-            m_reading = false;
             // Something announced meanwhile deserves its own attempt right away.
             const bool newer = waiting();
             keep(request);
@@ -405,7 +418,6 @@ void WalletHistory::next()
             else if (waiting()) setState(false, true);
         });
     if (!accepted) {
-        m_reading = false;
         keep(request);
         if (waiting()) setState(false, true);
     }
@@ -417,6 +429,7 @@ void WalletHistory::keep(const Request& request)
     m_reload |= request.reload;
     m_read_labels |= request.labels;
     for (const auto& txid : request.changed) m_changed.insert(txid);
+    for (const auto& txid : request.recheck) m_recheck.insert(txid);
 }
 
 void WalletHistory::apply(Result result)
@@ -447,7 +460,17 @@ void WalletHistory::apply(Result result)
     if (result.tip && *result.tip != m_tip) {
         m_tip = *result.tip;
         change.tip = true;
+        // Whatever moved the tip may have changed any of these, except what was
+        // just read.
+        if (!result.reload) {
+            m_recheck = m_index.unsettled;
+            for (const auto& record : result.records) m_recheck.remove(record->activity.txid);
+        }
     }
+    for (const auto& txid : result.unread) m_recheck.insert(txid);
+    // That block may be gone again before the next read. This makes the next
+    // read take the tip for a new one, whether it is or not.
+    if (result.early) m_tip.time = 0;
 
     const QPointer<WalletHistory> self{this};
     if (change.records() || change.labels || change.tip) Q_EMIT changed(change);
