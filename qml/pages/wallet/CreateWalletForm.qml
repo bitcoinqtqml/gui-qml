@@ -35,7 +35,7 @@ OnboardingView {
         && root.fieldsView.passwordText.length > 0
         && root.fieldsView.passwordText === root.fieldsView.confirmText
     readonly property bool canCreate: root.fieldsView && ApplicationModels.walletManager.initialized && !creating
-        && !ApplicationModels.walletManager.walletLoadInProgress && root.fieldsView.walletName.trim().length > 0
+        && !ApplicationModels.walletManager.walletOperationInProgress && root.fieldsView.walletName.trim().length > 0
         && (watchOnly ? importReady : root.fieldsView.encryptWallet
             ? passwordsMatch && root.fieldsView.passwordLossAcknowledged
             : root.fieldsView.unencryptedWalletAcknowledged)

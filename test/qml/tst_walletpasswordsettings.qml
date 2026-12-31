@@ -252,4 +252,25 @@ TestCase {
         page.destroy()
         wait(0)
     }
+
+    function test_save_button_disables_while_security_model_busy() {
+        const page = createWalletPasswordSettingsPage(updatePasswordComponent)
+        const currentField = findChild(page, "walletPasswordCurrentField")
+        const newField = findChild(page, "walletPasswordNewField")
+        const confirmField = findChild(page, "walletPasswordConfirmField")
+        const saveButton = findChild(page, "walletPasswordSaveButton")
+        currentField.text = "old-secret"
+        newField.text = "new-secret"
+        confirmField.text = "new-secret"
+        verify(saveButton.enabled)
+        try {
+            testWalletModel.security.busy = true
+            compare(saveButton.enabled, false)
+            testWalletModel.security.busy = false
+            compare(saveButton.enabled, true)
+        } finally {
+            testWalletModel.security.busy = false
+        }
+        pageLoader.sourceComponent = undefined
+    }
 }

@@ -144,6 +144,7 @@ struct WalletCommandResult {
     QString resolved_target;
     bool migration_required{false};
     bool passphrase_required{false};
+    bool needs_passphrase{false};
     bool shutdown_requested{false};
 };
 
@@ -631,7 +632,7 @@ void WalletManager::setSelectedWallet(QString path, QString wallet_format)
         }
     }
 
-    if (walletWorkerBusy()) {
+    if (walletOperationInProgress()) {
         return;
     }
 
@@ -1277,7 +1278,7 @@ WalletQmlModel* WalletManager::addOrSelectWalletModel(LoadedWallet loaded, bool 
     return wallet_model;
 }
 
-void WalletManager::createWalletAsync(const QString& name,
+bool WalletManager::createWalletAsync(const QString& name,
                                       SecureString passphrase,
                                       uint64_t wallet_creation_flags,
                                       WalletLoadAction load_action,
@@ -1286,7 +1287,7 @@ void WalletManager::createWalletAsync(const QString& name,
 {
     if (m_shutting_down) {
         QmlUtil::ClearSecureString(passphrase);
-        return;
+        return false;
     }
     const QString wallet_name = name.trimmed();
     {
@@ -1300,8 +1301,8 @@ void WalletManager::createWalletAsync(const QString& name,
     auto on_gui_complete = [load_action, report_create_error](WalletManager& self, LoadedWallet loaded, bool ready) {
         self.setWalletLoadInProgress(false);
         if (!ready || !loaded.session) {
-            if (report_create_error) self.setWalletCreateError(tr("Wallet creation failed."));
-            else self.setWalletLoadError(tr("Wallet creation failed."));
+            if (report_create_error) self.failWalletCreate(tr("Wallet creation failed."));
+            else self.failWalletLoad(tr("Wallet creation failed."));
             return;
         }
         WalletQmlModel* wallet_model = self.addOrSelectWalletModel(std::move(loaded));
@@ -1356,12 +1357,13 @@ void WalletManager::createWalletAsync(const QString& name,
         if (out.handoff_started) return;
         setWalletLoadWarnings(out.warnings);
         setWalletLoadInProgress(false);
-        if (report_create_error) setWalletCreateError(out.error.isEmpty() ? tr("Wallet creation failed.") : out.error);
-        else setWalletLoadError(out.error.isEmpty() ? tr("Wallet creation failed.") : out.error);
+        const QString error = out.error.isEmpty() ? tr("Wallet creation failed.") : out.error;
+        if (report_create_error) failWalletCreate(error);
+        else failWalletLoad(error);
     }, [this, report_create_error](std::exception_ptr) {
         setWalletLoadInProgress(false);
-        if (report_create_error) setWalletCreateError(tr("Wallet creation failed."));
-        else setWalletLoadError(tr("Wallet creation failed."));
+        if (report_create_error) failWalletCreate(tr("Wallet creation failed."));
+        else failWalletLoad(tr("Wallet creation failed."));
     })) {
         {
             std::lock_guard lock{m_load_state->mutex};
@@ -1370,34 +1372,42 @@ void WalletManager::createWalletAsync(const QString& name,
             }
         }
         setWalletLoadInProgress(false);
+        if (!m_shutting_down) {
+            if (report_create_error) failWalletCreate(tr("Wallet creation failed."));
+            else failWalletLoad(tr("Wallet creation failed."));
+        }
+        return false;
     }
+    return true;
 }
 
-void WalletManager::createSingleSigWallet(const QString &name, const QString &passphrase)
+bool WalletManager::createSingleSigWallet(const QString &name, const QString &passphrase)
 {
-    if (walletWorkerBusy()) {
-        return;
+    // A rejected busy/shutdown invocation must not mutate active operation
+    // state or emit a terminal failure signal for an in-flight caller.
+    if (m_shutting_down || walletOperationInProgress()) {
+        return false;
     }
     clearWalletCreateStatus();
     clearWalletLoadStatus();
     clearWalletMigrationStatus();
     if (!m_initialized) {
-        setWalletCreateError(tr("Wallets are still loading. Try again in a moment."));
-        return;
+        failWalletCreate(tr("Wallets are still loading. Try again in a moment."));
+        return false;
     }
 
     const QString name_error = walletNameAvailabilityError(name);
     if (!name_error.isEmpty()) {
-        setWalletCreateError(name_error);
-        return;
+        failWalletCreate(name_error);
+        return false;
     }
 
     SecureString secure_passphrase{QmlUtil::SecureStringFromQString(passphrase)};
-    createWalletAsync(name.trimmed(),
-                      std::move(secure_passphrase),
-                      wallet::WALLET_FLAG_DESCRIPTORS,
-                      WalletLoadAction::Create,
-                      /*report_create_error=*/true);
+    return createWalletAsync(name.trimmed(),
+                             std::move(secure_passphrase),
+                             wallet::WALLET_FLAG_DESCRIPTORS,
+                             WalletLoadAction::Create,
+                             /*report_create_error=*/true);
 }
 
 void WalletManager::setExternalSignerModel(ExternalSignerModel* model)
@@ -1407,25 +1417,25 @@ void WalletManager::setExternalSignerModel(ExternalSignerModel* model)
 
 bool WalletManager::createExternalSignerWallet(const QString& name)
 {
-    if (walletWorkerBusy()) {
+    if (m_shutting_down || walletOperationInProgress()) {
         return false;
     }
     clearWalletLoadStatus();
     clearWalletMigrationStatus();
 #ifndef ENABLE_EXTERNAL_SIGNER
     //: Shown when creating an external signer wallet in a build compiled without external signer support.
-    setWalletLoadError(tr("This build does not support external signers."));
+    failWalletLoad(tr("This build does not support external signers."));
     return false;
 #endif
     if (!m_initialized) {
-        setWalletLoadError(tr("Wallets are still loading. Try again in a moment."));
+        failWalletLoad(tr("Wallets are still loading. Try again in a moment."));
         return false;
     }
 
     const QString wallet_name = name.trimmed();
     const QString name_error = walletNameAvailabilityError(wallet_name);
     if (!name_error.isEmpty()) {
-        setWalletLoadError(name_error);
+        failWalletLoad(name_error);
         return false;
     }
 
@@ -1435,69 +1445,68 @@ bool WalletManager::createExternalSignerWallet(const QString& name)
     case ExternalSignerModel::Status::Ready:
         break;
     case ExternalSignerModel::Status::NotSet:
-        setWalletLoadError(tr("Set an external signer path in Wallet settings first."));
+        failWalletLoad(tr("Set an external signer path in Wallet settings first."));
         return false;
     case ExternalSignerModel::Status::NotResponding:
     case ExternalSignerModel::Status::DeviceNotReady:
-        setWalletLoadError(m_external_signer->error());
+        failWalletLoad(m_external_signer->error());
         return false;
     case ExternalSignerModel::Status::MultipleDevices:
-        setWalletLoadError(tr("More than one external signer was found. Connect only one device and try again."));
+        failWalletLoad(tr("More than one external signer was found. Connect only one device and try again."));
         return false;
     default:
-        setWalletLoadError(tr("Connect an external signer and try again."));
+        failWalletLoad(tr("Connect an external signer and try again."));
         return false;
     }
 
     constexpr uint64_t flags = wallet::WALLET_FLAG_DESCRIPTORS |
         wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS |
         wallet::WALLET_FLAG_EXTERNAL_SIGNER;
-    createWalletAsync(wallet_name,
-                      SecureString{},
-                      flags,
-                      WalletLoadAction::Load,
-                      /*report_create_error=*/false);
-    return true;
+    return createWalletAsync(wallet_name,
+                             SecureString{},
+                             flags,
+                             WalletLoadAction::Load,
+                             /*report_create_error=*/false);
 }
 
-void WalletManager::createWatchOnlyWallet(const QString& name, const QString& import_text, qint64 birth_time,
+bool WalletManager::createWatchOnlyWallet(const QString& name, const QString& import_text, qint64 birth_time,
                                           const QString& address_type)
 {
-    if (walletWorkerBusy()) {
-        return;
+    if (m_shutting_down || walletOperationInProgress()) {
+        return false;
     }
     clearWalletLoadStatus();
     clearWalletMigrationStatus();
     if (!m_initialized) {
-        setWalletLoadError(tr("Wallets are still loading. Try again in a moment."));
-        return;
+        failWalletLoad(tr("Wallets are still loading. Try again in a moment."));
+        return false;
     }
 
     ViewOnlyImport input{ParseViewOnlyImport(import_text, address_type)};
     if (input.kind == ViewOnlyImport::Kind::Empty) {
-        setWalletLoadError(tr("Enter descriptors, or an extended public key (xpub)."));
-        return;
+        failWalletLoad(tr("Enter descriptors, or an extended public key (xpub)."));
+        return false;
     }
     if (!input.error.isEmpty()) {
-        setWalletLoadError(input.error);
-        return;
+        failWalletLoad(input.error);
+        return false;
     }
     if (input.requests.empty()) {
-        setWalletLoadError(tr("Choose the address type of this key."));
-        return;
+        failWalletLoad(tr("Choose the address type of this key."));
+        return false;
     }
     if (!input.undated.empty()) {
         if (birth_time < 0) {
-            setWalletLoadError(tr("Choose when this wallet was created."));
-            return;
+            failWalletLoad(tr("Choose when this wallet was created."));
+            return false;
         }
         for (const size_t index : input.undated) input.requests[index].timestamp = birth_time;
     }
 
     const QString name_error = walletNameAvailabilityError(name);
     if (!name_error.isEmpty()) {
-        setWalletLoadError(name_error);
-        return;
+        failWalletLoad(name_error);
+        return false;
     }
 
     const QString wallet_name = name.trimmed();
@@ -1515,7 +1524,7 @@ void WalletManager::createWatchOnlyWallet(const QString& name, const QString& im
     const std::optional<int64_t> chosen_date{input.undated.empty() ? std::nullopt : std::optional{birth_time}};
     auto requests = std::make_shared<std::vector<wallet::ImportDescriptorRequest>>(std::move(input.requests));
     if (m_shutting_down) {
-        return;
+        return false;
     }
     auto control{std::make_shared<RescanControl>()};
     m_import_control = control;
@@ -1756,7 +1765,12 @@ void WalletManager::createWatchOnlyWallet(const QString& name, const QString& im
         }
         if (m_import_control == control) m_import_control.reset();
         setWalletLoadInProgress(false);
+        if (!m_shutting_down) {
+            failWalletLoad(tr("Wallet creation failed."));
+        }
+        return false;
     }
+    return true;
 }
 
 void WalletManager::finishWatchOnlyCreate(const QString& wallet_name,
@@ -1787,7 +1801,7 @@ void WalletManager::finishWatchOnlyCreate(const QString& wallet_name,
     // controller busy until the cancelled wallet is unloaded and deleted so
     // the same name cannot be retried mid-deletion.
     if (loaded.session && import_control && import_control->cancelled()) {
-        setWalletLoadError(tr("The import was cancelled, and its wallet was deleted."));
+        failWalletLoad(tr("The import was cancelled, and its wallet was deleted."));
         loaded.preferences.beginShutdown();
         discardWalletSession(std::move(loaded.session), wallet_name, path);
         checkShutdownFinished();
@@ -1797,7 +1811,7 @@ void WalletManager::finishWatchOnlyCreate(const QString& wallet_name,
     setWalletLoadInProgress(false);
 
     if (!loaded.session) {
-        setWalletLoadError(error);
+        failWalletLoad(error);
         checkShutdownFinished();
         return;
     }
@@ -1906,16 +1920,17 @@ void WalletManager::refreshImportHistoryStart()
     });
 }
 
-void WalletManager::importWallet(const QString& path)
+bool WalletManager::importWallet(const QString& path)
 {
+    if (m_shutting_down || walletOperationInProgress()) {
+        return false;
+    }
     if (!m_initialized) {
         failWalletImport(tr("Wallets are still loading. Try again in a moment."));
-        return;
-    }
-    if (walletWorkerBusy()) {
-        return;
+        return false;
     }
     startWalletImport(path);
+    return walletImportInProgress();
 }
 
 void WalletManager::clearWalletCreateStatus()
@@ -1925,29 +1940,28 @@ void WalletManager::clearWalletCreateStatus()
 
 void WalletManager::clearWalletLoadStatus()
 {
-    setWalletLoadInProgress(false);
     setWalletLoadError(QString());
     setWalletLoadWarnings(QString());
 }
 
-void WalletManager::migrateWallet(const QString& path, const QString& passphrase)
+bool WalletManager::migrateWallet(const QString& path, const QString& passphrase)
 {
-    if (!m_initialized) {
-        setWalletMigrationError(tr("Wallets are still loading. Try again in a moment."));
-        return;
+    if (m_shutting_down || walletOperationInProgress()) {
+        return false;
     }
-    if (walletWorkerBusy()) {
-        setWalletMigrationError(tr("Another wallet is still opening. Try again when it finishes."));
-        Q_EMIT walletMigrationFailed();
-        return;
+    if (!m_initialized) {
+        setWalletMigrationNeedsPassphrase(false);
+        setWalletMigrationError(tr("Wallets are still loading. Try again in a moment."));
+        return false;
     }
     startWalletMigration(path, QmlUtil::SecureStringFromQString(passphrase));
+    return m_wallet_migration_in_progress;
 }
 
 void WalletManager::clearWalletMigrationStatus()
 {
-    setWalletMigrationInProgress(false);
     setWalletMigrationError(QString());
+    setWalletMigrationNeedsPassphrase(false);
 }
 
 QVariantMap WalletManager::describeViewOnlyImport(const QString& import_text, const QString& address_type) const
@@ -2531,7 +2545,7 @@ void WalletManager::startWalletLoad(const QString& path, const QString& wallet_f
     clearWalletLoadStatus();
 
     if (path.trimmed().isEmpty()) {
-        setWalletLoadError(tr("Choose a wallet to open."));
+        failWalletLoad(tr("Choose a wallet to open."));
         return;
     }
 
@@ -2586,7 +2600,7 @@ void WalletManager::startWalletLoad(const QString& path, const QString& wallet_f
                     self.setWalletLoadWarnings(warnings_copy);
                     if (!ready || !loaded.session) {
                         const QString error = tr("Wallet could not be opened.");
-                        self.setWalletLoadError(error);
+                        self.failWalletLoad(error);
                         if (!state_target.isEmpty()) {
                             Q_EMIT self.walletLoadStateChanged(state_target, WalletListModel::LoadState::LoadError, error);
                         }
@@ -2606,7 +2620,7 @@ void WalletManager::startWalletLoad(const QString& path, const QString& wallet_f
             return;
         }
         const QString error = out.error.isEmpty() ? tr("Wallet could not be opened.") : out.error;
-        setWalletLoadError(error);
+        failWalletLoad(error);
         const QString state_target = out.resolved_target.isEmpty() ? preset_target : out.resolved_target;
         if (!state_target.isEmpty()) {
             Q_EMIT walletLoadStateChanged(state_target, WalletListModel::LoadState::LoadError, error);
@@ -2614,12 +2628,19 @@ void WalletManager::startWalletLoad(const QString& path, const QString& wallet_f
     }, [this, preset_target](std::exception_ptr) {
         setWalletLoadInProgress(false);
         const QString error = tr("Wallet could not be opened.");
-        setWalletLoadError(error);
+        failWalletLoad(error);
         if (!preset_target.isEmpty()) {
             Q_EMIT walletLoadStateChanged(preset_target, WalletListModel::LoadState::LoadError, error);
         }
     })) {
         setWalletLoadInProgress(false);
+        if (!m_shutting_down) {
+            const QString error = tr("Wallet could not be opened.");
+            failWalletLoad(error);
+            if (!preset_target.isEmpty()) {
+                Q_EMIT walletLoadStateChanged(preset_target, WalletListModel::LoadState::LoadError, error);
+            }
+        }
     }
 }
 
@@ -2634,6 +2655,7 @@ void WalletManager::startWalletMigration(const QString& path, SecureString passp
 
     if (path.trimmed().isEmpty()) {
         QmlUtil::ClearSecureString(passphrase);
+        setWalletMigrationNeedsPassphrase(false);
         setWalletMigrationError(tr("Choose a wallet to update."));
         Q_EMIT walletMigrationFailed();
         return;
@@ -2660,7 +2682,12 @@ void WalletManager::startWalletMigration(const QString& path, SecureString passp
         auto result = node.walletLoader().migrateWallet(wallet_reference.toStdString(), passphrase, /*load_wallet=*/true);
         QmlUtil::ClearSecureString(passphrase);
         if (!result) {
-            out.error = QString::fromStdString(util::ErrorString(result).translated);
+            const bilingual_str error = util::ErrorString(result);
+            // Upstream gap: interfaces::WalletLoader::migrateWallet exposes no
+            // typed error code for an incorrect passphrase; inspect the
+            // untranslated Core original text (not the translated string).
+            out.needs_passphrase = ErrorContains(QString::fromStdString(error.original), QStringLiteral("passphrase"));
+            out.error = QString::fromStdString(error.translated.empty() ? error.original : error.translated);
             if (out.error.isEmpty()) out.error = tr("Wallet update failed.");
         } else if (result->wallet) {
             out.handoff_started = startCommandWalletHandoff(
@@ -2668,6 +2695,7 @@ void WalletManager::startWalletMigration(const QString& path, SecureString passp
                 [](WalletManager& self, LoadedWallet loaded, bool ready) {
                     self.setWalletMigrationInProgress(false);
                     if (!ready || !loaded.session) {
+                        self.setWalletMigrationNeedsPassphrase(false);
                         self.setWalletMigrationError(tr("Wallet update failed."));
                         Q_EMIT self.walletMigrationFailed();
                         return;
@@ -2682,10 +2710,12 @@ void WalletManager::startWalletMigration(const QString& path, SecureString passp
         if (out.handoff_started) return;
         setWalletMigrationInProgress(false);
         if (out.passphrase_required) {
+            setWalletMigrationNeedsPassphrase(true);
             Q_EMIT walletMigrationPassphraseRequired(out.resolved_target);
             return;
         }
         if (!out.error.isEmpty()) {
+            setWalletMigrationNeedsPassphrase(out.needs_passphrase);
             setWalletMigrationError(out.error);
             Q_EMIT walletMigrationFailed();
             return;
@@ -2694,10 +2724,16 @@ void WalletManager::startWalletMigration(const QString& path, SecureString passp
         Q_EMIT walletMigrationSucceeded();
     }, [this](std::exception_ptr) {
         setWalletMigrationInProgress(false);
+        setWalletMigrationNeedsPassphrase(false);
         setWalletMigrationError(tr("Wallet update failed."));
         Q_EMIT walletMigrationFailed();
     })) {
         setWalletMigrationInProgress(false);
+        if (!m_shutting_down) {
+            setWalletMigrationNeedsPassphrase(false);
+            setWalletMigrationError(tr("Wallet update failed."));
+            Q_EMIT walletMigrationFailed();
+        }
     }
 }
 
@@ -2709,19 +2745,39 @@ void WalletManager::setWalletCreateError(const QString& error)
     }
 }
 
+void WalletManager::failWalletCreate(const QString& error)
+{
+    setWalletCreateError(error);
+    Q_EMIT walletCreateFailed(error);
+}
+
+void WalletManager::failWalletLoad(const QString& error)
+{
+    setWalletLoadError(error);
+    Q_EMIT walletLoadFailed(error);
+}
+
 void WalletManager::setWalletLoadInProgress(bool in_progress)
 {
     if (m_wallet_load_in_progress != in_progress) {
+        const bool was_busy = walletOperationInProgress();
         m_wallet_load_in_progress = in_progress;
         Q_EMIT walletLoadInProgressChanged();
+        if (was_busy != walletOperationInProgress()) {
+            Q_EMIT walletOperationInProgressChanged();
+        }
     }
 }
 
 void WalletManager::setImportingWalletName(const QString& wallet_name)
 {
     if (m_importing_wallet_name != wallet_name) {
+        const bool was_busy = walletOperationInProgress();
         m_importing_wallet_name = wallet_name;
         Q_EMIT walletImportInProgressChanged();
+        if (was_busy != walletOperationInProgress()) {
+            Q_EMIT walletOperationInProgressChanged();
+        }
     }
 }
 
@@ -2765,8 +2821,12 @@ void WalletManager::setWalletLoadWarnings(const QString& warnings)
 void WalletManager::setWalletMigrationInProgress(bool in_progress)
 {
     if (m_wallet_migration_in_progress != in_progress) {
+        const bool was_busy = walletOperationInProgress();
         m_wallet_migration_in_progress = in_progress;
         Q_EMIT walletMigrationInProgressChanged();
+        if (was_busy != walletOperationInProgress()) {
+            Q_EMIT walletOperationInProgressChanged();
+        }
     }
 }
 
@@ -2775,6 +2835,14 @@ void WalletManager::setWalletMigrationError(const QString& error)
     if (m_wallet_migration_error != error) {
         m_wallet_migration_error = error;
         Q_EMIT walletMigrationErrorChanged();
+    }
+}
+
+void WalletManager::setWalletMigrationNeedsPassphrase(bool needs_passphrase)
+{
+    if (m_wallet_migration_needs_passphrase != needs_passphrase) {
+        m_wallet_migration_needs_passphrase = needs_passphrase;
+        Q_EMIT walletMigrationNeedsPassphraseChanged();
     }
 }
 

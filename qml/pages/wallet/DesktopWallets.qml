@@ -221,7 +221,6 @@ Page {
         function onWalletMigrationPassphraseRequired(path) {
             root.pendingMigrationPath = path
             migrationRequiredPopup.close()
-            migrationPassphrasePopup.busy = false
             migrationPassphrasePopup.errorText = ""
             migrationPassphrasePopup.open()
         }
@@ -234,16 +233,13 @@ Page {
             if (root.pendingMigrationPath.length === 0) {
                 return
             }
-            if (ApplicationModels.walletManager.walletMigrationError.toLowerCase().indexOf("passphrase") !== -1) {
+            if (ApplicationModels.walletManager.walletMigrationNeedsPassphrase) {
                 const showPassphraseError = migrationPassphrasePopup.opened
                 migrationRequiredPopup.close()
-                migrationPassphrasePopup.busy = false
                 migrationPassphrasePopup.errorText = showPassphraseError ? ApplicationModels.walletManager.walletMigrationError : ""
                 migrationPassphrasePopup.open()
             } else {
-                migrationPassphrasePopup.busy = false
                 migrationPassphrasePopup.close()
-                migrationRequiredPopup.busy = false
                 migrationRequiredPopup.errorText = ApplicationModels.walletManager.walletMigrationError
                 migrationRequiredPopup.open()
             }
@@ -539,8 +535,8 @@ Page {
         descriptionText: qsTr("Enter the wallet password to complete the legacy wallet update.")
         confirmText: qsTr("Unlock and update")
         busyConfirmText: qsTr("Updating…")
+        busy: ApplicationModels.walletManager.walletMigrationInProgress
         onSubmitted: (passphrase) => {
-            migrationPassphrasePopup.busy = true
             ApplicationModels.walletManager.migrateWallet(root.pendingMigrationPath, passphrase)
         }
     }

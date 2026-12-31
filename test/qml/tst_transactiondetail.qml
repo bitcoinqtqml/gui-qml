@@ -76,6 +76,12 @@ TestCase {
         const popup = findChild(overlay, "speedUpPassphrasePopup")
         tryCompare(popup, "opened", true)
         compare(findChild(overlay, "speedUpPassphraseErrorText").text, "")
+        testBumpModel.state = BumpTransactionModel.Committing
+        compare(overlay.busy, true)
+        compare(popup.busy, true)
+        testBumpModel.state = BumpTransactionModel.NeedsConfirmation
+        compare(overlay.busy, false)
+        compare(popup.busy, false)
         popup.close()
         overlay.close()
         tryCompare(overlay, "visible", false)

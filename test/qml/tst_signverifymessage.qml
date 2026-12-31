@@ -27,12 +27,14 @@ TestCase {
         property string signature: ""
         property string signingError: ""
         property bool signingNeedsUnlock: false
+        property bool signing: false
         signal signingFinished(bool success)
 
         function clear() {
             mockSignVerifyModel.signature = ""
             mockSignVerifyModel.signingError = ""
             mockSignVerifyModel.signingNeedsUnlock = false
+            mockSignVerifyModel.signing = false
         }
 
         function isLegacyP2PKHAddress(address) {
@@ -298,5 +300,23 @@ TestCase {
         compare(resultBanner.iconColor, Theme.color.danger)
         compare(resultBanner.textColor, Theme.color.dangerText)
         tryCompare(resultText, "color", Theme.color.dangerText)
+    }
+
+    function test_signing_disables_button_and_binds_passphrase_popup_busy() {
+        const page = createPage()
+        const signAddress = findChild(page, "signMessageAddressField")
+        const signButton = findChild(page, "signMessageButton")
+        const popup = findChild(page, "signMessagePassphrasePopup")
+        verify(signButton !== null)
+        verify(popup !== null)
+        signAddress.text = "1ValidLegacyAddress"
+        tryCompare(signButton, "enabled", true)
+
+        mockSignVerifyModel.signing = true
+        compare(signButton.enabled, false)
+        compare(popup.busy, true)
+        mockSignVerifyModel.signing = false
+        compare(signButton.enabled, true)
+        compare(popup.busy, false)
     }
 }
