@@ -50,7 +50,6 @@ QSETTINGS_ALLOWED = {
     "qml/legacy_settings_migration.cpp",
     "qml/models/preferencesstore.h",
     "qml/models/preferencesstore.cpp",
-    "qml/models/settings_keys.h",
     # Pre-init onboarding runs synchronously before PreferencesStore and the thread pool start.
     "qml/onboarding_settings.h",
     "qml/onboarding_settings.cpp",
@@ -97,15 +96,47 @@ RAW_INTERFACE_MEMBER_ALLOWED = {
     "qml/models/walletunlock.h",
 }
 
-NODE_MEMBER_RE = re.compile(r"\binterfaces::(?:Node|Chain)\s*[&*]")
-WALLET_MEMBER_RE = re.compile(r"\binterfaces::Wallet\s*[&*]")
+NODE_MEMBER_RE = re.compile(
+    r"\b(?:const\s+)?interfaces::(?:Node|Chain|WalletLoader)(?:\s+const)?\s*[&*]"
+    r"|\bstd::(?:unique_ptr|shared_ptr)<\s*(?:const\s+)?interfaces::(?:Node|Chain|WalletLoader)(?:\s+const)?\s*>"
+)
+WALLET_MEMBER_RE = re.compile(
+    r"\b(?:const\s+)?interfaces::Wallet(?:\s+const)?\s*[&*]"
+    r"|\bstd::(?:unique_ptr|shared_ptr)<\s*(?:const\s+)?interfaces::Wallet(?:\s+const)?\s*>"
+)
 QSETTINGS_RE = re.compile(r"#include\s*<QSettings>|(?<!class\s)\bQSettings\s*(?!&|::)")
 RAW_INTERFACE_MEMBER_RE = re.compile(
-    r"^\s*(?:std::unique_ptr<\s*interfaces::(?:Wallet|Node|Chain|WalletLoader)\s*>|"
-    r"interfaces::(?:Wallet|Node|Chain|WalletLoader)\s*[*&])\s+m_",
+    r"^\s*(?:std::(?:unique_ptr|shared_ptr)<\s*(?:const\s+)?interfaces::(?:Wallet|Node|Chain|WalletLoader)(?:\s+const)?\s*>|"
+    r"(?:const\s+)?interfaces::(?:Wallet|Node|Chain|WalletLoader)(?:\s+const)?\s*[*&])\s+[A-Za-z_]\w*\s*(?:[;{=])",
+    re.MULTILINE,
+)
+RAW_INTERFACE_M_MEMBER_RE = re.compile(
+    r"^\s*(?:std::(?:unique_ptr|shared_ptr)<\s*(?:const\s+)?interfaces::(?:Wallet|Node|Chain|WalletLoader)(?:\s+const)?\s*>|"
+    r"(?:const\s+)?interfaces::(?:Wallet|Node|Chain|WalletLoader)(?:\s+const)?\s*[*&])\s+m_\w*\s*(?:[;{=])",
     re.MULTILINE,
 )
 FORBIDDEN_ACCESSORS_RE = re.compile(r"\b(?:transitionalWallet|unsafeNodeForStrand|unsafeWalletForCoreStrand)\b")
+
+COMMENTS_OR_LITERALS_RE = re.compile(
+    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/'
+)
+
+
+def mask_literals_and_strip_comments(text: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token.startswith('"'):
+            return '"' + "\n" * token.count("\n") + '"'
+        if token.startswith("'"):
+            return "'" + "\n" * token.count("\n") + "'"
+        if token.startswith("//"):
+            return ""
+        if token.startswith("/*"):
+            newlines = token.count("\n")
+            return "\n" * newlines if newlines else " "
+        return token
+
+    return COMMENTS_OR_LITERALS_RE.sub(replace, text)
 
 
 def main() -> int:
@@ -114,14 +145,15 @@ def main() -> int:
         if path.suffix not in {".h", ".cpp"}:
             continue
         rel = path.relative_to(ROOT).as_posix()
-        text = path.read_text(encoding="utf-8", errors="ignore")
+        text = mask_literals_and_strip_comments(path.read_text(encoding="utf-8", errors="ignore"))
         if rel not in NODE_ALLOWED and NODE_MEMBER_RE.search(text):
             errors.append(f"{rel}: direct interfaces::Node/Chain reference outside allowed gateways")
         if rel not in WALLET_ALLOWED and WALLET_MEMBER_RE.search(text):
             errors.append(f"{rel}: direct interfaces::Wallet reference outside WalletSession")
         if rel not in QSETTINGS_ALLOWED and QSETTINGS_RE.search(text):
             errors.append(f"{rel}: direct QSettings usage outside PreferencesStore")
-        if rel not in RAW_INTERFACE_MEMBER_ALLOWED and RAW_INTERFACE_MEMBER_RE.search(text):
+        raw_member_re = RAW_INTERFACE_MEMBER_RE if path.suffix == ".h" else RAW_INTERFACE_M_MEMBER_RE
+        if rel not in RAW_INTERFACE_MEMBER_ALLOWED and raw_member_re.search(text):
             errors.append(f"{rel}: raw Core interface member field outside sole-owner gateways")
         if FORBIDDEN_ACCESSORS_RE.search(text):
             errors.append(f"{rel}: forbidden transitional/unsafe raw interface accessor")

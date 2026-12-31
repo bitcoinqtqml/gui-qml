@@ -380,4 +380,58 @@ DesignSystemSection {
             Component.onCompleted: keptAmountSatoshi = 2500
         }
     }
+
+    DesignSystemSpecimen {
+        objectName: "designSystemWalletPassphrasePopup"
+        Layout.fillWidth: true
+        name: "WalletPassphrasePopup"
+        note: "Password prompt used before unlocking an encrypted wallet for an action."
+
+        DesignSystemState {
+            label: "default"
+            NeutralButton {
+                objectName: "designSystemWalletPassphraseButton"
+                text: "Wallet passphrase"
+                onClicked: walletPassphrasePopup.open()
+            }
+        }
+
+        WalletPassphrasePopup {
+            id: walletPassphrasePopup
+            popupObjectName: "designSystemWalletPassphraseModal"
+            parent: Overlay.overlay
+            titleText: "Enter wallet password"
+            descriptionText: "Enter your wallet password to continue."
+            confirmText: "Unlock"
+            cancelButtonObjectName: "designSystemWalletPassphraseCancel"
+            confirmButtonObjectName: "designSystemWalletPassphraseConfirm"
+            onSubmitted: walletPassphrasePopup.close()
+        }
+    }
+
+    DesignSystemSpecimen {
+        objectName: "designSystemWalletMigrationPopup"
+        Layout.fillWidth: true
+        name: "WalletMigrationPopup"
+        note: "Confirmation dialog shown when a legacy wallet needs migration."
+
+        DesignSystemState {
+            label: "default"
+            NeutralButton {
+                objectName: "designSystemWalletMigrationButton"
+                text: "Wallet migration"
+                onClicked: walletMigrationPopup.open()
+            }
+        }
+
+        WalletMigrationPopup {
+            id: walletMigrationPopup
+            popupObjectName: "designSystemWalletMigrationModal"
+            parent: Overlay.overlay
+            descriptionText: "Upgrade this wallet to the descriptor format before opening it."
+            cancelButtonObjectName: "designSystemWalletMigrationCancel"
+            confirmButtonObjectName: "designSystemWalletMigrationConfirm"
+            onConfirmed: walletMigrationPopup.close()
+        }
+    }
 }
