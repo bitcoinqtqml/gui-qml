@@ -694,6 +694,22 @@ private Q_SLOTS:
         QVERIFY2(sweeper->prepareTransaction(), qPrintable(sweeper->payment()->transactionError()));
         QTRY_COMPARE_WITH_TIMEOUT(sweep_prepared.count(), 1, 30'000);
         QVERIFY2(sweep_prepared.at(0).at(0).toBool(), qPrintable(sweeper->payment()->transactionError()));
+
+        // 9. The edited payment keeps to the PSBT's coin after that coin is spent elsewhere.
+        const auto psbt_coins = sweeper->listSelectedCoins();
+        QCOMPARE(psbt_coins.size(), 1U);
+        QCOMPARE(sweeper->payment()->currentTransaction()->getWtx()->vin.size(), 1U);
+        QVERIFY(sweeper->payment()->currentTransaction()->getWtx()->vin[0].prevout == psbt_coins[0]);
+        sweeper->payment()->discardCurrentTransaction();
+        QVERIFY(qmltest::FundWallet(m_app, *sweeper));
+        qmltest::Rpc(m_app, "sendall", qmltest::Json(
+            "{\"recipients\":[\"" + addr_a.toStdString() + "\"],\"fee_rate\":2,\"options\":{\"inputs\":[{\"txid\":\"" +
+            psbt_coins[0].hash.GetHex() + "\",\"vout\":" + std::to_string(psbt_coins[0].n) + "}]}}"), sweeper->name());
+        QTRY_VERIFY(sweeper->listSelectedCoins().empty());
+        QTRY_VERIFY(sweeper->availableSendBalanceSatoshi() > 0);
+        QVERIFY(sweeper->manualInputs());
+        QVERIFY(!sweeper->prepareTransaction());
+        QCOMPARE(sweeper->payment()->transactionError(), QStringLiteral("No inputs are selected. Select coins or choose Automatic."));
     }
 };
 

@@ -107,6 +107,7 @@ TestCase {
         testWalletTransaction.reviewFeeRate = "2.5"
         optionsModel.displayUnit = BitcoinAmount.BTC
         testCoinsListModel.reset()
+        testWalletModel.manualInputs = false
         Clipboard.currentText = ""
     }
 
@@ -924,7 +925,7 @@ TestCase {
         compare(sendButton.visible, true)
         compare(sendButton.text, "Send transaction")
         const callsBefore = testWalletModel.payment.sendTransactionCalls
-        page.manualCoinSelection = true
+        testWalletModel.manualInputs = true
         testCoinsListModel.toggleCoinSelection(0)
         sendButton.clicked()
         tryCompare(reviewStack, "depth", 2)
@@ -941,13 +942,44 @@ TestCase {
         compare(testCoinsListModel.selectedCoinsCount, 0)
     }
 
+    function test_losing_the_last_selected_coin_keeps_manual_selection() {
+        const page = makeVisibleSendPage()
+        const picker = findChild(page, "sendCoinControlPicker")
+        const maximum = findChild(page, "sendUseMaximumButton")
+        const errorText = findChild(page, "sendPrepareTransactionErrorText")
+        const review = findChild(page, "sendReviewButton")
+        verify(picker !== null && maximum !== null && errorText !== null && review !== null)
+        compare(picker.currentIndex, 0)
+
+        testCoinsListModel.toggleCoinSelectionById("coin-1")
+        compare(picker.currentIndex, 1)
+        compare(maximum.enabled, true)
+
+        testCoinsListModel.removeCoinForTest("coin-1")
+        testWalletModel.sendAmountExhaustsBalance = true
+        compare(page.selectedInputsActive, false)
+        compare(picker.currentIndex, 1)
+        compare(maximum.enabled, false)
+        compare(errorText.visible, true)
+        compare(errorText.text, "No inputs are selected. Select coins or choose Automatic.")
+        compare(review.enabled, false)
+
+        picker.selected(0, "Automatic")
+        compare(testWalletModel.manualInputs, false)
+        compare(picker.currentIndex, 0)
+        compare(maximum.enabled, true)
+        testWalletModel.sendAmountExhaustsBalance = false
+        compare(errorText.visible, false)
+        compare(review.enabled, true)
+    }
+
     function test_closing_review_clears_form_only_after_send() {
         const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem)
         verify(page !== null)
         page.width = testCase.width
         page.height = testCase.height
         page.visible = true
-        page.manualCoinSelection = true
+        testWalletModel.manualInputs = true
         page.openTransactionReview()
         const popup = findChild(page, "transactionReviewPopup")
         const reviewStack = findChild(popup, "sendTransactionReviewStack")
@@ -956,7 +988,7 @@ TestCase {
         tryCompare(popup, "visible", false)
         compare(page.manualCoinSelection, true)
 
-        page.openTransactionReview()
+        page.prepareTransactionForReview()
         tryCompare(popup, "opened", true)
         findChild(popup.contentItem, "sendTransactionReviewSendButton").clicked()
         tryCompare(reviewStack, "depth", 2)
@@ -1823,7 +1855,7 @@ TestCase {
         const page = makeVisibleSendPage()
         page.width = testCase.width
         page.height = testCase.height
-        page.manualCoinSelection = true
+        testWalletModel.manualInputs = true
         testCoinsListModel.toggleCoinSelection(0)
         testWalletModel.payment.currentTransactionIsImportedPsbt = data.imported
         testWalletModel.payment.currentTransactionCanBroadcast = data.imported
@@ -1899,7 +1931,7 @@ TestCase {
             // Pre-existing form draft, Send Max, coin selection, and presentation state.
             testSendRecipient.address.setAddress("bcrt1qolddraft")
             testSendRecipient.amount.satoshi = 50000000
-            page.manualCoinSelection = true
+            testWalletModel.manualInputs = true
             testCoinsListModel.toggleCoinSelection(0)
             compare(testCoinsListModel.selectedCoinsCount, 1)
             page.prepareTransactionErrorText = "Keep draft error"
@@ -1945,7 +1977,7 @@ TestCase {
         try {
             testSendRecipient.address.setAddress("bcrt1qkeepdraft")
             testSendRecipient.amount.satoshi = 50000000
-            page.manualCoinSelection = true
+            testWalletModel.manualInputs = true
             testCoinsListModel.toggleCoinSelection(0)
 
             page.startPsbtImport(testWalletModel, "file:///tmp/test.psbt")
@@ -1986,7 +2018,7 @@ TestCase {
         try {
             testSendRecipient.address.setAddress("bcrt1qretrysend")
             testSendRecipient.amount.satoshi = 10000
-            page.manualCoinSelection = true
+            testWalletModel.manualInputs = true
             testCoinsListModel.toggleCoinSelection(0)
             if (data.imported) {
                 page.startPsbtImport(testWalletModel, "file:///tmp/test.psbt")
@@ -2042,7 +2074,7 @@ TestCase {
         try {
             testSendRecipient.address.setAddress("bcrt1qfirstwallet")
             testSendRecipient.amount.satoshi = 100000000
-            page.manualCoinSelection = true
+            testWalletModel.manualInputs = true
             testCoinsListModel.toggleCoinSelection(0)
             compare(testCoinsListModel.selectedCoinsCount, 1)
 

@@ -173,13 +173,6 @@ bool AmountPlusFeeExceedsBalance(const CAmount amount, const CAmount fee, const 
     return fee > balance - amount;
 }
 
-void ApplySelectedInputsPolicy(wallet::CCoinControl& coin_control, bool avoid_reuse = false)
-{
-    // Manually selected coins should be the only wallet inputs used.
-    coin_control.m_allow_other_inputs = !coin_control.HasSelected();
-    if (avoid_reuse) coin_control.m_avoid_address_reuse = true;
-}
-
 CAmount MinimumCustomFeeRatePerKvB(const WalletSession* session)
 {
     return session ? session->minimumRelayFeePerKvB() : DEFAULT_MIN_RELAY_TX_FEE;
@@ -329,7 +322,6 @@ std::optional<SendFeePreview> EstimatePreviewFee(interfaces::Wallet& wallet,
                                           int remainder_index = -1)
 {
     wallet::CCoinControl coin_control{target_coin_control};
-    ApplySelectedInputsPolicy(coin_control);
     ApplyPreviewChangeDestination(coin_control, preview_change_type);
 
     return TryPreviewFee(wallet, recipients, coin_control, remainder_index);
@@ -352,7 +344,6 @@ std::optional<SendFeePreview> EstimateCustomPreviewFee(interfaces::Wallet& walle
                                                 const CAmount fee_rate_per_kvb, int remainder_index = -1)
 {
     wallet::CCoinControl coin_control{base_coin_control};
-    ApplySelectedInputsPolicy(coin_control);
     coin_control.m_confirm_target.reset();
     coin_control.m_feerate = CFeeRate{fee_rate_per_kvb};
     // An explicit custom rate may be below the wallet's automatic minimum.
@@ -431,6 +422,8 @@ WalletQmlModel::WalletQmlModel(std::shared_ptr<WalletSession> session, WalletPre
     m_history = new WalletHistory(m_session, this);
     m_receive_requests = new ReceiveRequestHistoryModel(this);
     connect(m_history, &WalletHistory::changed, this, &WalletQmlModel::historyChanged);
+    m_coins = new WalletCoins(m_session, *m_history, this);
+    connect(m_coins, &WalletCoins::changed, this, &WalletQmlModel::coinsChanged);
     connect(m_history, &WalletHistory::stateChanged, this, &WalletQmlModel::updateReceiveRequestReconciliationPending);
     initializeBackend();
     if (m_session) {
@@ -491,6 +484,7 @@ WalletQmlModel::WalletQmlModel(std::shared_ptr<WalletSession> session, WalletPre
         subscribeToWalletSignals();
     }
     m_history->start();
+    m_coins->start();
 }
 
 WalletQmlModel::WalletQmlModel(QObject* parent)
@@ -542,10 +536,6 @@ void WalletQmlModel::initializeBackend()
 {
     if (m_session) {
         m_dust_relay_fee = m_session->dustRelayFee();
-        m_cached_balance = m_session->initialBalance();
-        m_cached_available_balance = m_session->initialAvailableBalance();
-        m_balance_task = std::make_unique<execution::AsyncTask>(
-            m_session->strand(), execution::SingleFlightPolicy::Coalesce);
         m_fee_estimate_task = std::make_unique<execution::AsyncTask>(
             m_session->strand(), execution::SingleFlightPolicy::CancelPrevious);
         m_receive_reload_task = std::make_unique<execution::AsyncTask>(
@@ -553,103 +543,29 @@ void WalletQmlModel::initializeBackend()
     }
 }
 
-void WalletQmlModel::refreshBalance()
+void WalletQmlModel::coinsChanged()
 {
-    if (m_stopping || !m_session || !m_balance_task) return;
-    const bool has_selected = m_coin_control.HasSelected();
-    const bool avoid_reuse = m_session->avoidReuse();
-    wallet::CCoinControl selected_control{m_coin_control};
-    ApplySelectedInputsPolicy(selected_control, avoid_reuse);
-    const quint64 selected_revision = m_selected_balance_revision;
-
-    struct BalanceSnapshot {
-        CAmount balance{0};
-        CAmount available_balance{0};
-        std::optional<CAmount> selected_available_balance;
-    };
-
-    m_session->run(*m_balance_task, [has_selected, selected_control](interfaces::Wallet& wallet) -> BalanceSnapshot {
-        BalanceSnapshot snap;
-        snap.balance = wallet.getBalance();
-        snap.available_balance = wallet.getAvailableBalance(wallet::CCoinControl{});
-        if (has_selected) {
-            snap.selected_available_balance = wallet.getAvailableBalance(selected_control);
-        }
-        return snap;
-    }, [this, selected_revision](BalanceSnapshot snap) {
-        if (m_stopping) return;
-        const bool balances_changed = (m_cached_balance != snap.balance || m_cached_available_balance != snap.available_balance);
-        bool selected_changed{false};
-        if (selected_revision == m_selected_balance_revision && snap.selected_available_balance.has_value()) {
-            selected_changed = (m_cached_selected_available_balance != snap.selected_available_balance);
-            m_cached_selected_available_balance = snap.selected_available_balance;
-        }
-        if (balances_changed) {
-            m_cached_balance = snap.balance;
-            m_cached_available_balance = snap.available_balance;
-            Q_EMIT balanceChanged();
-        }
-        if (balances_changed || selected_changed) {
-            Q_EMIT sendAmountExhaustsBalanceChanged();
-            if (m_maximum_recipient && m_maximum_recipient->address()->address().isEmpty()) {
-                CAmount remainder = availableBalanceForCurrentControl();
-                for (const auto* recipient : m_send_recipients->recipients()) {
-                    if (recipient != m_maximum_recipient) remainder -= recipient->cAmount();
-                }
-                QScopedValueRollback<bool> updating{m_updating_maximum, true};
-                m_maximum_recipient->amount()->setSatoshi(std::max(CAmount{0}, remainder));
-            }
-        }
-    });
+    updateMaximumRemainder();
+    Q_EMIT balanceChanged();
+    Q_EMIT sendAmountExhaustsBalanceChanged();
 }
 
-void WalletQmlModel::refreshSelectedBalance()
+void WalletQmlModel::updateMaximumRemainder()
 {
-    if (m_stopping || !m_session) return;
-    const quint64 revision = ++m_selected_balance_revision;
-    const bool has_selected = m_coin_control.HasSelected();
-    wallet::CCoinControl coin_control{m_coin_control};
-    ApplySelectedInputsPolicy(coin_control, m_session->avoidReuse());
-    if (!has_selected) {
-        m_cached_selected_available_balance.reset();
+    // Until a destination is entered, show the gross remainder. A valid
+    // address enables the sendall preview, which replaces it with the net amount.
+    if (!m_maximum_recipient || !m_maximum_recipient->address()->address().isEmpty()) return;
+    CAmount remainder = availableBalanceForCurrentControl();
+    for (const auto* recipient : m_send_recipients->recipients()) {
+        if (recipient != m_maximum_recipient) remainder -= recipient->cAmount();
     }
-    const QPointer<WalletQmlModel> guard{this};
-    m_session->post([guard, revision, has_selected, coin_control](interfaces::Wallet& wallet) {
-        const CAmount available = wallet.getAvailableBalance(coin_control);
-        guithread::PostToGui([guard, revision, has_selected, available] {
-            if (!guard || guard->m_stopping || revision != guard->m_selected_balance_revision) return;
-            bool changed{false};
-            if (has_selected) {
-                changed = (guard->m_cached_selected_available_balance != available);
-                guard->m_cached_selected_available_balance = available;
-            } else {
-                changed = (guard->m_cached_available_balance != available);
-                guard->m_cached_available_balance = available;
-            }
-            if (changed) {
-                Q_EMIT guard->sendAmountExhaustsBalanceChanged();
-                if (guard->m_maximum_recipient && guard->m_maximum_recipient->address()->address().isEmpty()) {
-                    CAmount remainder = available;
-                    for (const auto* recipient : guard->m_send_recipients->recipients()) {
-                        if (recipient != guard->m_maximum_recipient) remainder -= recipient->cAmount();
-                    }
-                    QScopedValueRollback<bool> updating{guard->m_updating_maximum, true};
-                    guard->m_maximum_recipient->amount()->setSatoshi(std::max(CAmount{0}, remainder));
-                }
-            }
-        });
-    });
+    QScopedValueRollback<bool> updating{m_updating_maximum, true};
+    m_maximum_recipient->amount()->setSatoshi(std::max(CAmount{0}, remainder));
 }
 
 CAmount WalletQmlModel::availableBalanceForCurrentControl() const
 {
-    if (!m_coin_control.HasSelected()) {
-        return m_cached_available_balance;
-    }
-    if (m_cached_selected_available_balance.has_value()) {
-        return *m_cached_selected_available_balance;
-    }
-    return m_coins_list_model ? m_coins_list_model->totalSelectedSatoshi() : 0;
+    return manualInputs() ? selectedCoinsTotal() : m_coins->available();
 }
 
 void WalletQmlModel::beginShutdown(bool remove_wallet)
@@ -665,11 +581,10 @@ void WalletQmlModel::beginShutdown(bool remove_wallet)
     if (m_payment) m_payment->stop();
     if (was_available) Q_EMIT availableChanged();
     m_history->stop();
+    m_coins->stop();
     if (m_transaction_activity_model) m_transaction_activity_model->stop();
     if (m_address_list_model) m_address_list_model->stop();
-    if (m_coins_list_model) m_coins_list_model->stop();
     if (m_fee_estimation_timer) m_fee_estimation_timer->stop();
-    if (m_balance_task) m_balance_task->stop();
     if (m_fee_estimate_task) m_fee_estimate_task->stop();
     if (m_receive_reload_task) m_receive_reload_task->stop();
     if (m_bump_transaction_model) m_bump_transaction_model->detachWallet();
@@ -707,7 +622,7 @@ QString WalletQmlModel::balance() const
     if (!m_session) {
         return "0";
     }
-    return QmlBitcoinUnits::formatForDisplay(QmlBitcoinUnits::fromDisplayUnit(m_display_unit), m_cached_balance);
+    return QmlBitcoinUnits::formatForDisplay(QmlBitcoinUnits::fromDisplayUnit(m_display_unit), m_coins->balance());
 }
 
 qint64 WalletQmlModel::balanceSatoshi() const
@@ -715,7 +630,7 @@ qint64 WalletQmlModel::balanceSatoshi() const
     if (!m_session) {
         return 0;
     }
-    return m_cached_balance;
+    return m_coins->balance();
 }
 
 QString WalletQmlModel::estimatedFee() const
@@ -770,7 +685,7 @@ qint64 WalletQmlModel::sendTotalSatoshi() const
 
 qint64 WalletQmlModel::availableSendBalanceSatoshi() const
 {
-    return m_session ? m_cached_available_balance : 0;
+    return m_session ? m_coins->available() : 0;
 }
 
 bool WalletQmlModel::sendDraftSweepsWallet() const
@@ -795,7 +710,6 @@ void WalletQmlModel::useMaximum()
 {
     if (!m_session || !m_send_recipients || !m_send_recipients->currentRecipient()) return;
     setMaximumRecipient(m_send_recipients->currentRecipient());
-    refreshBalance();
     scheduleFeeEstimates();
 }
 
@@ -1708,7 +1622,6 @@ void WalletQmlModel::handleTransactionChanged(
     std::optional<quint64> notification_generation)
 {
     Q_EMIT transactionChanged(QString::fromStdString(id.ToString()), change);
-    refreshBalance();
     if (change == CT_DELETED || !m_notification_unit || notification_generation != m_notification_generation) return;
 
     const QPointer<WalletQmlModel> guard{this};
@@ -1861,19 +1774,11 @@ void WalletQmlModel::scheduleFeeEstimates()
     }
     m_fee_estimation_timer->stop();
 
-    // Until a destination is entered, show the gross remainder. A valid
-    // address enables the sendall preview, which replaces it with the net amount.
-    if (m_session && m_maximum_recipient && m_maximum_recipient->address()->address().isEmpty()) {
-        CAmount remainder = availableBalanceForCurrentControl();
-        for (const auto* recipient : m_send_recipients->recipients()) {
-            if (recipient != m_maximum_recipient) remainder -= recipient->cAmount();
-        }
-        QScopedValueRollback<bool> updating{m_updating_maximum, true};
-        m_maximum_recipient->amount()->setSatoshi(std::max(CAmount{0}, remainder));
-        refreshBalance();
-    }
+    if (m_session) updateMaximumRemainder();
 
-    if (!m_session || !m_send_recipients || !BuildRecipients(*m_send_recipients, m_maximum_recipient).has_value()) {
+    // There is nothing to preview until a coin is chosen.
+    if (!m_session || !m_send_recipients || missingManualInputs()
+        || !BuildRecipients(*m_send_recipients, m_maximum_recipient).has_value()) {
         clearFeeEstimates();
         return;
     }
@@ -1932,12 +1837,8 @@ void WalletQmlModel::requestFeeEstimatesNow()
         QSet<unsigned int> unavailable_targets;
         std::optional<SendFeePreview> custom_estimate;
         unsigned int default_target{wallet::DEFAULT_TX_CONFIRM_TARGET};
-        CAmount balance{0};
-        CAmount available_balance{0};
-        std::optional<CAmount> selected_available_balance;
     };
 
-    const quint64 selected_revision = m_selected_balance_revision;
     m_session->run(*m_fee_estimate_task, [remainder_index, recipients = *recipients, base_coin_control, custom_fee_enabled, custom_fee_rate_per_kvb](interfaces::Wallet& wallet, const std::atomic_bool& cancelled) {
         FeeEstimateResult out;
 
@@ -1948,12 +1849,6 @@ void WalletQmlModel::requestFeeEstimatesNow()
         wallet::CCoinControl effective_coin_control{base_coin_control};
         ApplyChangeTypeFallback(wallet, recipients, effective_coin_control);
         const OutputType preview_change_type{effective_coin_control.m_change_type.value_or(wallet.getDefaultAddressType())};
-
-        out.balance = wallet.getBalance();
-        out.available_balance = wallet.getAvailableBalance(wallet::CCoinControl{});
-        if (effective_coin_control.HasSelected()) {
-            out.selected_available_balance = wallet.getAvailableBalance(effective_coin_control);
-        }
 
         const unsigned int raw_default_target = wallet.getConfirmTarget();
         const unsigned int default_target = raw_default_target > 0
@@ -1997,27 +1892,8 @@ void WalletQmlModel::requestFeeEstimatesNow()
         }
 
         return out;
-    }, [this, request_id, selected_revision](FeeEstimateResult result) {
-        bool balances_changed{false};
-        bool selected_changed{false};
-        if (request_id == m_fee_estimate_request_id) {
-            balances_changed = (m_cached_balance != result.balance || m_cached_available_balance != result.available_balance);
-            if (selected_revision == m_selected_balance_revision && result.selected_available_balance.has_value()) {
-                selected_changed = (m_cached_selected_available_balance != result.selected_available_balance);
-                m_cached_selected_available_balance = result.selected_available_balance;
-            }
-            if (balances_changed) {
-                m_cached_balance = result.balance;
-                m_cached_available_balance = result.available_balance;
-            }
-        }
+    }, [this, request_id](FeeEstimateResult result) {
         applyFeeEstimates(result.estimates, result.unavailable_targets, result.custom_estimate, result.default_target, request_id);
-        if (balances_changed) {
-            Q_EMIT balanceChanged();
-        }
-        if (balances_changed || selected_changed) {
-            Q_EMIT sendAmountExhaustsBalanceChanged();
-        }
     }, [this, request_id](std::exception_ptr) {
         applyFeeEstimates({}, {}, {}, m_default_fee_target, request_id);
     });
@@ -2119,13 +1995,16 @@ WalletPayment::Request WalletQmlModel::paymentRequest() const
     if (!m_send_recipients->allValid()) {
         return fail(m_send_recipients->validationError());
     }
+    if (missingManualInputs()) {
+        return fail(tr("No inputs are selected. Select coins or choose Automatic."));
+    }
     auto recipients = BuildRecipients(*m_send_recipients, m_maximum_recipient);
     if (!recipients.has_value()) {
         return fail(tr("Enter at least one valid recipient to continue."));
     }
 
     wallet::CCoinControl coin_control{m_coin_control};
-    ApplySelectedInputsPolicy(coin_control, m_session->avoidReuse());
+    if (m_session->avoidReuse()) coin_control.m_avoid_address_reuse = true;
     if (m_custom_fee_enabled) {
         const auto custom_fee_rate_per_kvb = ParseCustomFeeRatePerKvB(m_custom_fee_rate, MinimumCustomFeeRatePerKvB(m_session.get()));
         if (!custom_fee_rate_per_kvb.has_value()) {
@@ -2425,10 +2304,9 @@ void WalletQmlModel::selectCoin(const COutPoint& output)
 {
     const bool was_selected{m_coin_control.IsSelected(output)};
     m_coin_control.Select(output);
+    updateManualInputs(true);
     if (!was_selected) {
-        m_cached_selected_available_balance.reset();
         Q_EMIT sendAmountExhaustsBalanceChanged();
-        refreshSelectedBalance();
     }
     scheduleFeeEstimates();
 }
@@ -2438,9 +2316,7 @@ void WalletQmlModel::unselectCoin(const COutPoint& output)
     const bool was_selected{m_coin_control.IsSelected(output)};
     m_coin_control.UnSelect(output);
     if (was_selected) {
-        m_cached_selected_available_balance.reset();
         Q_EMIT sendAmountExhaustsBalanceChanged();
-        refreshSelectedBalance();
     }
     scheduleFeeEstimates();
 }
@@ -2455,10 +2331,40 @@ std::vector<COutPoint> WalletQmlModel::listSelectedCoins() const
     return m_coin_control.ListSelected();
 }
 
+CAmount WalletQmlModel::selectedCoinsTotal() const
+{
+    CAmount total{0};
+    for (const auto& outpoint : m_coin_control.ListSelected()) {
+        if (const auto coin = m_coins->find(outpoint)) total += coin->amount;
+    }
+    return total;
+}
+
 void WalletQmlModel::clearSelectedCoins()
 {
     setMaximumRecipient(nullptr);
     if (m_coin_control.HasSelected()) setSelectedCoins({});
+    updateManualInputs(false);
+}
+
+void WalletQmlModel::setManualInputs(bool manual)
+{
+    if (manual) updateManualInputs(true);
+    else if (manualInputs()) clearSelectedCoins();
+}
+
+void WalletQmlModel::updateManualInputs(bool manual)
+{
+    if (manual == manualInputs()) return;
+    m_coin_control.m_allow_other_inputs = !manual;
+    Q_EMIT manualInputsChanged();
+    Q_EMIT sendAmountExhaustsBalanceChanged();
+    scheduleFeeEstimates();
+}
+
+bool WalletQmlModel::missingManualInputs() const
+{
+    return manualInputs() && !m_coin_control.HasSelected();
 }
 
 void WalletQmlModel::setSelectedCoins(const std::vector<COutPoint>& outputs)
@@ -2466,10 +2372,9 @@ void WalletQmlModel::setSelectedCoins(const std::vector<COutPoint>& outputs)
     // Restoring a cancelled coin-picker edit preserves the maximum recipient.
     m_coin_control.UnSelectAll();
     for (const auto& output : outputs) m_coin_control.Select(output);
-    m_cached_selected_available_balance.reset();
+    if (!outputs.empty()) updateManualInputs(true);
     if (m_coins_list_model) m_coins_list_model->refreshSelection();
     Q_EMIT sendAmountExhaustsBalanceChanged();
-    refreshSelectedBalance();
     scheduleFeeEstimates();
 }
 
@@ -2590,7 +2495,6 @@ void WalletQmlModel::subscribeToWalletSignals()
     connect(m_session.get(), &WalletSession::statusChanged, this, [this] {
         if (m_stopping) return;
         refreshSecurityState();
-        refreshBalance();
     });
     connect(m_session.get(), &WalletSession::addressBookChanged, this, [this] {
         if (!m_stopping) Q_EMIT addressListChanged();

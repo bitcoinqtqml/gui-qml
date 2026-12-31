@@ -6,6 +6,7 @@
 #define BITCOIN_QML_MODELS_ADDRESSLISTMODEL_H
 
 #include <qml/asynctask.h>
+#include <qml/walletcoins.h>
 #include <qml/walletsession.h>
 
 #include <consensus/amount.h>
@@ -166,6 +167,7 @@ private:
     void reconcileSelection();
     void rebuildVisible();
     static Snapshot CollectSnapshot(interfaces::Wallet& wallet,
+                                    const std::vector<WalletCoins::CoinPtr>& coins,
                                     const QHash<QString, QStringList>& paid,
                                     const QHash<QString, std::shared_ptr<const HistoryRecord>>& transactions);
 

@@ -13,9 +13,11 @@
 
 #include <QFile>
 #include <QFileInfo>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 
 #include <optional>
+#include <vector>
 
 class SendIntegrationTests : public QObject
 {
@@ -97,7 +99,6 @@ class SendIntegrationTests : public QObject
                 return std::nullopt;
             }
             auto* model = wallet->coinsListModel();
-            model->update();
             if (!QTest::qWaitFor([&] { return model->rowCount() >= 2; }, 30'000)) {
                 qWarning() << "prepareSweep failed: coinsListModel did not populate 2+ coins, count=" << model->rowCount();
                 return std::nullopt;
@@ -274,10 +275,29 @@ private Q_SLOTS:
         QTRY_VERIFY(lock_button->property("enabled").toBool());
         QVERIFY(qmltest::Click(m_app, "coinsLockButton"));
         QTRY_COMPARE(qmltest::Rpc(m_app, "listlockunspent", {}, wallet->name()).size(), 1U);
+        // Locking the only chosen coin ends the selection.
+        QTRY_VERIFY(wallet->listSelectedCoins().empty());
         QVERIFY(qmltest::Click(m_app, "coinSelectionItem_0"));
         QTRY_VERIFY(unlock_button->property("enabled").toBool());
         QVERIFY(qmltest::Click(m_app, "coinsUnlockButton"));
         QTRY_COMPARE(qmltest::Rpc(m_app, "listlockunspent", {}, wallet->name()).size(), 0U);
+
+        // The payment waits for another choice, although the wallet has the funds.
+        const auto address = qmltest::NewAddress(m_app, wallet->name());
+        QVERIFY(qmltest::Click(m_app, "sendTabButton"));
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", address));
+        QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "1"));
+        auto* review_button = qmltest::FindVisible(m_app, "sendReviewButton");
+        QVERIFY(review_button);
+        auto* error_text = qmltest::WaitForVisible(m_app, "sendPrepareTransactionErrorText");
+        QVERIFY(error_text);
+        QCOMPARE(error_text->property("text").toString(), QStringLiteral("No inputs are selected. Select coins or choose Automatic."));
+        QTRY_VERIFY(!wallet->feeEstimatePending());
+        QVERIFY(!review_button->property("enabled").toBool());
+        QVERIFY(!wallet->prepareTransaction());
+        QVERIFY(qmltest::Click(m_app, "sendCoinControlPickerOption_0"));
+        QTRY_VERIFY(review_button->property("enabled").toBool());
+        QVERIFY(!error_text->property("visible").toBool());
     }
 
     void coinSelectionDialogCommitsOrDiscardsInputsAndRepricesTheMaximum()
@@ -286,8 +306,7 @@ private Q_SLOTS:
         QVERIFY(setup);
         auto* wallet = setup->wallet;
         auto* coins = wallet->coinsListModel();
-        wallet->clearSelectedCoins();
-        coins->update();
+        wallet->setSelectedCoins({});
         QTRY_COMPARE(coins->selectedCoinsCount(), 0);
         QVERIFY(qmltest::SetText(m_app, "sendAddressInput", setup->address));
 
@@ -339,6 +358,68 @@ private Q_SLOTS:
         QVERIFY(qmltest::SetText(m_app, "feeSelectionCustomRateInput", "3"));
         QTRY_VERIFY(!wallet->feeEstimatePending());
         QCOMPARE(wallet->sendRecipientList()->totalAmountSatoshi(), COIN);
+    }
+
+    void losingChosenCoinsNeverSpendsOthers_data()
+    {
+        QTest::addColumn<bool>("maximum");
+        QTest::newRow("fixed-amount") << false;
+        QTest::newRow("maximum") << true;
+    }
+
+    void losingChosenCoinsNeverSpendsOthers()
+    {
+        QFETCH(bool, maximum);
+        const auto setup = prepareSweep(true);
+        QVERIFY(setup);
+        auto* wallet = setup->wallet;
+        auto* coins = wallet->coinsListModel();
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", setup->address));
+        if (maximum) QVERIFY(qmltest::Click(m_app, "sendUseMaximumButton"));
+        else QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "1"));
+
+        const auto prepared_inputs = [&]() -> std::vector<COutPoint> {
+            QSignalSpy finished{wallet->payment(), &WalletPayment::prepareTransactionFinished};
+            if (!QTest::qWaitFor([&] { return !wallet->feeEstimatePending(); }, 30'000) || !wallet->prepareTransaction()
+                || (finished.empty() && !finished.wait(30'000)) || !finished[0][0].toBool()) {
+                qWarning() << "Could not prepare the payment:" << wallet->payment()->transactionError();
+                return {};
+            }
+            std::vector<COutPoint> inputs;
+            for (const auto& input : wallet->payment()->currentTransaction()->getWtx()->vin) inputs.push_back(input.prevout);
+            if (!qmltest::Click(m_app, "sendTransactionReviewCloseButton")) return {};
+            return inputs;
+        };
+        const auto spend_elsewhere = [&](const COutPoint& coin) {
+            qmltest::Rpc(m_app, "sendall", qmltest::Json(
+                "{\"recipients\":[\"" + setup->address.toStdString() + "\"],\"fee_rate\":1,\"options\":{\"inputs\":[{\"txid\":\"" +
+                coin.hash.GetHex() + "\",\"vout\":" + std::to_string(coin.n) + "}]}}"), wallet->name());
+        };
+
+        // Losing one of the chosen coins leaves the others.
+        const auto chosen = wallet->listSelectedCoins();
+        QCOMPARE(chosen.size(), 2U);
+        spend_elsewhere(chosen[0]);
+        QTRY_COMPARE(coins->selectedCoinsCount(), 1);
+        QCOMPARE(prepared_inputs(), std::vector<COutPoint>{chosen[1]});
+
+        // Losing all of them leaves none, although the wallet has another coin.
+        spend_elsewhere(chosen[1]);
+        qmltest::Rpc(m_app, "lockunspent", qmltest::Json("[true," + setup->locked_input.write() + "]"), wallet->name());
+        QTRY_COMPARE(coins->selectedCoinsCount(), 0);
+        QTRY_VERIFY(wallet->availableSendBalanceSatoshi() > COIN);
+        QVERIFY(wallet->manualInputs());
+        auto* error_text = qmltest::WaitForVisible(m_app, "sendPrepareTransactionErrorText");
+        QVERIFY(error_text);
+        QCOMPARE(error_text->property("text").toString(), QStringLiteral("No inputs are selected. Select coins or choose Automatic."));
+        QVERIFY(!qmltest::FindVisible(m_app, "sendReviewButton")->property("enabled").toBool());
+        QVERIFY(!wallet->prepareTransaction());
+
+        // Choosing that coin continues the payment.
+        const auto& locked = setup->locked_input[0];
+        const COutPoint other{*Txid::FromHex(locked.find_value("txid").get_str()), locked.find_value("vout").getInt<uint32_t>()};
+        QVERIFY(coins->toggleCoinSelectionById(QString::fromStdString(other.hash.GetHex()) + ":" + QString::number(other.n)));
+        QCOMPARE(prepared_inputs(), std::vector<COutPoint>{other});
     }
 
     void maximumAndSweepReviewRespectOwnershipAndSelection_data()

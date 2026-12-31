@@ -22,6 +22,7 @@ std::span<const IntegrationTestModule> IntegrationTestModules()
         {"receive", {WalletMode::Enabled}, CreateReceiveTests, 5, ReceiveTestArguments},
         {"activity", {WalletMode::Enabled}, CreateActivityTests, 5},
         {"send", {WalletMode::Enabled}, CreateSendTests, 6, SendTestArguments},
+        {"coins", {WalletMode::Enabled}, CreateCoinsTests, 6},
         {"psbt", {WalletMode::Enabled}, CreatePsbtTests, 7, [](const QString&) { return QStringList{"-fallbackfee=0.00010000"}; }},
         {"watchonly", {WalletMode::Enabled}, CreateWatchOnlyTests, 8},
         {"payment-import", {WalletMode::Enabled}, CreatePaymentImportTests, 9},

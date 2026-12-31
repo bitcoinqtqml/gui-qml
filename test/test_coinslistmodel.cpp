@@ -22,13 +22,13 @@ public:
     std::set<COutPoint> locked;
     std::map<CTxDestination, std::string> labels;
     CoinsList listCoins() override { return coins; }
-    bool isLockedCoin(const COutPoint& p) override { return locked.contains(p); }
+    void listLockedCoins(std::vector<COutPoint>& out) override { out.assign(locked.begin(), locked.end()); }
     bool lockCoin(const COutPoint& p, bool) override { locked.insert(p); return true; }
     bool unlockCoin(const COutPoint& p) override { locked.erase(p); return true; }
-    bool getAddress(const CTxDestination& d, std::string* name, wallet::AddressPurpose*) override {
-        if (!labels.contains(d)) return false;
-        if (name) *name = labels[d];
-        return true;
+    std::vector<interfaces::WalletAddress> getAddresses() override {
+        std::vector<interfaces::WalletAddress> result;
+        for (const auto& [dest, name] : labels) result.emplace_back(dest, true, wallet::AddressPurpose::RECEIVE, name);
+        return result;
     }
     void add(int n, CAmount amount, int64_t date, uint8_t address, std::string label) {
         const auto dest = CoinDestination(address);
@@ -60,7 +60,7 @@ private Q_SLOTS:
         QCOMPARE(coins->totalSelectedSatoshi(), 1000);
 
         source->coins.clear();
-        coins->update();
+        model.coins()->refresh();
         QTRY_COMPARE(coins->rowCount(), 0);
         QVERIFY(!coins->toggleCoinSelectionById(coin_id));
         QCOMPARE(coins->selectedCoinsCount(), 0);
@@ -140,7 +140,7 @@ private Q_SLOTS:
         coins->setGroupBy("date");
         QVERIFY(!coins->data(coins->index(0), CoinsListModel::GroupRole).toString().isEmpty());
         coins->toggleCoinSelection(0);
-        source->coins.clear(); coins->update();
+        source->coins.clear(); model.coins()->refresh();
         QTRY_COMPARE(coins->totalSatoshi(), 0);
         QCOMPARE(coins->selectedCoinsCount(), 0);
     }
@@ -161,14 +161,14 @@ private Q_SLOTS:
 
         // Back-to-back updates adding and updating coins must preserve persistent indexes without modelReset.
         source->add(2, 3000, 1700000020, 3, "Third");
-        coins->update();
+        model.coins()->refresh();
         QTRY_COMPARE(coins->rowCount(), 3);
         QCOMPARE(reset_spy.count(), 0);
         QVERIFY(kept_idx.isValid());
         QCOMPARE(coins->data(kept_idx, CoinsListModel::CoinIdRole).toString(), kept_id);
 
         source->labels[CoinDestination(2)] = "Second-Updated";
-        coins->update();
+        model.history()->labelsChanged();
         QTRY_COMPARE(coins->data(kept_idx, CoinsListModel::LabelRole).toString(), QStringLiteral("Second-Updated"));
         QCOMPARE(reset_spy.count(), 0);
     }
@@ -221,11 +221,6 @@ private Q_SLOTS:
         QSignalSpy count_spy{coins, &CoinsListModel::coinCountChanged};
         QSignalSpy selected_spy{coins, &CoinsListModel::selectedCoinsCountChanged};
 
-        // Background refresh with no selected coins must not emit selectedCoinsCountChanged.
-        coins->update();
-        QTRY_COMPARE(count_spy.count(), 1);
-        QCOMPARE(selected_spy.count(), 0);
-
         // Select coin 0, then replace unselected coin 1 with coin 2 (same coinCount, different coins).
         coins->setSortBy(QStringLiteral("amount"));
         coins->setSortDescending(false);
@@ -239,7 +234,7 @@ private Q_SLOTS:
         source->coins.clear();
         source->add(0, 1000, 1700000000, 1, "First");
         source->add(2, 5000, 1700000020, 3, "Third");
-        coins->update();
+        model.coins()->refresh();
         QTRY_COMPARE(count_spy.count(), 1);
         QCOMPARE(coins->coinCount(), 2);
         QCOMPARE(coins->totalSatoshi(), 6000);
@@ -247,20 +242,19 @@ private Q_SLOTS:
         QCOMPARE(coins->totalSelectedSatoshi(), 1000);
         QCOMPARE(selected_spy.count(), 0);
 
-        // Locking and unlocking an unselected coin do not change selection; wait for
-        // the follow-up update() to finish before mutating source->coins.
+        // Locking and unlocking an unselected coin do not change selection.
         const QString third_id = coins->data(coins->index(1), CoinsListModel::CoinIdRole).toString();
         QVERIFY(third_id != second_id);
         count_spy.clear();
         QVERIFY(coins->setCoinsLocked({third_id}, true));
-        QTRY_COMPARE(count_spy.count(), 2);
+        QTRY_COMPARE(count_spy.count(), 1);
         QCOMPARE(coins->lockedCoinsCount(), 1);
         QCOMPARE(selected_spy.count(), 0);
         QCOMPARE(coins->selectedCoinsCount(), 1);
 
         count_spy.clear();
         QVERIFY(coins->setCoinsLocked({third_id}, false));
-        QTRY_COMPARE(count_spy.count(), 2);
+        QTRY_COMPARE(count_spy.count(), 1);
         QCOMPARE(coins->lockedCoinsCount(), 0);
         QCOMPARE(selected_spy.count(), 0);
         QCOMPARE(coins->selectedCoinsCount(), 1);
@@ -270,7 +264,7 @@ private Q_SLOTS:
         source->coins.clear();
         source->add(3, 4000, 1700000030, 4, "Replacement");
         source->add(2, 5000, 1700000020, 3, "Third");
-        coins->update();
+        model.coins()->refresh();
         QTRY_COMPARE(count_spy.count(), 1);
         QCOMPARE(coins->coinCount(), 2);
         QCOMPARE(coins->selectedCoinsCount(), 0);
@@ -283,7 +277,7 @@ private Q_SLOTS:
         selected_spy.clear();
         count_spy.clear();
         QVERIFY(coins->setCoinsLocked({replacement_id}, true));
-        QTRY_COMPARE(count_spy.count(), 2);
+        QTRY_COMPARE(count_spy.count(), 1);
         QCOMPARE(coins->selectedCoinsCount(), 0);
         QCOMPARE(selected_spy.count(), 1);
 
@@ -291,15 +285,11 @@ private Q_SLOTS:
         selected_spy.clear();
         count_spy.clear();
         source->coins.clear();
-        coins->update();
+        model.coins()->refresh();
         QTRY_COMPARE(count_spy.count(), 1);
         QCOMPARE(coins->coinCount(), 0);
         QCOMPARE(selected_spy.count(), 0);
 
-        count_spy.clear();
-        coins->update();
-        QTRY_COMPARE(count_spy.count(), 1);
-        QCOMPARE(selected_spy.count(), 0);
     }
 };
 BITCOINQML_REGISTER_QT_TEST(CoinsListModelTests)

@@ -5,15 +5,12 @@
 #include <qml/applocale.h>
 #include <qml/bitcoinamount.h>
 #include <qml/datelocale.h>
-#include <qml/guithread.h>
 #include <qml/localeformat.h>
 #include <qml/models/listdiff.h>
 #include <qml/models/walletqmlmodel.h>
-#include <interfaces/wallet.h>
-#include <key_io.h>
-#include <script/solver.h>
 #include <algorithm>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QEvent>
 #include <QLocale>
 #include <QPointer>
@@ -21,42 +18,22 @@
 CoinsListModel::CoinsListModel(WalletQmlModel* parent)
     : QAbstractListModel(parent)
     , m_wallet_model(parent)
-    , m_session(parent ? parent->walletSession() : nullptr)
+    , m_coins(parent->coins())
 {
-    if (m_session) {
-        m_update_task = std::make_unique<execution::AsyncTask>(
-            m_session->strand(), execution::SingleFlightPolicy::Coalesce);
-    }
-    if (parent) {
-        connect(parent, &WalletQmlModel::transactionChanged, this, &CoinsListModel::update);
-        connect(parent, &WalletQmlModel::addressListChanged, this, &CoinsListModel::update);
-        connect(parent, &WalletQmlModel::balanceChanged, this, &CoinsListModel::update);
-    }
+    connect(m_coins, &WalletCoins::changed, this, &CoinsListModel::coinsChanged);
+    connect(parent->history(), &WalletHistory::changed, this, [this](const WalletHistory::Change& change) {
+        if (change.labels) rebuildView();
+    });
     // Translator changes send LanguageChange to the application object only.
     if (QCoreApplication::instance()) QCoreApplication::instance()->installEventFilter(this);
     connect(&LocaleFormat::instance(), &LocaleFormat::localeChanged, this, [this] {
         if (rowCount() > 0 && m_group != "address") Q_EMIT dataChanged(index(0, 0), index(rowCount() - 1, 0), {GroupRole});
     });
-    update();
+    rebuildView();
 }
 
-CoinsListModel::~CoinsListModel()
-{
-    stop();
-}
-
-void CoinsListModel::stop()
-{
-    m_stopped = true;
-    if (m_update_task) m_update_task->stop();
-}
-
-QString CoinsListModel::Coin::id() const
-{
-    return QString::fromStdString(outpoint.hash.GetHex()) + ":" + QString::number(outpoint.n);
-}
 int CoinsListModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : static_cast<int>(m_visible.size()); }
-QString CoinsListModel::groupTitle(const Coin& coin) const
+QString CoinsListModel::groupTitle(const WalletCoin& coin) const
 {
     if (m_group == "address") return coin.address;
     const QLocale names = LocaleFormat::instance().hasLanguage()
@@ -65,7 +42,7 @@ QString CoinsListModel::groupTitle(const Coin& coin) const
     const QLocale regional = QmlUtil::GregorianLocale();
     return LocaleFormat::latinDigits(
         names.toString(
-            coin.date.date(),
+            QDateTime::fromSecsSinceEpoch(coin.time).date(),
             QmlWordDateFormat(m_group == "month" ? QmlWordDate::MonthYear : QmlWordDate::Long, names, regional)),
         names);
 }
@@ -79,21 +56,21 @@ bool CoinsListModel::eventFilter(QObject* watched, QEvent* event)
 QVariant CoinsListModel::data(const QModelIndex& index, int role) const
 {
     if (!index.isValid() || index.row() < 0 || index.row() >= rowCount()) return {};
-    const auto& coin = m_visible[index.row()];
+    const auto& coin = *m_visible[index.row()].coin;
     switch (role) {
     case AddressRole: return coin.address;
     case AmountRole: return BitcoinAmount::satsToBtcString(coin.amount);
     case AmountSatoshiRole: return static_cast<qint64>(coin.amount);
-    case DateTimeRole: return coin.date;
-    case LabelRole: return coin.note;
+    case DateTimeRole: return QDateTime::fromSecsSinceEpoch(coin.time);
+    case LabelRole: return m_visible[index.row()].note;
     case LockedRole: return coin.locked;
-    case SelectedRole: return m_wallet_model && m_wallet_model->isSelectedCoin(coin.outpoint);
+    case SelectedRole: return m_wallet_model->isSelectedCoin(coin.outpoint);
     case CoinIdRole: return coin.id();
     case GroupRole: return groupTitle(coin);
     case GroupFirstRole:
-        return index.row() == 0 || groupTitle(m_visible[index.row() - 1]) != groupTitle(coin);
+        return index.row() == 0 || groupTitle(*m_visible[index.row() - 1].coin) != groupTitle(coin);
     case GroupLastRole:
-        return index.row() == rowCount() - 1 || groupTitle(m_visible[index.row() + 1]) != groupTitle(coin);
+        return index.row() == rowCount() - 1 || groupTitle(*m_visible[index.row() + 1].coin) != groupTitle(coin);
     default: return {};
     }
 }
@@ -104,81 +81,58 @@ QHash<int, QByteArray> CoinsListModel::roleNames() const
             {AmountSatoshiRole,"amountSatoshi"}, {CoinIdRole,"coinId"}, {GroupRole,"groupTitle"},
             {GroupFirstRole,"groupFirst"}, {GroupLastRole,"groupLast"}};
 }
-void CoinsListModel::update()
+void CoinsListModel::coinsChanged()
 {
-    if (m_stopped || !m_session || !m_update_task) return;
-    m_session->run(*m_update_task, [](interfaces::Wallet& wallet) -> std::vector<Coin> {
-        std::vector<Coin> coins;
-        for (const auto& [ancestor, outputs] : wallet.listCoins()) {
-            for (const auto& [outpoint, output] : outputs) {
-                if (output.is_spent) continue;
-                // listCoins groups change under its ancestor. Show the actual output address.
-                CTxDestination destination;
-                if (!ExtractDestination(output.txout.scriptPubKey, destination)) destination = ancestor;
-                const auto address = QString::fromStdString(EncodeDestination(destination));
-                std::string label;
-                wallet.getAddress(destination, &label, nullptr);
-                coins.push_back({outpoint, address, QString::fromStdString(label), output.txout.nValue,
-                                 QDateTime::fromSecsSinceEpoch(output.time), wallet.isLockedCoin(outpoint)});
-            }
-        }
-        return coins;
-    }, [this](std::vector<Coin> coins) {
-        if (m_stopped) return;
-        const qint64 previous_selected_total = totalSelectedSatoshi();
-        bool selection_changed = false;
-        // Remove spent inputs without changing surviving manual selections. Locked
-        // coins remain valid when the user explicitly selects them.
-        if (m_wallet_model && (!coins.empty() || !m_coins.empty())) {
-            for (const auto& selected : m_wallet_model->listSelectedCoins()) {
-                if (std::none_of(coins.begin(), coins.end(), [&](const auto& coin) { return coin.outpoint == selected; })) {
-                    m_wallet_model->unselectCoin(selected);
-                    selection_changed = true;
-                }
-            }
-        }
-        m_coins = std::move(coins);
-        rebuildView();
-        Q_EMIT coinCountChanged();
-        Q_EMIT lockedCoinsCountChanged();
-        if (selection_changed || totalSelectedSatoshi() != previous_selected_total) {
-            Q_EMIT selectedCoinsCountChanged();
-        }
-    });
+    bool selection_changed = false;
+    // Remove spent inputs without changing surviving manual selections. Locked
+    // coins remain valid when the user explicitly selects them.
+    for (const auto& selected : m_wallet_model->listSelectedCoins()) {
+        if (m_coins->find(selected)) continue;
+        m_wallet_model->unselectCoin(selected);
+        selection_changed = true;
+    }
+    rebuildView();
+    Q_EMIT coinCountChanged();
+    Q_EMIT lockedCoinsCountChanged();
+    if (selection_changed) Q_EMIT selectedCoinsCountChanged();
 }
 void CoinsListModel::rebuildView()
 {
-    std::vector<Coin> next;
-    next.reserve(m_coins.size());
-    for (const auto& coin : m_coins) {
+    // Coins sorted by date are in the order of their days and months already.
+    const bool needs_group = m_sort != "date" && m_group != "address";
+    std::vector<Row> next;
+    next.reserve(m_coins->coins().size());
+    for (const auto& coin : m_coins->coins()) {
+        if (m_filter == "locked" && !coin->locked) continue;
+        if (m_filter == "spendable" && coin->locked) continue;
+        if (m_min_amount >= 0 && coin->amount < m_min_amount) continue;
+        if (m_max_amount >= 0 && coin->amount > m_max_amount) continue;
+        Row row{coin, m_wallet_model->history()->label(coin->address)};
         if (!m_search.isEmpty() &&
-            !coin.note.contains(m_search, Qt::CaseInsensitive) &&
-            !coin.address.contains(m_search, Qt::CaseInsensitive) &&
-            !coin.id().contains(m_search, Qt::CaseInsensitive)) continue;
-        if (m_filter == "locked" && !coin.locked) continue;
-        if (m_filter == "spendable" && coin.locked) continue;
-        if (m_min_amount >= 0 && coin.amount < m_min_amount) continue;
-        if (m_max_amount >= 0 && coin.amount > m_max_amount) continue;
-        next.push_back(coin);
-    }
-    std::sort(next.begin(), next.end(), [&](const Coin& x, const Coin& y) {
-        if (m_group == "address" && x.address != y.address) return x.address < y.address;
-        if (m_group == "month" || m_group == "date") {
-            const auto format = m_group == "month" ? "yyyyMM" : "yyyyMMdd";
-            const auto xm = x.date.toString(format), ym = y.date.toString(format);
-            if (xm != ym) return m_descending ? xm > ym : xm < ym;
+            !row.note.contains(m_search, Qt::CaseInsensitive) &&
+            !coin->address.contains(m_search, Qt::CaseInsensitive) &&
+            !coin->id().contains(m_search, Qt::CaseInsensitive)) continue;
+        if (needs_group) {
+            const QDate date = QDateTime::fromSecsSinceEpoch(coin->time).date();
+            row.group = m_group == "month" ? date.year() * 12 + date.month() : date.toJulianDay();
         }
+        next.push_back(std::move(row));
+    }
+    std::sort(next.begin(), next.end(), [&](const Row& a, const Row& b) {
+        const WalletCoin &x = *a.coin, &y = *b.coin;
+        if (m_group == "address" && x.address != y.address) return x.address < y.address;
+        if (a.group != b.group) return m_descending ? a.group > b.group : a.group < b.group;
         int cmp = 0;
         if (m_sort == "amount") cmp = x.amount < y.amount ? -1 : x.amount > y.amount ? 1 : 0;
-        else if (m_sort == "label") cmp = QString::localeAwareCompare(x.note.toCaseFolded(), y.note.toCaseFolded());
-        else cmp = x.date < y.date ? -1 : x.date > y.date ? 1 : 0;
+        else if (m_sort == "label") cmp = QString::localeAwareCompare(a.note.toCaseFolded(), b.note.toCaseFolded());
+        else cmp = x.time < y.time ? -1 : x.time > y.time ? 1 : 0;
         return cmp == 0 ? x.outpoint < y.outpoint : m_descending ? cmp > 0 : cmp < 0;
     });
 
     listdiff::SyncRows(
         *this, m_visible, std::move(next),
-        [](const Coin& coin) -> QString { return coin.id(); },
-        [](const Coin& a, const Coin& b) { return a == b; });
+        [](const Row& row) { return row.coin->outpoint; },
+        [](const Row& a, const Row& b) { return a == b; });
     if (!m_visible.empty()) {
         Q_EMIT dataChanged(index(0), index(rowCount() - 1), {GroupRole, GroupFirstRole, GroupLastRole});
     }
@@ -193,18 +147,22 @@ void CoinsListModel::setMinAmount(qint64 v) { v = v < 0 ? -1 : v; if (m_min_amou
 void CoinsListModel::setMaxAmount(qint64 v) { v = v < 0 ? -1 : v; if (m_max_amount != v) { m_max_amount = v; rebuildView(); } }
 void CoinsListModel::toggleCoinSelection(int row)
 {
-    if (!m_wallet_model || row < 0 || row >= rowCount()) return;
-    const auto& coin = m_visible[row];
-    toggleCoinSelectionById(coin.id());
+    if (row >= 0 && row < rowCount()) toggleCoinSelectionById(m_visible[row].coin->id());
+}
+
+WalletCoins::CoinPtr CoinsListModel::find(const QString& coin_id) const
+{
+    const auto separator = coin_id.indexOf(QLatin1Char(':'));
+    const auto hash = Txid::FromHex(coin_id.left(separator).toStdString());
+    bool valid{false};
+    const uint32_t index = coin_id.mid(separator + 1).toUInt(&valid);
+    return hash && valid ? m_coins->find({*hash, index}) : nullptr;
 }
 
 bool CoinsListModel::toggleCoinSelectionById(const QString& coin_id)
 {
-    if (!m_wallet_model) return false;
-    const auto coin = std::find_if(m_coins.begin(), m_coins.end(), [&coin_id](const Coin& candidate) {
-        return candidate.id() == coin_id;
-    });
-    if (coin == m_coins.end()) return false;
+    const auto coin = find(coin_id);
+    if (!coin) return false;
     if (m_wallet_model->isSelectedCoin(coin->outpoint)) m_wallet_model->unselectCoin(coin->outpoint);
     else m_wallet_model->selectCoin(coin->outpoint);
     refreshSelection();
@@ -217,84 +175,58 @@ void CoinsListModel::refreshSelection()
 }
 void CoinsListModel::beginSelection()
 {
-    if (!m_wallet_model || m_previous_selection) return;
-    update();
-    m_previous_selection = m_wallet_model->listSelectedCoins();
+    if (!m_previous_selection) m_previous_selection = m_wallet_model->listSelectedCoins();
 }
 void CoinsListModel::applySelection() { m_previous_selection.reset(); }
 void CoinsListModel::cancelSelection()
 {
-    if (!m_wallet_model || !m_previous_selection) return;
+    if (!m_previous_selection) return;
     const auto previous = *m_previous_selection;
     m_previous_selection.reset();
     std::vector<COutPoint> restored;
     for (const auto& outpoint : previous) {
-        if (std::any_of(m_coins.begin(), m_coins.end(), [&](const auto& c) { return c.outpoint == outpoint; }))
-            restored.push_back(outpoint);
+        if (m_coins->find(outpoint)) restored.push_back(outpoint);
     }
     m_wallet_model->setSelectedCoins(restored);
 }
 bool CoinsListModel::setCoinsLocked(const QStringList& ids, bool locked)
 {
-    if (m_stopped || !m_wallet_model || !m_session) return false;
     std::vector<COutPoint> targets;
-    for (const auto& coin : m_coins) {
-        if (!ids.contains(coin.id()) || coin.locked == locked) continue;
-        targets.push_back(coin.outpoint);
+    for (const auto& id : ids) {
+        const auto coin = find(id);
+        if (coin && coin->locked != locked) targets.push_back(coin->outpoint);
     }
     if (targets.empty()) return true;
 
-    const QPointer<CoinsListModel> guard{this};
-    const QPointer<WalletQmlModel> wallet_guard{m_wallet_model};
-    return m_session->post([targets = std::move(targets), locked, guard, wallet_guard](interfaces::Wallet& wallet) {
-        std::vector<COutPoint> changed_outpoints;
-        for (const auto& outpoint : targets) {
-            const bool changed = locked ? wallet.lockCoin(outpoint, /*write_to_db=*/true) : wallet.unlockCoin(outpoint);
-            if (changed) changed_outpoints.push_back(outpoint);
+    return m_coins->setLocked(std::move(targets), locked, [guard = QPointer<CoinsListModel>{this}, locked](const std::vector<COutPoint>& changed) {
+        if (!guard) return;
+        bool selection_changed = false;
+        for (const auto& outpoint : changed) {
+            if (!locked || !guard->m_wallet_model->isSelectedCoin(outpoint)) continue;
+            guard->m_wallet_model->unselectCoin(outpoint);
+            selection_changed = true;
         }
-        guithread::PostToGui([guard, wallet_guard, changed_outpoints = std::move(changed_outpoints), locked] {
-            if (!guard || guard->m_stopped) return;
-            bool selection_changed = false;
-            for (const auto& outpoint : changed_outpoints) {
-                for (auto& coin : guard->m_coins) {
-                    if (coin.outpoint == outpoint) coin.locked = locked;
-                }
-                if (locked && wallet_guard && wallet_guard->isSelectedCoin(outpoint)) {
-                    wallet_guard->unselectCoin(outpoint);
-                    selection_changed = true;
-                }
-            }
-            guard->rebuildView();
-            Q_EMIT guard->coinCountChanged();
-            Q_EMIT guard->lockedCoinsCountChanged();
-            if (selection_changed) {
-                Q_EMIT guard->selectedCoinsCountChanged();
-            }
-            guard->update();
-            if (wallet_guard) wallet_guard->scheduleFeeEstimates();
-        });
+        if (selection_changed) Q_EMIT guard->selectedCoinsCountChanged();
+        guard->m_wallet_model->scheduleFeeEstimates();
     });
 }
-int CoinsListModel::lockedCoinsCount() const { return std::count_if(m_coins.begin(), m_coins.end(), [](const auto& c) { return c.locked; }); }
-int CoinsListModel::selectedCoinsCount() const { return m_wallet_model ? static_cast<int>(m_wallet_model->listSelectedCoins().size()) : 0; }
-qint64 CoinsListModel::totalSelectedSatoshi() const
-{
-    qint64 total = 0;
-    if (m_wallet_model) for (const auto& c : m_coins) if (m_wallet_model->isSelectedCoin(c.outpoint)) total += c.amount;
-    return total;
-}
-qint64 CoinsListModel::totalSatoshi() const { qint64 total = 0; for (const auto& c : m_coins) total += c.amount; return total; }
-qint64 CoinsListModel::lockedSatoshi() const { qint64 total = 0; for (const auto& c : m_coins) if (c.locked) total += c.amount; return total; }
+int CoinsListModel::lockedCoinsCount() const { return m_coins->lockedCount(); }
+int CoinsListModel::selectedCoinsCount() const { return static_cast<int>(m_wallet_model->listSelectedCoins().size()); }
+qint64 CoinsListModel::totalSelectedSatoshi() const { return m_wallet_model->selectedCoinsTotal(); }
+qint64 CoinsListModel::totalSatoshi() const { return m_coins->total(); }
+qint64 CoinsListModel::lockedSatoshi() const { return m_coins->lockedTotal(); }
 qint64 CoinsListModel::availableMinAmount() const
 {
-    if (m_coins.empty()) return 0;
-    return std::min_element(m_coins.begin(), m_coins.end(), [](const auto& a, const auto& b) { return a.amount < b.amount; })->amount;
+    const auto& coins = m_coins->coins();
+    const auto least = std::min_element(coins.begin(), coins.end(), [](const auto& a, const auto& b) { return a->amount < b->amount; });
+    return least == coins.end() ? 0 : (*least)->amount;
 }
 qint64 CoinsListModel::availableMaxAmount() const
 {
-    if (m_coins.empty()) return 0;
-    return std::max_element(m_coins.begin(), m_coins.end(), [](const auto& a, const auto& b) { return a.amount < b.amount; })->amount;
+    const auto& coins = m_coins->coins();
+    const auto most = std::max_element(coins.begin(), coins.end(), [](const auto& a, const auto& b) { return a->amount < b->amount; });
+    return most == coins.end() ? 0 : (*most)->amount;
 }
 QString CoinsListModel::totalSelected() const { return BitcoinAmount::satsToBtcString(totalSelectedSatoshi()); }
-QString CoinsListModel::changeAmount() const { return BitcoinAmount::satsToBtcString(std::abs(totalSelectedSatoshi() - (m_wallet_model ? m_wallet_model->sendTotalSatoshi() : 0))); }
-bool CoinsListModel::overRequiredAmount() const { return m_wallet_model && totalSelectedSatoshi() >= m_wallet_model->sendTotalSatoshi(); }
+QString CoinsListModel::changeAmount() const { return BitcoinAmount::satsToBtcString(std::abs(totalSelectedSatoshi() - m_wallet_model->sendTotalSatoshi())); }
+bool CoinsListModel::overRequiredAmount() const { return totalSelectedSatoshi() >= m_wallet_model->sendTotalSatoshi(); }

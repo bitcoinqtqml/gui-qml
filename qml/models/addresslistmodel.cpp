@@ -78,7 +78,7 @@ AddressListModel::AddressListModel(WalletQmlModel* parent)
     }
     if (m_wallet_model) {
         connect(m_wallet_model, &WalletQmlModel::addressListChanged, this, &AddressListModel::refresh);
-        connect(m_wallet_model, &WalletQmlModel::balanceChanged, this, &AddressListModel::refresh);
+        connect(m_wallet_model->coins(), &WalletCoins::changed, this, &AddressListModel::refresh);
         connect(m_wallet_model->history(), &WalletHistory::changed, this, [this](const WalletHistory::Change& change) {
             if (change.records()) refresh();
         });
@@ -203,8 +203,8 @@ void AddressListModel::refresh()
     if (m_stopped || !m_session || !m_refresh_task) return;
     const WalletHistory& history = *m_wallet_model->history();
     if (!history.loaded()) return; // its first change brings us back
-    m_session->run(*m_refresh_task, [paid = history.byAddress(), transactions = history.byId()](interfaces::Wallet& wallet) -> Snapshot {
-        return CollectSnapshot(wallet, paid, transactions);
+    m_session->run(*m_refresh_task, [coins = m_wallet_model->coins()->coins(), paid = history.byAddress(), transactions = history.byId()](interfaces::Wallet& wallet) -> Snapshot {
+        return CollectSnapshot(wallet, coins, paid, transactions);
     }, [this](Snapshot snapshot) {
         if (m_stopped) return;
         m_all_receive = std::move(snapshot.receive_entries);
@@ -486,38 +486,21 @@ void AddressListModel::rebuildVisible()
 
 AddressListModel::Snapshot AddressListModel::CollectSnapshot(
     interfaces::Wallet& wallet,
+    const std::vector<WalletCoins::CoinPtr>& coins,
     const QHash<QString, QStringList>& paid,
     const QHash<QString, std::shared_ptr<const HistoryRecord>>& transactions)
 {
     Snapshot snapshot;
     const auto all_addresses = wallet.getAddresses();
-    const auto all_coins = wallet.listCoins();
 
     std::map<QString, CAmount> balances;
-    for (const auto& [ancestor, outputs] : all_coins) {
-        Q_UNUSED(ancestor);
-        for (const auto& [outpoint, tx_out] : outputs) {
-            Q_UNUSED(outpoint);
-            CTxDestination destination;
-            if (!ExtractDestination(tx_out.txout.scriptPubKey, destination)) continue;
-            const QString address{QString::fromStdString(EncodeDestination(destination))};
-            if (!address.isEmpty()) balances[address] += tx_out.txout.nValue;
-        }
-    }
-
-    const auto is_change = [&](const COutPoint& outpoint) {
-        const auto record = transactions.value(QString::fromStdString(outpoint.hash.ToString()));
-        return record && outpoint.n < record->outputs_change.size() && record->outputs_change[outpoint.n];
-    };
     std::set<QString> change_addresses;
-    for (const auto& [ancestor, outputs] : all_coins) {
-        Q_UNUSED(ancestor);
-        for (const auto& [outpoint, tx_out] : outputs) {
-            if (tx_out.txout.nValue <= 0 || !is_change(outpoint)) continue;
-            CTxDestination destination;
-            if (!ExtractDestination(tx_out.txout.scriptPubKey, destination)) continue;
-            const QString address{QString::fromStdString(EncodeDestination(destination))};
-            if (!address.isEmpty()) change_addresses.insert(address);
+    for (const auto& coin : coins) {
+        balances[coin->address] += coin->amount;
+        const auto record = transactions.value(QString::fromStdString(coin->outpoint.hash.ToString()));
+        const uint32_t output = coin->outpoint.n;
+        if (coin->amount > 0 && record && output < record->outputs_change.size() && record->outputs_change[output]) {
+            change_addresses.insert(coin->address);
         }
     }
 

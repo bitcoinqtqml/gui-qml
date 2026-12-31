@@ -1083,6 +1083,8 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void walletQmlModelTransaction_reassignAmounts_excludesChangeOutput();
     void scheduleFeeEstimates_usesSelectedCoinsInCoinControl();
     void prepareTransaction_disallowsOtherInputsWhenCoinsSelected();
+    void losingTheLastSelectedCoinDoesNotAllowOtherInputs_data();
+    void losingTheLastSelectedCoinDoesNotAllowOtherInputs();
     void scheduleFeeEstimates_debouncesRapidRestarts();
     void scheduleFeeEstimates_invalidatesStalePreviewState();
     void transactionChangedEmitsBalanceChanged();
@@ -2733,6 +2735,8 @@ void WalletQmlModelTests::sendAmountExhaustsBalance_usesCoinControlAvailableBala
 
     const int before_unselect = spy.count();
     model->unselectCoin(selected_outpoint);
+    QVERIFY(model->sendAmountExhaustsBalance());
+    model->setManualInputs(false);
     QTRY_VERIFY(!model->sendAmountExhaustsBalance());
     QVERIFY(spy.count() > before_unselect);
     QVERIFY(PrepareTransactionAndWait(*model));
@@ -3045,6 +3049,100 @@ void WalletQmlModelTests::prepareTransaction_disallowsOtherInputsWhenCoinsSelect
     QVERIFY(!saw_other_inputs_allowed);
 }
 
+void WalletQmlModelTests::losingTheLastSelectedCoinDoesNotAllowOtherInputs_data()
+{
+    QTest::addColumn<bool>("maximum");
+    QTest::newRow("fixed amount") << false;
+    QTest::newRow("maximum") << true;
+}
+
+void WalletQmlModelTests::losingTheLastSelectedCoinDoesNotAllowOtherInputs()
+{
+    QFETCH(bool, maximum);
+    const COutPoint chosen{Txid::FromUint256(uint256::ONE), 1}, other{Txid::FromUint256(uint256::ONE), 2};
+    std::atomic_bool spent{false};
+    auto [wallet, model] = MakeWalletModel(nullptr, nullptr, [&](MockWallet& w) {
+        w.list_coins_fn = [&] {
+            interfaces::Wallet::CoinsList list;
+            const CTxDestination dest{PKHash{uint160{std::vector<unsigned char>(20, 7)}}};
+            const CTxOut out{2 * COIN, GetScriptForDestination(dest)};
+            if (!spent) list[dest].emplace_back(chosen, interfaces::WalletTxOut{out, 1700000000, 6, false});
+            list[dest].emplace_back(other, interfaces::WalletTxOut{out, 1700000000, 6, false});
+            return list;
+        };
+    });
+    QVERIFY(model);
+    SetValidRecipient(*model);
+    wallet->get_available_balance_fn = [](const wallet::CCoinControl&) { return 10 * COIN; };
+    std::atomic_int created{0};
+    std::atomic_bool allowed_other_inputs{false};
+    wallet->create_transaction_fn = [&](const std::vector<wallet::CRecipient>&, const wallet::CCoinControl& coin_control,
+                                        bool, int& change_pos, CAmount& fee) -> util::Result<CTransactionRef> {
+        ++created;
+        allowed_other_inputs = coin_control.m_allow_other_inputs;
+        change_pos = -1;
+        fee = 200;
+        return util::Result<CTransactionRef>{MakeTransactionRef(CMutableTransaction{})};
+    };
+
+    auto* coins = model->coinsListModel();
+    QTRY_COMPARE(coins->coinCount(), 2);
+    QSignalSpy manual_changed{model.get(), &WalletQmlModel::manualInputsChanged};
+    QVERIFY(!model->manualInputs());
+    model->selectCoin(chosen);
+    QVERIFY(model->manualInputs());
+    QCOMPARE(manual_changed.size(), 1);
+    if (maximum) model->useMaximum();
+    const auto amount = model->sendRecipientList()->totalAmountSatoshi();
+    QTRY_VERIFY(!model->feeEstimatePending());
+
+    // The chosen coin is spent elsewhere.
+    spent = true;
+    model->coins()->refresh();
+    QTRY_COMPARE(coins->coinCount(), 1);
+    QCOMPARE(coins->selectedCoinsCount(), 0);
+    QVERIFY(model->manualInputs());
+    QVERIFY(!model->feeEstimatePending());
+    QCOMPARE(model->estimatedFeeSatoshi(), qint64{-1});
+    QCOMPARE(model->sendRecipientList()->totalAmountSatoshi(), amount);
+    QVERIFY(model->sendAmountExhaustsBalance());
+
+    created = 0;
+    QSignalSpy finished{model->payment(), &WalletPayment::prepareTransactionFinished};
+    QVERIFY(!model->prepareTransaction());
+    QCOMPARE(finished.size(), 1);
+    QCOMPARE(finished[0][2].toString(), QString("No inputs are selected. Select coins or choose Automatic."));
+    QCOMPARE(created.load(), 0);
+
+    // Cancelling the coin picker doesn't bring back the permission either.
+    coins->beginSelection();
+    coins->toggleCoinSelection(0);
+    QCOMPARE(coins->selectedCoinsCount(), 1);
+    coins->cancelSelection();
+    QCOMPARE(coins->selectedCoinsCount(), 0);
+    QVERIFY(model->manualInputs());
+    QVERIFY(!model->prepareTransaction());
+
+    // Another choice continues with that coin only.
+    model->selectCoin(other);
+    QTRY_VERIFY(!model->feeEstimatePending());
+    if (!maximum) {
+        QVERIFY(PrepareTransactionAndWait(*model));
+        QVERIFY(!allowed_other_inputs);
+    }
+
+    // Only going back to automatic selection allows any input.
+    model->setManualInputs(false);
+    QVERIFY(!model->manualInputs());
+    QVERIFY(model->listSelectedCoins().empty());
+    QVERIFY(!model->maximumRecipient());
+    QCOMPARE(manual_changed.size(), 2);
+    if (!maximum) {
+        QVERIFY(PrepareTransactionAndWait(*model));
+        QVERIFY(allowed_other_inputs);
+    }
+}
+
 void WalletQmlModelTests::scheduleFeeEstimates_debouncesRapidRestarts()
 {
     auto [wallet, model] = MakeWalletModel();
@@ -3228,6 +3326,10 @@ void WalletQmlModelTests::transactionChangedEmitsBalanceChanged()
     std::mutex tx_cb_mutex;
     std::vector<interfaces::Wallet::TransactionChangedFn> transaction_changed;
     wallet_ptr->get_balance_fn = [&] { return balance.load(); };
+    CMutableTransaction tx;
+    tx.vout.emplace_back(25 * COIN, GetScriptForDestination(PKHash{}));
+    const auto payment = MakeIncomingPayment(tx, {true});
+    wallet_ptr->get_wallet_tx_fn = [&](const Txid&) { return payment; };
     wallet_ptr->handle_transaction_changed_fn = [&](interfaces::Wallet::TransactionChangedFn fn) {
         std::lock_guard lock(tx_cb_mutex);
         transaction_changed.push_back(std::move(fn));
@@ -3251,7 +3353,7 @@ void WalletQmlModelTests::transactionChangedEmitsBalanceChanged()
         }
         QVERIFY(!callbacks.empty());
         for (const auto& cb : callbacks) {
-            cb(Txid::FromUint256(uint256{}), CT_UPDATED);
+            cb(payment.tx->GetHash(), CT_NEW);
         }
     }
 
@@ -8827,7 +8929,12 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     auto backend = std::make_unique<DraftTestWallet>();
     auto* wallet = backend.get();
     wallet->get_wallet_txs_fn = [] { return std::set<interfaces::WalletTx>{}; };
-    wallet->list_coins_fn = [] { return interfaces::Wallet::CoinsList{}; };
+    wallet->list_coins_fn = [] {
+        interfaces::Wallet::CoinsList coins;
+        coins[PKHash{}].emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0},
+                                     interfaces::WalletTxOut{CTxOut{20 * COIN, GetScriptForDestination(PKHash{})}, 0, 1, false});
+        return coins;
+    };
     wallet->get_balance_fn = [] { return 10 * COIN; };
     wallet->get_available_balance_fn = [](const wallet::CCoinControl&) { return CAmount{100'000}; };
     wallet->get_required_fee_fn = [](unsigned int) { return 1000; };

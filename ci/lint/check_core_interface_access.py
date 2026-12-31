@@ -57,6 +57,8 @@ QSETTINGS_ALLOWED = {
 
 # Files allowed to reference interfaces::Wallet in session callbacks or wallet-strand helpers.
 WALLET_ALLOWED = {
+    "qml/walletcoins.h",
+    "qml/walletcoins.cpp",
     "qml/wallethistory.h",
     "qml/wallethistory.cpp",
     "qml/walletmanager.h",

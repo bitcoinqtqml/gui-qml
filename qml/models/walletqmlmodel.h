@@ -23,6 +23,7 @@
 #include <qml/models/walletsecuritymodel.h>
 #include <qml/nodesession.h>
 #include <qml/paymentdraft.h>
+#include <qml/walletcoins.h>
 #include <qml/wallethistory.h>
 #include <qml/walletsession.h>
 
@@ -100,6 +101,7 @@ private:
     Q_PROPERTY(qint64 availableSendBalanceSatoshi READ availableSendBalanceSatoshi NOTIFY balanceChanged)
     Q_PROPERTY(SendRecipient* maximumRecipient READ maximumRecipient NOTIFY maximumRecipientChanged)
     Q_PROPERTY(QString estimatedFee READ estimatedFee NOTIFY estimatedFeeChanged)
+    Q_PROPERTY(bool manualInputs READ manualInputs WRITE setManualInputs NOTIFY manualInputsChanged)
     Q_PROPERTY(bool sendAmountExhaustsBalance READ sendAmountExhaustsBalance NOTIFY sendAmountExhaustsBalanceChanged)
     Q_PROPERTY(bool customFeeEnabled READ customFeeEnabled WRITE setCustomFeeEnabled NOTIFY customFeeEnabledChanged)
     Q_PROPERTY(QString customFeeRate READ customFeeRate WRITE setCustomFeeRate NOTIFY customFeeRateChanged)
@@ -173,6 +175,7 @@ public:
     Q_INVOKABLE bool commitReceivingPaymentRequest();
     PaymentRequest* detailPaymentRequest() const { return m_detail_payment_request; }
     WalletHistory* history() const { return m_history; }
+    WalletCoins* coins() const { return m_coins; }
     ReceiveRequestHistoryModel* receiveRequests() const { return m_receive_requests; }
     bool receiveRequestReconciliationPending() const { return m_receive_reconciliation_pending; }
     bool sendDraftSweepsWallet() const;
@@ -235,7 +238,14 @@ public:
     void unselectCoin(const COutPoint& output);
     bool isSelectedCoin(const COutPoint& output);
     std::vector<COutPoint> listSelectedCoins() const;
+    CAmount selectedCoinsTotal() const;
+    //! Forget the selected coins and let Core choose the inputs again.
     Q_INVOKABLE void clearSelectedCoins();
+    //! Whether only selected coins may be spent. Selecting a coin turns this on.
+    //! It stays on when the last selected coin is spent or locked, so the payment
+    //! waits for another choice and doesn't take other coins.
+    bool manualInputs() const { return !m_coin_control.m_allow_other_inputs; }
+    void setManualInputs(bool manual);
     void setSelectedCoins(const std::vector<COutPoint>& outputs);
     unsigned int feeTargetBlocks() const;
     void setFeeTargetBlocks(unsigned int target_blocks);
@@ -288,6 +298,7 @@ Q_SIGNALS:
     void encryptFinished(bool success, const QString& error);
     void passphraseChangeFinished(bool success, const QString& error);
     void availableChanged();
+    void manualInputsChanged();
     void walletUnloaded();
     void settingsErrorChanged();
     void addressListChanged();
@@ -304,8 +315,10 @@ Q_SIGNALS:
 
 private:
     void initializeBackend();
-    void refreshBalance();
-    void refreshSelectedBalance();
+    void coinsChanged();
+    void updateMaximumRemainder();
+    void updateManualInputs(bool manual);
+    bool missingManualInputs() const;
     CAmount availableBalanceForCurrentControl() const;
     void initializeFeeEstimator();
     void setMaximumRecipient(SendRecipient* recipient);
@@ -349,13 +362,9 @@ private:
     std::shared_ptr<WalletSession> m_session;
     WalletPreferences m_preferences;
     WalletHistory* m_history{nullptr};
-    std::unique_ptr<execution::AsyncTask> m_balance_task;
+    WalletCoins* m_coins{nullptr};
     std::unique_ptr<execution::AsyncTask> m_fee_estimate_task;
     std::unique_ptr<execution::AsyncTask> m_receive_reload_task;
-    CAmount m_cached_balance{0};
-    CAmount m_cached_available_balance{0};
-    std::optional<CAmount> m_cached_selected_available_balance;
-    quint64 m_selected_balance_revision{0};
     quint64 m_custom_fee_lookup_id{0};
     struct RebroadcastNotice {
         QString txid;

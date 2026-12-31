@@ -92,6 +92,7 @@ add_executable(bitcoinqml_unit_tests
   test_walletdescriptorsmodel.cpp
   test_walletsecuritymodel.cpp
   test_wallethistory.cpp
+  test_walletcoins.cpp
   test_walletsession.cpp
   test_display_settings.cpp
   test_addresslistmodel.cpp
