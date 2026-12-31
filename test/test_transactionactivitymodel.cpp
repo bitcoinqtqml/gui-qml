@@ -1128,7 +1128,6 @@ void TransactionActivityModelTests::largeDetailPreviewDoesNotWaitForInputReads()
     f.request(request);
     auto* model = f.model();
     const auto label_reads = f.state->label_reads;
-    const auto snapshots = f.state->snapshots;
     auto gate = std::make_shared<ReadGate>();
     f.state->parent_gate = gate;
     const auto release = qScopeGuard([&] { gate->release.release(); });
@@ -1139,7 +1138,8 @@ void TransactionActivityModelTests::largeDetailPreviewDoesNotWaitForInputReads()
     const auto shown = flow.value("outputs").toList();
     QVERIFY(details.detailsLoading());
     QCOMPARE(f.state->label_reads, label_reads);
-    QCOMPARE(f.state->snapshots, snapshots);
+    // The background read may already have started. Only a read on this thread is wrong.
+    QVERIFY(!f.state->blocking_read_on_gui);
     QCOMPARE(flow.value("outputCount").toInt(), 1001);
     QCOMPARE(shown.size(), 2);
     QCOMPARE(shown[0].toMap().value("kind").toString(), QString("output-group"));
