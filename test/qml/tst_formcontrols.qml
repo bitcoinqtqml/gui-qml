@@ -778,6 +778,25 @@ TestCase {
         compare(description.horizontalAlignment, Text.AlignHCenter)
     }
 
+    function test_pageHeadingWrapsLongTitleAtLargeText() {
+        const previousScale = Theme.textScale
+        try {
+            Theme.textScale = 1.3
+            const heading = createTemporaryObject(pageHeadingComponent, host, {
+                width: 320,
+                title: "Third-party transaction URLs"
+            })
+            verify(heading !== null)
+            const title = findChild(heading, "exampleHeadingTitle")
+            verify(title !== null)
+            compare(title.wrap, true)
+            tryVerify(function() { return title.lineCount >= 2 })
+            verify(!title.truncated)
+        } finally {
+            Theme.textScale = previousScale
+        }
+    }
+
     function test_linkRowEmitsWithoutOpeningTheUrl() {
         const row = createTemporaryObject(linkRowComponent, host)
         verify(row !== null)
