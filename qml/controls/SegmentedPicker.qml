@@ -36,8 +36,85 @@ TabBar {
         return option
     }
 
-    implicitHeight: Theme.size.control
-    implicitWidth: 360
+    readonly property int segmentCount: root.model ? root.model.length : 0
+    readonly property var segmentMetricsData: {
+        // Read font properties so QML re-evaluates advanceWidth() when text scale changes.
+        const pixelSize = segmentMetrics.font.pixelSize
+        const weight = segmentMetrics.font.weight
+        const family = segmentMetrics.font.family
+        const items = root.model || []
+        let widest = 0
+        const minWidths = []
+        if (pixelSize > 0 && weight >= 0 && family.length >= 0) {
+            for (let i = 0; i < items.length; ++i) {
+                const label = String(root.optionText(items[i]))
+                widest = Math.max(widest, Math.ceil(segmentMetrics.advanceWidth(label)))
+                const words = label.split(/\s+/)
+                let widestWord = 0
+                for (let w = 0; w < words.length; ++w) {
+                    widestWord = Math.max(widestWord, Math.ceil(segmentMetrics.advanceWidth(words[w])))
+                }
+                minWidths.push(widestWord + Theme.space.xs * 2)
+            }
+        }
+        return { maxTextWidth: widest, minWidths: minWidths }
+    }
+    readonly property real maxTextWidth: segmentMetricsData.maxTextWidth
+    readonly property real requiredWidth: segmentCount > 0
+        ? (maxTextWidth + Theme.space.ml * 2) * segmentCount
+            + spacing * (segmentCount - 1) + leftPadding + rightPadding
+        : 0
+    readonly property bool isSqueezed: segmentCount > 0
+        && root.availableWidth > 0
+        && root.availableWidth < (maxTextWidth + Theme.space.ml * 2) * segmentCount + spacing * (segmentCount - 1)
+    readonly property real segmentPadding: isSqueezed ? Theme.space.xs : Theme.space.ml
+    readonly property var segmentWidths: {
+        const count = segmentCount
+        if (count <= 0) return []
+        const usable = Math.max(0, root.availableWidth - root.spacing * (count - 1))
+        const equal = usable / count
+        if (!isSqueezed) {
+            const out = []
+            for (let i = 0; i < count; ++i) out.push(equal)
+            return out
+        }
+        const mins = segmentMetricsData.minWidths
+        let totalMin = 0
+        for (let i = 0; i < mins.length; ++i) totalMin += mins[i]
+        if (mins.length !== count || totalMin <= 0) {
+            const out = []
+            for (let i = 0; i < count; ++i) out.push(equal)
+            return out
+        }
+        const out = []
+        if (totalMin <= usable) {
+            const extra = (usable - totalMin) / count
+            for (let i = 0; i < count; ++i) out.push(mins[i] + extra)
+        } else {
+            const ratio = usable / totalMin
+            for (let i = 0; i < count; ++i) out.push(mins[i] * ratio)
+        }
+        return out
+    }
+    readonly property real tallestSegmentHeight: {
+        const count = segments.count
+        let tallest = 0
+        for (let i = 0; i < count; ++i) {
+            const item = segments.itemAt(i) as Segment
+            if (item) tallest = Math.max(tallest, Math.ceil(item.requiredHeight))
+        }
+        return tallest
+    }
+
+    FontMetrics {
+        id: segmentMetrics
+        font.family: Theme.text.captionStrong.family
+        font.weight: Theme.text.captionStrong.weight
+        font.pixelSize: Theme.text.captionStrong.pixelSize
+    }
+
+    implicitHeight: Math.max(Theme.size.control, tallestSegmentHeight + topPadding + bottomPadding)
+    implicitWidth: Math.max(120, requiredWidth)
     padding: 5
     spacing: 5
     Accessible.role: Accessible.PageTabList
@@ -79,7 +156,7 @@ TabBar {
             objectName: typeof optionData === "object" && optionData !== null && optionData.objectName !== undefined
                 ? optionData.objectName
                 : (root.objectName.length > 0 ? root.objectName + "Option_" + index : "")
-            width: Math.max(0, (root.availableWidth - root.spacing * (root.model.length - 1)) / Math.max(1, root.model.length))
+            width: index >= 0 && index < root.segmentWidths.length ? root.segmentWidths[index] : 0
             height: root.availableHeight
             enabled: typeof optionData !== "object" || optionData === null || optionData.enabled !== false
             autoExclusive: true
@@ -99,19 +176,23 @@ TabBar {
     component Segment: TabButton {
         id: segment
 
+        readonly property real requiredHeight: Math.max(0, Math.ceil(segmentLabel.contentHeight) + topPadding + bottomPadding)
+
         checkable: true
         hoverEnabled: AppMode.isDesktop
         focusPolicy: segment.checked ? Qt.StrongFocus : Qt.ClickFocus
-        leftPadding: Theme.space.ml
-        rightPadding: Theme.space.ml
+        leftPadding: root.segmentPadding
+        rightPadding: root.segmentPadding
         topPadding: 5
         bottomPadding: 5
 
         contentItem: CoreText {
+            id: segmentLabel
             text: segment.text
             textStyle: segment.checked ? Theme.text.captionStrong : Theme.text.caption
             color: !segment.enabled ? Theme.color.disabledContent
                 : segment.checked ? Theme.color.accentForeground : Theme.color.neutral9
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
 
             Behavior on color {
                 enabled: Theme.motion.animated

@@ -573,6 +573,35 @@ TestCase {
         compare(picker.itemAt(0).checked, true)
     }
 
+    function test_segmentedPickerGrowsForWrappedLabelsAndLargeText() {
+        const previousScale = Theme.textScale
+        try {
+            Theme.textScale = 1.0
+            const container = createTemporaryObject(boundSegmentedPickerComponent, host, {
+                labels: ["Information", "Relay data", "Network traffic"],
+                boundIndex: 0
+            })
+            verify(container !== null)
+            const picker = container.picker
+            const normalWidth = picker.implicitWidth
+            Theme.textScale = 1.3
+            tryVerify(function() { return picker.implicitWidth > normalWidth })
+
+            // When constrained narrower than its natural width, the picker grows taller
+            // so wrapped multi-line segment labels stay inside the pill background.
+            container.width = 240
+            tryVerify(function() { return picker.implicitHeight > Theme.size.control })
+            for (let i = 0; i < picker.count; ++i) {
+                const segment = picker.itemAt(i)
+                verify(segment !== null)
+                verify(segment.height <= picker.availableHeight)
+                verify(segment.contentItem.contentHeight + segment.topPadding + segment.bottomPadding <= segment.height + 1)
+            }
+        } finally {
+            Theme.textScale = previousScale
+        }
+    }
+
     function test_switchRowFlipsOnceFromRowOrSwitch() {
         const row = createTemporaryObject(switchRowComponent, host)
         verify(row !== null)
