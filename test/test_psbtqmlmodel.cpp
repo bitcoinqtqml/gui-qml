@@ -23,6 +23,9 @@
 
 #include <QCoreApplication>
 #include <QFile>
+#include <QFileInfo>
+#include <QScopeGuard>
+#include <QSemaphore>
 #include <QTemporaryDir>
 #include <QThread>
 
@@ -30,7 +33,13 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
+#ifdef Q_OS_UNIX
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace {
 const auto VALID_MAINNET_ADDRESS = QStringLiteral("1BoatSLRHtKNngkdXEeobR76b53LETtpyT");
@@ -131,6 +140,8 @@ private Q_SLOTS:
     void initTestCase();
     void loadsRawAndBase64Psbt();
     void invalidFileSetsErrorAndClearResetsState();
+    void loadPsbtRejectsSpecialAndOversizedFiles();
+    void loadPsbtHandlesMultiChunkAndExactLimitFiles();
     void signUsesInjectedWallet();
     void savePreservesPsbtMetadata();
     void broadcastsCompletePsbt();
@@ -378,6 +389,89 @@ void PsbtQmlModelTests::broadcastsCompletePsbt()
     QTRY_VERIFY(model.status().startsWith(QStringLiteral("Transaction broadcast successfully.")));
     QCOMPARE(node.calls.broadcastTransaction.load(), 1);
     QVERIFY(!broadcast_on_gui.load());
+}
+
+void PsbtQmlModelTests::loadPsbtRejectsSpecialAndOversizedFiles()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    PartiallySignedTransaction psbt{MakeUnsignedPsbt()};
+
+    // Directory must be rejected without attempting to open/read it.
+    const QString dir_error{PsbtQmlModel::LoadPsbtFromFile(temp_dir.path(), psbt)};
+    QVERIFY(dir_error.contains(QStringLiteral("not a regular file")));
+
+#ifdef Q_OS_UNIX
+    // Named pipe (FIFO) must be rejected without blocking on open().
+    const QString fifo_path{temp_dir.filePath(QStringLiteral("pipe.psbt"))};
+    const QByteArray fifo_native{QFile::encodeName(fifo_path)};
+    QCOMPARE(::mkfifo(fifo_native.constData(), 0600), 0);
+    QSemaphore fifo_done;
+    std::atomic_bool fifo_finished{false};
+    QString fifo_error;
+    std::thread fifo_worker([&] {
+        PartiallySignedTransaction worker_psbt{MakeUnsignedPsbt()};
+        fifo_error = PsbtQmlModel::LoadPsbtFromFile(fifo_path, worker_psbt);
+        fifo_finished.store(true, std::memory_order_release);
+        fifo_done.release();
+    });
+    const auto cleanup_fifo = qScopeGuard([&] {
+        if (!fifo_finished.load(std::memory_order_acquire)) {
+            const int fd = ::open(fifo_native.constData(), O_WRONLY | O_NONBLOCK);
+            if (fd >= 0) ::close(fd);
+        }
+        if (fifo_worker.joinable()) fifo_worker.join();
+    });
+    QVERIFY(fifo_done.tryAcquire(1, 5000));
+    fifo_worker.join();
+    QVERIFY(fifo_error.contains(QStringLiteral("not a regular file")));
+#endif
+
+    // Oversized file must be rejected before reading its contents.
+    const QString large_path{temp_dir.filePath(QStringLiteral("large.psbt"))};
+    QFile large_file{large_path};
+    QVERIFY(large_file.open(QIODevice::WriteOnly));
+    QVERIFY(large_file.resize(MAX_FILE_SIZE_PSBT + 1));
+    large_file.close();
+    const QString large_error{PsbtQmlModel::LoadPsbtFromFile(large_path, psbt)};
+    QVERIFY(large_error.contains(QStringLiteral("must not exceed 100 MiB")));
+}
+
+void PsbtQmlModelTests::loadPsbtHandlesMultiChunkAndExactLimitFiles()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    // Valid PSBT larger than the 64 KiB read chunk size must load cleanly.
+    PartiallySignedTransaction large_psbt{MakeUnsignedPsbt()};
+    large_psbt.unknown[{0x50}] = std::vector<unsigned char>(70 * 1024, 0x42);
+    const QString multichunk_path{temp_dir.filePath(QStringLiteral("multichunk.psbt"))};
+    QCOMPARE(PsbtQmlModel::SavePsbtToFile(large_psbt, multichunk_path), QString{});
+    QVERIFY(QFileInfo{multichunk_path}.size() > 64 * 1024);
+
+    PartiallySignedTransaction loaded{MakeUnsignedPsbt()};
+    QVERIFY(loaded.unknown.empty());
+    QCOMPARE(PsbtQmlModel::LoadPsbtFromFile(multichunk_path, loaded), QString{});
+    QCOMPARE(loaded.unknown, large_psbt.unknown);
+
+    // Sparse file exactly at MAX_FILE_SIZE_PSBT must pass the size check and
+    // fail only at PSBT decoding, while MAX_FILE_SIZE_PSBT + 1 hits the limit.
+    const QString exact_path{temp_dir.filePath(QStringLiteral("exact.psbt"))};
+    QFile exact_file{exact_path};
+    QVERIFY(exact_file.open(QIODevice::WriteOnly));
+    QVERIFY(exact_file.resize(MAX_FILE_SIZE_PSBT));
+    exact_file.close();
+    const QString exact_error{PsbtQmlModel::LoadPsbtFromFile(exact_path, loaded)};
+    QVERIFY(!exact_error.isEmpty());
+    QVERIFY(!exact_error.contains(QStringLiteral("must not exceed 100 MiB")));
+
+    const QString over_path{temp_dir.filePath(QStringLiteral("over.psbt"))};
+    QFile over_file{over_path};
+    QVERIFY(over_file.open(QIODevice::WriteOnly));
+    QVERIFY(over_file.resize(MAX_FILE_SIZE_PSBT + 1));
+    over_file.close();
+    const QString over_error{PsbtQmlModel::LoadPsbtFromFile(over_path, loaded)};
+    QVERIFY(over_error.contains(QStringLiteral("must not exceed 100 MiB")));
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

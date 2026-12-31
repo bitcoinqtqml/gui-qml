@@ -24,6 +24,7 @@
 #include <util/strencodings.h>
 #include <util/translation.h>
 
+#include <algorithm>
 #include <optional>
 #include <span>
 #include <string>
@@ -32,6 +33,7 @@
 
 #include <QClipboard>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QIODevice>
 #include <QPointer>
@@ -141,15 +143,42 @@ bool RecoverFinalizedParent(interfaces::Wallet& wallet, PSBTInput& input)
 
 QString PsbtQmlModel::LoadPsbtFromFile(const QString& path, PartiallySignedTransaction& psbt)
 {
-    QFile file(FilePaths::LocalFilePath(path));
+    const QString local_path{FilePaths::LocalFilePath(path)};
+    const QFileInfo info{local_path};
+    if (info.exists() && !info.isFile()) {
+        return tr("Could not open PSBT file: not a regular file.");
+    }
+    const auto too_large = [] { return tr("PSBT file must not exceed 100 MiB"); };
+    if (info.exists() && info.size() > MAX_FILE_SIZE_PSBT) {
+        return too_large();
+    }
+    QFile file(local_path);
     if (!file.open(QIODevice::ReadOnly)) {
         return tr("Could not open PSBT file: %1").arg(file.errorString());
     }
     if (file.size() > MAX_FILE_SIZE_PSBT) {
-        return tr("PSBT file must be smaller than 100 MiB");
+        return too_large();
     }
 
-    const QByteArray bytes{file.readAll()};
+    // Read in bounded chunks to handle partial reads and files growing after
+    // the size check without allocating unbounded memory.
+    constexpr qint64 CHUNK_SIZE{64 * 1024};
+    QByteArray bytes;
+    while (bytes.size() <= MAX_FILE_SIZE_PSBT) {
+        const qint64 remaining{MAX_FILE_SIZE_PSBT + 1 - bytes.size()};
+        const QByteArray chunk{file.read(std::min(CHUNK_SIZE, remaining))};
+        if (chunk.isEmpty()) {
+            if (file.error() != QFileDevice::NoError) {
+                return tr("Could not read PSBT file: %1").arg(file.errorString());
+            }
+            if (file.atEnd()) break;
+            return tr("Could not read PSBT file: unexpected empty read.");
+        }
+        bytes.append(chunk);
+    }
+    if (bytes.size() > MAX_FILE_SIZE_PSBT) {
+        return too_large();
+    }
     const auto raw_result{DecodePsbtFromBytes(bytes)};
     if (raw_result) {
         psbt = *raw_result;
