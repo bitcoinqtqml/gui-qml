@@ -6088,7 +6088,6 @@ public:
         const QString& txid,
         const QVariantMap& row_data,
         const QVariantMap& base_flow,
-        const QMap<QString, QString>&,
         bool flow_resolved,
         const QString& raw_transaction,
         bool can_bump) const override

@@ -13,6 +13,7 @@
 #include <qml/models/listdiff.h>
 #include <qml/models/receiverequesthistorymodel.h>
 #include <qml/models/walletqmlmodel.h>
+#include <qml/wallethistory.h>
 #include <script/solver.h>
 #include <wallet/types.h>
 
@@ -78,6 +79,9 @@ AddressListModel::AddressListModel(WalletQmlModel* parent)
     if (m_wallet_model) {
         connect(m_wallet_model, &WalletQmlModel::addressListChanged, this, &AddressListModel::refresh);
         connect(m_wallet_model, &WalletQmlModel::balanceChanged, this, &AddressListModel::refresh);
+        connect(m_wallet_model->history(), &WalletHistory::changed, this, [this](const WalletHistory::Change& change) {
+            if (change.records()) refresh();
+        });
         if (auto* requests = m_wallet_model->receiveRequests()) {
             connect(requests, &ReceiveRequestHistoryModel::entriesChanged, this, [this] {
                 if (!m_stopped && m_selected.has_selection) reconcileSelection();
@@ -197,8 +201,10 @@ void AddressListModel::setShowUsed(bool show_used)
 void AddressListModel::refresh()
 {
     if (m_stopped || !m_session || !m_refresh_task) return;
-    m_session->run(*m_refresh_task, [](interfaces::Wallet& wallet) -> Snapshot {
-        return CollectSnapshot(wallet);
+    const WalletHistory& history = *m_wallet_model->history();
+    if (!history.loaded()) return; // its first change brings us back
+    m_session->run(*m_refresh_task, [paid = history.byAddress(), transactions = history.byId()](interfaces::Wallet& wallet) -> Snapshot {
+        return CollectSnapshot(wallet, paid, transactions);
     }, [this](Snapshot snapshot) {
         if (m_stopped) return;
         m_all_receive = std::move(snapshot.receive_entries);
@@ -478,11 +484,13 @@ void AddressListModel::rebuildVisible()
     reconcileSelection();
 }
 
-AddressListModel::Snapshot AddressListModel::CollectSnapshot(interfaces::Wallet& wallet)
+AddressListModel::Snapshot AddressListModel::CollectSnapshot(
+    interfaces::Wallet& wallet,
+    const QHash<QString, QStringList>& paid,
+    const QHash<QString, std::shared_ptr<const HistoryRecord>>& transactions)
 {
     Snapshot snapshot;
     const auto all_addresses = wallet.getAddresses();
-    const auto all_txs = wallet.getWalletTxs();
     const auto all_coins = wallet.listCoins();
 
     std::map<QString, CAmount> balances;
@@ -497,39 +505,15 @@ AddressListModel::Snapshot AddressListModel::CollectSnapshot(interfaces::Wallet&
         }
     }
 
-    std::set<QString> receive_address_set;
-    for (const auto& wallet_address : all_addresses) {
-        if (wallet_address.purpose != AddressPurpose::RECEIVE || !wallet_address.is_mine) continue;
-        const QString address{QString::fromStdString(EncodeDestination(wallet_address.dest))};
-        if (!address.isEmpty()) receive_address_set.insert(address);
-    }
-
-    std::set<QString> used_addresses;
-    std::set<COutPoint> change_outpoints;
-    for (const auto& wallet_tx : all_txs) {
-        for (size_t i{0}; i < wallet_tx.txout_address.size(); ++i) {
-            if (i >= wallet_tx.txout_address_is_mine.size() || !wallet_tx.txout_address_is_mine[i]) continue;
-            if (i < wallet_tx.txout_is_change.size() && wallet_tx.txout_is_change[i]) continue;
-            const QString address{QString::fromStdString(EncodeDestination(wallet_tx.txout_address[i]))};
-            if (!address.isEmpty() && receive_address_set.contains(address)) {
-                used_addresses.insert(address);
-            }
-        }
-        if (wallet_tx.tx) {
-            const Txid txid{wallet_tx.tx->GetHash()};
-            for (size_t i{0}; i < wallet_tx.txout_is_change.size(); ++i) {
-                if (wallet_tx.txout_is_change[i]) {
-                    change_outpoints.insert(COutPoint{txid, static_cast<uint32_t>(i)});
-                }
-            }
-        }
-    }
-
+    const auto is_change = [&](const COutPoint& outpoint) {
+        const auto record = transactions.value(QString::fromStdString(outpoint.hash.ToString()));
+        return record && outpoint.n < record->outputs_change.size() && record->outputs_change[outpoint.n];
+    };
     std::set<QString> change_addresses;
     for (const auto& [ancestor, outputs] : all_coins) {
         Q_UNUSED(ancestor);
         for (const auto& [outpoint, tx_out] : outputs) {
-            if (tx_out.txout.nValue <= 0 || !change_outpoints.contains(outpoint)) continue;
+            if (tx_out.txout.nValue <= 0 || !is_change(outpoint)) continue;
             CTxDestination destination;
             if (!ExtractDestination(tx_out.txout.scriptPubKey, destination)) continue;
             const QString address{QString::fromStdString(EncodeDestination(destination))};
@@ -546,7 +530,6 @@ AddressListModel::Snapshot AddressListModel::CollectSnapshot(interfaces::Wallet&
         entry.address = address;
         entry.label = QString::fromStdString(label);
         entry.category = Change;
-        entry.used = used_addresses.contains(address);
         entry.script_type = ScriptTypeName(dest);
         const auto balance_it{balances.find(address)};
         entry.current_balance = balance_it == balances.end() ? 0 : balance_it->second;
@@ -560,7 +543,7 @@ AddressListModel::Snapshot AddressListModel::CollectSnapshot(interfaces::Wallet&
         const QString address{QString::fromStdString(EncodeDestination(wallet_address.dest))};
         if (address.isEmpty()) continue;
 
-        const bool used{used_addresses.contains(address)};
+        const bool used{paid.contains(address)};
         AddressEntry entry;
         entry.address = address;
         entry.label = QString::fromStdString(wallet_address.name);

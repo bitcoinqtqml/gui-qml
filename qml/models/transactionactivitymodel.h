@@ -8,16 +8,18 @@
 #include <qml/models/transaction.h>
 #include <qml/models/transactionactivity.h>
 #include <qml/models/transactionactivitydetails.h>
+#include <qml/wallethistory.h>
 
 #include <atomic>
 #include <memory>
+#include <vector>
+
 #include <QAbstractListModel>
+#include <QCache>
+#include <QHash>
 #include <QMap>
 #include <QSet>
-#include <QTimer>
 #include <QVariantMap>
-
-#include <optional>
 
 namespace execution {
 class AsyncTask;
@@ -27,6 +29,9 @@ class WalletQmlModel;
 
 /** One row per wallet transaction or unpaid request. Actions belong to their
  * transaction and are never independently sorted, filtered or counted.
+ *
+ * Transactions come from the WalletHistory. A row is built when it is looked
+ * at, so a new block only repaints what depends on the tip.
  *
  * This model owns the roles shared with its filter/export proxy.
  * activityType describes the transaction; each action has its own direction,
@@ -99,6 +104,7 @@ public:
         BlocksToMaturityRole,
         CanBumpRole,
         CanRebroadcastRole,
+        ActionDirectionsRole, // a bit for each ActionDirection
     };
 
     explicit TransactionActivityModel(WalletQmlModel* wallet_model);
@@ -110,8 +116,8 @@ public:
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
     int count() const { return rowCount(); }
-    int transactionCount() const { return m_transactions.size(); }
-    int requestCount() const { return rowCount() - transactionCount(); }
+    int transactionCount() const { return rowCount() - requestCount(); }
+    int requestCount() const { return int(m_unpaid.size()); }
 
     bool populateDetailPreview(const QString& txid,
                                bool& has_row,
@@ -121,7 +127,6 @@ public:
         const QString& txid,
         const QVariantMap& row_data,
         const QVariantMap& base_flow,
-        const QMap<QString, QString>& labels,
         bool flow_resolved,
         const QString& raw_transaction,
         bool can_bump) const override;
@@ -137,8 +142,6 @@ public:
     Q_INVOKABLE bool canRebroadcastTransaction(const QString& txid) const;
     Q_INVOKABLE QString paymentRequestUri(const QString& request_id) const;
     Q_INVOKABLE void reload();
-    // Status reads are cached. A busy wallet never changes a row to failed.
-    Q_INVOKABLE void refreshStatuses();
     void setDisplayUnit(int unit);
     void stop();
 
@@ -148,73 +151,61 @@ Q_SIGNALS:
     void detailSourceUpdated(const QSet<QString>& changed_txids, bool reload_all, bool resolve_details);
 
 private:
-    struct Record {
-        TransactionActivity activity;
-        QStringList labels;
-        int status{Transaction::Unconfirmed};
-        int depth{0};
-        int blocks_to_maturity{0};
-        int block_height{0};
-        bool status_known{false};
-        bool can_rebroadcast{false};
-        CTransactionRef transaction;
-        // Compact ownership flags let a detail preview use the cached
-        // transaction without another wallet read or address-book scan.
-        std::vector<bool> inputs_mine, outputs_mine, outputs_change;
-    };
-    using Row = QMap<int, QVariant>;
+    using RowData = QMap<int, QVariant>;
+    struct Request;
+    using RequestPtr = std::shared_ptr<const Request>;
+    //! A transaction, or a payment request that has not been paid.
+    struct Row {
+        WalletHistory::RecordPtr transaction;
+        RequestPtr request;
 
-    void updateTransaction(const QString& txid, int change);
-    struct Work {
-        bool reload{false}, labels{false}, statuses{false}, poll{false};
-        QSet<QString> transactions;
-        bool empty() const { return !reload && !labels && !statuses && !poll && transactions.isEmpty(); }
-        void merge(const Work& other);
+        explicit operator bool() const { return transaction || request; }
+        bool operator==(const Row&) const = default;
+        //! Pending payments and requests come before everything else.
+        bool onTop() const;
+        qint64 time() const;
     };
-    struct Snapshot {
-        QMap<QString, Record> records;
-        QSet<QString> retry;
-        std::optional<uint256> tip;
-        bool rows_changed{false};
-    };
-    static bool updateStatus(interfaces::Wallet& wallet, Record& record);
-    static void updateLabels(interfaces::Wallet& wallet, Record& record);
-    static bool canBumpRecord(interfaces::Wallet& wallet, const Txid& hash, const Record& record);
-    static bool resolveFlowAndLabels(interfaces::Wallet& wallet,
-                                     const Txid& hash,
-                                     QVariantMap& flow,
-                                     QString& raw_transaction,
-                                     QMap<QString, QString>& labels,
-                                     const std::atomic_bool& cancelled,
-                                     interfaces::WalletTx* out_wtx = nullptr);
-    static TransactionActivityDetailsSource::ResolvedDetail resolveDetailFromWallet(
+    static bool Before(const Row& a, const Row& b);
+
+    void historyChanged(const WalletHistory::Change& change);
+    void requestsChanged();
+    void readRequests();
+    std::vector<RequestPtr> unpaidRequests() const;
+    QList<RequestPtr> requestsFor(const TransactionAction& action) const;
+    void showRows();
+    void replaceRow(const Row& before, const Row& after);
+    void updateRequestRows();
+    void repaint(const QList<int>& roles);
+
+    const RowData& built(const Row& row) const;
+    RowData buildTransaction(const HistoryRecord& record) const;
+    RowData buildRequest(const Request& request) const;
+    QVariantMap rowData(const HistoryRecord& record) const;
+    QString searchText(const Row& row) const;
+
+    static bool resolveFlow(interfaces::Wallet& wallet,
+                            const Txid& txid,
+                            ResolvedDetail& resolved,
+                            const std::atomic_bool& cancelled);
+    static ResolvedDetail resolveDetailFromWallet(
         interfaces::Wallet& wallet,
         const QString& txid,
-        bool has_cached,
-        const Record& cached_record,
+        WalletHistory::RecordPtr record,
+        int tip,
         int display_unit,
         const std::atomic_bool& cancelled);
-    static Snapshot readSnapshot(interfaces::Wallet& wallet, Snapshot snapshot, const Work& work, const std::atomic_bool& cancelled);
-    void schedule();
-    void startWork();
-    void poll();
-    void syncRows();
-    void rebuildRows();
-    QVariantMap decorateFlow(const QVariantMap& base_flow, const QMap<QString, QString>& labels) const;
+    void updateState();
+    QVariantMap decorateFlow(const QVariantMap& base_flow) const;
     QString formatAmount(CAmount amount, bool receive) const;
 
     WalletQmlModel* const m_wallet_model;
+    WalletHistory* const m_history;
     int m_display_unit{0};
-    QMap<QString, Record> m_transactions;
-    QSet<QString> m_retry;
-    QList<Row> m_rows;
-    QTimer m_timer;
-    std::optional<uint256> m_last_tip;
-    Work m_pending;
-    std::unique_ptr<execution::AsyncTask> m_read_task;
-    quint64 m_generation{0};
-    bool m_scheduled{false}, m_stopped{false}, m_loading{false};
-    bool m_request_rebuild_pending{false};
+    std::vector<Row> m_rows;                    // in the order shown
+    QHash<QString, QList<RequestPtr>> m_requests; // all of them, by address
+    std::vector<RequestPtr> m_unpaid;           // those with a row of their own
+    mutable QCache<const void*, RowData> m_built;
+    bool m_stopped{false}, m_loading{false};
     QString m_load_error;
 };
 

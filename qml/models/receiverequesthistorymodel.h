@@ -54,6 +54,8 @@ public:
 
     void setEntries(std::vector<QmlRecentRequestEntry>&& entries);
     void prependOrReplace(const QmlRecentRequestEntry& entry);
+    //! Replaces entries that are listed, at the same address, in one change.
+    void replace(const std::vector<QmlRecentRequestEntry>& entries);
     bool removeByRequestId(const QString& request_id);
     Q_INVOKABLE QVariantList matchingEntriesForAddress(const QString& address) const;
     // Same match as matchingEntriesForAddress, but returns the entries so a

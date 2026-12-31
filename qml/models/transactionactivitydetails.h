@@ -83,7 +83,6 @@ public:
         QString error;
         QString raw_transaction;
         QVariantMap flow;
-        QMap<QString, QString> labels;
         QVariantMap row_preview;
     };
 
@@ -107,7 +106,6 @@ public:
     virtual Data buildDetailData(const QString& txid,
                                  const QVariantMap& row_data,
                                  const QVariantMap& base_flow,
-                                 const QMap<QString, QString>& labels,
                                  bool flow_resolved,
                                  const QString& raw_transaction,
                                  bool can_bump) const = 0;
@@ -290,7 +288,6 @@ private:
     QString m_resolved_raw_transaction;
     QVariantMap m_resolved_row_preview;
     QVariantMap m_resolved_flow;
-    QMap<QString, QString> m_resolved_labels;
     Data m_data;
 };
 

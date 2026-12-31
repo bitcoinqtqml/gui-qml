@@ -55,6 +55,17 @@ recover concurrently. `WalletSession::close()` aborts an active recovery rescan
 and waits for it to finish before scheduling `wallet->remove()` and releasing
 the `interfaces::Wallet` handle on the wallet strand.
 
+### Wallet History
+
+Each wallet has one `WalletHistory`, which reads all transactions and address
+names once and keeps them as plain, immutable records on the GUI thread.
+Payment requests, Receive, Addresses and Activity read from it instead of
+calling `getWalletTxs()` themselves. A record holds the height of its block
+rather than a number of confirmations, so a new block changes no record.
+Announced transactions are read again one by one. `changed()` says which
+records changed, and work on the wallet strand gets a copy that shares its
+data.
+
 ### Console Scan Aborts and Quit
 
 The in-process console calls Core synchronously, so a scan occupies the console

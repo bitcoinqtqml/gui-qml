@@ -92,14 +92,18 @@ public:
             case Transaction::Generated: return int(TransactionActivityModel::Mined);
             default: return int(TransactionActivityModel::Other);
             }
-        case TransactionActivityModel::ActionsRole: {
+        case TransactionActivityModel::ActionsRole:
+        case TransactionActivityModel::ActionDirectionsRole: {
             const int direction = row.type == Transaction::RecvWithAddress || row.type == Transaction::RecvFromOther
                 ? TransactionActivityModel::ReceiveAction : row.type == Transaction::SendToAddress || row.type == Transaction::SendToOther
                 ? TransactionActivityModel::SendAction : TransactionActivityModel::InternalAction;
+            if (role == TransactionActivityModel::ActionDirectionsRole) return 1 << direction;
             return QVariantList{QVariantMap{{"direction", direction}}};
         }
         case TransactionActivityModel::NetAmountSatRole:
             return row.net_amount_sat;
+        case TransactionActivityModel::SearchTextRole:
+            return QStringList{row.txid, row.address, row.label}.join(QLatin1Char('\n'));
         default:
             return {};
         }
@@ -206,7 +210,8 @@ private Q_SLOTS:
     void filtersByInclusiveAmountRange();
     void refiltersWhenSourceAmountChanges();
     void availableMaximumUsesUnfilteredTransactionsAndUpdates();
-    void sortsByTimestampDescending();
+    void keepsTheOrderOfTheSource();
+    void aSearchIsOneChange();
     void languageChangeReformatsDateLabels();
     void dateLabelsFollowLanguageChange();
     void exportsCurrentFilteredRowsToCsv();
@@ -376,7 +381,7 @@ void ActivityFilterProxyModelTests::paymentRequestFilterIncludesAssociatedTransa
     QVERIFY(ContainsLabel(proxy, "Received"));
 }
 
-void ActivityFilterProxyModelTests::sortsByTimestampDescending()
+void ActivityFilterProxyModelTests::keepsTheOrderOfTheSource()
 {
     TestActivityModel source;
     source.setRows({
@@ -387,9 +392,30 @@ void ActivityFilterProxyModelTests::sortsByTimestampDescending()
 
     ActivityFilterProxyModel proxy;
     proxy.setSourceModel(&source);
-    QCOMPARE(proxy.index(0, 0).data(TransactionActivityModel::LabelRole).toString(), QString{"New"});
-    QCOMPARE(proxy.index(1, 0).data(TransactionActivityModel::LabelRole).toString(), QString{"Middle"});
-    QCOMPARE(proxy.index(2, 0).data(TransactionActivityModel::LabelRole).toString(), QString{"Old"});
+    QCOMPARE(proxy.index(0, 0).data(TransactionActivityModel::LabelRole).toString(), QString{"Old"});
+    QCOMPARE(proxy.index(1, 0).data(TransactionActivityModel::LabelRole).toString(), QString{"New"});
+    QCOMPARE(proxy.index(2, 0).data(TransactionActivityModel::LabelRole).toString(), QString{"Middle"});
+}
+
+void ActivityFilterProxyModelTests::aSearchIsOneChange()
+{
+    // Every other row is hidden, so the hidden rows are a thousand separate runs.
+    QList<ActivityRow> rows;
+    for (int i{0}; i < 2000; ++i) rows.append(MakeRow(i % 2 ? "Coffee" : "Rent", Transaction::RecvWithAddress, 3000 - i));
+    TestActivityModel source;
+    source.setRows(rows);
+    ActivityFilterProxyModel proxy;
+    proxy.setSourceModel(&source);
+    QSignalSpy counts{&proxy, &ActivityFilterProxyModel::countChanged};
+    QSignalSpy removed{&proxy, &QAbstractItemModel::rowsRemoved};
+
+    proxy.setSearchText("coffee");
+    QCOMPARE(proxy.rowCount(), 1000);
+    QCOMPARE(counts.size(), 1);
+    QCOMPARE(removed.size(), 0);
+    proxy.setSearchText({});
+    QCOMPARE(proxy.rowCount(), 2000);
+    QCOMPARE(counts.size(), 2);
 }
 
 void ActivityFilterProxyModelTests::languageChangeReformatsDateLabels()
@@ -881,7 +907,7 @@ void ActivityFilterProxyModelTests::refiltersWhenSourceAmountChanges()
     send.net_amount_sat = -150;
     receive.net_amount_sat = 250;
     TestActivityModel source;
-    source.setRows({send, receive});
+    source.setRows({receive, send});
 
     ActivityFilterProxyModel proxy;
     proxy.setSourceModel(&source);
@@ -899,19 +925,19 @@ void ActivityFilterProxyModelTests::refiltersWhenSourceAmountChanges()
 
     // Only NetAmountSatRole changes: keep the filter fixed and do not reset
     // the source model or explicitly invalidate the proxy from the test.
-    source.setAmount(0, -50);
+    source.setAmount(1, -50);
     QCOMPARE(proxy.count(), 0);
     QCOMPARE(notified_count, 0);
     QCOMPARE(proxy.pendingBalanceSat(), 0);
 
-    source.setAmount(1, 175);
+    source.setAmount(0, 175);
     QCOMPARE(proxy.count(), 1);
     QCOMPARE(notified_count, 1);
     QVERIFY(ContainsLabel(proxy, "Receive"));
     QCOMPARE(proxy.index(0, 0).data(TransactionActivityModel::NetAmountSatRole).toLongLong(), 175);
     QCOMPARE(proxy.pendingBalanceSat(), 175);
 
-    source.setAmount(0, -125);
+    source.setAmount(1, -125);
     QCOMPARE(proxy.count(), 2);
     QCOMPARE(notified_count, 2);
     QCOMPARE(proxy.index(0, 0).data(TransactionActivityModel::TxidRole).toString(), QString{"tx-receive"});
@@ -920,7 +946,7 @@ void ActivityFilterProxyModelTests::refiltersWhenSourceAmountChanges()
 
     // An already-visible row also exposes its updated data and clears the
     // cached pending balance even when the filtered row count stays the same.
-    source.setAmount(1, 180);
+    source.setAmount(0, 180);
     QCOMPARE(proxy.count(), 2);
     QCOMPARE(proxy.index(0, 0).data(TransactionActivityModel::NetAmountSatRole).toLongLong(), 180);
     QCOMPARE(proxy.pendingBalanceSat(), 55);
