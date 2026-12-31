@@ -108,15 +108,23 @@ void WalletCoins::checkLocks()
 
 void WalletCoins::historyChanged(const WalletHistory::Change& change)
 {
-    const auto add = [this](const WalletHistory::RecordPtr& record) {
-        if (record && record->activity.type == TransactionActivity::Type::Mined && record->place == HistoryRecord::Place::Confirmed) {
-            m_maturity_heights.insert(record->height + COINBASE_MATURITY);
-        }
+    const auto is_reward = [](const WalletHistory::RecordPtr& record) {
+        return record && record->activity.type == TransactionActivity::Type::Mined && record->place == HistoryRecord::Place::Confirmed;
     };
     if (change.reset) {
-        for (const auto& record : m_history.records()) add(record);
+        m_maturity_heights.clear();
+        for (const auto& record : m_history.records()) {
+            if (is_reward(record)) m_maturity_heights.insert(record->height + COINBASE_MATURITY);
+        }
     }
-    for (const auto& update : change.updates) add(update.after);
+    // A block has one reward, so no other one needs the height that goes. The
+    // block that replaces it can have the same height.
+    for (const auto& update : change.updates) {
+        if (is_reward(update.before)) m_maturity_heights.erase(update.before->height + COINBASE_MATURITY);
+    }
+    for (const auto& update : change.updates) {
+        if (is_reward(update.after)) m_maturity_heights.insert(update.after->height + COINBASE_MATURITY);
+    }
 
     // A reorganization can also take a matured reward back.
     const int before = std::exchange(m_tip, m_history.tip());
@@ -163,22 +171,16 @@ WalletCoins::StatePtr WalletCoins::read(interfaces::Wallet& wallet, const StateP
 
 void WalletCoins::next()
 {
-    if (!m_started || m_stopped || m_reading || (!m_refresh && !m_check_locks)) return;
+    if (!m_started || m_stopped || m_read_task->busy() || (!m_refresh && !m_check_locks)) return;
     const bool refresh = std::exchange(m_refresh, false);
     m_check_locks = false;
-    m_reading = true;
-    const auto failed = [this, refresh] {
-        m_reading = false;
-        m_refresh |= refresh; // the next check of the locks tries again
-    };
+    // The next check of the locks tries a failed refresh again.
+    const auto failed = [this, refresh] { m_refresh |= refresh; };
     const bool accepted = m_session->run(*m_read_task,
         [known = m_state, refresh, avoid_reuse = m_session->avoidReuse()](interfaces::Wallet& wallet) {
             return read(wallet, known, refresh, avoid_reuse);
         },
-        [this](StatePtr state) {
-            m_reading = false;
-            apply(std::move(state));
-        },
+        [this](StatePtr state) { apply(std::move(state)); },
         [failed](std::exception_ptr) { failed(); });
     if (!accepted) failed();
 }
@@ -191,6 +193,10 @@ void WalletCoins::apply(StatePtr state)
     if (self) next();
 }
 
+/** Every accepted request is carried out, in order, so none may replace another.
+ * That is why this is not an AsyncTask. The strand also orders it with the
+ * reads, and their results arrive in the same order: a read that began earlier
+ * is applied first, and one that began later has seen the new locks. */
 bool WalletCoins::setLocked(std::vector<COutPoint> outpoints, bool locked, Locked done)
 {
     if (!m_session || m_stopped) return false;
