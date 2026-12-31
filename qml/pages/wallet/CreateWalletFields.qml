@@ -33,8 +33,8 @@ ColumnLayout {
     readonly property bool unencryptedWalletAcknowledged: unencryptedAcknowledgement.checked
 
     function clearSecrets() {
-        passwordEntry.text = ""
-        confirmEntry.text = ""
+        if (passwordEntry) passwordEntry.clearSecret()
+        if (confirmEntry) confirmEntry.clearSecret()
     }
     function openUnencryptedWarning() {
         unencryptedWarning.open()
@@ -81,7 +81,10 @@ ColumnLayout {
             description: qsTr("Recommended")
             checked: true
             onCheckedChanged: {
-                if (!checked) acknowledgement.checked = false
+                if (!checked) {
+                    acknowledgement.checked = false
+                    fields.clearSecrets()
+                }
                 if (checked) unencryptedAcknowledgement.checked = false
             }
         }

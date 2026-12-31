@@ -29,16 +29,10 @@ SettingsPage {
     maximumContentWidth: 640
     contentSpacing: 24
 
-    function clearField(field) {
-        if (!field || field.text.length === 0) return
-        field.text = Array(field.text.length + 1).join(" ")
-        field.text = ""
-    }
-
     function clearPasswordFields() {
-        clearField(currentPassword)
-        clearField(newPassword)
-        clearField(confirmPassword)
+        if (currentPassword) currentPassword.clearSecret()
+        if (newPassword) newPassword.clearSecret()
+        if (confirmPassword) confirmPassword.clearSecret()
     }
 
     function clearResult() {
@@ -59,9 +53,7 @@ SettingsPage {
         } else {
             root.successText = ""
             root.errorText = root.wallet ? root.wallet.settingsError : ""
-            if (!root.updating) {
-                root.clearPasswordFields()
-            }
+            root.clearPasswordFields()
         }
     }
 
@@ -76,7 +68,6 @@ SettingsPage {
         root.focusInitialPasswordField()
     }
     StackView.onActivated: root.focusInitialPasswordField()
-    Component.onDestruction: root.clearPasswordFields()
     onVisibleChanged: {
         if (!visible) {
             root.clearPasswordFields()

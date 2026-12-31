@@ -169,8 +169,11 @@ Item {
             root.showReady()
         }
         function onWalletCreateErrorChanged() {
-            if (root.creatingWallet && ApplicationModels.walletManager.walletCreateError.length > 0)
-                root.creatingWallet = false
+            if (!root.creatingWallet) return
+            if (ApplicationModels.walletManager.walletCreateError.length === 0) return
+            root.creatingWallet = false
+            const form = root.currentItem as CreateWalletForm
+            if (form) form.clearSecrets()
         }
         function onOpenWalletsChanged() {
             root.closeIfCompletedWalletClosed()

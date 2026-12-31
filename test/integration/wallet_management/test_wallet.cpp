@@ -187,7 +187,7 @@ private Q_SLOTS:
         QCOMPARE(reread_file.readAll(), original_bytes);
     }
 
-    void wrongCurrentPasswordPreservesTheFieldAndTheWallet()
+    void wrongCurrentPasswordClearsFieldsAndPreservesWallet()
     {
         auto* wallet = qmltest::CreateWallet(m_app);
         QVERIFY(wallet);
@@ -203,8 +203,14 @@ private Q_SLOTS:
         QVERIFY(error_text);
         QTRY_VERIFY_WITH_TIMEOUT(error_text->property("text").toString().contains("incorrect", Qt::CaseInsensitive), 30'000);
         auto* current_field = qmltest::FindVisible(m_app, "walletPasswordCurrentField");
+        auto* new_field = qmltest::FindVisible(m_app, "walletPasswordNewField");
+        auto* confirm_field = qmltest::FindVisible(m_app, "walletPasswordConfirmField");
         QVERIFY(current_field);
-        QCOMPARE(current_field->property("text").toString(), QStringLiteral("wrong password"));
+        QVERIFY(new_field);
+        QVERIFY(confirm_field);
+        QCOMPARE(current_field->property("text").toString(), QString{});
+        QCOMPARE(new_field->property("text").toString(), QString{});
+        QCOMPARE(confirm_field->property("text").toString(), QString{});
         QVERIFY(wallet->isLocked());
     }
 

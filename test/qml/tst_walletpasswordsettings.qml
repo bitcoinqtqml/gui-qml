@@ -252,4 +252,54 @@ TestCase {
         page.destroy()
         wait(0)
     }
+
+    function test_error_clears_and_hides_password_fields_on_update() {
+        const page = createWalletPasswordSettingsPage(updatePasswordComponent)
+        const currentEntry = findChild(page, "walletPasswordCurrentEntry")
+        const newEntry = findChild(page, "walletPasswordNewEntry")
+        const confirmEntry = findChild(page, "walletPasswordConfirmEntry")
+        verify(currentEntry !== null)
+        verify(newEntry !== null)
+        verify(confirmEntry !== null)
+
+        currentEntry.text = "old-secret"
+        currentEntry.passwordVisible = true
+        newEntry.text = "new-secret"
+        newEntry.passwordVisible = true
+        confirmEntry.text = "new-secret"
+        confirmEntry.passwordVisible = true
+
+        page.handleSaveResult(false)
+
+        compare(currentEntry.text, "")
+        compare(currentEntry.passwordVisible, false)
+        compare(newEntry.text, "")
+        compare(newEntry.passwordVisible, false)
+        compare(confirmEntry.text, "")
+        compare(confirmEntry.passwordVisible, false)
+        pageLoader.sourceComponent = undefined
+    }
+
+    function test_password_field_clears_on_reuse_and_destruction() {
+        const page = setPasswordComponent.createObject(testRoot)
+        verify(page !== null)
+        const newEntry = findChild(page, "walletPasswordNewEntry")
+        verify(newEntry !== null)
+        newEntry.text = "first-secret"
+        newEntry.passwordVisible = true
+        newEntry.clearSecret()
+        compare(newEntry.text, "")
+        compare(newEntry.passwordVisible, false)
+
+        newEntry.text = "second-secret"
+        newEntry.passwordVisible = true
+        let lastText = newEntry.text
+        let lastVisible = newEntry.passwordVisible
+        newEntry.textChanged.connect(function() { lastText = newEntry.text })
+        newEntry.passwordVisibleChanged.connect(function() { lastVisible = newEntry.passwordVisible })
+        page.destroy()
+        wait(0)
+        compare(lastText, "")
+        compare(lastVisible, false)
+    }
 }
