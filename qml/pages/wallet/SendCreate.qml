@@ -312,6 +312,9 @@ PageStack {
         sendPage.clearPendingPaymentUriPaste()
         paymentUriOverwritePopup.close()
         paymentRequestReviewPopup.close()
+        sendPage.expandedRecipient = root.wallet && root.wallet.recipients.currentIndex > 0
+            ? root.wallet.recipients.currentIndex - 1
+            : 0
     }
 
     Connections {
@@ -353,34 +356,6 @@ PageStack {
         target: root.recipient ? root.recipient.address : null
         function onFormattedAddressChanged() {
             root.draftChanged()
-        }
-    }
-
-    // New blocks can make fee estimation available without any form edit.
-    // Deferred, so blocks while syncing do not keep restarting the request.
-    property bool feeRetryAfterPendingEstimate: false
-
-    function retryUnavailableFeeEstimate() {
-        if (root.wallet && root.wallet.feeEstimationUnavailable && !root.wallet.customFeeEnabled) {
-            root.wallet.scheduleFeeEstimates()
-        }
-    }
-
-    Connections {
-        target: ApplicationModels.nodeModel
-        function onBlockTipHeightChanged() {
-            if (!root.wallet) return
-            if (root.wallet.feeEstimatePending) root.feeRetryAfterPendingEstimate = true
-            else root.retryUnavailableFeeEstimate()
-        }
-    }
-
-    Connections {
-        target: root.wallet
-        function onFeeEstimatePendingChanged() {
-            if (root.wallet.feeEstimatePending || !root.feeRetryAfterPendingEstimate) return
-            root.feeRetryAfterPendingEstimate = false
-            root.retryUnavailableFeeEstimate()
         }
     }
 
@@ -647,7 +622,7 @@ PageStack {
             messageObjectName: "unsupportedPsbtPopupMessage"
 
             onClosed: {
-                root.wallet.payment.importedPsbt.clear()
+                if (root.wallet) root.wallet.payment.importedPsbt.clear()
             }
 
             AlertAction {
@@ -667,7 +642,7 @@ PageStack {
             property string txid: ""
 
             onClosed: {
-                root.wallet.payment.importedPsbt.clear()
+                if (root.wallet) root.wallet.payment.importedPsbt.clear()
             }
 
             AlertAction {
@@ -1024,7 +999,12 @@ PageStack {
             }
         }
 
-        Component.onCompleted: sendPage.checkClipboard()
+        Component.onCompleted: {
+            if (root.wallet && root.wallet.recipients.currentIndex > 0) {
+                expandedRecipient = root.wallet.recipients.currentIndex - 1
+            }
+            sendPage.checkClipboard()
+        }
 
         Connections {
             target: sendOptionsPopup
@@ -1092,9 +1072,8 @@ PageStack {
             expandedRecipient = root.wallet.recipients.currentIndex - 1
         }
 
-        property int expandedRecipient: root.wallet ? root.wallet.recipients.currentIndex - 1 : 0
+        property int expandedRecipient: 0
         readonly property var currentEditor: {
-            const revision = root.wallet ? root.wallet.recipients.currentIndex : 0
             const row = recipientRepeater.itemAt(expandedRecipient) as SendRecipientCard
             return row ? row.editorItem : null
         }
@@ -1153,10 +1132,7 @@ PageStack {
                                 }
                                 BitcoinAmount {
                                     id: availableAmount
-                                    satoshi: {
-                                        const coinCount = root.wallet ? root.wallet.coinsListModel.coinCount : 0
-                                        return root.wallet ? root.wallet.availableSendBalanceSatoshi : 0
-                                    }
+                                    satoshi: root.wallet ? root.wallet.availableSendBalanceSatoshi : 0
                                     unit: ApplicationModels.optionsModel.displayUnit
                                 }
                             }

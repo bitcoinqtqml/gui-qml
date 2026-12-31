@@ -35,6 +35,7 @@
 #include <test/mocks/mockwallet.h>
 #include <test/mocks/testsession.h>
 #include <txmempool.h>
+#include <validation.h>
 #include <wallet/coincontrol.h>
 #include <wallet/sqlite.h>
 #include <wallet/types.h>
@@ -1087,6 +1088,7 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void losingTheLastSelectedCoinDoesNotAllowOtherInputs();
     void scheduleFeeEstimates_debouncesRapidRestarts();
     void scheduleFeeEstimates_invalidatesStalePreviewState();
+    void retryUnavailableFeeEstimatesOnNewBlock_coalescesWhilePending();
     void transactionChangedEmitsBalanceChanged();
     void desktopNotificationUsesNetImpactAndDisplayUnit();
     void desktopNotificationSkipsRescansAndStaleEvents();
@@ -10769,6 +10771,89 @@ void WalletQmlModelTests::sendDraftFeeOverridesResetToWalletDefault()
     QVERIFY(!reloaded_prepare_calls.back().second.has_value());
     QCOMPARE(reloaded_model.payment()->currentTransaction()->reviewTargetBlocks(), 20);
     QCOMPARE(reloaded_model.payment()->currentTransaction()->completionTargetBlocks(), 20);
+}
+
+void WalletQmlModelTests::retryUnavailableFeeEstimatesOnNewBlock_coalescesWhilePending()
+{
+    node::NodeContext node_context;
+    auto chain = interfaces::MakeChain(node_context);
+    wallet::CWallet raw_wallet{chain.get(), "retry-fee-test", nullptr};
+    raw_wallet.m_allow_fallback_fee = false;
+
+    MockNode node;
+    interfaces::Node::NotifyBlockTipFn block_tip_fn;
+    node.handle_notify_block_tip_fn = [&](interfaces::Node::NotifyBlockTipFn fn) {
+        block_tip_fn = std::move(fn);
+        return interfaces::MakeCleanupHandler([] {});
+    };
+    ManualExecutor executor;
+    NodeSession node_session{executor, node};
+    auto backend = MakeReviewWallet(&raw_wallet);
+    auto* wallet = backend.get();
+    wallet->get_available_balance_fn = [](const wallet::CCoinControl&) { return CAmount{50'000}; };
+    std::atomic_bool unavailable{true};
+    std::atomic_int fee_reason_calls{0};
+    wallet->get_fee_reason_fn = [&](const wallet::CCoinControl&) {
+        fee_reason_calls.fetch_add(1);
+        return unavailable.load() ? FeeReason::FALLBACK : FeeReason::FEE_RATE_ESTIMATOR;
+    };
+    wallet->create_transaction_fn = [](const std::vector<wallet::CRecipient>&,
+                                       const wallet::CCoinControl& coin_control,
+                                       bool,
+                                       int& change_pos,
+                                       CAmount& fee) -> util::Result<CTransactionRef> {
+        change_pos = -1;
+        fee = TestFeeWeight(coin_control.m_confirm_target.value_or(0)) * 10;
+        return util::Result<CTransactionRef>{MakeTransactionRef(CMutableTransaction{})};
+    };
+
+    WalletQmlModel model{WalletSession::Create(executor, std::move(backend))};
+    model.setNodeSession(&node_session);
+    node_session.startNodeNotifications();
+    const auto shutdown_model = qScopeGuard([&] {
+        model.beginShutdown();
+        node_session.close();
+        executor.drainWithGui();
+    });
+    executor.drainWithGui();
+    QVERIFY(block_tip_fn);
+    SetValidRecipient(model);
+
+    const auto emit_block = [&](int height) {
+        block_tip_fn(SynchronizationState::POST_INIT, interfaces::BlockTip{height, 0, uint256{}}, 1.0);
+    };
+
+    model.scheduleFeeEstimates();
+    QTRY_VERIFY_WITH_TIMEOUT(executor.pending() > 0, FEE_ESTIMATE_TIMEOUT_MS);
+    QVERIFY(model.feeEstimatePending());
+
+    // Multiple block tips delivered through NodeSession::notificationsReceived
+    // while pending coalesce into a single follow-up request.
+    emit_block(101);
+    QCoreApplication::processEvents();
+    emit_block(102);
+    QCoreApplication::processEvents();
+    QCOMPARE(fee_reason_calls.load(), 0);
+
+    // Finish the first attempt as unavailable; the coalesced retry runs once and recovers.
+    executor.drain();
+    const int calls_during_first = fee_reason_calls.load();
+    QVERIFY(calls_during_first > 0);
+    QCoreApplication::processEvents();
+    QVERIFY(model.feeEstimatePending());
+    unavailable.store(false);
+    QTRY_VERIFY_WITH_TIMEOUT(executor.pending() > 0, FEE_ESTIMATE_TIMEOUT_MS);
+    executor.drainWithGui();
+    QVERIFY(!model.feeEstimatePending());
+    QVERIFY(!model.feeEstimationUnavailable());
+    QCOMPARE(fee_reason_calls.load(), calls_during_first * 2);
+
+    // Once estimates are available, new block tips do not trigger another request.
+    const int calls_after_recovery = fee_reason_calls.load();
+    emit_block(103);
+    QCoreApplication::processEvents();
+    QVERIFY(!model.feeEstimatePending());
+    QCOMPARE(fee_reason_calls.load(), calls_after_recovery);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

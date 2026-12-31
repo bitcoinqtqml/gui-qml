@@ -64,9 +64,16 @@ Pane {
                         wrap: false
                         elide: Text.ElideRight
                         textStyle: Theme.text.subheading
-                        text: recipientCard.recipientObject.label || recipientCard.recipientObject.paymentRequestLabel || qsTr("Recipient %1").arg(recipientCard.index + 1)
+                        text: recipientCard.recipientObject
+                            ? (recipientCard.recipientObject.label || recipientCard.recipientObject.paymentRequestLabel || qsTr("Recipient %1").arg(recipientCard.index + 1))
+                            : ""
                     }
-                    BitcoinAmountDisplayLabel { visible: !recipientCard.expanded; amount: recipientCard.recipientObject.amount.localizedDisplay; unit: recipientCard.recipientObject.amount.unitLabel; textStyle: Theme.text.amountDescription }
+                    BitcoinAmountDisplayLabel {
+                        visible: !recipientCard.expanded && !!recipientCard.recipientObject
+                        amount: visible && recipientCard.recipientObject ? recipientCard.recipientObject.amount.localizedDisplay : ""
+                        unit: visible && recipientCard.recipientObject ? recipientCard.recipientObject.amount.unitLabel : ""
+                        textStyle: Theme.text.amountDescription
+                    }
                     CaretRightIcon {
                         expanded: recipientCard.expanded
                         color: Theme.color.neutral6

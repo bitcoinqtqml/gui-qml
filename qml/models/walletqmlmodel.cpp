@@ -519,7 +519,18 @@ TransactionActivityModel* WalletQmlModel::transactionActivityModel()
 
 void WalletQmlModel::setNodeSession(NodeSession* node_session)
 {
+    if (m_node_notifications_connection) {
+        QObject::disconnect(m_node_notifications_connection);
+        m_node_notifications_connection = {};
+    }
     m_node_session = node_session;
+    if (m_node_session) {
+        m_node_notifications_connection = connect(
+            m_node_session, &NodeSession::notificationsReceived, this,
+            [this](const NodeSession::NotificationBatch& batch) {
+                if (batch.block) onNewBlockForFeeEstimates();
+            });
+    }
     if (m_node_session && m_session) {
         const QPointer<WalletQmlModel> guard{this};
         m_node_session->post([guard](interfaces::Node& node) {
@@ -1899,6 +1910,18 @@ void WalletQmlModel::requestFeeEstimatesNow()
     });
 }
 
+void WalletQmlModel::onNewBlockForFeeEstimates()
+{
+    if (m_stopping) return;
+    if (m_fee_estimate_pending) {
+        m_fee_retry_after_pending = true;
+        return;
+    }
+    if (feeEstimationUnavailable() && !m_custom_fee_enabled) {
+        scheduleFeeEstimates();
+    }
+}
+
 void WalletQmlModel::applyFeeEstimates(const QHash<unsigned int, SendFeePreview>& estimates,
                                        const QSet<unsigned int>& unavailable_targets,
                                        const std::optional<SendFeePreview>& custom_estimate,
@@ -1935,11 +1958,17 @@ void WalletQmlModel::applyFeeEstimates(const QHash<unsigned int, SendFeePreview>
         m_fee_estimate_pending = false;
         Q_EMIT feeEstimatePendingChanged();
     }
+
+    const bool retry_after_pending = std::exchange(m_fee_retry_after_pending, false);
+    if (retry_after_pending && !m_stopping && feeEstimationUnavailable() && !m_custom_fee_enabled) {
+        scheduleFeeEstimates();
+    }
 }
 
 void WalletQmlModel::clearFeeEstimates()
 {
     ++m_fee_estimate_request_id;
+    m_fee_retry_after_pending = false;
 
     bool estimates_changed{!m_fee_estimates.isEmpty() || !m_unavailable_fee_targets.isEmpty()};
     bool custom_estimate_changed{m_custom_fee_estimate.has_value()};

@@ -19,7 +19,7 @@ SettingsPage {
     contentSpacing: 16
 
     property WalletQmlModel wallet: null
-    property AddressListModel addressModel: wallet.addressListModel
+    property AddressListModel addressModel: wallet ? wallet.addressListModel : null
     property string errorText: ""
 
     signal paymentRequestRequested(string requestId)
