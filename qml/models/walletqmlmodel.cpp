@@ -173,13 +173,6 @@ bool AmountPlusFeeExceedsBalance(const CAmount amount, const CAmount fee, const 
     return fee > balance - amount;
 }
 
-void ApplySelectedInputsPolicy(wallet::CCoinControl& coin_control, bool avoid_reuse = false)
-{
-    // Manually selected coins should be the only wallet inputs used.
-    coin_control.m_allow_other_inputs = !coin_control.HasSelected();
-    if (avoid_reuse) coin_control.m_avoid_address_reuse = true;
-}
-
 CAmount MinimumCustomFeeRatePerKvB(const WalletSession* session)
 {
     return session ? session->minimumRelayFeePerKvB() : DEFAULT_MIN_RELAY_TX_FEE;
@@ -329,7 +322,6 @@ std::optional<SendFeePreview> EstimatePreviewFee(interfaces::Wallet& wallet,
                                           int remainder_index = -1)
 {
     wallet::CCoinControl coin_control{target_coin_control};
-    ApplySelectedInputsPolicy(coin_control);
     ApplyPreviewChangeDestination(coin_control, preview_change_type);
 
     return TryPreviewFee(wallet, recipients, coin_control, remainder_index);
@@ -352,7 +344,6 @@ std::optional<SendFeePreview> EstimateCustomPreviewFee(interfaces::Wallet& walle
                                                 const CAmount fee_rate_per_kvb, int remainder_index = -1)
 {
     wallet::CCoinControl coin_control{base_coin_control};
-    ApplySelectedInputsPolicy(coin_control);
     coin_control.m_confirm_target.reset();
     coin_control.m_feerate = CFeeRate{fee_rate_per_kvb};
     // An explicit custom rate may be below the wallet's automatic minimum.
@@ -574,7 +565,7 @@ void WalletQmlModel::updateMaximumRemainder()
 
 CAmount WalletQmlModel::availableBalanceForCurrentControl() const
 {
-    return m_coin_control.HasSelected() ? selectedCoinsTotal() : m_coins->available();
+    return manualInputs() ? selectedCoinsTotal() : m_coins->available();
 }
 
 void WalletQmlModel::beginShutdown(bool remove_wallet)
@@ -1785,7 +1776,9 @@ void WalletQmlModel::scheduleFeeEstimates()
 
     if (m_session) updateMaximumRemainder();
 
-    if (!m_session || !m_send_recipients || !BuildRecipients(*m_send_recipients, m_maximum_recipient).has_value()) {
+    // There is nothing to preview until a coin is chosen.
+    if (!m_session || !m_send_recipients || missingManualInputs()
+        || !BuildRecipients(*m_send_recipients, m_maximum_recipient).has_value()) {
         clearFeeEstimates();
         return;
     }
@@ -2002,13 +1995,16 @@ WalletPayment::Request WalletQmlModel::paymentRequest() const
     if (!m_send_recipients->allValid()) {
         return fail(m_send_recipients->validationError());
     }
+    if (missingManualInputs()) {
+        return fail(tr("No inputs are selected. Select coins or choose Automatic."));
+    }
     auto recipients = BuildRecipients(*m_send_recipients, m_maximum_recipient);
     if (!recipients.has_value()) {
         return fail(tr("Enter at least one valid recipient to continue."));
     }
 
     wallet::CCoinControl coin_control{m_coin_control};
-    ApplySelectedInputsPolicy(coin_control, m_session->avoidReuse());
+    if (m_session->avoidReuse()) coin_control.m_avoid_address_reuse = true;
     if (m_custom_fee_enabled) {
         const auto custom_fee_rate_per_kvb = ParseCustomFeeRatePerKvB(m_custom_fee_rate, MinimumCustomFeeRatePerKvB(m_session.get()));
         if (!custom_fee_rate_per_kvb.has_value()) {
@@ -2308,6 +2304,7 @@ void WalletQmlModel::selectCoin(const COutPoint& output)
 {
     const bool was_selected{m_coin_control.IsSelected(output)};
     m_coin_control.Select(output);
+    updateManualInputs(true);
     if (!was_selected) {
         Q_EMIT sendAmountExhaustsBalanceChanged();
     }
@@ -2347,6 +2344,27 @@ void WalletQmlModel::clearSelectedCoins()
 {
     setMaximumRecipient(nullptr);
     if (m_coin_control.HasSelected()) setSelectedCoins({});
+    updateManualInputs(false);
+}
+
+void WalletQmlModel::setManualInputs(bool manual)
+{
+    if (manual) updateManualInputs(true);
+    else if (manualInputs()) clearSelectedCoins();
+}
+
+void WalletQmlModel::updateManualInputs(bool manual)
+{
+    if (manual == manualInputs()) return;
+    m_coin_control.m_allow_other_inputs = !manual;
+    Q_EMIT manualInputsChanged();
+    Q_EMIT sendAmountExhaustsBalanceChanged();
+    scheduleFeeEstimates();
+}
+
+bool WalletQmlModel::missingManualInputs() const
+{
+    return manualInputs() && !m_coin_control.HasSelected();
 }
 
 void WalletQmlModel::setSelectedCoins(const std::vector<COutPoint>& outputs)
@@ -2354,6 +2372,7 @@ void WalletQmlModel::setSelectedCoins(const std::vector<COutPoint>& outputs)
     // Restoring a cancelled coin-picker edit preserves the maximum recipient.
     m_coin_control.UnSelectAll();
     for (const auto& output : outputs) m_coin_control.Select(output);
+    if (!outputs.empty()) updateManualInputs(true);
     if (m_coins_list_model) m_coins_list_model->refreshSelection();
     Q_EMIT sendAmountExhaustsBalanceChanged();
     scheduleFeeEstimates();

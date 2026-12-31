@@ -18,7 +18,7 @@ PageStack {
     property WalletQmlModel wallet: null
     property SendRecipient recipient: wallet ? wallet.recipients.current : null
     property string prepareTransactionErrorText: ""
-    property bool manualCoinSelection: false
+    readonly property bool manualCoinSelection: wallet !== null && wallet.manualInputs
     readonly property bool externalSignerWallet: wallet !== null && wallet.hasExternalSigner
     readonly property string recipientValidationError: wallet ? wallet.recipients.validationError : ""
     readonly property bool selectedInputsActive: wallet !== null
@@ -33,8 +33,10 @@ PageStack {
         ? qsTr("Amount plus fee exceeds available balance. Some of your coins are locked.")
         : baseAvailableBalanceErrorText
     readonly property string selectedInputsBalanceErrorText: qsTr("Selected inputs do not cover the amount plus fee")
+    readonly property string missingInputsErrorText: qsTr("No inputs are selected. Select coins or choose Automatic.")
     readonly property string feeBalanceErrorText: wallet && wallet.sendAmountExhaustsBalance
-        ? (selectedInputsActive ? selectedInputsBalanceErrorText : availableBalanceErrorText)
+        ? (selectedInputsActive ? selectedInputsBalanceErrorText
+            : manualCoinSelection ? missingInputsErrorText : availableBalanceErrorText)
         : ""
     readonly property string formErrorText: recipientValidationError.length > 0
         ? recipientValidationError
@@ -235,7 +237,6 @@ PageStack {
 
     function clearSendFormPresentation() {
         if (!root.wallet) return
-        root.manualCoinSelection = root.selectedInputsActive
         root.clearPrepareTransactionError()
         sendPage.expandedRecipient = 0
         sendPage.paymentRequestStatus = ""
@@ -291,7 +292,6 @@ PageStack {
     onWalletChanged: {
         if (root.fileImport) root.fileImport.cancel()
         root.cancelImporter()
-        root.manualCoinSelection = false
         reviewSweepAlert.invalidate()
         reviewPassphrasePopup.close()
         if (transactionReviewPopup.opened) {
@@ -317,7 +317,6 @@ PageStack {
     Connections {
         target: root.wallet ? root.wallet.recipients : null
         function onListCleared() {
-            root.manualCoinSelection = root.selectedInputsActive
             root.draftChanged()
             root.clearPrepareTransactionError()
             sendPage.expandedRecipient = 0
@@ -400,6 +399,10 @@ PageStack {
 
     Connections {
         target: root.wallet
+        function onManualInputsChanged() {
+            root.draftChanged()
+            root.clearPrepareTransactionError()
+        }
         function onSendDraftSweepsWalletChanged() {
             if (root.wallet && !root.wallet.sendDraftSweepsWallet) reviewSweepAlert.invalidate()
         }
@@ -1281,26 +1284,18 @@ PageStack {
                                 FormRow {
                                     Layout.fillWidth: true
                                     title: qsTr("Selection")
-                                    showDivider: root.manualCoinSelection || root.selectedInputsActive
+                                    showDivider: root.manualCoinSelection
                                     trailingItem: SegmentedPicker {
                                         objectName: "sendCoinControlPicker"
                                         implicitWidth: 190
                                         model: [qsTr("Automatic"), qsTr("Manual")]
-                                        currentIndex: root.manualCoinSelection || root.selectedInputsActive ? 1 : 0
-                                        onSelected: function(index, option) {
-                                            root.manualCoinSelection = index === 1
-                                            if (index === 0) {
-                                                if (root.selectedInputsActive) {
-                                                    root.wallet.clearSelectedCoins()
-                                                    root.scheduleFeeEstimates()
-                                                }
-                                            }
-                                        }
+                                        currentIndex: root.manualCoinSelection ? 1 : 0
+                                        onSelected: function(index, option) { root.wallet.manualInputs = index === 1 }
                                     }
                                 }
 
                                 FormRow {
-                                    visible: root.manualCoinSelection || root.selectedInputsActive
+                                    visible: root.manualCoinSelection
                                     Layout.fillWidth: true
                                     title: qsTr("Inputs")
                                     description: !root.wallet || root.wallet.coinsListModel.selectedCoinsCount === 0 ? qsTr("No inputs selected")

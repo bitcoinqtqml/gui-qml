@@ -101,6 +101,7 @@ private:
     Q_PROPERTY(qint64 availableSendBalanceSatoshi READ availableSendBalanceSatoshi NOTIFY balanceChanged)
     Q_PROPERTY(SendRecipient* maximumRecipient READ maximumRecipient NOTIFY maximumRecipientChanged)
     Q_PROPERTY(QString estimatedFee READ estimatedFee NOTIFY estimatedFeeChanged)
+    Q_PROPERTY(bool manualInputs READ manualInputs WRITE setManualInputs NOTIFY manualInputsChanged)
     Q_PROPERTY(bool sendAmountExhaustsBalance READ sendAmountExhaustsBalance NOTIFY sendAmountExhaustsBalanceChanged)
     Q_PROPERTY(bool customFeeEnabled READ customFeeEnabled WRITE setCustomFeeEnabled NOTIFY customFeeEnabledChanged)
     Q_PROPERTY(QString customFeeRate READ customFeeRate WRITE setCustomFeeRate NOTIFY customFeeRateChanged)
@@ -238,7 +239,13 @@ public:
     bool isSelectedCoin(const COutPoint& output);
     std::vector<COutPoint> listSelectedCoins() const;
     CAmount selectedCoinsTotal() const;
+    //! Forget the selected coins and let Core choose the inputs again.
     Q_INVOKABLE void clearSelectedCoins();
+    //! Whether only selected coins may be spent. Selecting a coin turns this on.
+    //! It stays on when the last selected coin is spent or locked, so the payment
+    //! waits for another choice and doesn't take other coins.
+    bool manualInputs() const { return !m_coin_control.m_allow_other_inputs; }
+    void setManualInputs(bool manual);
     void setSelectedCoins(const std::vector<COutPoint>& outputs);
     unsigned int feeTargetBlocks() const;
     void setFeeTargetBlocks(unsigned int target_blocks);
@@ -291,6 +298,7 @@ Q_SIGNALS:
     void encryptFinished(bool success, const QString& error);
     void passphraseChangeFinished(bool success, const QString& error);
     void availableChanged();
+    void manualInputsChanged();
     void walletUnloaded();
     void settingsErrorChanged();
     void addressListChanged();
@@ -309,6 +317,8 @@ private:
     void initializeBackend();
     void coinsChanged();
     void updateMaximumRemainder();
+    void updateManualInputs(bool manual);
+    bool missingManualInputs() const;
     CAmount availableBalanceForCurrentControl() const;
     void initializeFeeEstimator();
     void setMaximumRecipient(SendRecipient* recipient);

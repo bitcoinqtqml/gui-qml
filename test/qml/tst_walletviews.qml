@@ -36,6 +36,7 @@ TestCase {
         walletManager.setSelectedWalletObject(testWalletModel)
         walletListModel.reset()
         testWalletModel.available = true
+        testWalletModel.manualInputs = false
         testWalletModel.lastTemplateRequestId = ""
         testWalletModel.usePaymentRequestAsTemplateResult = true
         testWalletModel.usePaymentRequestAsTemplateCalls = 0
@@ -411,7 +412,7 @@ TestCase {
         const note = findChild(first.sendPage, "sendNoteInput")
         verify(note !== null)
         note.text = "rent"
-        first.sendPage.manualCoinSelection = true
+        testWalletModel.manualInputs = true
 
         testWalletModel.currentPaymentRequest.label = "Alice"
         const firstName = findChild(first.receivePage, "requestPaymentYourNameInput")

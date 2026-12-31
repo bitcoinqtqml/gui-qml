@@ -17,7 +17,8 @@ ColumnLayout {
     property alias amountField: amountField
     readonly property bool sendingMaximum: root.wallet && root.recipient
         && root.wallet.maximumRecipient === root.recipient
-    readonly property bool selectedCoins: root.wallet && root.wallet.coinsListModel.selectedCoinsCount > 0
+    readonly property bool manualInputs: root.wallet && root.wallet.manualInputs
+    readonly property bool missingInputs: root.manualInputs && root.wallet.coinsListModel.selectedCoinsCount === 0
     signal pasteRequested(string field)
     signal edited()
     signal removeRequested()
@@ -96,12 +97,12 @@ ColumnLayout {
         fieldFocused: amountField.field.activeFocus
         errorText: root.recipient ? root.recipient.amountError : ""
         //: Send-form action that fills the amount with the selected coins' total minus fees.
-        //: Without a selection, it selects all available coins first.
-        actionText: root.selectedCoins
+        //: With automatic selection, it uses all available coins.
+        actionText: root.manualInputs
             ? qsTr("Use maximum from selected coins") : qsTr("Use maximum")
-        actionEnabled: root.wallet && !root.sendingMaximum
+        actionEnabled: root.wallet && !root.sendingMaximum && !root.missingInputs
         actionObjectName: "sendUseMaximumButton"
-        supportingText: !root.sendingMaximum ? "" : root.selectedCoins
+        supportingText: !root.sendingMaximum ? "" : root.manualInputs
             ? qsTr("Sending maximum from selected coins") : qsTr("Sending maximum available")
         onActionRequested: { root.wallet.useMaximum(); amountField.syncFromAmount(true) }
         BitcoinAmountInputField {

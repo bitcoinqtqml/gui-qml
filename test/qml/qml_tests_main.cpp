@@ -1506,6 +1506,7 @@ public:
         m_rows.erase(coin);
         endRemoveRows();
         Q_EMIT coinCountChanged();
+        emitAggregateSignals();
     }
 
     Q_INVOKABLE void reset()
@@ -2804,6 +2805,7 @@ private:
     Q_PROPERTY(MockWalletPayment* payment READ payment CONSTANT)
     Q_PROPERTY(QObject* recipients READ recipients CONSTANT)
     Q_PROPERTY(QObject* coinsListModel READ coinsListModel CONSTANT)
+    Q_PROPERTY(bool manualInputs READ manualInputs WRITE setManualInputs NOTIFY manualInputsChanged)
     Q_PROPERTY(QObject* currentPaymentRequest READ currentPaymentRequest CONSTANT)
     Q_PROPERTY(QObject* receivingAddress READ receivingAddress CONSTANT)
     Q_PROPERTY(MockReceiveAddressModel* receiveAddress READ receiveAddress CONSTANT)
@@ -3124,7 +3126,25 @@ public:
         m_maximum_recipient = nullptr;
         Q_EMIT maximumRecipientChanged();
     }
-    Q_INVOKABLE void clearSelectedCoins() { clearMaximum(); if (auto* c = qobject_cast<MockCoinsListModel*>(m_coins_list_model)) c->reset(); }
+    Q_INVOKABLE void clearSelectedCoins()
+    {
+        clearMaximum();
+        if (auto* c = qobject_cast<MockCoinsListModel*>(m_coins_list_model)) c->reset();
+        updateManualInputs(false);
+    }
+    bool manualInputs() const { return m_manual_inputs; }
+    void setManualInputs(bool manual)
+    {
+        if (manual) updateManualInputs(true);
+        else if (m_manual_inputs) clearSelectedCoins();
+    }
+    void updateManualInputs(bool manual)
+    {
+        if (m_manual_inputs == manual) return;
+        m_manual_inputs = manual;
+        Q_EMIT manualInputsChanged();
+    }
+    bool m_manual_inputs{false};
     bool m_send_draft_sweeps_wallet{false};
     bool m_edit_current_psbt_replaces_draft{true};
     int m_edit_current_psbt_calls{0};
@@ -3187,7 +3207,15 @@ public:
     void setTransactionActivityModel(QObject* model) { m_transaction_activity_model = model; }
     void setBumpModel(QObject* model) { m_bump_model = model; }
     void setRecipients(QObject* model) { m_recipients = model; }
-    void setCoinsListModel(QObject* model) { m_coins_list_model = model; }
+    void setCoinsListModel(QObject* model)
+    {
+        m_coins_list_model = model;
+        if (auto* coins = qobject_cast<MockCoinsListModel*>(model)) {
+            connect(coins, &MockCoinsListModel::selectedCoinsCountChanged, this, [this, coins] {
+                if (coins->selectedCoinsCount() > 0) updateManualInputs(true);
+            });
+        }
+    }
     void setCurrentTransaction(QObject* transaction) { m_payment.setCurrentTransaction(transaction); }
     void setCurrentPaymentRequest(QObject* request)
     {
@@ -3590,6 +3618,7 @@ Q_SIGNALS:
     void balanceChanged();
     void targetBlocksChanged();
     void customFeeEnabledChanged();
+    void manualInputsChanged();
     void customFeeRateChanged();
     void customFeeRateValidChanged();
     void feeEstimatePendingChanged();

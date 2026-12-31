@@ -126,7 +126,7 @@ util::Result<wallet::CreatedTransactionResult> CreateSendAllTransaction(
     // Explicit selections restrict sendall; otherwise use all available coins
     // without changing the form's coin-control selection.
     auto inputs = control.ListSelected();
-    if (inputs.empty()) {
+    if (inputs.empty() && control.m_allow_other_inputs) {
         for (const auto& coin : AvailableSendAllCoins(*wallet, control)) {
             inputs.push_back(coin.outpoint);
         }
