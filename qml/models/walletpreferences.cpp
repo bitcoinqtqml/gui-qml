@@ -48,7 +48,7 @@ WalletPreferences::WalletPreferences(const QString& wallet_name, PreferencesStor
             if (!state->reservation_overridden) state->reservation = saved_reservation;
             if (!state->preferred_overridden) state->preferred_type = saved_preferred;
             state->ready = true;
-            if (state->stopping) {
+            if (state->stopping.load(std::memory_order_acquire)) {
                 state->ready_callbacks.clear();
                 return;
             }
@@ -73,7 +73,7 @@ void WalletPreferences::whenReady(std::function<void()> callback)
         callback();
         return;
     }
-    if (m_state->stopping) return;
+    if (m_state->stopping.load(std::memory_order_acquire)) return;
     if (m_state->ready) {
         callback();
         return;
@@ -93,7 +93,7 @@ QString WalletPreferences::reservedReceiveAddress() const
 
 void WalletPreferences::setReservedReceiveAddress(const QString& address)
 {
-    if (!m_state || m_state->stopping) return;
+    if (!m_state || m_state->stopping.load(std::memory_order_acquire)) return;
     m_state->reservation = address;
     m_state->reservation_overridden = true;
     if (!m_store) return;
@@ -106,7 +106,7 @@ void WalletPreferences::setReservedReceiveAddress(const QString& address)
 
 void WalletPreferences::setPreferredReceiveAddressType(const QString& type)
 {
-    if (!m_state || m_state->stopping) return;
+    if (!m_state || m_state->stopping.load(std::memory_order_acquire)) return;
     // Reselecting the same type retries a failed write.
     m_state->preferred_type = type;
     m_state->preferred_overridden = true;
@@ -144,8 +144,14 @@ void WalletPreferences::setPreferredReceiveAddressType(const QString& type)
 void WalletPreferences::beginShutdown()
 {
     if (!m_state) return;
-    m_state->stopping = true;
-    m_state->ready_callbacks.clear();
+    m_state->stopping.store(true, std::memory_order_release);
+    if (guithread::IsOnGuiThread()) {
+        m_state->ready_callbacks.clear();
+    } else {
+        guithread::PostToGui([state = m_state] {
+            state->ready_callbacks.clear();
+        });
+    }
 }
 
 void WalletPreferences::drain(std::function<void()> on_drained) const

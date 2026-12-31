@@ -118,29 +118,25 @@ struct NodeModel::StatusSnapshot {
 
 NodeModel::NodeModel(NodeSession& session, bool backend_ready)
     : m_session{session},
-      m_drain_target{std::make_shared<std::atomic<NodeModel*>>(this)},
+      m_runtime_dialogs{std::make_shared<RuntimeDialogQueue>()},
       m_status_task{session.normalExecutor(), execution::SingleFlightPolicy::Coalesce},
       m_mempool_task{session.normalExecutor(), execution::SingleFlightPolicy::Coalesce},
       m_network_action_task{session.normalExecutor(), execution::SingleFlightPolicy::Coalesce},
       m_peer_action_task{session.normalExecutor(), execution::SingleFlightPolicy::RejectIfBusy},
       m_backend_queries_ready{backend_ready}
 {
+    m_runtime_dialogs->receiver = this;
     m_sync_progress_clock.start();
     m_mempool_info_timer.setInterval(MEMPOOL_INFO_POLLING_INTERVAL_MS);
     connect(&m_mempool_info_timer, &QTimer::timeout, this, &NodeModel::refreshMempoolInfo);
     connect(&m_session, &NodeSession::notificationsReceived, this, &NodeModel::applyNotifications);
 
-    const auto target = m_drain_target;
-    m_session.setMessageBoxHandler([target](const QString& message, unsigned int style) {
-        if (auto* self = target->load(std::memory_order_acquire)) {
-            self->showRuntimeMessageBox(message, style);
-        }
+    const auto dialogs = m_runtime_dialogs;
+    m_session.setMessageBoxHandler([dialogs](const QString& message, unsigned int style) {
+        dispatchRuntimeMessageBox(dialogs, message, style);
     });
-    m_session.setQuestionHandler([target](const QString& message, unsigned int style) {
-        if (auto* self = target->load(std::memory_order_acquire)) {
-            return self->showRuntimeQuestion(message, style);
-        }
-        return false;
+    m_session.setQuestionHandler([dialogs](const QString& message, unsigned int style) {
+        return dispatchRuntimeQuestion(dialogs, message, style);
     });
     m_session.startNodeNotifications();
     refreshStatus();
@@ -149,10 +145,9 @@ NodeModel::NodeModel(NodeSession& session, bool backend_ready)
 
 NodeModel::~NodeModel()
 {
-    m_drain_target->store(nullptr, std::memory_order_release);
+    closeRuntimeDialogs();
     m_session.clearDialogHandlers();
     disconnect(&m_session, nullptr, this, nullptr);
-    resolveAllRuntimeDialogs();
     m_mempool_info_timer.stop();
     m_status_task.stop();
     m_mempool_task.stop();
@@ -163,9 +158,9 @@ NodeModel::~NodeModel()
 void NodeModel::beginShutdown()
 {
     if (m_workers_stopping) return;
+    closeRuntimeDialogs();
     m_session.clearDialogHandlers();
     disconnect(&m_session, nullptr, this, nullptr);
-    resolveAllRuntimeDialogs();
     setMempoolInfoPollingActive(false);
     m_workers_stopping = true;
     Q_EMIT networkActionReadyChanged();
@@ -565,7 +560,12 @@ void NodeModel::showStartupWarnings()
     request->style = CClientUIInterface::ICON_WARNING;
     request->question = false;
     request->blocking = false;
-    enqueueRuntimeDialogOnGui(request);
+    {
+        std::lock_guard lock{m_runtime_dialogs->mutex};
+        if (m_runtime_dialogs->closed) return;
+        m_runtime_dialogs->queued.push_back(request);
+    }
+    presentNextRuntimeDialog();
 }
 
 void NodeModel::recordStartupErrorMessage(const QString& message)
@@ -606,7 +606,11 @@ void NodeModel::requestShutdown()
     }
     m_shutdown_requested = true;
     Q_EMIT networkActionReadyChanged();
-    while (m_runtime_dialog_active) answerRuntimeDialog(CClientUIInterface::BTN_CANCEL);
+    auto has_active_dialog = [this] {
+        std::lock_guard lock{m_runtime_dialogs->mutex};
+        return m_runtime_dialogs->active != nullptr;
+    };
+    while (has_active_dialog()) answerRuntimeDialog(CClientUIInterface::BTN_CANCEL);
     Q_EMIT requestedShutdown();
 }
 
@@ -769,61 +773,105 @@ QVariantList NodeModel::nodeInformationRows()
     return rows;
 }
 
-void NodeModel::showRuntimeMessageBox(const QString& message, unsigned int style)
+bool NodeModel::RuntimeDialogQueue::enqueueFromWorker(
+    const std::shared_ptr<RuntimeDialogRequest>& request,
+    std::future<bool>* future)
 {
-    auto request = std::make_shared<RuntimeDialogRequest>();
-    request->message = message;
-    request->style = style;
-    request->question = false;
-    request->blocking = (style & CClientUIInterface::MODAL) != 0 && !guithread::IsOnGuiThread();
+    std::lock_guard lock{mutex};
+    if (closed) return false;
+    if (future && request->blocking) *future = request->promise.get_future();
+    queued.push_back(request);
+    return true;
+}
 
-    if (guithread::IsOnGuiThread()) {
-        enqueueRuntimeDialogOnGui(request);
-        return;
+NodeModel* NodeModel::RuntimeDialogQueue::enqueueOnGui(
+    const std::shared_ptr<RuntimeDialogRequest>& request)
+{
+    std::lock_guard lock{mutex};
+    if (closed || !receiver) return nullptr;
+    queued.push_back(request);
+    return receiver;
+}
+
+void NodeModel::RuntimeDialogQueue::close()
+{
+    std::shared_ptr<RuntimeDialogRequest> current;
+    std::deque<std::shared_ptr<RuntimeDialogRequest>> pending;
+    {
+        std::lock_guard lock{mutex};
+        closed = true;
+        receiver = nullptr;
+        current = std::move(active);
+        pending = std::move(queued);
     }
-
-    std::future<bool> future;
-    if (request->blocking) future = request->promise.get_future();
-    guithread::PostToGui([target = m_drain_target, request] {
-        if (auto* self = target->load(std::memory_order_acquire)) {
-            self->enqueueRuntimeDialogOnGui(request);
-        } else {
-            request->resolve(false);
-        }
-    });
-    if (request->blocking) {
-        (void)future.get();
+    if (current) current->resolve(false);
+    for (auto& request : pending) {
+        request->resolve(false);
     }
 }
 
-bool NodeModel::showRuntimeQuestion(const QString& message, unsigned int style)
+bool NodeModel::dispatchRuntimeDialog(
+    const std::shared_ptr<RuntimeDialogQueue>& dialogs,
+    const QString& message,
+    unsigned int style,
+    bool question)
 {
     auto request = std::make_shared<RuntimeDialogRequest>();
     request->message = message;
     request->style = style;
-    request->question = true;
-    request->blocking = !guithread::IsOnGuiThread();
+    request->question = question;
+    request->blocking = !guithread::IsOnGuiThread() && (question || (style & CClientUIInterface::MODAL) != 0);
 
     if (guithread::IsOnGuiThread()) {
         QEventLoop loop;
-        request->on_gui_resolved = [&loop] { loop.quit(); };
-        enqueueRuntimeDialogOnGui(request);
-        if (!request->resolved.load(std::memory_order_acquire)) {
+        if (question) {
+            request->on_gui_resolved = [&loop] { loop.quit(); };
+        }
+        NodeModel* self = dialogs->enqueueOnGui(request);
+        if (!self) return false;
+        self->presentNextRuntimeDialog();
+        if (question && !request->resolved.load(std::memory_order_acquire)) {
             loop.exec();
         }
-        request->on_gui_resolved = {};
-        return request->answer;
+        if (question) {
+            request->on_gui_resolved = {};
+            return request->answer;
+        }
+        return false;
     }
 
-    auto future = request->promise.get_future();
-    guithread::PostToGui([target = m_drain_target, request] {
-        if (auto* self = target->load(std::memory_order_acquire)) {
-            self->enqueueRuntimeDialogOnGui(request);
-        } else {
-            request->resolve(false);
+    std::future<bool> future;
+    if (!dialogs->enqueueFromWorker(request, &future)) return false;
+    guithread::PostToGui([dialogs] {
+        NodeModel* self{nullptr};
+        {
+            std::lock_guard lock{dialogs->mutex};
+            self = dialogs->closed ? nullptr : dialogs->receiver;
         }
+        if (self) self->presentNextRuntimeDialog();
     });
-    return future.get();
+    return request->blocking ? future.get() : false;
+}
+
+void NodeModel::dispatchRuntimeMessageBox(
+    const std::shared_ptr<RuntimeDialogQueue>& dialogs,
+    const QString& message,
+    unsigned int style)
+{
+    (void)dispatchRuntimeDialog(dialogs, message, style, /*question=*/false);
+}
+
+bool NodeModel::dispatchRuntimeQuestion(
+    const std::shared_ptr<RuntimeDialogQueue>& dialogs,
+    const QString& message,
+    unsigned int style)
+{
+    return dispatchRuntimeDialog(dialogs, message, style, /*question=*/true);
+}
+
+void NodeModel::closeRuntimeDialogs()
+{
+    m_runtime_dialogs->close();
 }
 
 void NodeModel::setRuntimeNotificationHandler(RuntimeNotification handler)
@@ -831,61 +879,64 @@ void NodeModel::setRuntimeNotificationHandler(RuntimeNotification handler)
     m_runtime_notification = std::move(handler);
 }
 
-void NodeModel::enqueueRuntimeDialogOnGui(const std::shared_ptr<RuntimeDialogRequest>& request)
+void NodeModel::presentNextRuntimeDialog()
 {
     if (m_shutdown_requested || m_workers_stopping) {
-        request->resolve(false);
+        closeRuntimeDialogs();
         return;
     }
-    if (!m_runtime_dialogs_enabled && !request->question) {
-        if (request->style & CClientUIInterface::ICON_WARNING) {
-            recordStartupWarningMessage(request->message);
-            request->resolve(false);
-            return;
-        }
-        if (!(request->style & CClientUIInterface::MODAL)) {
-            if (request->style & CClientUIInterface::ICON_ERROR) {
-                recordStartupErrorMessage(request->message);
+    for (;;) {
+        std::shared_ptr<RuntimeDialogRequest> request;
+        {
+            std::lock_guard lock{m_runtime_dialogs->mutex};
+            if (m_runtime_dialogs->closed || m_runtime_dialogs->active || m_runtime_dialogs->queued.empty()) {
+                return;
             }
-            request->resolve(false);
-            return;
+            request = std::move(m_runtime_dialogs->queued.front());
+            m_runtime_dialogs->queued.pop_front();
         }
-    }
+        if (!m_runtime_dialogs_enabled && !request->question) {
+            if (request->style & CClientUIInterface::ICON_WARNING) {
+                recordStartupWarningMessage(request->message);
+                request->resolve(false);
+                continue;
+            }
+            if (!(request->style & CClientUIInterface::MODAL)) {
+                if (request->style & CClientUIInterface::ICON_ERROR) {
+                    recordStartupErrorMessage(request->message);
+                }
+                request->resolve(false);
+                continue;
+            }
+        }
 
-    // Never hand modal dialogs or requests for a response to the OS.
-    constexpr unsigned int in_app = CClientUIInterface::MODAL | CClientUIInterface::BTN_MASK;
-    if (m_runtime_dialogs_enabled && !request->question && !(request->style & in_app) && m_runtime_notification &&
-        m_runtime_notification(RuntimeDialogTitle(request->style), request->message, request->style)) {
-        request->resolve(false);
-        return;
-    }
+        // Never hand modal dialogs or requests for a response to the OS.
+        constexpr unsigned int in_app = CClientUIInterface::MODAL | CClientUIInterface::BTN_MASK;
+        if (m_runtime_dialogs_enabled && !request->question && !(request->style & in_app) && m_runtime_notification &&
+            m_runtime_notification(RuntimeDialogTitle(request->style), request->message, request->style)) {
+            request->resolve(false);
+            continue;
+        }
 
-    if (!m_runtime_dialogs_enabled && (request->question || (request->style & CClientUIInterface::ICON_ERROR))) {
-        m_startup_failure_dialog_shown = true;
-    }
+        if (!m_runtime_dialogs_enabled && (request->question || (request->style & CClientUIInterface::ICON_ERROR))) {
+            m_startup_failure_dialog_shown = true;
+        }
 
-    if (m_runtime_dialog_active) {
-        m_runtime_dialog_queue.push_back(request);
-    } else {
+        {
+            std::lock_guard lock{m_runtime_dialogs->mutex};
+            if (m_runtime_dialogs->closed) {
+                request->resolve(false);
+                return;
+            }
+            m_runtime_dialogs->active = request;
+        }
         showRuntimeDialogRequest(request);
-    }
-}
-
-void NodeModel::resolveAllRuntimeDialogs()
-{
-    if (m_runtime_dialog_active) {
-        m_runtime_dialog_active->resolve(false);
-        m_runtime_dialog_active.reset();
-    }
-    while (!m_runtime_dialog_queue.empty()) {
-        m_runtime_dialog_queue.front()->resolve(false);
-        m_runtime_dialog_queue.pop_front();
+        return;
     }
 }
 
 void NodeModel::showRuntimeDialogRequest(const std::shared_ptr<RuntimeDialogRequest>& request)
 {
-    m_runtime_dialog_active = request;
     m_runtime_dialog_title = RuntimeDialogTitle(request->style);
     m_runtime_dialog_message = request->message;
     m_runtime_dialog_severity = RuntimeDialogSeverityForStyle(request->style);
@@ -897,20 +948,22 @@ void NodeModel::showRuntimeDialogRequest(const std::shared_ptr<RuntimeDialogRequ
 
 void NodeModel::answerRuntimeDialog(unsigned int button)
 {
-    if (!m_runtime_dialog_active) {
-        return;
+    std::shared_ptr<RuntimeDialogRequest> answered_dialog;
+    {
+        std::lock_guard lock{m_runtime_dialogs->mutex};
+        if (!m_runtime_dialogs->active) return;
+        answered_dialog = std::move(m_runtime_dialogs->active);
     }
-
-    auto answered_dialog{std::move(m_runtime_dialog_active)};
     answered_dialog->resolve(button == CClientUIInterface::BTN_OK);
 
-    if (!m_runtime_dialog_queue.empty()) {
-        auto next_dialog{m_runtime_dialog_queue.front()};
-        m_runtime_dialog_queue.pop_front();
-        showRuntimeDialogRequest(next_dialog);
-        return;
+    presentNextRuntimeDialog();
+    bool has_active{false};
+    {
+        std::lock_guard lock{m_runtime_dialogs->mutex};
+        has_active = m_runtime_dialogs->active != nullptr;
     }
-
-    m_runtime_dialog_visible = false;
-    Q_EMIT runtimeDialogChanged();
+    if (!has_active && m_runtime_dialog_visible) {
+        m_runtime_dialog_visible = false;
+        Q_EMIT runtimeDialogChanged();
+    }
 }
