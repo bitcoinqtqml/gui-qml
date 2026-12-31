@@ -43,6 +43,7 @@ A simple control can call a model directly. Add a controller when a workflow nee
 
 - Expose typed read-only facts, explicit user commands and a single source for each value. Use a small status enum for mutually exclusive states. Derive `busy`, enabled actions and messages from that state. Distinguish a property change from a repeated event such as a failed attempt.
 - Give reusable controls typed inputs and signals for user intent. Bind application preferences such as display unit and amount visibility at the page or component boundary. Keep `Theme` focused on visual policy. A unit selector can request a change without writing global settings.
+- For private amounts, require an explicit visibility decision or conceal the value by default. Keep it hidden until the preference is known, including during initialization and teardown. Test both the displayed value and accessible text with the preference missing.
 - Set all related fields to a consistent state before emitting signals. Notify only on an effective change. An unchanged refresh must not invalidate a draft. Avoid toggling unrelated properties, assigning over bindings or copying arbitrary maps into a page.
 - Bind visual readiness to a presentation controller where necessary. Keep the domain API expressed as intent, such as ensuring a usable address. A model must remain usable in a headless test.
 - Guard delegate and child bindings against teardown order (for example, `visible && item ? ... : ""`). `QObject::~QObject()` destroys children in declaration order, and `QQuickItem::~QQuickItem()` reparenting can flip `effectiveVisible` and emit `visibleChanged()` while sibling references are already null.
@@ -116,7 +117,7 @@ The GUI thread owns Qt models and publishes results. Keep runtime Core calls, bl
 For every async operation define admission, inputs, effects, completion, invalidation and teardown. Capture values and the relevant resource identity. On delivery check lifetime **and** relevance. A live receiver can refer to a different wallet, address or transaction. Distinguish failure from a superseded result. Capture transient notification facts when Core emits them.
 
 - **Check admission.** `AsyncTask::run()`, `NodeSession::run()` and `WalletSession::run()` return `false` on immediate rejection. No completion callback follows for that attempt. Resolve only that attempt's pending state, exactly once, and report actionable errors. If a second click is rejected while signing, the first signature request still owns its result. Explain any deliberately ignored best-effort submission.
-- **Handle delayed failure.** An accepted follow-up can fail to launch when its executor closes. Handle that through the task's failure callback. A `true` return does not guarantee a result for every input under replacement or cancellation.
+- **Handle delayed failure.** An accepted follow-up can fail to launch when its executor closes. `on_failed` is optional in the API. Supply it whenever the operation owns pending state or needs a terminal outcome so both launch failure and worker exceptions reach the owner. Explain why a best-effort task can safely omit it. A `true` return does not guarantee a result for every input under replacement or cancellation.
 
 **Proposed.** Mark these submission methods `[[nodiscard]]` so the compiler can flag unchecked calls.
 
