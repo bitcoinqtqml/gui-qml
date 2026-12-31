@@ -26,15 +26,18 @@
 #include <node/transaction.h>
 #include <node/types.h>
 #include <psbt.h>
+#include <script/solver.h>
 #include <util/result.h>
 #include <wallet/types.h>
 
+#include <QByteArray>
 #include <QMap>
 #include <QPointer>
 #include <QSet>
 
 #include <algorithm>
 #include <exception>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -86,11 +89,107 @@ void SaveSentRecipientLabelsOnStrand(interfaces::Wallet& wallet, const QMap<QStr
     }
 }
 
+enum class WalletOutputKind {
+    External,
+    OwnReceive,
+    OwnChange,
+    AmbiguousOwn,
+};
+
+WalletOutputKind ClassifyWalletOutputOnStrand(interfaces::Wallet& wallet, const CTxOut& output, bool spends_any_wallet_input)
+{
+    if (!wallet.txoutIsMine(output)) {
+        return WalletOutputKind::External;
+    }
+    if (!spends_any_wallet_input) {
+        return WalletOutputKind::OwnReceive;
+    }
+    CTxDestination destination;
+    const bool has_destination = ExtractDestination(output.scriptPubKey, destination);
+    // Upstream interface gap: interfaces::Wallet does not expose whether an
+    // owned output belongs to an internal (change) or external descriptor, and
+    // CWallet::IsInternalScriptPubKeyMan() returns std::nullopt for inactive
+    // descriptors (such as descriptors deactivated by wallet encryption).
+    // Keep the raw wallet lookup isolated here and classify unknown roles as
+    // AmbiguousOwn rather than assuming change or hiding potential payees.
+    if (const wallet::CWallet* raw_wallet = wallet.wallet()) {
+        LOCK(raw_wallet->cs_wallet);
+        if (has_destination && raw_wallet->FindAddressBookEntry(destination)) {
+            return WalletOutputKind::OwnReceive;
+        }
+        const auto spkms = raw_wallet->GetScriptPubKeyMans(output.scriptPubKey);
+        bool saw_internal{false};
+        bool saw_external{false};
+        bool saw_unknown{false};
+        for (wallet::ScriptPubKeyMan* spkm : spkms) {
+            const auto internal = raw_wallet->IsInternalScriptPubKeyMan(spkm);
+            if (!internal.has_value()) {
+                saw_unknown = true;
+            } else if (*internal) {
+                saw_internal = true;
+            } else {
+                saw_external = true;
+            }
+        }
+        if (saw_internal && !saw_external && !saw_unknown) {
+            return WalletOutputKind::OwnChange;
+        }
+        if (saw_external && !saw_internal && !saw_unknown) {
+            return WalletOutputKind::OwnReceive;
+        }
+        return WalletOutputKind::AmbiguousOwn;
+    }
+    if (has_destination && wallet.getAddress(destination, nullptr, nullptr)) {
+        return WalletOutputKind::OwnReceive;
+    }
+    return WalletOutputKind::AmbiguousOwn;
+}
+
+struct NonAddressDescription {
+    QString label;
+    QString summary;
+    QString full_hex;
+};
+
+NonAddressDescription DescribeNonAddressOutput(const CScript& script)
+{
+    constexpr qsizetype MAX_SUMMARY_HEX_CHARS{256};
+    const QByteArray raw(reinterpret_cast<const char*>(script.data()), static_cast<qsizetype>(script.size()));
+    const QString full_hex = QString::fromLatin1(raw.toHex());
+    const QString summary = full_hex.size() <= MAX_SUMMARY_HEX_CHARS
+        ? full_hex
+        : full_hex.left(MAX_SUMMARY_HEX_CHARS) + QStringLiteral("…");
+    if (script.IsUnspendable()) {
+        if (!script.empty() && script.front() == OP_RETURN) {
+            return {WalletPayment::tr("Unspendable (OP_RETURN)"), summary, full_hex};
+        }
+        return {WalletPayment::tr("Unspendable script"), summary, full_hex};
+    }
+    std::vector<std::vector<unsigned char>> solutions;
+    switch (Solver(script, solutions)) {
+    case TxoutType::MULTISIG:
+        return {WalletPayment::tr("Bare multisig script"), summary, full_hex};
+    case TxoutType::PUBKEY:
+        return {WalletPayment::tr("Public key script"), summary, full_hex};
+    case TxoutType::NONSTANDARD:
+    case TxoutType::PUBKEYHASH:
+    case TxoutType::SCRIPTHASH:
+    case TxoutType::NULL_DATA:
+    case TxoutType::WITNESS_V0_KEYHASH:
+    case TxoutType::WITNESS_V0_SCRIPTHASH:
+    case TxoutType::WITNESS_V1_TAPROOT:
+    case TxoutType::ANCHOR:
+    case TxoutType::WITNESS_UNKNOWN:
+        return {WalletPayment::tr("Non-standard script"), summary, full_hex};
+    }
+    return {WalletPayment::tr("Non-standard script"), summary, full_hex};
+}
+
 QVariantMap BuildRawTransactionFlowOnStrand(
     interfaces::Wallet& wallet,
     const CTransactionRef& tx,
     const PartiallySignedTransaction* psbt,
-    const QSet<QString>& reviewed_recipients)
+    const std::set<size_t>& change_output_indices)
 {
     if (!tx) return {};
     interfaces::WalletTx preview{};
@@ -116,14 +215,11 @@ QVariantMap BuildRawTransactionFlowOnStrand(
             prevouts.emplace_back(std::nullopt);
         }
     }
-    for (const auto& output : tx->vout) {
+    for (size_t i = 0; i < tx->vout.size(); ++i) {
+        const auto& output = tx->vout[i];
         const bool owned = wallet.txoutIsMine(output);
         preview.txout_is_mine.push_back(owned);
-        CTxDestination destination;
-        const QString address = ExtractDestination(output.scriptPubKey, destination)
-            ? QString::fromStdString(EncodeDestination(destination)) : QString{};
-        const bool reviewed_recipient = reviewed_recipients.contains(address);
-        preview.txout_is_change.push_back(owned && !reviewed_recipient);
+        preview.txout_is_change.push_back(owned && change_output_indices.contains(i));
     }
     QVariantMap flow = BuildTransactionFlow(preview, prevouts);
     if (flow.isEmpty()) return flow;
@@ -138,6 +234,22 @@ QVariantMap BuildRawTransactionFlowOnStrand(
     }
     flow.insert(QStringLiteral("inputs"), inputs);
     return flow;
+}
+
+std::set<size_t> FindChangeOutputIndices(interfaces::Wallet& wallet, const CTransaction& tx, const QSet<QString>& reviewed_recipients)
+{
+    std::set<size_t> change_indices;
+    for (size_t i = 0; i < tx.vout.size(); ++i) {
+        const auto& output = tx.vout[i];
+        if (!wallet.txoutIsMine(output)) continue;
+        CTxDestination destination;
+        const QString address = ExtractDestination(output.scriptPubKey, destination)
+            ? QString::fromStdString(EncodeDestination(destination)) : QString{};
+        if (!reviewed_recipients.contains(address)) {
+            change_indices.insert(i);
+        }
+    }
+    return change_indices;
 }
 
 } // namespace
@@ -355,7 +467,8 @@ bool WalletPayment::prepare(const Request& request, std::optional<SecureString> 
             out.change_pos = result->change_pos;
             out.sweeps_wallet = !result->change_pos && TransactionSweepsAvailableFunds(wallet, *result->tx, effective_coin_control);
             out.can_send = sign || wallet.hasExternalSigner();
-            out.raw_flow = BuildRawTransactionFlowOnStrand(wallet, result->tx, /*psbt=*/nullptr, reviewed_addresses);
+            const auto change_indices = FindChangeOutputIndices(wallet, *result->tx, reviewed_addresses);
+            out.raw_flow = BuildRawTransactionFlowOnStrand(wallet, result->tx, /*psbt=*/nullptr, change_indices);
             relock_guard.relock();
             return out;
         },
@@ -961,6 +1074,8 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
         QString error;
         QString matched_txid;
         std::vector<WalletQmlModelTransaction::ReviewedRecipient> recipients;
+        std::vector<WalletQmlModelTransaction::ReviewedRecipient> wallet_owned_outputs;
+        std::vector<WalletQmlModelTransaction::ReviewedRecipient> data_outputs;
         CTransactionRef analysis_tx;
         std::optional<CAmount> fee;
         std::unique_ptr<PartiallySignedTransaction> psbt;
@@ -1009,6 +1124,9 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
                 return out;
             }
 
+            const bool spends_any_wallet_input{std::any_of(unsigned_tx->vin.begin(), unsigned_tx->vin.end(), [&wallet](const CTxIn& input) {
+                return wallet.txinIsMine(input);
+            })};
             const bool spends_only_wallet_inputs{std::all_of(unsigned_tx->vin.begin(), unsigned_tx->vin.end(), [&wallet](const CTxIn& input) {
                 return wallet.txinIsMine(input);
             })};
@@ -1118,47 +1236,57 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
                             ? QString{}
                             : tr("This wallet does not have the keys to sign this transaction.")};
 
-            std::vector<WalletQmlModelTransaction::ReviewedRecipient> external_recipients;
-            std::vector<WalletQmlModelTransaction::ReviewedRecipient> own_recipients;
-            for (const CTxOut& output : analysis_tx->vout) {
+            std::vector<WalletQmlModelTransaction::ReviewedRecipient> display_recipients;
+            std::vector<WalletQmlModelTransaction::ReviewedRecipient> ambiguous_own_outputs;
+            std::vector<WalletQmlModelTransaction::ReviewedRecipient> change_recipients;
+            std::vector<WalletQmlModelTransaction::ReviewedRecipient> zero_value_data_outputs;
+            std::set<size_t> change_indices;
+            for (size_t i = 0; i < analysis_tx->vout.size(); ++i) {
+                const CTxOut& output = analysis_tx->vout[i];
                 CTxDestination destination;
                 if (!ExtractDestination(output.scriptPubKey, destination)) {
+                    const NonAddressDescription desc = DescribeNonAddressOutput(output.scriptPubKey);
+                    WalletQmlModelTransaction::ReviewedRecipient rec{
+                        {}, desc.label, output.nValue, /*payment_request=*/false, desc.summary, i, desc.full_hex};
                     if (output.nValue == 0 && output.scriptPubKey.IsUnspendable()) {
-                        continue;
+                        zero_value_data_outputs.push_back(std::move(rec));
+                    } else {
+                        display_recipients.push_back(std::move(rec));
                     }
-                    out.error = tr("Only PSBTs with standard address outputs are supported right now.");
-                    return out;
+                    continue;
                 }
                 const QString address{QString::fromStdString(EncodeDestination(destination))};
                 WalletQmlModelTransaction::ReviewedRecipient rec{
-                    address, GetAddressLabelOnStrand(wallet, address), output.nValue, /*payment_request=*/false};
-                if (can_send && wallet.txoutIsMine(output)) {
-                    own_recipients.push_back(std::move(rec));
+                    address, GetAddressLabelOnStrand(wallet, address), output.nValue, /*payment_request=*/false, {}, i};
+                const WalletOutputKind kind = ClassifyWalletOutputOnStrand(wallet, output, spends_any_wallet_input);
+                if (kind == WalletOutputKind::OwnChange) {
+                    change_recipients.push_back(std::move(rec));
+                    change_indices.insert(i);
+                } else if (kind == WalletOutputKind::AmbiguousOwn) {
+                    ambiguous_own_outputs.push_back(std::move(rec));
                 } else {
-                    external_recipients.push_back(std::move(rec));
+                    // External outputs and explicit receive/address-book outputs
+                    // stay visible in Recipients.
+                    display_recipients.push_back(std::move(rec));
                 }
             }
 
-            // Support self-transfer / consolidation PSBTs whose displayable outputs
-            // are all wallet-owned (#759).
-            out.recipients = !external_recipients.empty() ? std::move(external_recipients) : std::move(own_recipients);
-            CAmount recipient_total{0};
-            QSet<QString> reviewed_addresses;
-            for (const auto& rec : out.recipients) {
-                reviewed_addresses.insert(rec.address);
-                recipient_total += rec.amount;
-            }
-
-            if (out.recipients.empty()) {
+            if (!display_recipients.empty()) {
+                out.recipients = std::move(display_recipients);
+                out.wallet_owned_outputs = std::move(ambiguous_own_outputs);
+                out.data_outputs = std::move(zero_value_data_outputs);
+            } else if (!ambiguous_own_outputs.empty() || !change_recipients.empty()) {
+                // Self-transfer / consolidation PSBTs whose outputs are all wallet-owned.
+                out.recipients = std::move(ambiguous_own_outputs);
+                out.recipients.insert(out.recipients.end(),
+                    std::make_move_iterator(change_recipients.begin()),
+                    std::make_move_iterator(change_recipients.end()));
+                change_indices.clear();
+                out.data_outputs = std::move(zero_value_data_outputs);
+            } else if (!zero_value_data_outputs.empty()) {
+                out.recipients = std::move(zero_value_data_outputs);
+            } else {
                 out.error = tr("The PSBT does not have any recipient outputs to review.");
-                return out;
-            }
-            if (out.recipients.size() > 25) {
-                out.error = tr("The PSBT has more recipients than this send flow supports.");
-                return out;
-            }
-            if (recipient_total <= 0) {
-                out.error = tr("The PSBT does not send a positive amount.");
                 return out;
             }
 
@@ -1168,7 +1296,7 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
             out.can_send = can_send;
             if (!can_broadcast) out.broadcast_tx.reset();
             out.review_message = review_message;
-            out.raw_flow = BuildRawTransactionFlowOnStrand(wallet, out.analysis_tx, out.psbt.get(), reviewed_addresses);
+            out.raw_flow = BuildRawTransactionFlowOnStrand(wallet, out.analysis_tx, out.psbt.get(), change_indices);
             out.status = can_send ? PsbtImportResult::WalletCanSign : PsbtImportResult::WalletCannotSign;
             return out;
         },
@@ -1188,7 +1316,9 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
 
             auto next_transaction = std::make_unique<WalletQmlModelTransaction>(out.recipients, m_display_unit, this);
             next_transaction->setWtx(out.analysis_tx);
-            if (!next_transaction->captureReviewedRecipients(out.recipients)) {
+            if (!next_transaction->captureReviewedRecipients(out.recipients)
+                || !next_transaction->setWalletOwnedOutputs(std::move(out.wallet_owned_outputs))
+                || !next_transaction->setDataOutputs(std::move(out.data_outputs))) {
                 m_imported_psbt_model->setError(tr("Unable to match the imported transaction's recipients."));
                 Q_EMIT psbtImportFinished(PsbtImportResult::PsbtUnsupported);
                 return;

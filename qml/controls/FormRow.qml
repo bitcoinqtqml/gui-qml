@@ -41,6 +41,7 @@ Control {
     property color errorTextColor: enabled ? Theme.color.dangerText : Theme.color.disabledContent
     property var titleTextStyle: Theme.text.description
     property var descriptionTextStyle: Theme.text.caption
+    property int descriptionWrapMode: Text.WordWrap
     property var supportingTextStyle: Theme.text.caption
     // A trailing control that declares rowTitle is the row's focus stop and
     // takes the row's label as its accessible name.
@@ -149,7 +150,7 @@ Control {
                     color: root.descriptionColor
                     textStyle: root.descriptionTextStyle
                     horizontalAlignment: Text.AlignLeft
-                    wrap: true
+                    wrapMode: root.descriptionWrapMode
                     Accessible.ignored: root.trailingItemNamedByRow
                 }
 

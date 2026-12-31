@@ -3637,6 +3637,8 @@ class MockWalletQmlModelTransaction : public QObject
     Q_PROPERTY(QString total MEMBER m_total CONSTANT)
     Q_PROPERTY(QString txid MEMBER m_txid CONSTANT)
     Q_PROPERTY(QVariantList reviewedRecipients MEMBER m_reviewed_recipients NOTIFY reviewedRecipientsChanged)
+    Q_PROPERTY(QVariantList walletOwnedOutputs MEMBER m_wallet_owned_outputs NOTIFY reviewedRecipientsChanged)
+    Q_PROPERTY(QVariantList dataOutputs MEMBER m_data_outputs NOTIFY reviewedRecipientsChanged)
     Q_PROPERTY(int reviewTargetBlocks MEMBER m_review_target_blocks NOTIFY reviewedRecipientsChanged)
     Q_PROPERTY(QString reviewFeeRate MEMBER m_review_fee_rate NOTIFY reviewedRecipientsChanged)
     Q_PROPERTY(QObject* amountAmount READ amountAmount CONSTANT)
@@ -3658,6 +3660,8 @@ public:
     QString m_total{QStringLiteral("0.01001000 BTC")};
     QString m_txid{QStringLiteral("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")};
     QVariantList m_reviewed_recipients;
+    QVariantList m_wallet_owned_outputs;
+    QVariantList m_data_outputs;
     int m_review_target_blocks{6};
     QString m_review_fee_rate{QStringLiteral("2.5")};
     MockBitcoinAmount m_amount_amount;

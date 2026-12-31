@@ -91,6 +91,7 @@ private Q_SLOTS:
     void flowKeepsAllInputsOutputsAndUnknownAmounts();
     void flowPreviewCollapsesOnlyHiddenOutputs_data();
     void flowPreviewCollapsesOnlyHiddenOutputs();
+    void flowPreviewKeepsDataOutputsVisibleWhenCollapsing();
     void flowHandlesCoinbaseDataOutputsAndZeroFees();
     void flowDecodesDataOutputs_data();
     void flowDecodesDataOutputs();
@@ -586,6 +587,26 @@ void TransactionActivityTests::rejectsIncompleteSnapshots()
     wtx = valid;
     wtx.txout_address.clear();
     QVERIFY(!TransactionActivity::fromWalletTx(wtx));
+}
+
+void TransactionActivityTests::flowPreviewKeepsDataOutputsVisibleWhenCollapsing()
+{
+    std::vector<Output> outputs;
+    outputs.reserve(14);
+    for (int i = 0; i < 12; ++i) outputs.push_back({1'000, false});
+    outputs.push_back({0, false, false, true});
+    outputs.push_back({50'000, true, true});
+    const auto wtx = MakeWalletTx({{63'000, true}}, outputs);
+    const auto preview = BuildTransactionFlow(wtx, {}, true);
+    const auto entries = preview.value("outputs").toList();
+    QCOMPARE(preview.value("outputCount").toInt(), 14);
+    QCOMPARE(entries.size(), 3);
+    QCOMPARE(entries[0].toMap().value("kind").toString(), QStringLiteral("output-group"));
+    QCOMPARE(entries[0].toMap().value("outputCount").toInt(), 12);
+    QCOMPARE(entries[0].toMap().value("amountSat").toLongLong(), qint64(12'000));
+    QCOMPARE(entries[1].toMap().value("kind").toString(), QStringLiteral("data"));
+    QCOMPARE(entries[1].toMap().value("index").toInt(), 12);
+    QCOMPARE(entries[2].toMap().value("ownership").toString(), QStringLiteral("wallet"));
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN
