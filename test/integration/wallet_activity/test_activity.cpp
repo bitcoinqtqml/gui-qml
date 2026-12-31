@@ -11,10 +11,12 @@
 
 #include <QDate>
 #include <QFile>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 
 #include <initializer_list>
+#include <optional>
 
 namespace {
 bool SelectActivityTypes(BitcoinQmlApplication& app, std::initializer_list<const char*> types)
@@ -581,6 +583,120 @@ private Q_SLOTS:
         QVERIFY(row_rebroadcast->property("visible").toBool());
         QVERIFY(QMetaObject::invokeMethod(row_menu, "close"));
         QTRY_VERIFY(!row_menu->property("visible").toBool());
+    }
+
+    void activityListScrollPreservesPositionAcrossLivePaymentsAndTopPinning()
+    {
+        // Restore default Month grouping even if an assertion exits early.
+        const auto restore_grouping = qScopeGuard([&] {
+            if (m_filter && m_filter->groupBy() != ActivityFilterProxyModel::Month) {
+                if (qmltest::Click(m_app, "activityMoreButton")) {
+                    qmltest::Click(m_app, "activityGroupMonth");
+                }
+            }
+        });
+
+        const auto funding_address = QString::fromStdString(
+            qmltest::Rpc(m_app, "getnewaddress", {}, m_wallet->name()).get_str());
+        UniValue gen_params{UniValue::VARR};
+        gen_params.push_back(101);
+        gen_params.push_back(funding_address.toStdString());
+        qmltest::Rpc(m_app, "generatetoaddress", gen_params);
+
+        QTRY_VERIFY_WITH_TIMEOUT(m_filter->rowCount() >= 101, 30'000);
+        auto* list = qobject_cast<QQuickItem*>(qmltest::WaitForVisible(m_app, "activityListView"));
+        QVERIFY(list);
+        QTRY_VERIFY(!list->property("pendingScrollRestore").toBool());
+        QVERIFY(QMetaObject::invokeMethod(list, "forceLayout"));
+        QTRY_VERIFY(list->property("contentHeight").toReal() > list->height() + 500.0);
+
+        const auto top_visible_section_y = [](QQuickItem* view) -> std::optional<qreal> {
+            std::optional<qreal> top_y;
+            for (auto* item : view->findChildren<QQuickItem*>(QStringLiteral("activitySectionTitle"))) {
+                if (!item->isVisible() || item->height() <= 0.0) continue;
+                const qreal y = item->mapToItem(view, QPointF{0, 0}).y();
+                if (!top_y || y < *top_y) top_y = y;
+            }
+            return top_y;
+        };
+
+        // Initial population stays pinned at originY with the first section header unclipped.
+        QTRY_VERIFY(list->property("atYBeginning").toBool());
+        QTRY_VERIFY(qAbs(list->property("contentY").toReal() - list->property("originY").toReal()) < 1.0);
+        const auto initial_section_y = top_visible_section_y(list);
+        QVERIFY(initial_section_y.has_value());
+        QVERIFY(*initial_section_y >= 0.0);
+
+        // Scroll past the cache buffer and record a visible transaction row's viewport Y.
+        const qreal origin_before = list->property("originY").toReal();
+        QVERIFY(list->setProperty("contentY", origin_before + 500.0));
+        QTRY_VERIFY(!list->property("atYBeginning").toBool());
+        QVERIFY(QMetaObject::invokeMethod(list, "forceLayout"));
+        QTest::qWait(50);
+
+        QString anchor_name;
+        qreal anchor_y_before{-1.0};
+        for (int row_idx = 0; row_idx < m_filter->rowCount(); ++row_idx) {
+            const QString txid = m_filter->index(row_idx, 0).data(TransactionActivityModel::TxidRole).toString();
+            if (txid.isEmpty()) continue;
+            const QString candidate_name = QStringLiteral("activityItem_") + txid;
+            auto* item = qobject_cast<QQuickItem*>(qmltest::FindVisible(list, candidate_name));
+            if (!item || item->height() <= 0.0) continue;
+            const qreal y = item->mapToItem(list, QPointF{0, 0}).y();
+            if (y >= 0.0 && y + item->height() <= list->height()) {
+                anchor_name = candidate_name;
+                anchor_y_before = y;
+                break;
+            }
+        }
+        QVERIFY(!anchor_name.isEmpty());
+
+        // Real unconfirmed payments inserted at the top must keep the visible transaction stationary.
+        const auto recipient_address = QString::fromStdString(
+            qmltest::Rpc(m_app, "getnewaddress", {}, m_wallet->name()).get_str());
+        const int count_before = m_filter->rowCount();
+        for (int i = 1; i <= 3; ++i) {
+            UniValue send_params{UniValue::VOBJ};
+            send_params.pushKV("address", recipient_address.toStdString());
+            send_params.pushKV("amount", 0.01);
+            send_params.pushKV("fee_rate", 1);
+            qmltest::Rpc(m_app, "sendtoaddress", send_params, m_wallet->name());
+            QTRY_COMPARE_WITH_TIMEOUT(m_filter->rowCount(), count_before + i, 30'000);
+            QTest::qWait(50);
+            QVERIFY(!list->property("atYBeginning").toBool());
+            auto* anchor_after = qobject_cast<QQuickItem*>(qmltest::FindVisible(list, anchor_name));
+            QVERIFY(anchor_after);
+            QVERIFY2(qAbs(anchor_after->mapToItem(list, QPointF{0, 0}).y() - anchor_y_before) < 1.0,
+                     qPrintable(QStringLiteral("anchor shifted from %1 to %2 on payment %3")
+                                    .arg(anchor_y_before)
+                                    .arg(anchor_after->mapToItem(list, QPointF{0, 0}).y())
+                                    .arg(i)));
+        }
+
+        // Switching grouping scrolls back to the top without clipping the top section header.
+        QVERIFY(qmltest::Click(m_app, "activityMoreButton"));
+        QVERIFY(qmltest::Click(m_app, "activityGroupDay"));
+        QTRY_COMPARE(m_filter->groupBy(), ActivityFilterProxyModel::Day);
+        QTRY_VERIFY(list->property("atYBeginning").toBool());
+        QTRY_VERIFY(qAbs(list->property("contentY").toReal() - list->property("originY").toReal()) < 1.0);
+        const auto day_section_y = top_visible_section_y(list);
+        QVERIFY(day_section_y.has_value());
+        QVERIFY(*day_section_y >= 0.0);
+
+        // When already at the top, a new live payment stays pinned at the top.
+        UniValue top_send_params{UniValue::VOBJ};
+        top_send_params.pushKV("address", recipient_address.toStdString());
+        top_send_params.pushKV("amount", 0.02);
+        top_send_params.pushKV("fee_rate", 1);
+        const auto top_txid = QString::fromStdString(
+            qmltest::Rpc(m_app, "sendtoaddress", top_send_params, m_wallet->name()).get_str());
+        QTRY_COMPARE_WITH_TIMEOUT(m_filter->rowCount(), count_before + 4, 30'000);
+        QTest::qWait(50);
+        QTRY_VERIFY(list->property("atYBeginning").toBool());
+        QTRY_VERIFY(qAbs(list->property("contentY").toReal() - list->property("originY").toReal()) < 1.0);
+        auto* top_row = qobject_cast<QQuickItem*>(qmltest::WaitForVisible(m_app, qPrintable(QStringLiteral("activityItem_") + top_txid)));
+        QVERIFY(top_row);
+        QVERIFY(top_row->mapToItem(list, QPointF{0, 0}).y() >= 0.0);
     }
 };
 

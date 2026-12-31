@@ -414,6 +414,7 @@ ApplicationWindow {
         AlertAction {
             //: Button in the no wallet notice that starts creating a new wallet. The payment request waits for the wallet.
             text: qsTr("Create wallet")
+            role: AlertAction.Neutral
             buttonObjectName: "paymentUriNoWalletCreateButton"
             onTriggered: {
                 appWindow.openWalletCreation()

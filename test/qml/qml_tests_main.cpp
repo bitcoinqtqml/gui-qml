@@ -6032,6 +6032,19 @@ public:
         Q_EMIT countChanged();
         Q_EMIT detailSourceUpdated({}, true, true);
     }
+    Q_INVOKABLE void prependRow(const QVariantMap& row)
+    {
+        beginInsertRows({}, 0, 0);
+        m_rows.prepend(row);
+        endInsertRows();
+        Q_EMIT countChanged();
+        Q_EMIT detailSourceUpdated({}, true, true);
+    }
+    Q_INVOKABLE void emitLayoutChange()
+    {
+        Q_EMIT layoutAboutToBeChanged();
+        Q_EMIT layoutChanged();
+    }
     Q_INVOKABLE void reload() {}
     Q_INVOKABLE void trackDetailInstance(QObject* detail)
     {

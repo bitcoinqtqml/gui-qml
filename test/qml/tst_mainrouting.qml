@@ -1186,4 +1186,21 @@ TestCase {
         popup.cancel()
         tryCompare(paymentUriHandler, "hasPendingRequest", false)
     }
+
+    function test_no_wallet_notice_uses_single_primary_action() {
+        paymentUris = ["bitcoin:bcrt1qroutingaddress"]
+        const window = createMain(true, false, true)
+        const notice = findChild(window, "paymentUriNoWalletPopup")
+        verify(notice !== null)
+        tryCompare(notice, "opened", true)
+        const openAction = notice.visibleActions.find(function(a) {
+            return a.buttonObjectName === "paymentUriNoWalletOpenButton"
+        })
+        const createAction = notice.visibleActions.find(function(a) {
+            return a.buttonObjectName === "paymentUriNoWalletCreateButton"
+        })
+        verify(openAction !== undefined && createAction !== undefined)
+        compare(openAction.role, AlertAction.Normal)
+        compare(createAction.role, AlertAction.Neutral)
+    }
 }
