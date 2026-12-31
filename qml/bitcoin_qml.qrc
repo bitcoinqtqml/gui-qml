@@ -10,7 +10,6 @@
         <file alias="checklist.svg">res/src/checklist.svg</file>
         <file alias="activity-send.svg">res/src/activity-send.svg</file>
         <file alias="activity-receive.svg">res/src/activity-receive.svg</file>
-        <file alias="activity-multiple.svg">res/src/activity-multiple.svg</file>
         <file alias="activity-payment-request.svg">res/src/activity-payment-request.svg</file>
         <file alias="paste-payment-request.svg">res/src/paste-payment-request.svg</file>
         <file alias="activity-consolidation.svg">res/src/activity-consolidation.svg</file>
@@ -40,8 +39,6 @@
         <file alias="refresh.svg">res/src/refresh.svg</file>
         <file alias="check.svg">res/src/check.svg</file>
         <file alias="coinbase.svg">res/src/coinbase.svg</file>
-        <file alias="coinbase">res/icons/coinbase.png</file>
-        <file alias="console">res/icons/console.png</file>
         <file alias="cross">res/icons/cross.png</file>
         <file alias="cross-circle-filled">res/icons/cross-circle-filled.png</file>
         <file alias="devices-filled">res/icons/devices-filled.png</file>
@@ -60,8 +57,6 @@
         <file alias="info-filled">res/icons/info-filled.png</file>
         <file alias="key">res/icons/key.png</file>
         <file alias="key-filled">res/icons/key-filled.png</file>
-        <file alias="lock">res/icons/lock.png</file>
-        <file alias="minus">res/icons/minus.png</file>
         <file alias="network-dark">res/icons/network-dark.png</file>
         <file alias="node-0-connections">res/icons/node-0-connections.png</file>
         <file alias="node-1-connection">res/icons/node-1-connection.png</file>
@@ -71,11 +66,8 @@
         <file alias="network-light">res/icons/network-light.png</file>
         <file alias="plus">res/icons/plus.png</file>
         <file alias="plus-filled">res/icons/plus-filled.png</file>
-        <file alias="refresh">res/icons/refresh.png</file>
         <file alias="qr-code">res/icons/qr-code.png</file>
-        <file alias="pending">res/icons/pending.png</file>
         <file alias="search">res/icons/search.png</file>
-        <file alias="share">res/icons/share.png</file>
         <file alias="shutdown">res/icons/shutdown.png</file>
         <file alias="storage-dark">res/icons/storage-dark.png</file>
         <file alias="storage-light">res/icons/storage-light.png</file>
