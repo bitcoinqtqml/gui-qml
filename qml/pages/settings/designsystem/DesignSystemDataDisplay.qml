@@ -309,4 +309,54 @@ DesignSystemSection {
             }
         }
     }
+
+    DesignSystemSpecimen {
+        objectName: "designSystemNetworkTrafficGraph"
+        Layout.fillWidth: true
+        name: "NetworkTrafficGraph"
+        note: "Live-rate line graph used for network traffic history."
+
+        DesignSystemState {
+            width: parent.width
+            label: "received series"
+            NetworkTrafficGraph {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 180
+                maxRateBps: 10000
+                maxSamples: 10
+                maxValue: 10000
+                valueList: [1500, 3200, 2400, 5800, 4100, 2000, 4500, 3000, 7500, 5000]
+            }
+        }
+    }
+
+    DesignSystemSpecimen {
+        objectName: "designSystemTransactionFlow"
+        shows: ["TransactionFlowRibbon"]
+        Layout.fillWidth: true
+        name: "TransactionFlow"
+        note: "Input-to-output ribbon diagram built from transaction flow data."
+
+        DesignSystemState {
+            width: parent.width
+            label: "wallet input to recipient and fee"
+            TransactionFlow {
+                Layout.fillWidth: true
+                interactive: false
+                flow: ({
+                    complete: true,
+                    feeKnown: true,
+                    feeSat: 1410,
+                    inputCount: 1,
+                    outputCount: 1,
+                    inputs: [
+                        { id: "input:0", index: 0, kind: "input", ownership: "wallet", address: root.exampleAddress, amountKnown: true, amountSat: 250000, label: "", paymentRequests: [] }
+                    ],
+                    outputs: [
+                        { id: "output:0", index: 0, kind: "output", ownership: "external", address: root.exampleAddress, amountKnown: true, amountSat: 248590, label: "", paymentRequests: [] }
+                    ]
+                })
+            }
+        }
+    }
 }

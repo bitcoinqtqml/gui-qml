@@ -1012,6 +1012,10 @@ class MockPaymentRequest : public QObject
     Q_PROPERTY(bool isEditing MEMBER m_is_editing NOTIFY isEditingChanged)
 
 public:
+    MockPaymentRequest()
+    {
+        QQmlEngine::setObjectOwnership(&m_amount, QQmlEngine::CppOwnership);
+    }
     bool m_payment_received{false};
     qint64 m_received_amount{0};
     QString m_id;
@@ -1159,6 +1163,8 @@ class MockSendRecipient : public QObject
 public:
     MockSendRecipient()
     {
+        QQmlEngine::setObjectOwnership(&m_address, QQmlEngine::CppOwnership);
+        QQmlEngine::setObjectOwnership(&m_amount, QQmlEngine::CppOwnership);
         m_address.setAddress(QStringLiteral("bcrt1qsendtoaddress"));
     }
 
@@ -2886,6 +2892,9 @@ public:
         QQmlEngine::setObjectOwnership(&m_payment, QQmlEngine::CppOwnership);
         QQmlEngine::setObjectOwnership(&m_receiving_address, QQmlEngine::CppOwnership);
         QQmlEngine::setObjectOwnership(&m_receive_address_model, QQmlEngine::CppOwnership);
+        QQmlEngine::setObjectOwnership(&m_receive_requests, QQmlEngine::CppOwnership);
+        QQmlEngine::setObjectOwnership(&m_detail_payment_request, QQmlEngine::CppOwnership);
+        QQmlEngine::setObjectOwnership(&m_address_list_model, QQmlEngine::CppOwnership);
         connect(&m_payment, &MockWalletPayment::draftSent, this, &MockWalletQmlModel::clearCompletedMockDraft);
         m_receive_address_model.setEnsureCallback([this](bool next, const QString& type, bool persist_preferred_type) {
             return ensureReceivingAddressInternal(next, type, persist_preferred_type);
@@ -3681,6 +3690,9 @@ class MockWalletQmlModelTransaction : public QObject
 public:
     MockWalletQmlModelTransaction()
     {
+        QQmlEngine::setObjectOwnership(&m_amount_amount, QQmlEngine::CppOwnership);
+        QQmlEngine::setObjectOwnership(&m_fee_amount, QQmlEngine::CppOwnership);
+        QQmlEngine::setObjectOwnership(&m_total_amount, QQmlEngine::CppOwnership);
         m_amount_amount.m_display = QStringLiteral("0.01000000");
         m_fee_amount.m_display = QStringLiteral("0.00001000");
         m_total_amount.m_display = QStringLiteral("0.01001000");
@@ -4709,6 +4721,7 @@ public:
 
     MockOptionsModel()
     {
+        QQmlEngine::setObjectOwnership(&m_core_settings, QQmlEngine::CppOwnership);
         connect(&m_core_settings, &MockCoreSettingsModel::changed, this, &MockOptionsModel::syncCoreSettingsFromDocument);
         m_core_settings.setListen(m_listen);
         m_core_settings.setNatpmp(m_natpmp);
@@ -7248,6 +7261,10 @@ class MockRpcConsoleModel : public QObject
     Q_PROPERTY(int clearCalls MEMBER m_clear_calls NOTIFY testStateChanged)
 
 public:
+    MockRpcConsoleModel()
+    {
+        QQmlEngine::setObjectOwnership(&m_output, QQmlEngine::CppOwnership);
+    }
     QStringList availableCommands() const
     {
         return {QStringLiteral("getblockcount"), QStringLiteral("getblockchaininfo"), QStringLiteral("help")};
@@ -7481,12 +7498,12 @@ class MockApplicationModels : public QObject
     Q_PROPERTY(MockPeerListModelProxy* peerListModelProxy READ peerListModelProxy CONSTANT)
     Q_PROPERTY(MockBanListModel* banListModel READ banListModel CONSTANT)
     Q_PROPERTY(MockDebugLogModel* debugLogModel READ debugLogModel CONSTANT)
-    Q_PROPERTY(QObject* rpcConsoleModel READ rpcConsoleModel CONSTANT)
+    Q_PROPERTY(MockRpcConsoleModel* rpcConsoleModel READ rpcConsoleModel CONSTANT)
     Q_PROPERTY(MockWalletManager* walletManager READ walletManager CONSTANT)
     Q_PROPERTY(MockWalletListModel* walletListModel READ walletListModel CONSTANT)
     Q_PROPERTY(MockExternalSignerModel* externalSignerModel READ externalSignerModel CONSTANT)
     Q_PROPERTY(MockDesktopWindowBehaviorModel* desktopWindowBehaviorModel READ desktopWindowBehaviorModel CONSTANT)
-    Q_PROPERTY(QObject* desktopTrayIconController READ desktopTrayIconController CONSTANT)
+    Q_PROPERTY(MockDesktopTrayIconController* desktopTrayIconController READ desktopTrayIconController CONSTANT)
     Q_PROPERTY(MockQuitHandler* quitHandler READ quitHandler CONSTANT)
     Q_PROPERTY(TestPaymentUriHandler* paymentUriHandler READ paymentUriHandler CONSTANT)
     Q_PROPERTY(MockOptionsModel* onboardingOptionsModel READ onboardingOptionsModel NOTIFY settingsModelsChanged)
@@ -7495,26 +7512,26 @@ class MockApplicationModels : public QObject
 public:
     explicit MockApplicationModels(QQmlEngine* engine) : QObject(engine), m_context(engine->rootContext()) {}
 
-    MockNodeModel* nodeModel() const { return m_context->contextProperty(QStringLiteral("nodeModel")).value<MockNodeModel*>(); }
-    MockChainModel* chainModel() const { return m_context->contextProperty(QStringLiteral("chainModel")).value<MockChainModel*>(); }
-    MockBlockClockModel* blockClockModel() const { return m_context->contextProperty(QStringLiteral("blockClockModel")).value<MockBlockClockModel*>(); }
-    MockOptionsModel* optionsModel() const { return m_preinit ? nullptr : m_context->contextProperty(QStringLiteral("optionsModel")).value<MockOptionsModel*>(); }
-    MockNetworkTrafficTower* networkTrafficTower() const { return m_context->contextProperty(QStringLiteral("networkTrafficTower")).value<MockNetworkTrafficTower*>(); }
-    MockNetworkStatusModel* networkStatusModel() const { return m_context->contextProperty(QStringLiteral("networkStatusModel")).value<MockNetworkStatusModel*>(); }
-    MockPeerTableModel* peerTableModel() const { return m_context->contextProperty(QStringLiteral("peerTableModel")).value<MockPeerTableModel*>(); }
-    MockPeerListModelProxy* peerListModelProxy() const { return m_context->contextProperty(QStringLiteral("peerListModelProxy")).value<MockPeerListModelProxy*>(); }
-    MockBanListModel* banListModel() const { return m_context->contextProperty(QStringLiteral("banListModel")).value<MockBanListModel*>(); }
-    MockDebugLogModel* debugLogModel() const { return m_context->contextProperty(QStringLiteral("debugLogModel")).value<MockDebugLogModel*>(); }
-    QObject* rpcConsoleModel() const { return m_context->contextProperty(QStringLiteral("rpcConsoleModel")).value<QObject*>(); }
-    MockWalletManager* walletManager() const { return m_context->contextProperty(QStringLiteral("walletManager")).value<MockWalletManager*>(); }
-    MockWalletListModel* walletListModel() const { return m_context->contextProperty(QStringLiteral("walletListModel")).value<MockWalletListModel*>(); }
-    MockExternalSignerModel* externalSignerModel() const { return m_context->contextProperty(QStringLiteral("externalSignerModel")).value<MockExternalSignerModel*>(); }
-    MockDesktopWindowBehaviorModel* desktopWindowBehaviorModel() const { return m_context->contextProperty(QStringLiteral("desktopWindowBehaviorModel")).value<MockDesktopWindowBehaviorModel*>(); }
-    QObject* desktopTrayIconController() const { return m_context->contextProperty(QStringLiteral("desktopTrayIconController")).value<QObject*>(); }
-    MockQuitHandler* quitHandler() const { return m_context->contextProperty(QStringLiteral("quitHandler")).value<MockQuitHandler*>(); }
-    TestPaymentUriHandler* paymentUriHandler() const { return m_context->contextProperty(QStringLiteral("paymentUriHandler")).value<TestPaymentUriHandler*>(); }
-    MockOptionsModel* onboardingOptionsModel() const { return !m_preinit ? nullptr : m_context->contextProperty(QStringLiteral("optionsModel")).value<MockOptionsModel*>(); }
-    QString startupError() const { return m_context->contextProperty(QStringLiteral("message")).toString(); }
+    MockNodeModel* nodeModel() const { return m_context ? m_context->contextProperty(QStringLiteral("nodeModel")).value<MockNodeModel*>() : nullptr; }
+    MockChainModel* chainModel() const { return m_context ? m_context->contextProperty(QStringLiteral("chainModel")).value<MockChainModel*>() : nullptr; }
+    MockBlockClockModel* blockClockModel() const { return m_context ? m_context->contextProperty(QStringLiteral("blockClockModel")).value<MockBlockClockModel*>() : nullptr; }
+    MockOptionsModel* optionsModel() const { return (!m_preinit && m_context) ? m_context->contextProperty(QStringLiteral("optionsModel")).value<MockOptionsModel*>() : nullptr; }
+    MockNetworkTrafficTower* networkTrafficTower() const { return m_context ? m_context->contextProperty(QStringLiteral("networkTrafficTower")).value<MockNetworkTrafficTower*>() : nullptr; }
+    MockNetworkStatusModel* networkStatusModel() const { return m_context ? m_context->contextProperty(QStringLiteral("networkStatusModel")).value<MockNetworkStatusModel*>() : nullptr; }
+    MockPeerTableModel* peerTableModel() const { return m_context ? m_context->contextProperty(QStringLiteral("peerTableModel")).value<MockPeerTableModel*>() : nullptr; }
+    MockPeerListModelProxy* peerListModelProxy() const { return m_context ? m_context->contextProperty(QStringLiteral("peerListModelProxy")).value<MockPeerListModelProxy*>() : nullptr; }
+    MockBanListModel* banListModel() const { return m_context ? m_context->contextProperty(QStringLiteral("banListModel")).value<MockBanListModel*>() : nullptr; }
+    MockDebugLogModel* debugLogModel() const { return m_context ? m_context->contextProperty(QStringLiteral("debugLogModel")).value<MockDebugLogModel*>() : nullptr; }
+    MockRpcConsoleModel* rpcConsoleModel() const { return m_context ? m_context->contextProperty(QStringLiteral("rpcConsoleModel")).value<MockRpcConsoleModel*>() : nullptr; }
+    MockWalletManager* walletManager() const { return m_context ? m_context->contextProperty(QStringLiteral("walletManager")).value<MockWalletManager*>() : nullptr; }
+    MockWalletListModel* walletListModel() const { return m_context ? m_context->contextProperty(QStringLiteral("walletListModel")).value<MockWalletListModel*>() : nullptr; }
+    MockExternalSignerModel* externalSignerModel() const { return m_context ? m_context->contextProperty(QStringLiteral("externalSignerModel")).value<MockExternalSignerModel*>() : nullptr; }
+    MockDesktopWindowBehaviorModel* desktopWindowBehaviorModel() const { return m_context ? m_context->contextProperty(QStringLiteral("desktopWindowBehaviorModel")).value<MockDesktopWindowBehaviorModel*>() : nullptr; }
+    MockDesktopTrayIconController* desktopTrayIconController() const { return m_context ? m_context->contextProperty(QStringLiteral("desktopTrayIconController")).value<MockDesktopTrayIconController*>() : nullptr; }
+    MockQuitHandler* quitHandler() const { return m_context ? m_context->contextProperty(QStringLiteral("quitHandler")).value<MockQuitHandler*>() : nullptr; }
+    TestPaymentUriHandler* paymentUriHandler() const { return m_context ? m_context->contextProperty(QStringLiteral("paymentUriHandler")).value<TestPaymentUriHandler*>() : nullptr; }
+    MockOptionsModel* onboardingOptionsModel() const { return (m_preinit && m_context) ? m_context->contextProperty(QStringLiteral("optionsModel")).value<MockOptionsModel*>() : nullptr; }
+    QString startupError() const { return m_context ? m_context->contextProperty(QStringLiteral("message")).toString() : QString{}; }
 
     Q_INVOKABLE void setPreInitForTest(bool preinit)
     {
@@ -7528,7 +7545,7 @@ Q_SIGNALS:
 
 private:
     bool m_preinit{false};
-    QQmlContext* m_context;
+    QPointer<QQmlContext> m_context;
 };
 
 class QmlTestEnvironment : public QObject
@@ -7748,6 +7765,13 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
             "DebugLogModel",
             "Test stub type"
         );
+        qmlRegisterUncreatableType<MockRpcConsoleModel>(
+            "org.bitcoincore.qt",
+            1,
+            0,
+            "RpcConsoleModel",
+            "Test stub type"
+        );
         qmlRegisterType<MockFileDialog>("org.bitcoincore.qt", 1, 0, "AppFileDialog");
         qmlRegisterType<IntegerInputValidator>("org.bitcoincore.qt", 1, 0, "IntegerInputValidator");
         qmlRegisterType<BlockClockDial>("org.bitcoincore.qt", 1, 0, "BlockClockDial");
@@ -7772,8 +7796,28 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
 
-    void qmlEngineAvailable(QQmlEngine* engine)
-    {
+    void qmlEngineAvailable(QQmlEngine* engine);
+
+private:
+    QTemporaryDir m_settings;
+    bool m_had_warnings{false};
+};
+
+class QmlTestSetupProxy : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool supportsApplicationFonts READ supportsApplicationFonts CONSTANT)
+public:
+    QmlTestSetupProxy(QmlTestsSetup* setup, QObject* parent) : QObject(parent), m_setup(setup) {}
+    bool supportsApplicationFonts() const { return m_setup ? m_setup->supportsApplicationFonts() : false; }
+    Q_INVOKABLE void processDeferredDeletes() { if (m_setup) m_setup->processDeferredDeletes(); }
+    Q_INVOKABLE int incubatingObjectCount(QObject* object) const { return m_setup ? m_setup->incubatingObjectCount(object) : 0; }
+private:
+    QPointer<QmlTestsSetup> m_setup;
+};
+
+void QmlTestsSetup::qmlEngineAvailable(QQmlEngine* engine)
+{
         // Keep the component warning policy disabled on Qt 6.2.
 #if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
         // Observe QML engine warnings across loading, execution, and teardown
@@ -7785,7 +7829,9 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
             }
         });
 #endif
-        engine->rootContext()->setContextProperty(QStringLiteral("testSetup"), this);
+        auto* setup_proxy = new QmlTestSetupProxy(this, engine);
+        QQmlEngine::setObjectOwnership(setup_proxy, QQmlEngine::CppOwnership);
+        engine->rootContext()->setContextProperty(QStringLiteral("testSetup"), setup_proxy);
         engine->addImageProvider(QStringLiteral("images"), new TestIconProvider);
         engine->addImageProvider(QStringLiteral("qr"), new QRImageProvider);
         engine->addImportPath(QStringLiteral(BITCOINQML_QML_TEST_MOCKS_DIR));
@@ -7829,12 +7875,7 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
         engine->rootContext()->setContextProperty(QStringLiteral("testDebugLogModel"), &env->debug_log_model);
         engine->rootContext()->setContextProperty(QStringLiteral("testLocale"), &env->test_locale);
         engine->addImportPath(QStringLiteral(BITCOINQML_QML_SOURCE_DIR));
-    }
-
-private:
-    QTemporaryDir m_settings;
-    bool m_had_warnings{false};
-};
+}
 
 int main(int argc, char* argv[])
 {

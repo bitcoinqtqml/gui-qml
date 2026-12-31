@@ -63,9 +63,11 @@ TestCase {
         "designSystemSkeleton", "designSystemSpinningIndicator",
         "designSystemContextMenu",
         "designSystemAlertPopup", "designSystemDialogPopup", "designSystemPaymentRequestReviewPopup",
+        "designSystemWalletPassphrasePopup", "designSystemWalletMigrationPopup",
         "designSystemBitcoinAmountDisplayLabel", "designSystemAddressLabel", "designSystemDescriptorText",
         "designSystemSelectableText",
-        "designSystemQRImage"
+        "designSystemQRImage",
+        "designSystemNetworkTrafficGraph", "designSystemTransactionFlow"
     ]
 
     // Shared types without a showcase entry, and why. Everything else in
@@ -79,20 +81,19 @@ TestCase {
                 "DesktopMenuActions", "DesktopNativeMenuBar"],
             "base type or part of a shown control": ["BitcoinAmountDigit", "BitcoinAmountDigitBase",
                 "BitcoinAmountDisplayLabelBase", "LabeledField", "FieldBorderRings", "SurfaceGradientBorder",
-                "TransactionFlowRibbon", "BitcoinAmountColumn", "BitcoinAmountUnitGlyph",
-                "NodeInformationRow", "NodeWarningRow"],
+                "BitcoinAmountColumn", "BitcoinAmountUnitGlyph"],
             "acts for real (opens the browser)": ["ExternalPopup"],
             "feature-specific menu": ["TransactionActionsMenu", "PaymentRequestActionsMenu", "PeerActionsMenu",
                 "SendCreateOptionsPopup"],
             "page-level container": ["PageStack", "SettingsPage", "SettingsPageContainer", "SettingsSidebar",
                 "SettingsView", "OnboardingView", "OnboardingFooter", "OnboardingNavigationBar", "DeveloperOptions",
-                "StorageLocations", "StorageOptions", "TransactionDetailsSection"],
-            "needs a live wallet or node model": ["BlockClock", "MiniBlockClock", "CoinsList", "NetworkTrafficGraph",
+                "StorageLocations", "StorageOptions", "TransactionDetailsSection", "OnboardingSettingsPopup"],
+            "needs a live wallet or node model": ["BlockClock", "MiniBlockClock", "CoinsList",
                 "NodeStatusActions", "PaymentRequestCard", "PaymentRequestModal", "PaymentRequestDeleteConfirmation",
                 "SendCoinSelection", "SendFeeSelection", "SendRecipientEditor", "ExternalSignerPathSection", "ExternalSignerReviewActions",
-                "TransactionFlow", "WalletCreationModal", "WalletMigrationPopup", "WalletPassphrasePopup",
-                "BannedPeersPopup", "NodeFatalErrorPopup", "NodeInformationPopup", "NodeRuntimeDialog",
-                "NodeWarningsPopup", "OnboardingSettingsPopup", "SendRecipientCard"]
+                "WalletCreationModal",
+                "BannedPeersPopup", "NodeFatalErrorPopup", "NodeInformationPopup", "NodeInformationRow",
+                "NodeRuntimeDialog", "NodeWarningsPopup", "NodeWarningRow", "SendRecipientCard"]
         }
         const exemptions = {}
         for (const reason in reasons) {
@@ -494,7 +495,9 @@ TestCase {
             ["designSystemFeatureModalButton", "designSystemFeatureModal"],
             ["designSystemSheetButton", "designSystemSheet"],
             ["designSystemPaymentRequestReviewButton", "designSystemPaymentRequestReview"],
-            ["designSystemLongPaymentRequestReviewButton", "designSystemLongPaymentRequestReview"]
+            ["designSystemLongPaymentRequestReviewButton", "designSystemLongPaymentRequestReview"],
+            ["designSystemWalletPassphraseButton", "designSystemWalletPassphraseModal"],
+            ["designSystemWalletMigrationButton", "designSystemWalletMigrationModal"]
         ]
         for (const [buttonName, alertName] of alerts) {
             const alert = findChild(page, alertName)
