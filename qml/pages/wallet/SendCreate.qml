@@ -586,12 +586,16 @@ PageStack {
                     SendTransactionReview {
                         wallet: transactionReviewPopup.reviewWallet
                         onBack: transactionReviewPopup.close()
+                        onEdited: {
+                            root.clearSendFormPresentation()
+                            transactionReviewPopup.close()
+                        }
                         onTransactionSent: (txid) => {
                             transactionReviewPopup.sent = true
                             reviewStack.push(sendCompletePage, {
                                 "txid": txid,
-                                "targetBlocks": !transactionReviewPopup.importedReview && wallet && !wallet.customFeeEnabled
-                                    ? wallet.payment.currentTransaction.reviewTargetBlocks : 0
+                                "targetBlocks": wallet && wallet.payment.currentTransaction
+                                    ? wallet.payment.currentTransaction.completionTargetBlocks : 0
                             })
                         }
                     }

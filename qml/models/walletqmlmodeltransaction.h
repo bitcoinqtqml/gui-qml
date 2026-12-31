@@ -33,6 +33,7 @@ class WalletQmlModelTransaction : public QObject
     Q_PROPERTY(QVariantList walletOwnedOutputs READ walletOwnedOutputs NOTIFY reviewedRecipientsChanged)
     Q_PROPERTY(QVariantList dataOutputs READ dataOutputs NOTIFY reviewedRecipientsChanged)
     Q_PROPERTY(int reviewTargetBlocks READ reviewTargetBlocks CONSTANT)
+    Q_PROPERTY(int completionTargetBlocks READ completionTargetBlocks CONSTANT)
     Q_PROPERTY(QString reviewFeeRate READ reviewFeeRate CONSTANT)
 public:
     struct ReviewedRecipient {
@@ -61,6 +62,7 @@ public:
     QVariantList dataOutputs() const;
     bool isReviewedRecipient(const QString& address) const;
     int reviewTargetBlocks() const { return m_review_target_blocks; }
+    int completionTargetBlocks() const { return m_completion_target_blocks; }
     QString reviewFeeRate() const { return m_review_fee_rate; }
     const QMap<QString, QString>& recipientLabels() const { return m_recipient_labels; }
 
@@ -78,7 +80,7 @@ public:
     bool captureReviewedRecipients(const std::vector<ReviewedRecipient>& recipients);
     bool setWalletOwnedOutputs(std::vector<ReviewedRecipient> outputs);
     bool setDataOutputs(std::vector<ReviewedRecipient> outputs);
-    void setReviewFeeDetails(int target_blocks, const QString& fee_rate);
+    void setReviewFeeDetails(int target_blocks, const QString& fee_rate, int completion_target_blocks = 0);
 
     void reassignAmounts(int nChangePosRet); // synchronize review totals with the transaction outputs
 
@@ -101,6 +103,7 @@ private:
     std::vector<ReviewedRecipient> m_wallet_owned_outputs;
     std::vector<ReviewedRecipient> m_data_outputs;
     int m_review_target_blocks{0};
+    int m_completion_target_blocks{0};
     QString m_review_fee_rate;
     CAmount m_amount;
     CAmount m_fee{0};

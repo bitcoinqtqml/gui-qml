@@ -533,9 +533,11 @@ WalletQmlModel::WalletQmlModel(std::shared_ptr<WalletSession> session, WalletPre
     m_payment = new WalletPayment(m_session, m_node_session, this);
     connect(m_payment, &WalletPayment::draftPrepared, this, &WalletQmlModel::applyPreparedPayment);
     connect(m_payment, &WalletPayment::draftSent, this, &WalletQmlModel::clearSentDraft);
+    connect(m_payment, &WalletPayment::editDraftReady, this, &WalletQmlModel::applyEditablePsbtDraft);
     connect(m_payment, &WalletPayment::securityStateChanged, this, &WalletQmlModel::refreshSecurityState);
     connect(m_send_recipients, &SendRecipientsListModel::listCleared, this, [this] {
         if (m_payment) m_payment->clearSavedPsbtDraft();
+        resetDraftFeeOverrides();
     });
     initializeFeeEstimator();
     if (m_session) {
@@ -2251,6 +2253,7 @@ void WalletQmlModel::requestFeeEstimatesNow()
         QHash<unsigned int, SendFeePreview> estimates;
         QSet<unsigned int> unavailable_targets;
         std::optional<SendFeePreview> custom_estimate;
+        unsigned int default_target{wallet::DEFAULT_TX_CONFIRM_TARGET};
         CAmount balance{0};
         CAmount available_balance{0};
         std::optional<CAmount> selected_available_balance;
@@ -2274,7 +2277,22 @@ void WalletQmlModel::requestFeeEstimatesNow()
             out.selected_available_balance = wallet.getAvailableBalance(effective_coin_control);
         }
 
-        for (const unsigned int target : STANDARD_FEE_TARGETS) {
+        const unsigned int raw_default_target = wallet.getConfirmTarget();
+        const unsigned int default_target = raw_default_target > 0
+            ? raw_default_target
+            : wallet::DEFAULT_TX_CONFIRM_TARGET;
+        out.default_target = default_target;
+
+        std::vector<unsigned int> preview_targets(STANDARD_FEE_TARGETS.begin(), STANDARD_FEE_TARGETS.end());
+        if (std::find(preview_targets.begin(), preview_targets.end(), default_target) == preview_targets.end()) {
+            preview_targets.push_back(default_target);
+        }
+        if (!custom_fee_enabled && base_coin_control.m_confirm_target.has_value()
+            && std::find(preview_targets.begin(), preview_targets.end(), *base_coin_control.m_confirm_target) == preview_targets.end()) {
+            preview_targets.push_back(*base_coin_control.m_confirm_target);
+        }
+
+        for (const unsigned int target : preview_targets) {
             if (cancelled.load(std::memory_order_acquire)) break;
             const wallet::CCoinControl target_coin_control{NetworkTargetCoinControl(wallet, effective_coin_control, target)};
             if (NetworkFeeEstimateUnavailable(wallet, target_coin_control)) {
@@ -2315,7 +2333,7 @@ void WalletQmlModel::requestFeeEstimatesNow()
                 m_cached_available_balance = result.available_balance;
             }
         }
-        applyFeeEstimates(result.estimates, result.unavailable_targets, result.custom_estimate, request_id);
+        applyFeeEstimates(result.estimates, result.unavailable_targets, result.custom_estimate, result.default_target, request_id);
         if (balances_changed) {
             Q_EMIT balanceChanged();
         }
@@ -2323,18 +2341,23 @@ void WalletQmlModel::requestFeeEstimatesNow()
             Q_EMIT sendAmountExhaustsBalanceChanged();
         }
     }, [this, request_id](std::exception_ptr) {
-        applyFeeEstimates({}, {}, {}, request_id);
+        applyFeeEstimates({}, {}, {}, m_default_fee_target, request_id);
     });
 }
 
 void WalletQmlModel::applyFeeEstimates(const QHash<unsigned int, SendFeePreview>& estimates,
                                        const QSet<unsigned int>& unavailable_targets,
                                        const std::optional<SendFeePreview>& custom_estimate,
+                                       const unsigned int default_target,
                                        const quint64 request_id)
 {
     if (request_id != m_fee_estimate_request_id) {
         return;
     }
+
+    const unsigned int previous_target = feeTargetBlocks();
+    m_default_fee_target = default_target;
+    const bool target_changed = (feeTargetBlocks() != previous_target);
 
     bool estimates_changed{m_fee_estimates != estimates || m_unavailable_fee_targets != unavailable_targets};
     m_unavailable_fee_targets = unavailable_targets;
@@ -2345,8 +2368,11 @@ void WalletQmlModel::applyFeeEstimates(const QHash<unsigned int, SendFeePreview>
     if (custom_estimate_changed) {
         m_custom_fee_estimate = custom_estimate;
     }
+    if (target_changed) {
+        Q_EMIT feeTargetBlocksChanged();
+    }
     updateMaximumAmount();
-    if (estimates_changed || custom_estimate_changed) {
+    if (estimates_changed || custom_estimate_changed || target_changed) {
         notifyFeePreviewChanged();
     }
 
@@ -2389,7 +2415,8 @@ PaymentDraft WalletQmlModel::currentDraft() const
     if (m_custom_fee_enabled) {
         draft.custom_fee_rate = m_custom_fee_rate;
     } else {
-        draft.target_blocks = feeTargetBlocks();
+        // 0 means no explicit target override (use Core's wallet default).
+        draft.target_blocks = m_coin_control.m_confirm_target.value_or(0);
     }
     return draft;
 }
@@ -2431,9 +2458,7 @@ WalletPayment::Request WalletQmlModel::paymentRequest() const
         coin_control.fOverrideFeeRate = true;
     } else {
         coin_control.m_feerate.reset();
-        if (!coin_control.m_confirm_target.has_value()) {
-            coin_control.m_confirm_target = DEFAULT_STANDARD_FEE_TARGET;
-        }
+        coin_control.fOverrideFeeRate = false;
     }
 
     request.valid = true;
@@ -2479,6 +2504,112 @@ void WalletQmlModel::clearSentDraft(const PaymentDraft& sent)
     // The user may have started another payment since.
     if (currentDraft() != sent) return;
     m_send_recipients->clear();
+}
+
+bool WalletQmlModel::hasSendDraft() const
+{
+    if (m_maximum_recipient != nullptr || m_coin_control.HasSelected()) {
+        return true;
+    }
+    if (!m_send_recipients) {
+        return false;
+    }
+    if (m_send_recipients->count() > 1) {
+        return true;
+    }
+    for (const auto* recipient : m_send_recipients->recipients()) {
+        if (!recipient) continue;
+        if (!recipient->address()->address().trimmed().isEmpty()
+            || !recipient->label().trimmed().isEmpty()
+            || !recipient->message().trimmed().isEmpty()
+            || recipient->amount()->satoshi() > 0
+            || recipient->hasPaymentRequest()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool WalletQmlModel::editCurrentPsbtReplacesDraft() const
+{
+    if (!hasSendDraft()) {
+        return false;
+    }
+    if (!m_payment || !m_payment->currentTransactionCanEdit() || !m_payment->editablePsbtDraft() || !m_send_recipients) {
+        return false;
+    }
+    // PaymentDraft does not store recipient message notes, which replaceDraft() clears.
+    for (const auto* recipient : m_send_recipients->recipients()) {
+        if (recipient && !recipient->message().trimmed().isEmpty()) {
+            return true;
+        }
+    }
+
+    PaymentDraft replacement = *m_payment->editablePsbtDraft();
+    if (replacement.maximum_index >= 0
+        && static_cast<size_t>(replacement.maximum_index) < replacement.recipients.size()) {
+        replacement.recipients[replacement.maximum_index].amount = 0;
+    }
+    return currentDraft() != replacement;
+}
+
+bool WalletQmlModel::editCurrentPsbt()
+{
+    return m_payment && m_payment->requestEdit();
+}
+
+void WalletQmlModel::applyEditablePsbtDraft(const PaymentDraft& draft)
+{
+    if (!m_payment || !m_send_recipients) return;
+    ++m_custom_fee_lookup_id;
+    const unsigned int previous_target = feeTargetBlocks();
+    m_coin_control.m_confirm_target.reset();
+    if (feeTargetBlocks() != previous_target) {
+        Q_EMIT feeTargetBlocksChanged();
+    }
+    setMaximumRecipient(nullptr);
+    m_send_recipients->replaceDraft(draft.recipients);
+    setSelectedCoins(draft.selected_coins);
+    setCustomFeeEnabled(true);
+    setCustomFeeRate(draft.custom_fee_rate);
+    if (draft.maximum_index >= 0 && draft.maximum_index < m_send_recipients->count()) {
+        setMaximumRecipient(m_send_recipients->recipients().at(draft.maximum_index));
+    }
+    m_payment->completeEditCurrentPsbt();
+}
+
+void WalletQmlModel::resetDraftFeeOverrides()
+{
+    ++m_custom_fee_lookup_id;
+    const bool custom_enabled_changed = m_custom_fee_enabled;
+    const bool was_valid = customFeeRateValid();
+    const bool custom_rate_changed = !m_custom_fee_rate.isEmpty();
+    const unsigned int previous_target = feeTargetBlocks();
+    const bool had_target_override = m_coin_control.m_confirm_target.has_value();
+
+    m_custom_fee_enabled = false;
+    m_custom_fee_rate.clear();
+    m_custom_fee_rate_auto_suggested = false;
+    m_custom_fee_estimate.reset();
+    m_coin_control.m_confirm_target.reset();
+
+    const bool target_changed = (feeTargetBlocks() != previous_target);
+    if (custom_enabled_changed) {
+        Q_EMIT customFeeEnabledChanged();
+    }
+    if (custom_rate_changed) {
+        Q_EMIT customFeeRateChanged();
+        if (was_valid != customFeeRateValid()) {
+            Q_EMIT customFeeRateValidChanged();
+        }
+    }
+    if (target_changed) {
+        Q_EMIT feeTargetBlocksChanged();
+    }
+    if (custom_enabled_changed || custom_rate_changed || target_changed || had_target_override) {
+        notifyFeePreviewChanged();
+        scheduleFeeEstimates();
+    }
 }
 
 QStringList WalletQmlModel::pendingRebroadcastTxids() const
@@ -2666,22 +2797,34 @@ void WalletQmlModel::setSelectedCoins(const std::vector<COutPoint>& outputs)
 
 unsigned int WalletQmlModel::feeTargetBlocks() const
 {
-    return m_coin_control.m_confirm_target.value_or(DEFAULT_STANDARD_FEE_TARGET);
+    return m_coin_control.m_confirm_target.value_or(m_default_fee_target);
 }
 
 void WalletQmlModel::setFeeTargetBlocks(unsigned int target_blocks)
 {
+    if (!m_custom_fee_enabled) {
+        ++m_custom_fee_lookup_id;
+    }
+    const unsigned int previous_target = feeTargetBlocks();
     if (m_coin_control.m_confirm_target != target_blocks) {
         m_coin_control.m_confirm_target = target_blocks;
+        const bool missing_preview = !m_custom_fee_enabled && !m_fee_estimates.contains(target_blocks);
         updateMaximumAmount();
-        Q_EMIT feeTargetBlocksChanged();
+        if (feeTargetBlocks() != previous_target) {
+            Q_EMIT feeTargetBlocksChanged();
+        }
         notifyFeePreviewChanged();
-        if (m_unavailable_fee_targets.contains(target_blocks)) scheduleFeeEstimates();
+        if (m_unavailable_fee_targets.contains(target_blocks) || missing_preview) {
+            scheduleFeeEstimates();
+        }
     }
 }
 
 void WalletQmlModel::setCustomFeeEnabled(const bool enabled)
 {
+    if (!enabled) {
+        ++m_custom_fee_lookup_id;
+    }
     if (m_custom_fee_enabled != enabled) {
         m_custom_fee_enabled = enabled;
         Q_EMIT customFeeEnabledChanged();

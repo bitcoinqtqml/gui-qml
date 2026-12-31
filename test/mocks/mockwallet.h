@@ -160,6 +160,7 @@ public:
     std::function<CAmount(unsigned int)> get_required_fee_fn;
     std::function<CAmount(const wallet::CCoinControl&)> get_minimum_fee_fn;
     std::function<FeeReason(const wallet::CCoinControl&)> get_fee_reason_fn;
+    std::function<unsigned int()> get_confirm_target_fn;
     std::function<CoinsList()> list_coins_fn;
     std::function<OutputType()> get_default_address_type_fn;
     std::function<std::unique_ptr<interfaces::Handler>(UnloadFn)> handle_unload_fn;
@@ -182,6 +183,7 @@ public:
         CallCounter getBalance{"getBalance"};
         CallCounter getAvailableBalance{"getAvailableBalance"};
         CallCounter getRequiredFee{"getRequiredFee"};
+        CallCounter getConfirmTarget{"getConfirmTarget"};
         CallCounter listCoins{"listCoins"};
         CallCounter getDefaultAddressType{"getDefaultAddressType"};
         CallCounter handleTransactionChanged{"handleTransactionChanged"};
@@ -272,6 +274,12 @@ public:
     {
         if (reason && get_fee_reason_fn) *reason = get_fee_reason_fn(control);
         return get_minimum_fee_fn ? get_minimum_fee_fn(control) : 0;
+    }
+
+    unsigned int getConfirmTarget() override
+    {
+        ++calls.getConfirmTarget;
+        return get_confirm_target_fn ? get_confirm_target_fn() : StubWallet::getConfirmTarget();
     }
 
     CoinsList listCoins() override

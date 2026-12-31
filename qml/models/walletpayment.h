@@ -55,6 +55,7 @@ public:
         PreparingWithPassphrase,
         ImportingPsbt,
         ApprovingExternalSigner,
+        EditingPsbt,
         Sending,
         SendingWithPassphrase,
         Broadcasting,
@@ -83,6 +84,7 @@ private:
     Q_PROPERTY(bool transactionNeedsUnlock READ transactionNeedsUnlock NOTIFY transactionNeedsUnlockChanged)
     Q_PROPERTY(bool currentTransactionCanSend READ currentTransactionCanSend NOTIFY currentTransactionChanged)
     Q_PROPERTY(bool currentTransactionCanBroadcast READ currentTransactionCanBroadcast NOTIFY currentTransactionChanged)
+    Q_PROPERTY(bool currentTransactionCanEdit READ currentTransactionCanEdit NOTIFY currentTransactionChanged)
     Q_PROPERTY(QString currentTransactionReviewMessage READ currentTransactionReviewMessage NOTIFY currentTransactionChanged)
     Q_PROPERTY(PsbtQmlModel* importedPsbt READ importedPsbt CONSTANT)
 
@@ -149,6 +151,10 @@ public:
     bool transactionNeedsUnlock() const { return m_transaction_needs_unlock; }
     bool currentTransactionCanSend() const { return m_current_transaction && m_current_transaction_can_send; }
     bool currentTransactionCanBroadcast() const { return m_current_transaction && m_broadcast_tx; }
+    bool currentTransactionCanEdit() const;
+    const std::optional<PaymentDraft>& editablePsbtDraft() const { return m_editable_psbt_draft; }
+    bool requestEdit();
+    void completeEditCurrentPsbt();
     QString currentTransactionReviewMessage() const { return m_current_transaction_review_message; }
 
 Q_SIGNALS:
@@ -169,6 +175,10 @@ Q_SIGNALS:
     void draftPrepared(const WalletPayment::PreparedPayment& prepared);
     //! Emitted on the GUI thread when an ordinary Send transaction succeeds.
     void draftSent(const PaymentDraft& draft);
+    //! Emitted on the GUI thread when an eligible imported PSBT passed input revalidation for editing.
+    void editDraftReady(const PaymentDraft& draft);
+    //! Emitted on the GUI thread when an Edit request completes or fails.
+    void editPsbtFinished(bool success, const QString& error);
     //! Emitted when a wallet unlock/relock operation may have changed lock state.
     void securityStateChanged();
 
@@ -219,6 +229,8 @@ private:
         std::set<Txid> unsigned_txids;
     };
     std::optional<SavedPsbtDraft> m_saved_psbt_draft;
+    //! Conservative editable draft extracted from an eligible imported PSBT.
+    std::optional<PaymentDraft> m_editable_psbt_draft;
 };
 
 #endif // BITCOIN_QML_MODELS_WALLETPAYMENT_H

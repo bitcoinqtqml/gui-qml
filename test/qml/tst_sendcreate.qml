@@ -75,8 +75,14 @@ TestCase {
         testWalletModel.historyRecovery = ""
         testWalletModel.payment.currentTransactionCanSend = true
         testWalletModel.payment.currentTransactionCanBroadcast = false
+        testWalletModel.payment.currentTransactionCanEdit = false
         testWalletModel.payment.currentTransactionIsImportedPsbt = false
         testWalletModel.payment.currentTransactionReviewMessage = ""
+        testWalletModel.payment.transactionError = ""
+        testWalletModel.editCurrentPsbtReplacesDraftResult = true
+        testWalletModel.editCurrentPsbtCalls = 0
+        testWalletModel.editCurrentPsbtResult = true
+        testWalletModel.editCurrentPsbtError = ""
         testSendRecipient.address.setAddress("bcrt1qsendtoaddress")
         testSendRecipient.addressError = ""
         testSendRecipient.amount.display = "0.00000000"
@@ -97,6 +103,7 @@ TestCase {
         testWalletTransaction.walletOwnedOutputs = []
         testWalletTransaction.dataOutputs = []
         testWalletTransaction.reviewTargetBlocks = 6
+        testWalletTransaction.completionTargetBlocks = 6
         testWalletTransaction.reviewFeeRate = "2.5"
         optionsModel.displayUnit = BitcoinAmount.BTC
         testCoinsListModel.reset()
@@ -755,6 +762,7 @@ TestCase {
         testWalletModel.payment.currentTransactionCanSend = false
         testWalletModel.payment.currentTransactionCanBroadcast = true
         testWalletModel.payment.currentTransactionIsImportedPsbt = true
+        testWalletTransaction.completionTargetBlocks = 0
         reviewPopup.reviewWallet = testWalletModel
         reviewPopup.importedReview = true
         reviewPopup.open()
@@ -963,8 +971,13 @@ TestCase {
         page.width = testCase.width
         page.height = testCase.height
         page.visible = true
-        testWalletModel.customFeeEnabled = true
-        testWalletModel.customFeeRate = "4.2"
+        // Even after draftSent resets customFeeEnabled on the form (or a newer
+        // preset draft exists), a custom-fee payment's completion screen uses
+        // the sent transaction's own completionTargetBlocks (0).
+        testWalletModel.customFeeEnabled = false
+        testWalletModel.customFeeRate = ""
+        testWalletTransaction.reviewTargetBlocks = 6
+        testWalletTransaction.completionTargetBlocks = 0
         page.openTransactionReview()
         const popup = findChild(page, "transactionReviewPopup")
         const reviewStack = findChild(popup, "sendTransactionReviewStack")
@@ -976,6 +989,23 @@ TestCase {
         compare(completePage.targetBlocks, 0)
         compare(completePage.descriptionText,
                 "Your transaction was broadcast. Confirmation depends on its fee rate.")
+        popup.close()
+        tryCompare(popup, "visible", false)
+
+        // Conversely, sending a preset payment while a newer draft uses custom
+        // fees keeps the sent payment's preset confirmation target.
+        testWalletModel.customFeeEnabled = true
+        testWalletModel.customFeeRate = "1"
+        testWalletTransaction.reviewTargetBlocks = 10
+        testWalletTransaction.completionTargetBlocks = 10
+        page.openTransactionReview()
+        tryCompare(popup, "opened", true)
+        findChild(popup.contentItem, "sendTransactionReviewSendButton").clicked()
+        tryCompare(reviewStack, "depth", 2)
+        const presetCompletePage = findChild(reviewStack, "sendCompletePage")
+        verify(presetCompletePage !== null)
+        compare(presetCompletePage.targetBlocks, 10)
+        verify(presetCompletePage.descriptionText.indexOf("10") >= 0)
         popup.close()
     }
 
@@ -3118,5 +3148,179 @@ TestCase {
         compare(findChild(scriptPopup.contentItem, "sendTransactionReviewScriptText").text, zeroOpReturn)
         findChild(scriptPopup.contentItem, "sendTransactionReviewScriptCloseButton").clicked()
         tryCompare(scriptPopup, "opened", false)
+    }
+
+    function test_edit_button_visibility_and_busy_gating() {
+        const page = makeVisibleSendPage()
+        const popup = findChild(page, "transactionReviewPopup")
+        verify(popup !== null)
+        testWalletModel.payment.currentTransactionIsImportedPsbt = true
+        testWalletModel.payment.currentTransactionCanSend = true
+        testWalletModel.payment.currentTransactionCanEdit = false
+        popup.reviewWallet = testWalletModel
+        popup.importedReview = true
+        popup.open()
+        tryCompare(popup, "opened", true)
+
+        const editButton = findChild(popup.contentItem, "sendTransactionReviewEditButton")
+        verify(editButton !== null)
+        compare(editButton.visible, false)
+
+        testWalletModel.payment.currentTransactionCanEdit = true
+        tryCompare(editButton, "visible", true)
+        compare(editButton.enabled, true)
+
+        testWalletModel.payment.setTransactionOperationForTest(WalletPayment.Sending)
+        tryCompare(editButton, "enabled", false)
+        editButton.clicked()
+        compare(testWalletModel.editCurrentPsbtCalls, 0)
+
+        testWalletModel.payment.setTransactionOperationForTest(WalletPayment.ApprovingExternalSigner)
+        tryCompare(editButton, "enabled", false)
+        editButton.clicked()
+        compare(testWalletModel.editCurrentPsbtCalls, 0)
+
+        testWalletModel.payment.setTransactionOperationForTest(WalletPayment.EditingPsbt)
+        tryCompare(editButton, "enabled", false)
+        editButton.clicked()
+        compare(testWalletModel.editCurrentPsbtCalls, 0)
+
+        testWalletModel.payment.setTransactionOperationForTest(WalletPayment.Idle)
+        tryCompare(editButton, "enabled", true)
+    }
+
+    function test_edit_without_existing_draft_commits_immediately() {
+        const page = makeVisibleSendPage()
+        const popup = findChild(page, "transactionReviewPopup")
+        verify(popup !== null)
+
+        testWalletModel.editCurrentPsbtReplacesDraftResult = false
+        testWalletModel.payment.currentTransactionIsImportedPsbt = true
+        testWalletModel.payment.currentTransactionCanSend = true
+        testWalletModel.payment.currentTransactionCanEdit = true
+        popup.reviewWallet = testWalletModel
+        popup.importedReview = true
+        popup.open()
+        tryCompare(popup, "opened", true)
+
+        const editButton = findChild(popup.contentItem, "sendTransactionReviewEditButton")
+        const replaceAlert = findChild(popup.contentItem, "sendEditReplaceAlert")
+        verify(editButton !== null)
+        tryCompare(editButton, "visible", true)
+
+        editButton.clicked()
+        compare(testWalletModel.editCurrentPsbtCalls, 1)
+        if (replaceAlert) compare(replaceAlert.opened, false)
+        tryCompare(popup, "opened", false)
+        compare(page.manualCoinSelection, page.selectedInputsActive)
+    }
+
+    function test_edit_with_existing_draft_confirms_and_cancels() {
+        const page = makeVisibleSendPage()
+        const popup = findChild(page, "transactionReviewPopup")
+        verify(popup !== null)
+
+        testWalletModel.editCurrentPsbtReplacesDraftResult = true
+        testWalletModel.payment.currentTransactionIsImportedPsbt = true
+        testWalletModel.payment.currentTransactionCanSend = true
+        testWalletModel.payment.currentTransactionCanEdit = true
+        popup.reviewWallet = testWalletModel
+        popup.importedReview = true
+        popup.open()
+        tryCompare(popup, "opened", true)
+
+        const editButton = findChild(popup.contentItem, "sendTransactionReviewEditButton")
+        verify(editButton !== null)
+        tryCompare(editButton, "visible", true)
+
+        editButton.clicked()
+        const replaceAlert = findChild(popup.contentItem, "sendEditReplaceAlert")
+        verify(replaceAlert !== null)
+        tryCompare(replaceAlert, "opened", true)
+        compare(replaceAlert.title, "Overwrite existing Send draft?")
+        compare(replaceAlert.message, "You already have an unsent draft on the Send screen. Editing this PSBT will overwrite it.")
+        compare(testWalletModel.editCurrentPsbtCalls, 0)
+
+        const cancelButton = findChild(replaceAlert.contentItem, "sendEditReplaceCancelButton")
+        verify(cancelButton !== null)
+        cancelButton.clicked()
+        tryCompare(replaceAlert, "opened", false)
+        compare(popup.opened, true)
+        compare(testWalletModel.editCurrentPsbtCalls, 0)
+
+        testCoinsListModel.toggleCoinSelection(0)
+        verify(page.selectedInputsActive)
+
+        editButton.clicked()
+        tryCompare(replaceAlert, "opened", true)
+        const confirmButton = findChild(replaceAlert.contentItem, "sendEditReplaceConfirmButton")
+        verify(confirmButton !== null)
+        confirmButton.clicked()
+        compare(testWalletModel.editCurrentPsbtCalls, 1)
+        tryCompare(replaceAlert, "opened", false)
+        tryCompare(popup, "opened", false)
+        compare(page.manualCoinSelection, true)
+        compare(page.selectedInputsActive, true)
+    }
+
+    function test_edit_confirmation_closes_when_transaction_changes() {
+        const page = makeVisibleSendPage()
+        const popup = findChild(page, "transactionReviewPopup")
+        verify(popup !== null)
+
+        testWalletModel.editCurrentPsbtReplacesDraftResult = true
+        testWalletModel.payment.currentTransactionIsImportedPsbt = true
+        testWalletModel.payment.currentTransactionCanSend = true
+        testWalletModel.payment.currentTransactionCanEdit = true
+        popup.reviewWallet = testWalletModel
+        popup.importedReview = true
+        popup.open()
+        tryCompare(popup, "opened", true)
+
+        const editButton = findChild(popup.contentItem, "sendTransactionReviewEditButton")
+        verify(editButton !== null)
+        tryCompare(editButton, "visible", true)
+
+        editButton.clicked()
+        const replaceAlert = findChild(popup.contentItem, "sendEditReplaceAlert")
+        verify(replaceAlert !== null)
+        tryCompare(replaceAlert, "opened", true)
+
+        try {
+            testWalletModel.payment.replaceCurrentTransactionForTest(null)
+            tryCompare(replaceAlert, "opened", false)
+            compare(testWalletModel.editCurrentPsbtCalls, 0)
+        } finally {
+            testWalletModel.payment.replaceCurrentTransactionForTest(testWalletTransaction)
+        }
+    }
+
+    function test_edit_failure_keeps_review_open_and_shows_error() {
+        const page = makeVisibleSendPage()
+        const popup = findChild(page, "transactionReviewPopup")
+        verify(popup !== null)
+
+        testWalletModel.editCurrentPsbtReplacesDraftResult = false
+        testWalletModel.editCurrentPsbtResult = false
+        testWalletModel.editCurrentPsbtError = "One or more inputs in this PSBT are no longer available to spend."
+        testWalletModel.payment.currentTransactionIsImportedPsbt = true
+        testWalletModel.payment.currentTransactionCanSend = true
+        testWalletModel.payment.currentTransactionCanEdit = true
+        popup.reviewWallet = testWalletModel
+        popup.importedReview = true
+        popup.open()
+        tryCompare(popup, "opened", true)
+
+        const editButton = findChild(popup.contentItem, "sendTransactionReviewEditButton")
+        verify(editButton !== null)
+        tryCompare(editButton, "visible", true)
+        editButton.clicked()
+
+        compare(testWalletModel.editCurrentPsbtCalls, 1)
+        compare(popup.opened, true)
+        const errorBanner = findChild(popup.contentItem, "sendTransactionErrorBanner")
+        verify(errorBanner !== null)
+        tryCompare(errorBanner, "shown", true)
+        compare(errorBanner.text, "One or more inputs in this PSBT are no longer available to spend.")
     }
 }

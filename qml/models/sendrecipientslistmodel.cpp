@@ -232,6 +232,52 @@ void SendRecipientsListModel::clear()
     Q_EMIT listCleared();
 }
 
+void SendRecipientsListModel::replaceDraft(const std::vector<PaymentDraft::Recipient>& recipients)
+{
+    if (recipients.empty()) {
+        clear();
+        return;
+    }
+
+    const BitcoinAmount::Unit unit = !m_recipients.empty() && m_recipients.front()
+        ? m_recipients.front()->amount()->unit()
+        : BitcoinAmount::Unit::BTC;
+
+    beginResetModel();
+    const QList<SendRecipient*> old_recipients{m_recipients};
+    m_recipients.clear();
+    m_current = 0;
+    m_totalAmount = 0;
+
+    m_recipients.reserve(static_cast<qsizetype>(recipients.size()));
+    for (const auto& entry : recipients) {
+        auto* recipient = new SendRecipient(m_wallet, this);
+        recipient->amount()->setUnit(unit);
+        recipient->setAddress(entry.address);
+        recipient->setLabel(entry.label);
+        recipient->amount()->setSatoshi(entry.amount);
+        recipient->setMessage(QString());
+        connectRecipientSignals(recipient);
+        connect(recipient->amount(), &BitcoinAmount::amountChanged,
+                this, &SendRecipientsListModel::updateTotalAmount);
+        m_totalAmount += entry.amount;
+        m_recipients.append(recipient);
+    }
+    endResetModel();
+
+    Q_EMIT countChanged();
+    Q_EMIT totalAmountChanged();
+    Q_EMIT currentRecipientChanged();
+    Q_EMIT currentIndexChanged();
+    Q_EMIT validationChanged();
+
+    // Defer deletion so QML bindings can switch to the replacement recipients
+    // without temporarily observing null objects.
+    for (auto* old_recipient : old_recipients) {
+        old_recipient->deleteLater();
+    }
+}
+
 void SendRecipientsListModel::clearToFront()
 {
     if (m_current != 0) {

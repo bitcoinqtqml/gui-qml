@@ -7,6 +7,10 @@
 
 #include <QAbstractListModel>
 
+#include <qml/paymentdraft.h>
+
+#include <vector>
+
 class SendRecipient;
 class WalletQmlModel;
 
@@ -44,6 +48,7 @@ public:
     Q_INVOKABLE void remove();
     Q_INVOKABLE void clear();
     Q_INVOKABLE void clearToFront();
+    void replaceDraft(const std::vector<PaymentDraft::Recipient>& recipients);
 
     int currentIndex() const { return m_current + 1; }
     Q_INVOKABLE void setCurrentIndex(int row);
