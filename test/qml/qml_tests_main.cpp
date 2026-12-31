@@ -1520,8 +1520,6 @@ public:
         emitAggregateSignals();
     }
 
-    Q_INVOKABLE void update() {}
-
 Q_SIGNALS:
     void viewChanged();
     void selectedCoinsCountChanged();

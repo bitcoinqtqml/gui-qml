@@ -12,6 +12,7 @@
 #include <consensus/consensus.h>
 #include <interfaces/wallet.h>
 #include <key_io.h>
+#include <util/hasher.h>
 #include <wallet/coincontrol.h>
 
 #include <QPointer>
@@ -45,6 +46,12 @@ WalletCoins::CoinPtr Find(const std::vector<WalletCoins::CoinPtr>& coins, const 
     return at != coins.end() && (*at)->outpoint == outpoint ? *at : nullptr;
 }
 } // namespace
+
+size_t std::hash<COutPoint>::operator()(const COutPoint& outpoint) const noexcept
+{
+    static const SaltedOutpointHasher hasher;
+    return hasher(outpoint);
+}
 
 QString WalletCoin::id() const
 {

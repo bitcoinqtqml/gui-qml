@@ -274,7 +274,7 @@ private Q_SLOTS:
         QSignalSpy coin_count_spy{m_wallet->coinsListModel(), &CoinsListModel::coinCountChanged};
         QSignalSpy selected_spy{m_wallet->coinsListModel(), &CoinsListModel::selectedCoinsCountChanged};
         QVERIFY(QMetaObject::invokeMethod(page, "applyPaymentRequestFromFile", Q_ARG(QVariant, file.fileName())));
-        m_wallet->coinsListModel()->update();
+        QVERIFY(qmltest::FundWallet(m_app, *m_wallet));
         QTRY_VERIFY(coin_count_spy.count() >= 1);
         auto* recipient = m_wallet->sendRecipientList()->currentRecipient();
         QTRY_COMPARE(recipient->amount()->satoshi(), 5'000'000);

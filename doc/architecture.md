@@ -49,6 +49,17 @@ Announced transactions are read again one by one. `changed()` says which
 records changed, and work on the wallet strand gets a copy that shares its
 data.
 
+### Wallet Coins
+
+Each wallet has one `WalletCoins`, which reads the coins, the locked coins and
+the balances in one task on the wallet strand. The balance, Send, the coins
+page and Addresses show what it holds and do not read coins themselves. It
+reads again when a transaction in `WalletHistory` changes and when a block
+matures a mining reward, for which Core announces no transaction. Core doesn't
+announce locked coins either, so once a second it compares the list of them,
+which is cheap, and reads everything only if that list changed. The amount of
+the coins chosen for a payment is added up from the same data.
+
 ### Console Scan Aborts and Quit
 
 The in-process console calls Core synchronously, so a scan occupies the console

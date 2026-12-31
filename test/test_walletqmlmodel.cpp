@@ -3228,6 +3228,10 @@ void WalletQmlModelTests::transactionChangedEmitsBalanceChanged()
     std::mutex tx_cb_mutex;
     std::vector<interfaces::Wallet::TransactionChangedFn> transaction_changed;
     wallet_ptr->get_balance_fn = [&] { return balance.load(); };
+    CMutableTransaction tx;
+    tx.vout.emplace_back(25 * COIN, GetScriptForDestination(PKHash{}));
+    const auto payment = MakeIncomingPayment(tx, {true});
+    wallet_ptr->get_wallet_tx_fn = [&](const Txid&) { return payment; };
     wallet_ptr->handle_transaction_changed_fn = [&](interfaces::Wallet::TransactionChangedFn fn) {
         std::lock_guard lock(tx_cb_mutex);
         transaction_changed.push_back(std::move(fn));
@@ -3251,7 +3255,7 @@ void WalletQmlModelTests::transactionChangedEmitsBalanceChanged()
         }
         QVERIFY(!callbacks.empty());
         for (const auto& cb : callbacks) {
-            cb(Txid::FromUint256(uint256{}), CT_UPDATED);
+            cb(payment.tx->GetHash(), CT_NEW);
         }
     }
 
@@ -8827,7 +8831,12 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     auto backend = std::make_unique<DraftTestWallet>();
     auto* wallet = backend.get();
     wallet->get_wallet_txs_fn = [] { return std::set<interfaces::WalletTx>{}; };
-    wallet->list_coins_fn = [] { return interfaces::Wallet::CoinsList{}; };
+    wallet->list_coins_fn = [] {
+        interfaces::Wallet::CoinsList coins;
+        coins[PKHash{}].emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0},
+                                     interfaces::WalletTxOut{CTxOut{20 * COIN, GetScriptForDestination(PKHash{})}, 0, 1, false});
+        return coins;
+    };
     wallet->get_balance_fn = [] { return 10 * COIN; };
     wallet->get_available_balance_fn = [](const wallet::CCoinControl&) { return CAmount{100'000}; };
     wallet->get_required_fee_fn = [](unsigned int) { return 1000; };

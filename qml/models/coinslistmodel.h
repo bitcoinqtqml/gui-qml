@@ -4,17 +4,14 @@
 #ifndef BITCOIN_QML_MODELS_COINSLISTMODEL_H
 #define BITCOIN_QML_MODELS_COINSLISTMODEL_H
 
-#include <qml/asynctask.h>
-#include <qml/walletsession.h>
+#include <qml/walletcoins.h>
 
 #include <consensus/amount.h>
 #include <primitives/transaction.h>
 
 #include <QAbstractListModel>
-#include <QDateTime>
 #include <QStringList>
 
-#include <memory>
 #include <optional>
 #include <vector>
 
@@ -45,8 +42,7 @@ class CoinsListModel : public QAbstractListModel
     Q_PROPERTY(qint64 minAmount READ minAmount WRITE setMinAmount NOTIFY viewChanged)
     Q_PROPERTY(qint64 maxAmount READ maxAmount WRITE setMaxAmount NOTIFY viewChanged)
 public:
-    explicit CoinsListModel(WalletQmlModel* parent = nullptr);
-    ~CoinsListModel() override;
+    explicit CoinsListModel(WalletQmlModel* parent);
     enum CoinsRoles {
         AddressRole = Qt::UserRole + 1, AmountRole, DateTimeRole, LabelRole,
         LockedRole, SelectedRole, AmountSatoshiRole, CoinIdRole, GroupRole,
@@ -57,7 +53,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
     int lockedCoinsCount() const;
     int selectedCoinsCount() const;
-    int coinCount() const { return static_cast<int>(m_coins.size()); }
+    int coinCount() const { return static_cast<int>(m_coins->coins().size()); }
     QString totalSelected() const;
     qint64 totalSelectedSatoshi() const;
     qint64 totalSatoshi() const;
@@ -80,8 +76,6 @@ public:
     void setGroupBy(const QString& value);
     void setMinAmount(qint64 value);
     void setMaxAmount(qint64 value);
-    void stop();
-    Q_INVOKABLE void update();
     Q_INVOKABLE void refreshSelection();
     Q_INVOKABLE void toggleCoinSelection(int index);
     Q_INVOKABLE bool toggleCoinSelectionById(const QString& coin_id);
@@ -98,23 +92,19 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 private:
     friend struct listdiff::ModelAccess;
-    struct Coin {
-        COutPoint outpoint;
-        QString address;
+    struct Row {
+        WalletCoins::CoinPtr coin;
         QString note;
-        CAmount amount;
-        QDateTime date;
-        bool locked;
-        QString id() const;
-        bool operator==(const Coin&) const = default;
+        qint64 group{0}; // the day or month, when the sort order doesn't give it
+        bool operator==(const Row&) const = default;
     };
+    void coinsChanged();
+    WalletCoins::CoinPtr find(const QString& coin_id) const;
     void rebuildView();
-    QString groupTitle(const Coin& coin) const;
-    WalletQmlModel* m_wallet_model;
-    std::shared_ptr<WalletSession> m_session;
-    std::unique_ptr<execution::AsyncTask> m_update_task;
-    std::vector<Coin> m_coins;
-    std::vector<Coin> m_visible;
+    QString groupTitle(const WalletCoin& coin) const;
+    WalletQmlModel* const m_wallet_model;
+    WalletCoins* const m_coins;
+    std::vector<Row> m_visible;
     std::optional<std::vector<COutPoint>> m_previous_selection;
     QString m_search;
     QString m_sort{"date"};
@@ -123,6 +113,5 @@ private:
     qint64 m_min_amount{-1};
     qint64 m_max_amount{-1};
     bool m_descending{true};
-    bool m_stopped{false};
 };
 #endif

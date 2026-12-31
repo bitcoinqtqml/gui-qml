@@ -97,7 +97,6 @@ class SendIntegrationTests : public QObject
                 return std::nullopt;
             }
             auto* model = wallet->coinsListModel();
-            model->update();
             if (!QTest::qWaitFor([&] { return model->rowCount() >= 2; }, 30'000)) {
                 qWarning() << "prepareSweep failed: coinsListModel did not populate 2+ coins, count=" << model->rowCount();
                 return std::nullopt;
@@ -287,7 +286,6 @@ private Q_SLOTS:
         auto* wallet = setup->wallet;
         auto* coins = wallet->coinsListModel();
         wallet->clearSelectedCoins();
-        coins->update();
         QTRY_COMPARE(coins->selectedCoinsCount(), 0);
         QVERIFY(qmltest::SetText(m_app, "sendAddressInput", setup->address));
 

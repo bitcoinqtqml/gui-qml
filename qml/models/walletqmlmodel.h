@@ -23,6 +23,7 @@
 #include <qml/models/walletsecuritymodel.h>
 #include <qml/nodesession.h>
 #include <qml/paymentdraft.h>
+#include <qml/walletcoins.h>
 #include <qml/wallethistory.h>
 #include <qml/walletsession.h>
 
@@ -173,6 +174,7 @@ public:
     Q_INVOKABLE bool commitReceivingPaymentRequest();
     PaymentRequest* detailPaymentRequest() const { return m_detail_payment_request; }
     WalletHistory* history() const { return m_history; }
+    WalletCoins* coins() const { return m_coins; }
     ReceiveRequestHistoryModel* receiveRequests() const { return m_receive_requests; }
     bool receiveRequestReconciliationPending() const { return m_receive_reconciliation_pending; }
     bool sendDraftSweepsWallet() const;
@@ -235,6 +237,7 @@ public:
     void unselectCoin(const COutPoint& output);
     bool isSelectedCoin(const COutPoint& output);
     std::vector<COutPoint> listSelectedCoins() const;
+    CAmount selectedCoinsTotal() const;
     Q_INVOKABLE void clearSelectedCoins();
     void setSelectedCoins(const std::vector<COutPoint>& outputs);
     unsigned int feeTargetBlocks() const;
@@ -304,8 +307,8 @@ Q_SIGNALS:
 
 private:
     void initializeBackend();
-    void refreshBalance();
-    void refreshSelectedBalance();
+    void coinsChanged();
+    void updateMaximumRemainder();
     CAmount availableBalanceForCurrentControl() const;
     void initializeFeeEstimator();
     void setMaximumRecipient(SendRecipient* recipient);
@@ -349,13 +352,9 @@ private:
     std::shared_ptr<WalletSession> m_session;
     WalletPreferences m_preferences;
     WalletHistory* m_history{nullptr};
-    std::unique_ptr<execution::AsyncTask> m_balance_task;
+    WalletCoins* m_coins{nullptr};
     std::unique_ptr<execution::AsyncTask> m_fee_estimate_task;
     std::unique_ptr<execution::AsyncTask> m_receive_reload_task;
-    CAmount m_cached_balance{0};
-    CAmount m_cached_available_balance{0};
-    std::optional<CAmount> m_cached_selected_available_balance;
-    quint64 m_selected_balance_revision{0};
     quint64 m_custom_fee_lookup_id{0};
     struct RebroadcastNotice {
         QString txid;

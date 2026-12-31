@@ -235,7 +235,6 @@ PageStack {
 
     function clearSendFormPresentation() {
         if (!root.wallet) return
-        root.wallet.coinsListModel.update()
         root.manualCoinSelection = root.selectedInputsActive
         root.clearPrepareTransactionError()
         sendPage.expandedRecipient = 0
@@ -532,11 +531,7 @@ PageStack {
                 if (!sent) return
                 sent = false
                 if (reviewWallet !== root.wallet || !root.wallet) return
-                if (importedReview) {
-                    root.wallet.coinsListModel.update()
-                } else {
-                    root.clearSendFormPresentation()
-                }
+                if (!importedReview) root.clearSendFormPresentation()
             }
             // Qt 6.5 and older do not give focus back when a popup closes.
             property Item returnFocusItem: null
@@ -1297,7 +1292,6 @@ PageStack {
                                             if (index === 0) {
                                                 if (root.selectedInputsActive) {
                                                     root.wallet.clearSelectedCoins()
-                                                    root.wallet.coinsListModel.update()
                                                     root.scheduleFeeEstimates()
                                                 }
                                             }
@@ -1333,7 +1327,7 @@ PageStack {
                                     buttonSize: NeutralButton.Large
                                     visible: false
                                     text: qsTr("Use automatic selection")
-                                    onClicked: { root.wallet.clearSelectedCoins(); root.wallet.coinsListModel.update(); root.scheduleFeeEstimates() }
+                                    onClicked: { root.wallet.clearSelectedCoins(); root.scheduleFeeEstimates() }
                                 }
                             }
 

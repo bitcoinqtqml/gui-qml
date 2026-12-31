@@ -28,6 +28,11 @@ class Wallet;
 } // namespace interfaces
 class WalletSession;
 
+template <>
+struct std::hash<COutPoint> {
+    size_t operator()(const COutPoint& outpoint) const noexcept;
+};
+
 //! One output the wallet can spend, or could if it were not locked.
 struct WalletCoin
 {
