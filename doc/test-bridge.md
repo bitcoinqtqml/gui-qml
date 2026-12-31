@@ -21,7 +21,7 @@ When `ENABLE_TEST_AUTOMATION=ON`:
 
 - The `qml/test/` directory is included in the build.
 - The `ENABLE_TEST_AUTOMATION` preprocessor macro is defined.
-- `Qt6::Network` is linked (provides `QLocalServer` / `QLocalSocket`).
+- `Qt6::Network` is linked unconditionally by `CMakeLists.txt` (provides `QLocalServer` / `QLocalSocket`).
 
 When `ENABLE_TEST_AUTOMATION=OFF` (the default), none of the test bridge code
 is compiled into the binary.
@@ -80,6 +80,31 @@ The test bridge accepts **newline-delimited JSON** commands over a Unix domain
 socket and returns a single JSON response line for each command.
 
 ### Commands
+
+All 20 commands dispatched by `qml/test/testbridge.cpp`:
+
+| Command | Parameters | Notes |
+| --- | --- | --- |
+| `get_current_page` | — | Returns `{"page": ...}` for the active page in the main `StackView`. |
+| `get_context_property` | `name` | Reads a root QML context property. |
+| `get_property` | `objectName`, `prop` | Reads an arbitrary property from a named QML object. |
+| `set_property` | `objectName`, `prop`, `value` | Writes an arbitrary property on a named QML object. |
+| `invoke` | `objectName`, `method`, `args` (optional array) | Invokes a method or signal on a named QML object. |
+| `invoke_property_object` | `objectName`, `prop`, `method`, `args` (optional array) | Invokes a method on a QObject held in a named object's property. |
+| `click` | `objectName` | Simulates a click on a named QML object. |
+| `set_text` | `objectName`, `text` | Sets the `text` property on a named QML object. |
+| `type_text` | `objectName`, `text` | Types text into a named QML input control using key events. |
+| `wait_for_page` | `page`, `timeout` (default `5000`) | Waits until the named QML object exists and is visible. |
+| `wait_for_property` | `objectName`, `prop`, `timeout` (default `5000`), and `value` / `contains` / `nonEmpty` | Waits until a property matches a value, substring, or non-empty check. |
+| `get_text` | `objectName` | Reads the `text` property from a named QML object. |
+| `click_list_item` | `objectName`, `index`, `childObjectName` (optional) | Clicks a list delegate (or named child inside it) by row index. |
+| `get_list_item_property` | `objectName`, `index`, `prop` | Reads a property from a list delegate by row index. |
+| `save_screenshot` | `path` | Saves a window screenshot to `path`. |
+| `list_objects` | — | Lists QML objects that have a non-empty `objectName`. |
+| `close_window` | — | Closes the active window. |
+| `request_quit` | — | Sends a `QEvent::Quit` event to `QCoreApplication`. |
+| `set_clipboard_text` | `text` | Replaces the system clipboard text. |
+| `text_locations` | `text`, `rendered_only` (default `false`) | Finds rendered or logical bounding boxes for matching text. |
 
 #### `get_current_page`
 
@@ -140,7 +165,7 @@ Invokes a method or signal on a named QML object. Use this for explicit helper
 methods or non-UI actions. Do not use it as a substitute for user interaction:
 invoking a signal directly, such as `clicked()`, can bypass QML handlers or
 intermediate control behavior that would run during a real click. Prefer
-`click`, `set_text`, `key_click`, and other user-like commands when a test is
+`click`, `set_text`, `type_text`, and other user-like commands when a test is
 asserting UI behavior.
 
 ```json
@@ -296,6 +321,7 @@ their buttons:
 |---|---|---|
 | OnboardingCover | `onboardingCover` | `onboardingCoverButton` |
 | OnboardingStrengthen | `onboardingStrengthen` | `onboardingStrengthenButton` |
+| OnboardingBlockchain | `onboardingBlockchain` | `onboardingBlockchainButton` |
 | OnboardingBlockclock | `onboardingBlockclock` | `onboardingBlockclockButton` |
 | OnboardingStorageLocation | `onboardingStorageLocation` | `onboardingStorageLocationButton` |
 | OnboardingStorageAmount | `onboardingStorageAmount` | `onboardingStorageAmountButton` |

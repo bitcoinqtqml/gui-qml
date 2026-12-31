@@ -171,19 +171,27 @@ Reuse the existing build directory, generator and compiler cache. For example:
 ```sh
 cmake -S . -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   -DBUILD_APP_TESTS=ON -DWITH_CCACHE=ON -DENABLE_IPC=OFF \
-  -DSANITIZERS=address,undefined,integer,implicit-conversion,local-bounds,nullability,float-divide-by-zero
+  -DSANITIZERS=address,float-divide-by-zero,integer,undefined
 cmake --build build --target bitcoinqml_integration_tests -j$(nproc)
-cat bitcoin/test/sanitizer_suppressions/ubsan test/sanitizer_suppressions/ubsan > build/ubsan.supp
 ```
 
-Run with `ASAN_OPTIONS=halt_on_error=1:detect_stack_use_after_return=1` and
-`UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1:report_error_type=1:suppressions=PATH`,
-where `PATH` is the absolute path to `build/ubsan.supp`. Core's file documents
-intentional integer wrapping in cryptography and dependencies; the GUI additions
-cover Qt's deliberate unsigned hash arithmetic. Pass these environment values
-with `cmake -E env`, followed by `ctest --test-dir build -L integration -j3
---output-on-failure`. The parent passes the environment to discovery and test
-children, so sanitizer failures fail their rows and retain diagnostics.
+Clang builds with `integer` in `SANITIZERS` automatically apply the
+compile-time ignorelist `test/sanitizer_suppressions/ubsan.ignorelist` (see
+`cmake/Sanitizers.cmake` and [sanitizers.md](sanitizers.md)), covering Qt's
+deliberate unsigned hash mixing in `QHashPrivate::hash`. Run integration tests
+through Core's generated wrapper without overriding `ASAN_OPTIONS` or
+`UBSAN_OPTIONS` (the wrapper already sets `halt_on_error=1`, stack traces,
+`detect_stack_use_after_return=1`, and Core's runtime UBSan suppressions; a
+pre-set `UBSAN_OPTIONS` overrides the wrapper and drops those suppressions):
+
+```sh
+python3 build/bitcoin/test/with_sanitizer_env.py ctest --test-dir build -L integration -j3 --output-on-failure
+```
+
+For LeakSanitizer on Qt 6.4 software rendering, pass the combined suppression
+file from `python3 ci/lsan_suppressions.py --build-dir build` via `LSAN_OPTIONS`.
+The parent passes the environment to discovery and test children, so sanitizer
+failures fail their rows and retain diagnostics.
 
 ThreadSanitizer requires a separate build configuration with `-DSANITIZERS=thread`;
 it cannot run with AddressSanitizer. When switching sanitizer configurations with

@@ -1,6 +1,6 @@
 # Bitcoin Core App architecture and test plan
 
-Contributor guide for the repository root, `architecture.md`. Reviewed 29 December 2026 against [qt6 at ce75e2ebec07](https://github.com/bitcoinqtqml/gui-qml/tree/ce75e2ebec079df44bfba96b8aaf6e0164e2e9e2) with [unmodified Bitcoin Core at 0956e86333dd](https://github.com/bitcoin/bitcoin/tree/0956e86333dd4511b29854a9bfa5cb83a84a0700).
+Contributor guide for the repository root, `architecture.md`. Reviewed 1 January 2027 against [qt6 at 8062dea78f6](https://github.com/bitcoinqtqml/gui-qml/tree/8062dea78f6) with [unmodified Bitcoin Core at 0956e86333dd](https://github.com/bitcoin/bitcoin/tree/0956e86333dd4511b29854a9bfa5cb83a84a0700).
 
 This guide sets project review standards. **Current** describes the reviewed tree. **Required** describes the standard for new or changed code. **Proposed** identifies unsettled work. A passing lint check, open PR or listed upstream idea does not establish that a guarantee exists.
 
@@ -230,7 +230,7 @@ Every bug fix should identify the invariant that failed and the lowest layer tha
 
 **C++.** Follow a neighboring `test/test_*.cpp` suite and register it in the target and Qt Test registry. The [unit runner](test/test_unit_tests_main.cpp) selects regtest and an isolated datadir. Keep settings and fixtures isolated too. Use data rows for transitions. Verify signal counts, observable values and absence of unintended effects. Use `QSignalSpy` before the action. Replaying a change notification is different from replaying an action.
 
-**QML.** Add `tst_feature.qml` to [bitcoin_qmltests.qrc](test/qml/bitcoin_qmltests.qrc). CMake creates one `bitcoinqml_qmltests_feature` CTest process per listed suite. The default timeout is 120 seconds, with 300 for DesignSystem at this snapshot. The combined executable is useful for cross-engine diagnosis but bypasses CTest output checks. Qt 6.3+ fails unexpected warnings and critical messages, including setup and teardown. On 6.2 suites run with that enforcement disabled. [bitcoinqml_qmlwarning_tests](test/qml/test_warnings.py) is a separate harness self-test with deliberate probes. Never count it as feature coverage.
+**QML.** Add `tst_feature.qml` to [bitcoin_qmltests.qrc](test/qml/bitcoin_qmltests.qrc). CMake creates one `bitcoinqml_qmltests_feature` CTest process per listed suite. Every QML suite has a timeout of 300 seconds. The combined executable is useful for cross-engine diagnosis but bypasses CTest output checks. Qt 6.3+ fails unexpected warnings and critical messages, including setup and teardown. On 6.2 suites run with that enforcement disabled. [bitcoinqml_qmlwarning_tests](test/qml/test_warnings.py) is a separate harness self-test with deliberate probes. Never count it as feature coverage.
 
 **Integration.** Register the module source and case in the [runner](test/integration/runner/test_cases.cpp), keep shared helpers in the integration fixture and assign the latest stage needed. CTest names use `bitcoinqml_integration_<group>` with labels `integration` and the group. Stages 1–3 exercise both wallet modes except the foundation fixture self-test. Stages 4–9 use wallets. Stages are ownership boundaries, not evidence of independently buildable intermediate ports.
 
@@ -331,16 +331,13 @@ For the full matrix reproduce the workflow's binary locations, compatible releas
 
 ## 7. Remaining declarative QML work
 
-**Proposed** post-batch declarative QML follow-ups.
+**Proposed** remaining post-batch declarative QML follow-ups (items already implemented in `PaymentRequestModal`, `ReceivePage`, and `OpenWalletsModel`/`WalletManager` have been retired).
 
 | Area | Next small change |
 | --- | --- |
-| Repeat | Give [the modal](qml/components/PaymentRequestModal.qml) one explicit completion outcome. Apply the existing template operation once and guard wallet identity. Remove the competing Receive cleanup and synthetic editing toggles |
-| Receive | Preserve the existing wallet-preferences readiness gate. Add one owner for address reservation and retry. Serialize effects, merge equivalent queries and re-read state before follow-up. Let a wallet-owned ReceiveAddressModel bind active demand to Receive page visibility so generation stays lazy and hidden pages never prompt for unlock |
-| Wallet views | `OpenWalletsModel` already exists. Test identity through external unload. Move the remaining wallet settings, Receive and detail-close navigation relays out of WalletManager when touching the flow |
-| Peers | Reconcile selection by node ID after membership changes. Scope selection to the view unless explicitly shared. Leave compact navigation and focus in the split view |
-| Activity | Reuse the detail generation and cache in TransactionActivityModel. Bind the correct transaction by stable ID. Give replacement and back navigation distinct intents, eliminating deferred cleanup and arbitrary property copying |
-| Onboarding | Combine model and shell readiness with one consumed outcome. Handle inputs ready before construction. Keep payment delivery blocked through the handoff to the creation modal. Closing the final wallet later must never restart onboarding |
+| Peers | Reconcile selection by node ID after membership changes and keep compact navigation and focus in the split view |
+| Activity | Continue consolidating detail identity reconciliation in `TransactionActivityModel` so replacement and back navigation keep distinct intents without arbitrary property copying |
+| Onboarding | Verify `PostOnboardingWalletRouteController` handles inputs ready before construction, keeps payment delivery blocked through creation handoff, and never restarts onboarding when closing the final wallet |
 
 ## 8. Upstream backlog after the GUI works and merges
 
@@ -365,6 +362,8 @@ For the full matrix reproduce the workflow's binary locations, compatible releas
 | Backup & export destinations | A path check cannot exclude every externally open wallet database or a concurrent replacement. Refuse unsafe destinations | Lock-aware backup and watch-only export destination checks or protected replacement |
 | Mixed-input PSBT prevouts | Missing parent data on finalized inputs can impede mixed-input signing. Validate wallet-known parents and contain temporary data | Recover known prevouts for local signing while preserving export and external-signer privacy |
 | Fee-bump eligibility notifications | Unrelated recipient spends of an unconfirmed output can change `transactionCanBeBumped(parent)` without guaranteeing a wallet notification for the parent. Recheck eligibility on open/reactivation and relevant wallet updates, and revalidate at Speed Up preparation and commit | On mempool child admission/removal (including replacements and blocks), notify wallet observers with deduplicated affected parent txids (or a narrow capability invalidation callback) |
+| Wallet rescan cancellation | Aborting a background rescan captures a wallet pointer whose lifetime is tied to the rescan frame; detaching must wait for any in-flight abort outside the control mutex | A wallet rescan operation with a lifetime-safe cancellation handle and explicit completion notification |
+| Wallet migration error outcomes | `migrateWallet` returns translated/original text without a typed error code for incorrect passphrase vs I/O or corruption; callers must not rely on translated string matching | Structured migration failure enum distinguishing passphrase-required/incorrect-passphrase from fatal I/O and format errors |
 
 For Core review start with the pinned [wallet interface](https://github.com/bitcoin/bitcoin/blob/0956e86333dd4511b29854a9bfa5cb83a84a0700/src/interfaces/wallet.h), [node interface](https://github.com/bitcoin/bitcoin/blob/0956e86333dd4511b29854a9bfa5cb83a84a0700/src/interfaces/node.h) and [wallet implementation](https://github.com/bitcoin/bitcoin/blob/0956e86333dd4511b29854a9bfa5cb83a84a0700/src/wallet/wallet.cpp). Recheck implementation-specific hypotheses before filing them.
 

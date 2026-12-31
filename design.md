@@ -138,7 +138,7 @@ glows or blur.
 - Hover, pressed, selected and divider are translucent roles
   (`surfaceHover`, `surfacePressed`, `surfaceSelected`, `surfaceDivider`), so
   they work on any surface. Don't pick a darker neutral by hand.
-- Modals sit on `modalOverlay`. Only DialogPopup draws it.
+- Modals sit on `modalOverlay`. Only `DialogPopup` (and `WalletSelect`'s modeless overlay) draws it.
 - Surfaces that float over other content (popups, menus, the payment
   request sheet) use SurfaceGradientBorder. Cards inside them are flat: the
   surface2 fill separates them.
