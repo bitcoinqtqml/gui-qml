@@ -48,6 +48,16 @@ A simple control can call a model directly. Add a controller when a workflow nee
 - Use stable identifiers for selection and incremental Qt model notifications for changing collections. Use direct insert/remove for known changes or [SyncRows](qml/models/listdiff.h) for snapshots. Preserve persistent indexes, unaffected delegates, focus and drafts. Justify resets with a genuine replacement of identity. Test the model with `QAbstractItemModelTester` and view identity in QML.
 - Keep `ApplicationModels`, runtime registration, [cmake/qmltypes.h](cmake/qmltypes.h) and test registrations consistent. Prefer required typed properties. Use dynamic values only at a real dynamic boundary, then validate or translate once.
 
+### Editable drafts and transaction review
+
+Editable payment drafts and prepared transactions have independent ownership and lifetimes. Reviewing an externally supplied transaction must preserve existing user edits.
+
+Importing, signing, exporting, cancelling or broadcasting an externally supplied transaction must not mutate an unrelated payment draft. Conversion into an editable draft must be an explicit user operation.
+
+Avoid maintaining synchronized editable and prepared representations of externally supplied transactions. Draft snapshots, restoration mechanisms, revision counters and source-specific cleanup conditions should trigger a review of the underlying ownership boundaries.
+
+Prefer designs that make invalid state combinations impossible and allow model behavior to be verified independently of QML navigation and event-loop timing.
+
 ### Code smells in review
 
 **Required** for new and changed code. Treat these patterns as prompts for review. When a change adds a second copy of state or delays an action, identify the owner and the event that makes the action valid. Moving the same synchronization protocol from QML into C++ leaves the ordering problem in place.

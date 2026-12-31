@@ -4,6 +4,7 @@
 
 import QtQuick 2.15
 import QtTest 1.2
+import org.bitcoincore.qt 1.0
 import "../../qml/components"
 
 TestCase {
@@ -17,15 +18,22 @@ TestCase {
         id: walletComponent
 
         QtObject {
-            property int approveCalls: 0
-            property string currentTransactionReviewMessage: ""
+            id: walletDouble
+            readonly property QtObject payment: QtObject {
+                property int approveCalls: 0
+                property int externalSignerApprovalState: WalletPayment.ExternalSignerInitial
+                property string externalSignerApprovalError: ""
+                property bool transactionOperationBusy: false
+                property string currentTransactionReviewMessage: ""
 
-            signal externalSignerApprovalSucceeded()
-            signal externalSignerApprovalPartiallySucceeded()
-            signal externalSignerApprovalFailed(string message, bool signerNotFound)
-
-            function approveExternalSignerTransaction() {
-                approveCalls += 1
+                function approveExternalSignerTransaction() {
+                    if (transactionOperationBusy) return false
+                    approveCalls += 1
+                    transactionOperationBusy = true
+                    externalSignerApprovalState = WalletPayment.ExternalSignerWaiting
+                    externalSignerApprovalError = ""
+                    return true
+                }
             }
         }
     }
@@ -66,11 +74,7 @@ TestCase {
         return null
     }
 
-    function waitForApproveCalls(wallet, count) {
-        tryCompare(wallet, "approveCalls", count, 1000)
-    }
-
-    function test_waiting_state_persists_until_mock_completes() {
+    function test_waiting_state_starts_directly_and_tracks_model_state() {
         const wallet = createTemporaryObject(walletComponent, this)
         verify(wallet !== null)
 
@@ -80,33 +84,40 @@ TestCase {
         const button = findObjectByName(review, "externalSignerApproveButton")
         verify(button !== null)
 
-        compare(review.reviewState, "initial")
+        compare(review.approvalState, WalletPayment.ExternalSignerInitial)
         compare(review.statusText, "Approve on external signer to broadcast this transaction.")
         compare(review.buttonText, "Approve on external signer")
         verify(button.enabled)
 
-        review.beginApproval()
+        button.clicked()
 
-        compare(review.reviewState, "waiting")
+        // No timer delay: approval is dispatched synchronously and reflected immediately.
+        compare(wallet.payment.approveCalls, 1)
+        compare(review.approvalState, WalletPayment.ExternalSignerWaiting)
         compare(review.statusText, "Waiting for approval on external signer.")
         compare(review.buttonText, "Waiting for approval…")
         verify(!button.enabled)
 
-        waitForApproveCalls(wallet, 1)
-        compare(review.reviewState, "waiting")
+        wallet.payment.transactionOperationBusy = false
+        wallet.payment.externalSignerApprovalState = WalletPayment.ExternalSignerSigned
 
-        wallet.externalSignerApprovalSucceeded()
-
-        compare(review.reviewState, "signed")
+        compare(review.approvalState, WalletPayment.ExternalSignerSigned)
         compare(review.statusText, "Signed on external signer. Ready to send.")
         compare(review.buttonText, "Send")
         verify(button.enabled)
+
+        let sendRequests = 0
+        review.sendRequested.connect(function() { sendRequests += 1 })
+        button.clicked()
+        compare(sendRequests, 1)
+        compare(wallet.payment.approveCalls, 1)
     }
 
     function test_partial_success_shows_more_signatures_message() {
         const wallet = createTemporaryObject(walletComponent, this)
         verify(wallet !== null)
-        wallet.currentTransactionReviewMessage = "Signed on external signer. More signatures are required."
+        wallet.payment.currentTransactionReviewMessage = "Signed on external signer. More signatures are required."
+        wallet.payment.externalSignerApprovalState = WalletPayment.ExternalSignerPartiallySigned
 
         const review = createTemporaryObject(reviewComponent, this, {wallet: wallet, canSend: false})
         verify(review !== null)
@@ -114,9 +125,7 @@ TestCase {
         const button = findObjectByName(review, "externalSignerApproveButton")
         verify(button !== null)
 
-        wallet.externalSignerApprovalPartiallySucceeded()
-
-        compare(review.reviewState, "partiallySigned")
+        compare(review.approvalState, WalletPayment.ExternalSignerPartiallySigned)
         compare(review.statusText, "Signed on external signer. More signatures are required.")
         compare(review.buttonText, "More signatures required")
         verify(!button.enabled)
@@ -132,56 +141,42 @@ TestCase {
         const button = findObjectByName(review, "externalSignerApproveButton")
         verify(button !== null)
 
-        review.beginApproval()
-        waitForApproveCalls(wallet, 1)
-        wallet.externalSignerApprovalFailed("External signer not found.", true)
+        button.clicked()
+        compare(wallet.payment.approveCalls, 1)
+        wallet.payment.transactionOperationBusy = false
+        wallet.payment.externalSignerApprovalError = "External signer not found."
+        wallet.payment.externalSignerApprovalState = WalletPayment.ExternalSignerFailed
 
-        compare(review.reviewState, "error")
+        compare(review.approvalState, WalletPayment.ExternalSignerFailed)
         compare(review.statusText, "External signer not found.")
         compare(review.buttonText, "Retry external signer")
         verify(button.enabled)
 
-        review.beginApproval()
-        waitForApproveCalls(wallet, 2)
-        compare(review.reviewState, "waiting")
+        button.clicked()
+        compare(wallet.payment.approveCalls, 2)
+        compare(review.approvalState, WalletPayment.ExternalSignerWaiting)
+        verify(!button.enabled)
 
-        wallet.externalSignerApprovalSucceeded()
-        compare(review.reviewState, "signed")
+        wallet.payment.transactionOperationBusy = false
+        wallet.payment.externalSignerApprovalState = WalletPayment.ExternalSignerSigned
+        compare(review.approvalState, WalletPayment.ExternalSignerSigned)
         compare(review.statusText, "Signed on external signer. Ready to send.")
     }
 
-    function test_reset_cancels_pending_approval() {
+    function test_busy_operation_disables_button() {
         const wallet = createTemporaryObject(walletComponent, this)
         verify(wallet !== null)
+        wallet.payment.transactionOperationBusy = true
 
         const review = createTemporaryObject(reviewComponent, this, {wallet: wallet})
         verify(review !== null)
 
-        review.beginApproval()
-        review.reset()
-        wait(50)
+        const button = findObjectByName(review, "externalSignerApproveButton")
+        verify(button !== null)
+        verify(!button.enabled)
 
-        compare(wallet.approveCalls, 0)
-        compare(review.reviewState, "initial")
-        compare(review.errorMessage, "")
-        compare(review.statusText, "Approve on external signer to broadcast this transaction.")
-    }
-
-    function test_destroy_cancels_pending_approval() {
-        const wallet = createTemporaryObject(walletComponent, this)
-        verify(wallet !== null)
-
-        const review = reviewComponent.createObject(this, {wallet: wallet})
-        verify(review !== null)
-
-        review.beginApproval()
-        review.destroy()
-        // destroy() queues deletion. Process it before wait() can dispatch the approval timer.
-        testSetup.processDeferredDeletes()
-        verify(!Qt.isQtObject(review))
-        wait(50)
-
-        compare(wallet.approveCalls, 0)
+        wallet.payment.transactionOperationBusy = false
+        verify(button.enabled)
     }
 
     function test_rapid_clicks_only_start_one_approval() {
@@ -194,13 +189,11 @@ TestCase {
         const button = findObjectByName(review, "externalSignerApproveButton")
         verify(button !== null)
 
-        review.beginApproval()
-        review.beginApproval()
+        button.clicked()
+        button.clicked()
 
-        waitForApproveCalls(wallet, 1)
-        wait(50)
-        compare(wallet.approveCalls, 1)
-        compare(review.reviewState, "waiting")
+        compare(wallet.payment.approveCalls, 1)
+        compare(review.approvalState, WalletPayment.ExternalSignerWaiting)
         verify(!button.enabled)
     }
 }

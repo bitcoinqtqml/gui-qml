@@ -201,16 +201,6 @@ QString SendRecipientsListModel::totalAmount() const
 
 void SendRecipientsListModel::clear()
 {
-    clearInternal(/*clear_selected_coins=*/true);
-}
-
-void SendRecipientsListModel::clearPreservingSelectedCoins()
-{
-    clearInternal(/*clear_selected_coins=*/false);
-}
-
-void SendRecipientsListModel::clearInternal(bool clear_selected_coins)
-{
     beginResetModel();
     const QList<SendRecipient*> old_recipients{m_recipients};
     m_recipients.clear();
@@ -232,11 +222,11 @@ void SendRecipientsListModel::clearInternal(bool clear_selected_coins)
 
     // Defer deletion so QML bindings can switch to the replacement recipient
     // without temporarily observing a null object.
-    for (auto* recipient : old_recipients) {
-        recipient->deleteLater();
+    for (auto* old_recipient : old_recipients) {
+        old_recipient->deleteLater();
     }
 
-    if (clear_selected_coins && m_wallet) {
+    if (m_wallet) {
         m_wallet->clearSelectedCoins();
     }
     Q_EMIT listCleared();

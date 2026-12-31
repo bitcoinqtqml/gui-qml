@@ -4,6 +4,7 @@
 
 import QtQuick 2.15
 import QtQuick.Layouts 1.15
+import org.bitcoincore.qt 1.0
 
 import "../controls"
 
@@ -13,32 +14,40 @@ Item {
     property var wallet
     property string buttonObjectName: ""
     property string statusObjectName: ""
-    property string reviewState: "initial"
-    property string errorMessage: ""
     property bool canSend: true
 
+    readonly property int approvalState: root.wallet && root.wallet.payment
+        ? root.wallet.payment.externalSignerApprovalState
+        : WalletPayment.ExternalSignerInitial
+    readonly property string errorMessage: root.wallet && root.wallet.payment
+        ? root.wallet.payment.externalSignerApprovalError
+        : ""
+    readonly property bool busy: root.wallet && root.wallet.payment
+        ? root.wallet.payment.transactionOperationBusy
+        : false
+
     readonly property string statusText: {
-        if (reviewState === "partiallySigned") {
-            return root.wallet && root.wallet.currentTransactionReviewMessage.length > 0
-                ? root.wallet.currentTransactionReviewMessage
+        if (approvalState === WalletPayment.ExternalSignerPartiallySigned) {
+            return root.wallet && root.wallet.payment.currentTransactionReviewMessage.length > 0
+                ? root.wallet.payment.currentTransactionReviewMessage
                 : qsTr("Signed on external signer. More signatures are required.")
         }
         if (!canSend) return ""
-        if (reviewState === "signed") return qsTr("Signed on external signer. Ready to send.")
-        if (reviewState === "waiting") return qsTr("Waiting for approval on external signer.")
-        if (reviewState === "error") return errorMessage
+        if (approvalState === WalletPayment.ExternalSignerSigned) return qsTr("Signed on external signer. Ready to send.")
+        if (approvalState === WalletPayment.ExternalSignerWaiting) return qsTr("Waiting for approval on external signer.")
+        if (approvalState === WalletPayment.ExternalSignerFailed) return errorMessage
         return qsTr("Approve on external signer to broadcast this transaction.")
     }
     readonly property color statusColor: {
-        if (reviewState === "signed") return Theme.color.successText
-        if (reviewState === "error") return Theme.color.dangerText
+        if (approvalState === WalletPayment.ExternalSignerSigned) return Theme.color.successText
+        if (approvalState === WalletPayment.ExternalSignerFailed) return Theme.color.dangerText
         return Theme.color.neutral7
     }
     readonly property string buttonText: {
-        if (reviewState === "signed") return qsTr("Send")
-        if (reviewState === "partiallySigned") return qsTr("More signatures required")
-        if (reviewState === "waiting") return qsTr("Waiting for approval…")
-        if (reviewState === "error") return qsTr("Retry external signer")
+        if (approvalState === WalletPayment.ExternalSignerSigned) return qsTr("Send")
+        if (approvalState === WalletPayment.ExternalSignerPartiallySigned) return qsTr("More signatures required")
+        if (approvalState === WalletPayment.ExternalSignerWaiting) return qsTr("Waiting for approval…")
+        if (approvalState === WalletPayment.ExternalSignerFailed) return qsTr("Retry external signer")
         return qsTr("Approve on external signer")
     }
 
@@ -46,58 +55,6 @@ Item {
 
     Layout.fillWidth: true
     implicitHeight: actionsColumn.height
-
-    function reset() {
-        approveTimer.stop()
-        reviewState = "initial"
-        errorMessage = ""
-    }
-
-    function beginApproval() {
-        if (reviewState === "waiting") {
-            return
-        }
-        approveTimer.stop()
-        reviewState = "waiting"
-        errorMessage = ""
-        approveTimer.start()
-    }
-
-    Component.onDestruction: reset()
-    onVisibleChanged: {
-        if (!visible) {
-            reset()
-        }
-    }
-
-    Timer {
-        id: approveTimer
-        interval: 1
-        onTriggered: {
-            if (root.wallet) {
-                root.wallet.approveExternalSignerTransaction()
-            }
-        }
-    }
-
-    Connections {
-        target: root.wallet
-
-        function onExternalSignerApprovalSucceeded() {
-            root.reviewState = "signed"
-            root.errorMessage = ""
-        }
-
-        function onExternalSignerApprovalPartiallySucceeded() {
-            root.reviewState = "partiallySigned"
-            root.errorMessage = ""
-        }
-
-        function onExternalSignerApprovalFailed(message, signerNotFound) {
-            root.reviewState = "error"
-            root.errorMessage = message
-        }
-    }
 
     ColumnLayout {
         id: actionsColumn
@@ -120,12 +77,14 @@ Item {
             objectName: root.buttonObjectName
             Layout.fillWidth: true
             text: root.buttonText
-            enabled: root.canSend && root.reviewState !== "waiting" && root.reviewState !== "partiallySigned"
+            enabled: root.canSend && !root.busy
+                && root.approvalState !== WalletPayment.ExternalSignerWaiting
+                && root.approvalState !== WalletPayment.ExternalSignerPartiallySigned
             onClicked: {
-                if (root.reviewState === "signed") {
+                if (root.approvalState === WalletPayment.ExternalSignerSigned) {
                     root.sendRequested()
-                } else {
-                    root.beginApproval()
+                } else if (root.wallet && root.wallet.payment) {
+                    root.wallet.payment.approveExternalSignerTransaction()
                 }
             }
         }

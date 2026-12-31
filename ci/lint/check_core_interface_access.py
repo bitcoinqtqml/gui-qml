@@ -35,6 +35,7 @@ NODE_ALLOWED = {
     "qml/models/runtimenodesettings.cpp",
     "qml/models/runtimenodesettings.h",
     "qml/models/walletlistmodel.cpp",
+    "qml/models/walletpayment.cpp",
     "qml/models/walletqmlmodel.cpp",
     "qml/nodesession.h",
     "qml/nodesession.cpp",
@@ -75,11 +76,15 @@ WALLET_ALLOWED = {
     "qml/models/walletbackupmodel.cpp",
     # Descriptor queries run inside WalletSession callbacks on the wallet strand.
     "qml/models/walletdescriptorsmodel.cpp",
+    "qml/models/walletpayment.cpp",
     "qml/models/walletqmlmodel.h",
     "qml/models/walletqmlmodel.cpp",
     "qml/models/walletsecuritymodel.cpp",
     "qml/models/walletunlock.h",
     "qml/models/walletunlock.cpp",
+    # Wallet-strand helpers that the fee preview and the payment share.
+    "qml/walletspend.h",
+    "qml/walletspend.cpp",
 }
 
 # Only sole-owner gateways, the startup application bootstrap, and the stack-scoped

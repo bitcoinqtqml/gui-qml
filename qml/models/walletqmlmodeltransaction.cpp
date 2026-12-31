@@ -5,8 +5,7 @@
 #include <qml/models/walletqmlmodeltransaction.h>
 
 #include <qml/bitcoinunits.h>
-#include <qml/models/sendrecipient.h>
-#include <qml/models/sendrecipientslistmodel.h>
+#include <qml/models/bitcoinaddress.h>
 
 #include <key_io.h>
 #include <addresstype.h>
@@ -14,25 +13,63 @@
 #include <algorithm>
 #include <QVariantMap>
 
-WalletQmlModelTransaction::WalletQmlModelTransaction(const SendRecipientsListModel* recipient, QObject* parent)
+namespace {
+BitcoinAmount::Unit DisplayUnitToAmountUnit(int display_unit)
+{
+    switch (QmlBitcoinUnits::fromDisplayUnit(display_unit)) {
+    case QmlBitcoinUnits::Unit::BTC: return BitcoinAmount::Unit::BTC;
+    case QmlBitcoinUnits::Unit::mBTC: return BitcoinAmount::Unit::MilliBTC;
+    case QmlBitcoinUnits::Unit::uBTC: return BitcoinAmount::Unit::MicroBTC;
+    case QmlBitcoinUnits::Unit::SAT: return BitcoinAmount::Unit::SAT;
+    }
+    return BitcoinAmount::Unit::BTC;
+}
+} // namespace
+
+WalletQmlModelTransaction::WalletQmlModelTransaction(const PaymentDraft& draft, BitcoinAmount::Unit unit, QObject* parent)
     : QObject(parent),
-      m_amount(recipient->totalAmountSatoshi()),
+      m_amount(draft.total()),
       m_amount_amount(new BitcoinAmount(this)),
       m_fee_amount(new BitcoinAmount(this)),
       m_total_amount(new BitcoinAmount(this)),
       m_wtx(nullptr)
 {
-    for (const auto* entry : recipient->recipients()) {
-        if (!entry->label().trimmed().isEmpty()) {
-            m_recipient_labels.insert(entry->address()->address(), entry->label());
+    for (const auto& recipient : draft.recipients) {
+        if (!recipient.label.trimmed().isEmpty()) {
+            m_recipient_labels.insert(recipient.address, recipient.label);
         }
     }
-    const BitcoinAmount::Unit display_unit = recipient->recipients().at(0)->amount()->unit();
-    m_amount_amount->setUnit(display_unit);
+    m_amount_amount->setUnit(unit);
     m_amount_amount->setSatoshi(m_amount);
-    m_fee_amount->setUnit(display_unit);
+    m_fee_amount->setUnit(unit);
     m_fee_amount->setSatoshi(m_fee);
-    m_total_amount->setUnit(display_unit);
+    m_total_amount->setUnit(unit);
+    m_total_amount->setSatoshi(m_amount);
+}
+
+WalletQmlModelTransaction::WalletQmlModelTransaction(const std::vector<ReviewedRecipient>& recipients,
+                                                     int display_unit,
+                                                     QObject* parent)
+    : QObject(parent),
+      m_amount(0),
+      m_amount_amount(new BitcoinAmount(this)),
+      m_fee_amount(new BitcoinAmount(this)),
+      m_total_amount(new BitcoinAmount(this)),
+      m_wtx(nullptr),
+      m_display_unit(display_unit)
+{
+    for (const auto& recipient : recipients) {
+        m_amount += recipient.amount;
+        if (!recipient.label.trimmed().isEmpty()) {
+            m_recipient_labels.insert(recipient.address, recipient.label);
+        }
+    }
+    const BitcoinAmount::Unit unit = DisplayUnitToAmountUnit(display_unit);
+    m_amount_amount->setUnit(unit);
+    m_amount_amount->setSatoshi(m_amount);
+    m_fee_amount->setUnit(unit);
+    m_fee_amount->setSatoshi(m_fee);
+    m_total_amount->setUnit(unit);
     m_total_amount->setSatoshi(m_amount);
 }
 
@@ -109,31 +146,40 @@ bool WalletQmlModelTransaction::isReviewedRecipient(const QString& address) cons
     });
 }
 
-bool WalletQmlModelTransaction::captureReviewedRecipients(const SendRecipientsListModel& recipients)
+bool WalletQmlModelTransaction::captureReviewedRecipients(const PaymentDraft& draft)
+{
+    std::vector<ReviewedRecipient> recipients;
+    recipients.reserve(draft.recipients.size());
+    for (const auto& recipient : draft.recipients) {
+        recipients.push_back({recipient.address, recipient.label, recipient.amount, recipient.payment_request});
+    }
+    return captureReviewedRecipients(recipients);
+}
+
+bool WalletQmlModelTransaction::captureReviewedRecipients(const std::vector<ReviewedRecipient>& recipients)
 {
     if (!m_wtx) return false;
-    std::vector<ReviewedRecipient> snapshot;
+    std::vector<ReviewedRecipient> captured;
+    captured.reserve(recipients.size());
     std::vector<bool> used(m_wtx->vout.size(), false);
-    for (const auto* recipient : recipients.recipients()) {
-        if (!recipient) return false;
-        const QString address = recipient->address()->address();
-        const CTxDestination destination = DecodeDestination(address.toStdString());
+    for (const auto& recipient : recipients) {
+        const CTxDestination destination = DecodeDestination(recipient.address.toStdString());
         if (!IsValidDestination(destination)) return false;
         const CScript script = GetScriptForDestination(destination);
         size_t match = m_wtx->vout.size();
         for (size_t i = 0; i < m_wtx->vout.size(); ++i) {
             if (used[i] || m_wtx->vout[i].scriptPubKey != script) continue;
             if (match == m_wtx->vout.size()) match = i;
-            if (m_wtx->vout[i].nValue == recipient->cAmount()) {
+            if (m_wtx->vout[i].nValue == recipient.amount) {
                 match = i;
                 break;
             }
         }
         if (match == m_wtx->vout.size()) return false;
         used[match] = true;
-        snapshot.push_back({address, recipient->label(), m_wtx->vout[match].nValue, recipient->hasPaymentRequest()});
+        captured.push_back({recipient.address, recipient.label, m_wtx->vout[match].nValue, recipient.payment_request});
     }
-    m_reviewed_recipients = std::move(snapshot);
+    m_reviewed_recipients = std::move(captured);
     Q_EMIT reviewedRecipientsChanged();
     return true;
 }

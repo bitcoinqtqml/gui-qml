@@ -6,7 +6,7 @@
 #define BITCOIN_QML_MODELS_WALLETQMLMODELTRANSACTION_H
 
 #include <qml/bitcoinamount.h>
-#include <qml/models/sendrecipientslistmodel.h>
+#include <qml/paymentdraft.h>
 
 #include <consensus/amount.h>
 #include <primitives/transaction.h>
@@ -31,7 +31,15 @@ class WalletQmlModelTransaction : public QObject
     Q_PROPERTY(int reviewTargetBlocks READ reviewTargetBlocks CONSTANT)
     Q_PROPERTY(QString reviewFeeRate READ reviewFeeRate CONSTANT)
 public:
-    explicit WalletQmlModelTransaction(const SendRecipientsListModel* recipient, QObject* parent = nullptr);
+    struct ReviewedRecipient {
+        QString address;
+        QString label;
+        CAmount amount{0};
+        bool payment_request{false};
+    };
+
+    WalletQmlModelTransaction(const PaymentDraft& draft, BitcoinAmount::Unit unit, QObject* parent = nullptr);
+    WalletQmlModelTransaction(const std::vector<ReviewedRecipient>& recipients, int display_unit, QObject* parent = nullptr);
 
     BitcoinAmount* amountAmount() const;
     BitcoinAmount* feeAmount() const;
@@ -56,7 +64,9 @@ public:
     CAmount getTotalTransactionAmount() const;
 
     void setDisplayUnit(int unit);
-    bool captureReviewedRecipients(const SendRecipientsListModel& recipients);
+    //! Pairs the recipients with the outputs that pay them. False if one has none.
+    bool captureReviewedRecipients(const PaymentDraft& draft);
+    bool captureReviewedRecipients(const std::vector<ReviewedRecipient>& recipients);
     void setReviewFeeDetails(int target_blocks, const QString& fee_rate);
 
     void reassignAmounts(int nChangePosRet); // synchronize review totals with the transaction outputs
@@ -75,12 +85,6 @@ private:
     QString m_label;
     // Keep the reviewed notes even if the send form is edited or reset later.
     QMap<QString, QString> m_recipient_labels;
-    struct ReviewedRecipient {
-        QString address;
-        QString label;
-        CAmount amount;
-        bool payment_request;
-    };
     std::vector<ReviewedRecipient> m_reviewed_recipients;
     int m_review_target_blocks{0};
     QString m_review_fee_rate;

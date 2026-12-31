@@ -264,6 +264,13 @@ struct ReceiveAddressModelForeign {
     QML_UNCREATABLE("Owned by the application")
 };
 
+struct WalletPaymentForeign {
+    Q_GADGET
+    QML_FOREIGN(WalletPayment)
+    QML_NAMED_ELEMENT(WalletPayment)
+    QML_UNCREATABLE("Owned by the application")
+};
+
 struct WalletQmlModelForeign {
     Q_GADGET
     QML_FOREIGN(WalletQmlModel)
