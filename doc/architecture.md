@@ -29,19 +29,22 @@ Sessions expose named domains as `execution::Executor&` rather than
 submissions validate executor ownership and are rejected once the owning domain
 or session begins closing.
 
-### Shared wallet data and sessions
+### Shared data models and sessions
 
-Follow the [shared wallet data rules](../architecture.md#shared-wallet-data)
-when several models need the same wallet facts. The wallet model owns the
-data objects. They use the existing wallet session and strand. Workers read
-Core and return values. The GUI thread applies the values before notifying
-consumers. A strand orders this application's operations, but separate Core
-queries can still observe intervening changes.
+Follow the [shared data model rules](../architecture.md#shared-data-models)
+when several models need the same backend facts. Tie each shared data model's
+lifetime to the owner of the underlying resource, and run its backend reads
+through the existing session and execution domain (for example, wallet-owned
+data models live with `WalletQmlModel` and use the existing `WalletSession`
+and wallet strand). Workers read Core and return values; the GUI thread
+publishes changes before notifying consumers. A strand orders this
+application's operations, but separate Core queries can still observe
+intervening changes.
 
-Connect consumers before starting reads. If one data object depends on
-another, handle both the first load and later changes, including recovery
-after an initial failure. Stop timers and tasks on wallet shutdown and
-discard late results. Reopening a wallet starts with fresh state.
+Connect consumers before starting reads. If one data model depends on another,
+handle both the first load and later changes, including recovery after an
+initial failure. Stop timers and tasks when the owner closes and discard late
+results. Reopening the resource starts with fresh state.
 
 ### Wallet Background Rescans
 
