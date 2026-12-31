@@ -430,6 +430,7 @@ private Q_SLOTS:
     void shutdownDrainsWalletQueueAndPlaceholder();
     void shutdownDrainsPendingWalletPreferences();
     void walletPreferencesShutdownConcurrentWithInitialLoad();
+    void rescanControlCancelAndDelayedAbortDetach();
     void shutdownRetiresQueuedLoadNotificationOffGui();
     void shutdownReleasesNotificationsBeforeMigrationRollback();
     void shutdownWaitsForNotificationRetirement();
@@ -3642,6 +3643,70 @@ void WalletManagerTests::walletPreferencesShutdownConcurrentWithInitialLoad()
     bool late_called{false};
     prefs.whenReady([&late_called] { late_called = true; });
     QVERIFY(!late_called);
+}
+
+void WalletManagerTests::rescanControlCancelAndDelayedAbortDetach()
+{
+    // Cancel before attach prevents late attachment and marks cancelled.
+    RescanControl cancelled_first;
+    cancelled_first.cancel();
+    QVERIFY(cancelled_first.cancelled());
+    QVERIFY(!cancelled_first.attach([] {}));
+
+    // Repeated cancel invokes abort at most once and exposes cancelled() inside abort().
+    RescanControl repeated;
+    int abort_calls{0};
+    bool saw_cancelled{false};
+    QVERIFY(repeated.attach([&] {
+        ++abort_calls;
+        saw_cancelled = repeated.cancelled();
+    }));
+    repeated.cancel();
+    repeated.cancel();
+    QCOMPARE(abort_calls, 1);
+    QVERIFY(saw_cancelled);
+    QVERIFY(repeated.cancelled());
+    QVERIFY(!repeated.attach([] {}));
+
+    // Verify detach() from another thread waits until an in-flight abort() finishes.
+    RescanControl concurrent;
+    QSemaphore abort_entered;
+    QSemaphore allow_abort_exit;
+    QSemaphore detacher_entered;
+    QSemaphore detach_done;
+    std::atomic_bool abort_finished{false};
+    std::atomic_bool detach_returned{false};
+    std::atomic_bool abort_finished_when_detach_returned{false};
+    std::atomic_bool saw_detach_done_in_abort{false};
+    QVERIFY(concurrent.attach([&] {
+        abort_entered.release();
+        allow_abort_exit.acquire();
+        saw_detach_done_in_abort.store(detach_returned.load(std::memory_order_acquire), std::memory_order_release);
+        abort_finished.store(true, std::memory_order_release);
+    }));
+    std::thread canceller([&] { concurrent.cancel(); });
+    std::thread detacher;
+    const auto cleanup = qScopeGuard([&] {
+        allow_abort_exit.release();
+        if (canceller.joinable()) canceller.join();
+        if (detacher.joinable()) detacher.join();
+    });
+    QVERIFY(abort_entered.tryAcquire(1, 5000));
+    detacher = std::thread([&] {
+        detacher_entered.release();
+        concurrent.detach();
+        detach_returned.store(true, std::memory_order_release);
+        abort_finished_when_detach_returned.store(abort_finished.load(std::memory_order_acquire), std::memory_order_release);
+        detach_done.release();
+    });
+    QVERIFY(detacher_entered.tryAcquire(1, 5000));
+    allow_abort_exit.release();
+    QVERIFY(detach_done.tryAcquire(1, 5000));
+    canceller.join();
+    detacher.join();
+    QVERIFY(abort_finished.load(std::memory_order_acquire));
+    QVERIFY(abort_finished_when_detach_returned.load(std::memory_order_acquire));
+    QVERIFY(!saw_detach_done_in_abort.load(std::memory_order_acquire));
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

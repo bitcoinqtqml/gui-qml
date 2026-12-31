@@ -518,15 +518,35 @@ bool RescanControl::attach(std::function<void()> abort)
 
 void RescanControl::detach()
 {
-    const std::lock_guard lock{m_mutex};
+    std::unique_lock lock{m_mutex};
+    m_cv.wait(lock, [this] { return !m_aborting; });
     m_abort = nullptr;
+}
+
+void RescanControl::markCancelled()
+{
+    const std::lock_guard lock{m_mutex};
+    m_cancelled = true;
 }
 
 void RescanControl::cancel()
 {
-    const std::lock_guard lock{m_mutex};
-    m_cancelled = true;
-    if (m_abort) m_abort();
+    std::function<void()> abort;
+    {
+        const std::lock_guard lock{m_mutex};
+        m_cancelled = true;
+        abort = std::move(m_abort);
+        if (!abort) return;
+        m_aborting = true;
+    }
+    const auto finish = qScopeGuard([this] {
+        {
+            const std::lock_guard lock{m_mutex};
+            m_aborting = false;
+        }
+        m_cv.notify_all();
+    });
+    abort();
 }
 
 bool RescanControl::cancelled() const
@@ -863,7 +883,7 @@ void WalletManager::beginShutdown()
     const auto wallets = m_wallets;
     for (auto* wallet : wallets) removeWalletModel(wallet);
     retireWallet(m_empty_wallet, false);
-    if (m_import_control) m_import_control->cancel();
+    cancelViewOnlyImport();
     m_command_task.stop();
     m_history_start_task.stop();
     // Sweep 1: disconnect the load-wallet handler and close tracked unadopted
@@ -919,14 +939,18 @@ bool WalletManager::startCommandWalletHandoff(
 {
     auto session = WalletSession::CreatePending(node_session->pool(), std::move(wallet), node_session);
     if (!session) return false;
+    bool stopping{false};
     {
         std::lock_guard lock{load_state->mutex};
         load_state->tracked_sessions.push_back(session);
-        if (load_state->stopping.load(std::memory_order_acquire)) {
-            session.close(/*remove_wallet=*/false);
-            return true;
+        stopping = load_state->stopping.load(std::memory_order_acquire);
+        if (!stopping) {
+            load_state->pending_handoffs.fetch_add(1, std::memory_order_acq_rel);
         }
-        load_state->pending_handoffs.fetch_add(1, std::memory_order_acq_rel);
+    }
+    if (stopping) {
+        session.close(/*remove_wallet=*/false);
+        return true;
     }
     session.prepareAsync([target, load_state, preferences, on_gui_complete = std::move(on_gui_complete)](
                              WalletSession::Pending prepared, bool ready) mutable {
@@ -1678,14 +1702,16 @@ void WalletManager::createWatchOnlyWallet(const QString& name, const QString& im
                                 post_finish(path, {}, tr("Wallet creation failed."), warnings_text, /*decrement_inflight=*/true);
                                 return;
                             }
+                            bool stopping{false};
                             {
                                 std::lock_guard lock{load_state->mutex};
                                 load_state->tracked_sessions.push_back(session);
-                                if (load_state->stopping.load(std::memory_order_acquire)) {
-                                    session.close(/*remove_wallet=*/false);
-                                    post_finish(path, {}, {}, warnings_text, /*decrement_inflight=*/true);
-                                    return;
-                                }
+                                stopping = load_state->stopping.load(std::memory_order_acquire);
+                            }
+                            if (stopping) {
+                                session.close(/*remove_wallet=*/false);
+                                post_finish(path, {}, {}, warnings_text, /*decrement_inflight=*/true);
+                                return;
                             }
                             session.prepareAsync([preferences, load_state, path, warnings_text, post_finish](
                                                      WalletSession::Pending prepared, bool ready) mutable {
@@ -1957,7 +1983,15 @@ QVariantMap WalletManager::describeViewOnlyImport(const QString& import_text, co
 
 void WalletManager::cancelViewOnlyImport()
 {
-    if (m_import_control) m_import_control->cancel();
+    if (!m_import_control) return;
+    auto control = m_import_control;
+    control->markCancelled();
+    // Dispatch abort off the GUI thread; if the pool is already shutting down
+    // and rejects the task, call cancel() inline (Core's abortRescan() only
+    // sets an atomic flag, so it does not block the GUI thread).
+    if (!m_session.pool().post([control] { control->cancel(); })) {
+        control->cancel();
+    }
 }
 
 void WalletManager::setImportProgress(int progress)
@@ -2288,26 +2322,32 @@ void WalletManager::initialize()
             auto handler = node.walletLoader().handleLoadWallet(
                 [target, load_state, node_session, preferences](std::unique_ptr<interfaces::Wallet> wallet) {
                     if (!wallet) return;
+                    QString deferred_name;
                     {
                         std::lock_guard lock{load_state->mutex};
                         if (load_state->stopping.load(std::memory_order_acquire)) return;
-                        if (!load_state->deferred_create_name.isEmpty() &&
-                            QString::fromStdString(wallet->getWalletName()) == load_state->deferred_create_name) {
-                            return;
-                        }
+                        deferred_name = load_state->deferred_create_name;
+                    }
+                    if (!deferred_name.isEmpty() &&
+                        QString::fromStdString(wallet->getWalletName()) == deferred_name) {
+                        return;
                     }
                     // Only attach the lock-safe unload handler here; defer metadata
                     // reads and WalletPreferences creation onto the wallet's own strand.
                     auto session = WalletSession::CreatePending(node_session->pool(), std::move(wallet), node_session);
                     if (!session) return;
+                    bool stopping{false};
                     {
                         std::lock_guard lock{load_state->mutex};
                         load_state->tracked_sessions.push_back(session);
-                        if (load_state->stopping.load(std::memory_order_acquire)) {
-                            session.close(/*remove_wallet=*/false);
-                            return;
+                        stopping = load_state->stopping.load(std::memory_order_acquire);
+                        if (!stopping) {
+                            load_state->pending_handoffs.fetch_add(1, std::memory_order_acq_rel);
                         }
-                        load_state->pending_handoffs.fetch_add(1, std::memory_order_acq_rel);
+                    }
+                    if (stopping) {
+                        session.close(/*remove_wallet=*/false);
+                        return;
                     }
                     session.prepareAsync([target, load_state, preferences](WalletSession::Pending prepared, bool ready) {
                         if (!ready || load_state->stopping.load(std::memory_order_acquire)) {
@@ -2370,13 +2410,15 @@ void WalletManager::initialize()
             auto wallets = node.walletLoader().getWallets();
             std::vector<WalletSession::Pending> pending_sessions;
             pending_sessions.reserve(wallets.size());
-            {
+            for (auto& wallet : wallets) {
+                if (auto session = WalletSession::CreatePending(node_session->pool(), std::move(wallet), node_session)) {
+                    pending_sessions.push_back(std::move(session));
+                }
+            }
+            if (!pending_sessions.empty()) {
                 std::lock_guard lock{load_state->mutex};
-                for (auto& wallet : wallets) {
-                    if (auto session = WalletSession::CreatePending(node_session->pool(), std::move(wallet), node_session)) {
-                        load_state->tracked_sessions.push_back(session);
-                        pending_sessions.push_back(std::move(session));
-                    }
+                for (const auto& session : pending_sessions) {
+                    load_state->tracked_sessions.push_back(session);
                 }
             }
 
