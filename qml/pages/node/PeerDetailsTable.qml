@@ -12,6 +12,7 @@ FormSection {
     id: table
     required property var rows
     property bool compact: false
+    readonly property bool stacked: table.compact || table.width < 460 || Theme.textScale > 1.0
 
     // A positioner keeps Repeater delegates out of the Qt 6.4 layout engine.
     Column {
@@ -22,34 +23,69 @@ FormSection {
             // Updating values must not recreate selectable text fields.
             model: table.rows.length
             delegate: Component {
-                FormRow {
+                Item {
                     id: rowDelegate
                     required property int index
                     readonly property var rowData: table.rows[index]
+                    readonly property real sidePadding: Theme.space.cardInset
+                    readonly property real verticalPadding: 10
+                    readonly property real innerWidth: Math.max(0, width - sidePadding * 2)
+                    readonly property real keyColumnWidth: Math.min(150, innerWidth * 0.4)
+                    readonly property real contentTop: verticalPadding
+                    readonly property real contentHeightTotal: table.stacked
+                        ? keyText.height + Theme.space.xxs + valueText.height
+                        : Math.max(keyText.height, valueText.height)
                     width: tableColumn.width
-                    implicitWidth: 0
-                    showDivider: rowDelegate.index < table.rows.length - 1
-                    contentItem: RowLayout {
-                        spacing: Theme.space.l
-                        SelectableText {
-                            objectName: "peerDetailKey_" + rowDelegate.index
-                            Layout.preferredWidth: table.compact ? 112 : 150
-                            Layout.alignment: Qt.AlignVCenter
-                            activeFocusOnTab: true
-                            text: rowDelegate.rowData.label
-                            textStyle: Theme.text.description
-                            color: Theme.color.neutral7
-                        }
-                        SelectableText {
-                            objectName: "peerDetailValue_" + rowDelegate.index
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            Layout.alignment: Qt.AlignVCenter
-                            activeFocusOnTab: true
-                            text: rowDelegate.rowData.value
-                            textStyle: rowDelegate.rowData.mono ? Theme.text.monoDescription : Theme.text.description
-                            wrapMode: TextEdit.Wrap
-                        }
+                    height: Math.max(48, Math.ceil(contentHeightTotal + verticalPadding * 2))
+
+                    SelectableText {
+                        id: keyText
+                        objectName: "peerDetailKey_" + rowDelegate.index
+                        x: rowDelegate.LayoutMirroring.enabled
+                            ? rowDelegate.width - rowDelegate.sidePadding - width
+                            : rowDelegate.sidePadding
+                        y: table.stacked
+                            ? rowDelegate.contentTop
+                            : rowDelegate.contentTop + (rowDelegate.contentHeightTotal - height) / 2
+                        width: table.stacked ? rowDelegate.innerWidth : rowDelegate.keyColumnWidth
+                        height: Math.ceil(contentHeight)
+                        activeFocusOnTab: true
+                        text: rowDelegate.rowData.label
+                        textStyle: Theme.text.description
+                        color: Theme.color.neutral7
+                    }
+
+                    SelectableText {
+                        id: valueText
+                        objectName: "peerDetailValue_" + rowDelegate.index
+                        readonly property real sideOffset: rowDelegate.sidePadding + rowDelegate.keyColumnWidth + Theme.space.l
+                        x: table.stacked
+                            ? (rowDelegate.LayoutMirroring.enabled
+                                ? rowDelegate.width - rowDelegate.sidePadding - width
+                                : rowDelegate.sidePadding)
+                            : (rowDelegate.LayoutMirroring.enabled
+                                ? rowDelegate.sidePadding
+                                : sideOffset)
+                        y: table.stacked
+                            ? keyText.y + keyText.height + Theme.space.xxs
+                            : rowDelegate.contentTop + (rowDelegate.contentHeightTotal - height) / 2
+                        width: table.stacked
+                            ? rowDelegate.innerWidth
+                            : Math.max(0, rowDelegate.innerWidth - rowDelegate.keyColumnWidth - Theme.space.l)
+                        height: Math.ceil(contentHeight)
+                        activeFocusOnTab: true
+                        text: rowDelegate.rowData.value
+                        textStyle: rowDelegate.rowData.mono ? Theme.text.monoDescription : Theme.text.description
+                        wrapMode: rowDelegate.rowData.mono ? TextEdit.WrapAnywhere : TextEdit.Wrap
+                    }
+
+                    Separator {
+                        visible: rowDelegate.index < table.rows.length - 1
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.leftMargin: rowDelegate.sidePadding
+                        anchors.rightMargin: rowDelegate.sidePadding
                     }
                 }
             }
