@@ -131,6 +131,7 @@ struct OnboardingStartupStatus {
     QString error;
     bool settings_file_unreadable{false};
     QString selected_data_dir;
+    QString fallback_data_dir;
     DataDirSource selected_data_dir_source{DataDirSource::Default};
     QString resolved_data_dir;
     DataDirSource resolved_data_dir_source{DataDirSource::Default};

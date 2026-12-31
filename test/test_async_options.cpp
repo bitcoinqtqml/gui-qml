@@ -580,6 +580,158 @@ private Q_SLOTS:
         QCOMPARE(server_spy.size(), 0);
         QCOMPARE(restart_spy.size(), 0);
     }
+
+    void commandFailureRollsBackOptimisticStateAndPreferenceRejectionRestores()
+    {
+        Fixture fixture;
+        ManualExecutor executor;
+        NodeSession session{executor, fixture.node};
+        PreferencesStore preferences{executor};
+        OptionsQmlModel model(session, preferences, fixture.args);
+        executor.drainWithGui();
+        QVERIFY(model.settingsReady());
+
+        const int initial_dbcache = model.dbcacheSizeMiB();
+        const int initial_unit = model.displayUnit();
+        bool should_throw = false;
+        fixture.node.get_persistent_setting_fn = [&](const std::string& name) {
+            if (should_throw) throw std::runtime_error("readback boom");
+            return fixture.args.GetPersistentSetting(name);
+        };
+
+        should_throw = true;
+        model.setDbcacheSizeMiB(initial_dbcache + 64);
+        executor.drainWithGui();
+        QCOMPARE(model.dbcacheSizeMiB(), initial_dbcache);
+        QVERIFY(!model.restartRequired());
+        QVERIFY(model.settingsError().contains(QStringLiteral("readback boom")));
+
+        should_throw = false;
+        preferences.close();
+        const int next_unit = (initial_unit == 0) ? 1 : 0;
+        model.setDisplayUnit(next_unit);
+        QCOMPARE(model.displayUnit(), initial_unit);
+        QVERIFY(!model.settingsError().isEmpty());
+    }
+
+    void orderedDisplayWritesPreserveEarlierSuccessWhenLaterWriteThrows()
+    {
+        struct InMemoryFormatState {
+            QSettings::SettingsMap map;
+            bool throw_on_hide_amounts{false};
+        };
+        static InMemoryFormatState* active_state{nullptr};
+        static const QSettings::Format format = QSettings::registerFormat(
+            QStringLiteral("bitcoinqmltestthrow"),
+            [](QIODevice&, QSettings::SettingsMap& out) {
+                if (active_state) out = active_state->map;
+                return true;
+            },
+            [](QIODevice&, const QSettings::SettingsMap& in) {
+                if (!active_state) return true;
+                if (active_state->throw_on_hide_amounts && in.contains(SettingsKeys::HIDE_AMOUNTS)) {
+                    throw std::runtime_error("hideAmounts write boom");
+                }
+                active_state->map = in;
+                return true;
+            });
+
+        InMemoryFormatState state;
+        active_state = &state;
+        const auto reset_state = qScopeGuard([] { active_state = nullptr; });
+
+        Fixture fixture;
+        ManualExecutor executor;
+        NodeSession session{executor, fixture.node};
+        PreferencesStore preferences{executor, QStringLiteral("OrderedDisplay"), QStringLiteral("BitcoinQmlTests"),
+                                     format, QSettings::UserScope};
+        OptionsQmlModel model(session, preferences, fixture.args);
+        executor.drainWithGui();
+        QVERIFY(model.settingsReady());
+
+        const int initial_unit = model.displayUnit();
+        const int next_unit = (initial_unit == 0) ? 1 : 0;
+        const bool initial_hide = model.hideAmounts();
+
+        // Queue two ordered display writes before either GUI completion runs.
+        model.setDisplayUnit(next_unit);
+        model.setHideAmounts(!initial_hide);
+        QVERIFY(executor.step()); // Run displayUnit write successfully.
+        state.throw_on_hide_amounts = true;
+        QVERIFY(executor.step()); // Run hideAmounts write, throwing before readback.
+        executor.drainWithGui();
+
+        QCOMPARE(model.displayUnit(), next_unit);
+        QCOMPARE(model.hideAmounts(), initial_hide);
+        QVERIFY(model.settingsError().contains(QStringLiteral("hideAmounts write boom")));
+    }
+
+    void orderedCoreCommandsPreserveEarlierSuccessWhenLaterCommandThrows()
+    {
+        Fixture fixture;
+        ManualExecutor executor;
+        NodeSession session{executor, fixture.node};
+        PreferencesStore preferences{executor};
+        OptionsQmlModel model(session, preferences, fixture.args);
+        executor.drainWithGui();
+        QVERIFY(model.settingsReady());
+
+        const int initial_dbcache = model.dbcacheSizeMiB();
+        const int initial_mempool = model.maxMempoolSizeMB();
+        bool should_throw{false};
+        fixture.node.get_persistent_setting_fn = [&](const std::string& name) {
+            if (should_throw) throw std::runtime_error("mempool readback boom");
+            return fixture.args.GetPersistentSetting(name);
+        };
+
+        // Queue two ordered Core writes before either GUI completion runs.
+        model.setDbcacheSizeMiB(initial_dbcache + 64);
+        model.setMaxMempoolSizeMB(initial_mempool + 32);
+        QVERIFY(executor.step()); // First write succeeds and posts its GUI callback.
+        should_throw = true;
+        QVERIFY(executor.step()); // Second write throws before readback.
+        executor.drainWithGui();
+
+        QCOMPARE(model.dbcacheSizeMiB(), initial_dbcache + 64);
+        QCOMPARE(model.maxMempoolSizeMB(), initial_mempool);
+        QVERIFY(model.settingsError().contains(QStringLiteral("mempool readback boom")));
+    }
+
+    void proxySaveRetryAfterFailureSucceedsAndClearsPending()
+    {
+        Fixture fixture;
+        ManualExecutor executor;
+        NodeSession session{executor, fixture.node};
+        PreferencesStore preferences{executor};
+        OptionsQmlModel model(session, preferences, fixture.args);
+        executor.drainWithGui();
+        QVERIFY(model.settingsReady());
+
+        const QString tmp_blocker = fixture.directory.filePath(QStringLiteral("settings.json.tmp"));
+        QVERIFY(QDir().mkdir(tmp_blocker));
+
+        QSignalSpy saved_spy{&model, &OptionsQmlModel::proxyDraftSaved};
+        QSignalSpy pending_spy{&model, &OptionsQmlModel::proxySavePendingChanged};
+        QVERIFY(model.commitProxyDraft(true, QStringLiteral("10.0.0.7:9050"), false, QString{}));
+        QVERIFY(model.proxySavePending());
+        executor.drainWithGui();
+        QCOMPARE(saved_spy.count(), 1);
+        QCOMPARE(saved_spy.takeFirst().at(0).toBool(), false);
+        QVERIFY(!model.proxySavePending());
+        QVERIFY(!model.settingsError().isEmpty());
+
+        QVERIFY(QDir().rmdir(tmp_blocker));
+        QVERIFY(model.commitProxyDraft(true, QStringLiteral("10.0.0.7:9050"), false, QString{}));
+        QVERIFY(model.proxySavePending());
+        executor.drainWithGui();
+        QCOMPARE(saved_spy.count(), 1);
+        QCOMPARE(saved_spy.takeFirst().at(0).toBool(), true);
+        QVERIFY(!model.proxySavePending());
+        QVERIFY(model.settingsError().isEmpty());
+        QCOMPARE(pending_spy.count(), 4);
+        QVERIFY(model.proxyEnabled());
+        QCOMPARE(model.proxyAddress(), QStringLiteral("10.0.0.7:9050"));
+    }
 };
 
 #ifdef BITCOINQML_NO_TEST_MAIN

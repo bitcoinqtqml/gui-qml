@@ -792,14 +792,17 @@ void DebugLogModelTests::openErrorPersistsAcrossSuccessfulRead()
     execution::ThreadPool test_pool;
     FakeUrlOpener url_opener{/*open_result=*/false};
     DebugLogModel model(test_pool, log_path, url_opener);
+    // openLogFile() relies on the background reader's m_log_available state.
+    model.setActive(true);
+    QTRY_VERIFY(model.logAvailable());
     QVERIFY(!model.openLogFile());
     QCOMPARE(url_opener.openedUrls().size(), 1);
     QCOMPARE(url_opener.lastOpenedUrl().toLocalFile(), path);
     const QString action_error = model.openError();
     QVERIFY(!action_error.isEmpty());
 
-    // Let a background read succeed.
-    model.setActive(true);
+    // Wait for a subsequent background read to succeed (triggered by open failure).
+    model.refresh(/*full_load=*/true);
     QTRY_COMPARE(model.rowCount(), 2);
 
     // The read succeeded, but the click failure must still be reported.
@@ -824,6 +827,15 @@ void DebugLogModelTests::clearOpenErrorClearsOnlyWhenSet()
     // No pending error: no change, no signal.
     model.clearOpenError();
     QCOMPARE(error_spy.count(), 0);
+
+    // Before the background reader confirms availability, openLogFile() skips
+    // without touching the filesystem on the GUI thread.
+    QVERIFY(!model.logAvailable());
+    QVERIFY(!model.openLogFile());
+    QCOMPARE(url_opener.openedUrls().size(), 0);
+
+    model.setActive(true);
+    QTRY_VERIFY(model.logAvailable());
 
     QVERIFY(!model.openLogFile());
     QCOMPARE(url_opener.openedUrls().size(), 1);
@@ -876,18 +888,19 @@ void DebugLogModelTests::logAvailableTracksReadFailures()
     DebugLogModel model(test_pool, log_path, m_url_opener);
     QSignalSpy available_spy(&model, &DebugLogModel::logAvailableChanged);
 
-    // Starts optimistic so the page does not flash a disabled state.
-    QVERIFY(model.logAvailable());
+    // Starts false until a background read confirms the log can be opened.
+    QVERIFY(!model.logAvailable());
 
     model.setActive(true);
-    QTRY_VERIFY(!model.logAvailable());
-    QCOMPARE(available_spy.count(), 1);
+    QTRY_VERIFY(!model.openError().isEmpty());
+    QVERIFY(!model.logAvailable());
+    QCOMPARE(available_spy.count(), 0);
 
     // The log appears and a refresh picks it up.
     QVERIFY(WriteBytes(path, NumberedRecords(0, 2)));
     model.refresh(true);
     QTRY_VERIFY(model.logAvailable());
-    QCOMPARE(available_spy.count(), 2);
+    QCOMPARE(available_spy.count(), 1);
     QVERIFY(model.openError().isEmpty());
 }
 

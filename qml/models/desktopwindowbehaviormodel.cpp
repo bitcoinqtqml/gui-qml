@@ -6,6 +6,8 @@
 
 #include <qml/guithread.h>
 
+#include <util/log.h>
+
 namespace {
 bool DefaultDesktopPlatform()
 {
@@ -32,6 +34,7 @@ DesktopWindowBehaviorModel::DesktopWindowBehaviorModel(bool desktop_platform, Pr
         m_show_tray_icon = false;
         m_minimize_to_tray = false;
         m_minimize_on_close = false;
+        m_loaded = true;
         return;
     }
     loadFromSettings();
@@ -39,12 +42,19 @@ DesktopWindowBehaviorModel::DesktopWindowBehaviorModel(bool desktop_platform, Pr
 
 DesktopWindowBehaviorModel::~DesktopWindowBehaviorModel()
 {
+    beginShutdown();
+}
+
+void DesktopWindowBehaviorModel::beginShutdown()
+{
+    if (m_stopping) return;
+    m_stopping = true;
     m_alive->store(nullptr, std::memory_order_release);
 }
 
 void DesktopWindowBehaviorModel::loadFromSettings()
 {
-    m_preferences.post([alive = m_alive](QSettings& settings) {
+    const bool posted = m_preferences.post([alive = m_alive](QSettings& settings) {
         LoadedState loaded;
         loaded.desktop_notifications = settings.value(KEY_DESKTOP_NOTIFICATIONS, false).toBool();
         loaded.show_tray_icon = !settings.value(KEY_HIDE_TRAY_ICON, false).toBool();
@@ -52,6 +62,10 @@ void DesktopWindowBehaviorModel::loadFromSettings()
         loaded.minimize_to_tray = raw_minimize_to_tray && loaded.show_tray_icon;
         if (raw_minimize_to_tray && !loaded.show_tray_icon) {
             settings.setValue(KEY_MINIMIZE_TO_TRAY, false);
+            settings.sync();
+            if (settings.status() != QSettings::NoError) {
+                LogWarning("Failed to save desktop window behavior setting '%s'", KEY_MINIMIZE_TO_TRAY);
+            }
         }
         loaded.minimize_on_close = settings.value(KEY_MINIMIZE_ON_CLOSE, false).toBool();
         guithread::PostToGui([alive, loaded] {
@@ -60,11 +74,14 @@ void DesktopWindowBehaviorModel::loadFromSettings()
             }
         });
     });
+    if (!posted) {
+        m_loaded = true;
+    }
 }
 
 void DesktopWindowBehaviorModel::applyLoadedState(const LoadedState& state)
 {
-    if (!m_desktop_platform) return;
+    if (!m_desktop_platform || m_stopping) return;
     if (!m_user_modified_show_tray && m_show_tray_icon != state.show_tray_icon) {
         m_show_tray_icon = state.show_tray_icon;
         Q_EMIT showTrayIconChanged(m_show_tray_icon);
@@ -82,12 +99,21 @@ void DesktopWindowBehaviorModel::applyLoadedState(const LoadedState& state)
         m_minimize_on_close = state.minimize_on_close;
         Q_EMIT minimizeOnCloseChanged(m_minimize_on_close);
     }
+    if (!m_loaded) {
+        m_loaded = true;
+        Q_EMIT loadedChanged();
+    }
 }
 
 void DesktopWindowBehaviorModel::persistValue(const char* key, bool value)
 {
+    if (m_stopping) return;
     m_preferences.post([key, value](QSettings& settings) {
         settings.setValue(key, value);
+        settings.sync();
+        if (settings.status() != QSettings::NoError) {
+            LogWarning("Failed to save desktop window behavior setting '%s'", key);
+        }
     });
 }
 
@@ -96,6 +122,7 @@ bool DesktopWindowBehaviorModel::showTrayIcon() const { return m_show_tray_icon;
 
 void DesktopWindowBehaviorModel::setShowTrayIcon(bool show)
 {
+    if (m_stopping) return;
     m_user_modified_show_tray = true;
     if (m_show_tray_icon == show) return;
 
@@ -111,7 +138,7 @@ void DesktopWindowBehaviorModel::setShowTrayIcon(bool show)
 
 void DesktopWindowBehaviorModel::setDesktopNotifications(bool enabled)
 {
-    if (!m_desktop_platform) return;
+    if (!m_desktop_platform || m_stopping) return;
     m_user_modified_notifications = true;
     if (m_desktop_notifications == enabled) return;
     m_desktop_notifications = enabled;
@@ -123,6 +150,7 @@ bool DesktopWindowBehaviorModel::minimizeToTray() const { return m_minimize_to_t
 
 void DesktopWindowBehaviorModel::setMinimizeToTray(bool minimize)
 {
+    if (m_stopping) return;
     if (!m_show_tray_icon && minimize) return;
     m_user_modified_minimize_to_tray = true;
     if (m_minimize_to_tray == minimize) return;
@@ -136,6 +164,7 @@ bool DesktopWindowBehaviorModel::minimizeOnClose() const { return m_minimize_on_
 
 void DesktopWindowBehaviorModel::setMinimizeOnClose(bool minimize)
 {
+    if (m_stopping) return;
     m_user_modified_minimize_on_close = true;
     if (m_minimize_on_close == minimize) return;
 

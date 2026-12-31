@@ -16,6 +16,7 @@ class DesktopWindowBehaviorModel : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(bool desktopPlatform READ desktopPlatform CONSTANT)
+    Q_PROPERTY(bool loaded READ loaded NOTIFY loadedChanged)
     Q_PROPERTY(bool showTrayIcon READ showTrayIcon WRITE setShowTrayIcon NOTIFY showTrayIconChanged)
     Q_PROPERTY(bool desktopNotifications READ desktopNotifications WRITE setDesktopNotifications NOTIFY desktopNotificationsChanged)
     Q_PROPERTY(bool minimizeToTray READ minimizeToTray WRITE setMinimizeToTray NOTIFY minimizeToTrayChanged)
@@ -27,6 +28,8 @@ public:
     ~DesktopWindowBehaviorModel() override;
 
     bool desktopPlatform() const;
+    bool loaded() const { return m_loaded; }
+    void beginShutdown();
 
     bool showTrayIcon() const;
     void setShowTrayIcon(bool show);
@@ -44,6 +47,7 @@ public:
     Q_INVOKABLE bool shouldMinimizeWindowOnClose() const;
 
 Q_SIGNALS:
+    void loadedChanged();
     void showTrayIconChanged(bool show);
     void desktopNotificationsChanged();
     void minimizeToTrayChanged(bool minimize);
@@ -69,6 +73,8 @@ private:
     PreferencesStore& m_preferences;
     std::shared_ptr<std::atomic<DesktopWindowBehaviorModel*>> m_alive;
     bool m_desktop_platform{false};
+    bool m_loaded{false};
+    bool m_stopping{false};
     bool m_show_tray_icon{true};
     bool m_desktop_notifications{false};
     bool m_user_modified_notifications{false};

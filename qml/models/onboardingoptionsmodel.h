@@ -57,6 +57,7 @@ class OnboardingOptionsModel : public QObject
     Q_PROPERTY(bool connectionSettingsDirty READ dirtyState CONSTANT)
     Q_PROPERTY(bool storageSettingsDirty READ dirtyState CONSTANT)
     Q_PROPERTY(bool proxySettingsDirty READ dirtyState CONSTANT)
+    Q_PROPERTY(bool proxySavePending READ proxySavePending CONSTANT)
     Q_PROPERTY(int assumedBlockchainSize READ assumedBlockchainSize NOTIFY assumedSizesChanged)
     Q_PROPERTY(int assumedChainstateSize READ assumedChainstateSize NOTIFY assumedSizesChanged)
     Q_PROPERTY(bool existingProfile READ existingProfile NOTIFY storageStatusChanged)
@@ -130,6 +131,7 @@ public:
     QString submissionError() const { return m_submission_error; }
     bool canFinish() const { return !m_preparing && !m_stopping && !m_preview_pending && m_preview_error.isEmpty() && !m_storage_check_pending && m_storage_error_text.isEmpty() && !submissionPending(); }
     bool dirtyState() const { return false; }
+    bool proxySavePending() const { return false; }
     int assumedBlockchainSize() const { return m_assumed_blockchain_size; }
     int assumedChainstateSize() const { return m_assumed_chainstate_size; }
     bool existingProfile() const { return m_profile.existing_profile; }

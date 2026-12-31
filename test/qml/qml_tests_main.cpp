@@ -4618,6 +4618,8 @@ class MockOptionsModel : public QObject
     Q_OBJECT
     Q_PROPERTY(bool settingsReady MEMBER m_settings_ready NOTIFY settingsReadyChanged)
     Q_PROPERTY(bool settingsPending MEMBER m_settings_pending NOTIFY settingsPendingChanged)
+    Q_PROPERTY(bool proxySavePending MEMBER m_proxy_save_pending NOTIFY proxySavePendingChanged)
+    Q_PROPERTY(bool deferProxyDraftSave MEMBER m_defer_proxy_draft_save)
     Q_PROPERTY(QString settingsError MEMBER m_settings_error NOTIFY settingsErrorChanged)
     Q_PROPERTY(bool validationPending MEMBER m_validation_pending NOTIFY validationPendingChanged)
     Q_PROPERTY(bool signerPathValidationPending MEMBER m_signer_path_validation_pending NOTIFY signerPathValidationChanged)
@@ -4905,8 +4907,15 @@ public:
     Q_INVOKABLE QString validateProxyLocation(const QString& location) const { return location.length() > 0 ? QString{} : QStringLiteral("Proxy location is required."); }
     Q_INVOKABLE bool commitProxyLocation(const QString&) { return true; }
     Q_INVOKABLE bool commitTorLocation(const QString&) { return true; }
+    bool m_proxy_save_pending{false};
+    bool m_defer_proxy_draft_save{false};
     Q_INVOKABLE bool commitProxyDraft(bool proxy_enabled, const QString& proxy_address,
                                       bool tor_enabled, const QString& tor_address) {
+        if (m_defer_proxy_draft_save) {
+            m_proxy_save_pending = true;
+            Q_EMIT proxySavePendingChanged();
+            return true;
+        }
         auto* proxy_entry = m_core_settings.entry(QStringLiteral("proxy"));
         auto* onion_entry = m_core_settings.entry(QStringLiteral("onion"));
         if (proxy_entry && proxy_entry->canEdit()) {
@@ -5059,6 +5068,7 @@ Q_SIGNALS:
     void settingsReadyChanged();
     void proxyDraftSaved(bool ok);
     void settingsPendingChanged();
+    void proxySavePendingChanged();
     void settingsErrorChanged();
     void validationPendingChanged();
     void signerPathValidationChanged();

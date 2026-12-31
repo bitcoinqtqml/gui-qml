@@ -101,6 +101,9 @@ void WalletPreferences::setReservedReceiveAddress(const QString& address)
         if (address.isEmpty()) settings.remove(key);
         else settings.setValue(key, address);
         settings.sync();
+        if (settings.status() != QSettings::NoError) {
+            LogWarning("Failed to save receive address reservation for key '%s'", key.toStdString());
+        }
     });
 }
 
@@ -108,6 +111,8 @@ void WalletPreferences::setPreferredReceiveAddressType(const QString& type)
 {
     if (!m_state || m_state->stopping) return;
     // Reselecting the same type retries a failed write.
+    const QString previous_type = m_state->preferred_type;
+    const bool previous_overridden = m_state->preferred_overridden;
     m_state->preferred_type = type;
     m_state->preferred_overridden = true;
     if (!m_args || !m_store) return;
@@ -138,6 +143,8 @@ void WalletPreferences::setPreferredReceiveAddressType(const QString& type)
     if (!submitted) {
         LogWarning("Failed to save preferred receive address type '%s' for wallet '%s': preferences store is closing",
                    type_str, wallet_name);
+        m_state->preferred_type = previous_type;
+        m_state->preferred_overridden = previous_overridden;
     }
 }
 

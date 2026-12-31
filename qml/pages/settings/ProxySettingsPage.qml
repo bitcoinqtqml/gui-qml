@@ -27,6 +27,7 @@ SettingsPage {
     property bool draftTorEnabled: false
     property string draftTorAddress: ""
     property string draftTorValidationError: ""
+    readonly property bool saving: root.settingsModel.proxySavePending === true
     readonly property bool proxyDraftDirty: draftProxyEnabled !== proxySetting.enabled
         || draftProxyAddress !== displayAddress(proxySetting)
         || draftTorEnabled !== onionSetting.enabled
@@ -35,6 +36,7 @@ SettingsPage {
     readonly property bool proxyDraftValid: !draftProxyEnabled || draftProxyValidationError.length === 0
     readonly property bool torDraftValid: !draftTorEnabled || draftTorValidationError.length === 0
     readonly property bool canSaveProxyDraft: proxyDraftDirty && proxyDraftValid && torDraftValid
+        && !root.settingsModel.settingsPending && !root.saving
 
     signal closeRequested()
 
@@ -84,6 +86,7 @@ SettingsPage {
     }
 
     function requestBack() {
+        if (root.saving) return
         if (root.proxyDraftDirty) {
             discardProxyChangesPopup.open()
             return
@@ -113,10 +116,12 @@ SettingsPage {
             dividerColor: Theme.color.surfaceDivider
             title: qsTr("Enable")
             supportingText: root.proxySetting.infoText
-            enabled: root.proxySetting.canEdit
+            enabled: root.proxySetting.canEdit && !root.saving
             switchObjectName: "proxyEnableSwitch"
             checked: root.draftProxyEnabled
-            onToggled: root.draftProxyEnabled = checked
+            onToggled: {
+                root.draftProxyEnabled = checked
+            }
         }
 
         TextFieldRow {
@@ -124,7 +129,7 @@ SettingsPage {
             objectName: "proxyAddressRow"
             Layout.fillWidth: true
             title: qsTr("Proxy location")
-            enabled: root.draftProxyEnabled && root.proxySetting.canEdit
+            enabled: root.draftProxyEnabled && root.proxySetting.canEdit && !root.saving
             fieldObjectName: "proxyAddressInput"
             fieldWidth: 220
             text: root.draftProxyAddress
@@ -153,10 +158,12 @@ SettingsPage {
             dividerColor: Theme.color.surfaceDivider
             title: qsTr("Enable")
             supportingText: root.onionSetting.infoText
-            enabled: root.onionSetting.canEdit
+            enabled: root.onionSetting.canEdit && !root.saving
             switchObjectName: "torEnableSwitch"
             checked: root.draftTorEnabled
-            onToggled: root.draftTorEnabled = checked
+            onToggled: {
+                root.draftTorEnabled = checked
+            }
         }
 
         TextFieldRow {
@@ -164,7 +171,7 @@ SettingsPage {
             objectName: "torAddressRow"
             Layout.fillWidth: true
             title: qsTr("Proxy location")
-            enabled: root.draftTorEnabled && root.onionSetting.canEdit
+            enabled: root.draftTorEnabled && root.onionSetting.canEdit && !root.saving
             fieldObjectName: "torAddressInput"
             fieldWidth: 220
             text: root.draftTorAddress

@@ -168,17 +168,17 @@ void DebugLogModel::loadMore()
 bool DebugLogModel::openLogFile()
 {
     const QString path_str = QString::fromStdString(m_log_path.utf8string());
-    // A missing log is a state of the log, not the outcome of this click, so
-    // it is left to the background reader to report and keep reporting. The
-    // UI disables this action while the log is unavailable; the check remains
-    // because the method is invokable from QML at any time. With file logging
-    // off, a file at the path is stale and must not be handed out either.
-    if (!m_log_to_file || !fs::exists(m_log_path)) return false;
+    // Avoid synchronous filesystem I/O on the GUI thread: rely on the
+    // background reader's m_log_available state. With file logging off, a
+    // stale file at the path must not be handed out either.
+    if (!m_log_to_file || !m_log_available) return false;
     const bool ok = m_url_opener.openLocalPath(path_str);
     if (!ok) {
         m_external_open_error = tr("Could not open debug log file. "
                                    "No application is associated with this file type.");
         Q_EMIT openErrorChanged();
+        // Reconcile log availability asynchronously in case the file disappeared.
+        refresh(/*full_load=*/false);
         return false;
     }
     if (!m_external_open_error.isEmpty()) {

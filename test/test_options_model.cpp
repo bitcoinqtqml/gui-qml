@@ -5859,8 +5859,14 @@ void OptionsModelTests::commitProxyDraftCommitsAtomicallyAndRollsBackOnFailure()
 
     // Atomic save of both Default and Tor proxies.
     QSignalSpy saved_spy{&model, &OptionsQmlModel::proxyDraftSaved};
+    QSignalSpy pending_spy{&model, &OptionsQmlModel::proxySavePendingChanged};
+    QVERIFY(!model.proxySavePending());
     QVERIFY(model.commitProxyDraft(true, QStringLiteral("10.0.0.5:9050"), true, QStringLiteral("10.0.0.6:9150")));
+    QVERIFY(model.proxySavePending());
+    QVERIFY(!model.commitProxyDraft(true, QStringLiteral("10.0.0.9:9050"), true, QStringLiteral("10.0.0.10:9150")));
     QTRY_COMPARE(saved_spy.count(), 1);
+    QVERIFY(!model.proxySavePending());
+    QCOMPARE(pending_spy.count(), 2);
     QCOMPARE(saved_spy.takeFirst().at(0).toBool(), true);
     QVERIFY(model.settingsError().isEmpty());
     QVERIFY(model.proxyEnabled());
@@ -5872,7 +5878,10 @@ void OptionsModelTests::commitProxyDraftCommitsAtomicallyAndRollsBackOnFailure()
     const QString tmp_blocker = dir.filePath(QStringLiteral("runtime-settings.json.tmp"));
     QVERIFY(QDir{}.mkdir(tmp_blocker));
     QVERIFY(model.commitProxyDraft(true, QStringLiteral("10.0.0.7:9050"), true, QStringLiteral("10.0.0.8:9150")));
+    QVERIFY(model.proxySavePending());
     QTRY_COMPARE(saved_spy.count(), 1);
+    QVERIFY(!model.proxySavePending());
+    QCOMPARE(pending_spy.count(), 4);
     QCOMPARE(saved_spy.takeFirst().at(0).toBool(), false);
     QVERIFY(!model.settingsError().isEmpty());
     QCOMPARE(model.proxyAddress(), QStringLiteral("10.0.0.5:9050"));
