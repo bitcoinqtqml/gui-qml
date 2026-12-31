@@ -363,13 +363,22 @@ bool OnboardingOptionsModel::commitProxyDraft(bool proxy_enabled, const QString&
     const bool can_edit_tor = m_core_settings.canEdit(QStringLiteral("onion"));
     if (!can_edit_proxy && !can_edit_tor) return false;
 
-    if (can_edit_proxy) {
+    const auto section_changed = [](bool draft_enabled, const QString& draft_addr,
+                                    bool current_enabled, const QString& current_addr,
+                                    const QString& default_addr) {
+        if (draft_enabled != current_enabled) return true;
+        if (draft_addr == current_addr) return false;
+        return !(!draft_enabled && current_addr.isEmpty() && draft_addr == default_addr);
+    };
+
+    const QString default_addr = defaultProxyAddress();
+    if (can_edit_proxy && section_changed(proxy_enabled, trimmed_proxy, proxyEnabled(), proxyAddress(), default_addr)) {
         if (m_core_settings.validateProxyLocation(trimmed_proxy).isEmpty() && trimmed_proxy != proxyAddress()) {
             if (!commitProxyLocation(trimmed_proxy)) return false;
         }
         setProxyEnabled(proxy_enabled);
     }
-    if (can_edit_tor) {
+    if (can_edit_tor && section_changed(tor_enabled, trimmed_tor, torEnabled(), torAddress(), default_addr)) {
         if (m_core_settings.validateProxyLocation(trimmed_tor).isEmpty() && trimmed_tor != torAddress()) {
             if (!commitTorLocation(trimmed_tor)) return false;
         }

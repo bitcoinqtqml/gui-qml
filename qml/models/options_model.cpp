@@ -467,9 +467,26 @@ bool OptionsQmlModel::commitProxyDraft(bool proxy_enabled, const QString& proxy_
     const bool can_edit_tor = canEditCoreSetting(QStringLiteral("onion"));
     if (!can_edit_proxy && !can_edit_tor) return false;
 
+    const auto section_changed = [](bool draft_enabled, const QString& draft_addr,
+                                    bool current_enabled, const QString& current_addr,
+                                    const QString& default_addr) {
+        if (draft_enabled != current_enabled) return true;
+        if (draft_addr == current_addr) return false;
+        return !(!draft_enabled && current_addr.isEmpty() && draft_addr == default_addr);
+    };
+
     std::optional<RuntimeNodeSettings::Proxy> proxy, onion;
-    if (can_edit_proxy) proxy = RuntimeNodeSettings::Proxy{proxy_enabled, trimmed_proxy};
-    if (can_edit_tor) onion = RuntimeNodeSettings::Proxy{tor_enabled, trimmed_tor};
+    const QString default_addr = defaultProxyAddress();
+    if (can_edit_proxy && section_changed(proxy_enabled, trimmed_proxy, proxyEnabled(), proxyAddress(), default_addr)) {
+        proxy = RuntimeNodeSettings::Proxy{proxy_enabled, trimmed_proxy};
+    }
+    if (can_edit_tor && section_changed(tor_enabled, trimmed_tor, torEnabled(), torAddress(), default_addr)) {
+        onion = RuntimeNodeSettings::Proxy{tor_enabled, trimmed_tor};
+    }
+    if (!proxy && !onion) {
+        Q_EMIT proxyDraftSaved(true);
+        return true;
+    }
     return runCommand(RuntimeNodeSettings::SaveProxies(proxy, onion), [this](bool ok) {
         Q_EMIT proxyDraftSaved(ok);
     });

@@ -239,6 +239,7 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void onboardingApplyWritesTouchedParameterInteractionOverride();
     void pruneTargetMiBAndManualPruneSurviveToggle();
     void commitProxyDraftCommitsAtomicallyAndRollsBackOnFailure();
+    void commitProxyDraftPreservesUntouchedSection();
     void thirdPartyTransactionLinksFollowSettingAndFilterSchemes();
     void missingRelativeDataDirFailsCleanlyInOnboardingPreview();
     void failedOnboardingWriteKeepsLegacyProxyForRetry();
@@ -5874,6 +5875,92 @@ void OptionsModelTests::commitProxyDraftCommitsAtomicallyAndRollsBackOnFailure()
     QCOMPARE(model.proxyAddress(), QStringLiteral("10.0.0.5:9050"));
     QCOMPARE(model.torAddress(), QStringLiteral("10.0.0.6:9150"));
     QVERIFY(QDir{}.rmdir(tmp_blocker));
+}
+
+void OptionsModelTests::commitProxyDraftPreservesUntouchedSection()
+{
+    {
+        ArgsManager args;
+        args.SelectConfigNetwork("main");
+        MockNode node;
+        InstallPersistentSettings(node, args);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        PrepareRuntimePersistence(node, args, dir);
+        TestNodeSession ts{node};
+        OptionsQmlModel model(ts.session, ts.preferences, args);
+        QTRY_VERIFY(model.settingsReady() && !model.settingsPending());
+
+        // Saving only the default proxy must not write onion or onion-prev.
+        QSignalSpy saved_spy{&model, &OptionsQmlModel::proxyDraftSaved};
+        const QString default_addr = model.defaultProxyAddress();
+        QVERIFY(model.commitProxyDraft(true, QStringLiteral("10.0.0.5:9050"), false, default_addr));
+        QTRY_COMPARE(saved_spy.count(), 1);
+        QCOMPARE(saved_spy.takeFirst().at(0).toBool(), true);
+        args.LockSettings([&](common::Settings& core_settings) {
+            QVERIFY(core_settings.rw_settings.contains("proxy"));
+            QVERIFY(!core_settings.rw_settings.contains("onion"));
+            QVERIFY(!core_settings.rw_settings.contains("onion-prev"));
+        });
+    }
+
+    {
+        ArgsManager args;
+        args.SelectConfigNetwork("main");
+        MockNode node;
+        InstallPersistentSettings(node, args);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        PrepareRuntimePersistence(node, args, dir);
+        TestNodeSession ts{node};
+        OptionsQmlModel model(ts.session, ts.preferences, args);
+        QTRY_VERIFY(model.settingsReady() && !model.settingsPending());
+
+        // Saving only the Tor proxy must not write proxy or proxy-prev.
+        QSignalSpy saved_spy{&model, &OptionsQmlModel::proxyDraftSaved};
+        const QString default_addr = model.defaultProxyAddress();
+        QVERIFY(model.commitProxyDraft(false, default_addr, true, QStringLiteral("10.0.0.6:9150")));
+        QTRY_COMPARE(saved_spy.count(), 1);
+        QCOMPARE(saved_spy.takeFirst().at(0).toBool(), true);
+        args.LockSettings([&](common::Settings& core_settings) {
+            QVERIFY(core_settings.rw_settings.contains("onion"));
+            QVERIFY(!core_settings.rw_settings.contains("proxy"));
+            QVERIFY(!core_settings.rw_settings.contains("proxy-prev"));
+        });
+    }
+
+    {
+        SavedGuiDataDirSettings saved_settings;
+        SavedNamedSettings qml_core_settings{QStringLiteral("BitcoinCore"), QStringLiteral("BitcoinCore-App-regtest")};
+        QTemporaryDir data_dir;
+        QVERIFY(data_dir.isValid());
+
+        const std::vector<std::string> argv = TestArgv();
+        execution::ThreadPool pool_model;
+        OnboardingOptionsModel model(pool_model, argv, /*can_listen_ipc=*/false);
+        QTRY_VERIFY(!model.validationPending());
+        QVERIFY(model.selectCustomDataDir(data_dir.path()));
+        QTRY_VERIFY(!model.validationPending());
+
+        QSignalSpy saved_spy{&model, &OnboardingOptionsModel::proxyDraftSaved};
+        const QString default_addr = model.defaultProxyAddress();
+        QVERIFY(model.commitProxyDraft(true, QStringLiteral("10.0.0.9:9050"), false, default_addr));
+        QCOMPARE(saved_spy.count(), 1);
+        QCOMPARE(saved_spy.takeFirst().at(0).toBool(), true);
+
+        ArgsManager args;
+        std::string parse_error;
+        QVERIFY2(PrepareTestArgs(args, argv, parse_error), parse_error.c_str());
+        PrepareAndFinalizeModelApply(model, args);
+
+        ArgsManager check_args;
+        ReadSettingsForDataDir(check_args, data_dir.path());
+        check_args.LockSettings([&](common::Settings& core_settings) {
+            QVERIFY(core_settings.rw_settings.contains("proxy"));
+            QVERIFY(!core_settings.rw_settings.contains("onion"));
+            QVERIFY(!core_settings.rw_settings.contains("onion-prev"));
+        });
+    }
 }
 
 void OptionsModelTests::thirdPartyTransactionLinksFollowSettingAndFilterSchemes()
