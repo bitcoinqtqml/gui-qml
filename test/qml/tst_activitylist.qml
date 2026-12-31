@@ -38,7 +38,7 @@ TestCase {
     }
 
     function test_activity_svg_resources_load_data() {
-        return ["activity-send", "activity-receive", "activity-multiple", "activity-payment-request",
+        return ["activity-send", "activity-receive", "activity-payment-request",
             "activity-consolidation", "activity-split", "activity-internal", "activity-invoice",
             "coinbase", "file", "refresh"].map(function(name) { return { tag: name, name: name } })
     }

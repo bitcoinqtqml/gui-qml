@@ -15,7 +15,6 @@ Rectangle {
     property bool paymentRequest: false
     property bool solid: false
     property int iconSize: 24
-    readonly property bool multiple: !paymentRequest && activityType === TransactionActivityModel.Multiple
     readonly property bool dashed: (pending || paymentRequest) && !inactive && !solid
     readonly property bool neutral: !paymentRequest && activityType === TransactionActivityModel.Other
     readonly property color accent: {

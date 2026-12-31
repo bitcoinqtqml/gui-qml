@@ -97,7 +97,7 @@ DesignSystemSection {
                 title: "Debug log"
                 backButtonText: "Settings"
                 rightItem: NavButton {
-                    iconSource: "image://images/refresh"
+                    iconSource: "qrc:/icons/refresh.svg"
                     iconWidth: 20
                     iconHeight: 20
                     Accessible.name: "Refresh"
