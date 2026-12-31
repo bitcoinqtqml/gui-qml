@@ -19,4 +19,6 @@ std::unique_ptr<QQmlApplicationEngine> CreateInitErrorEngine();
 std::unique_ptr<QQmlApplicationEngine> CreatePreInitEngine(const NetworkStyle* network_style);
 std::unique_ptr<QQmlApplicationEngine> CreateMainEngine(const NetworkStyle* network_style);
 
+void RegisterQmlTypesOnce();
+
 #endif // BITCOIN_QML_QMLENGINE_H

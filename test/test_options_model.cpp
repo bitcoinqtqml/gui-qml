@@ -18,6 +18,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QUrl>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/mocknode.h>
 #include <chainparams.h>
 #include <chainparamsbase.h>
@@ -250,6 +251,8 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void onboardingFinalizeIgnoresUnusedActiveStore();
     void onboardingApplyClearsResetFlagInBootstrapAndActiveStores();
     void onboardingLowSpaceAllowsLoweringExistingPruneTarget();
+    void closeAdmissionThenBeginShutdownEmitsFinishedOnce();
+    void closeAdmissionRejectsNewWritesWhilePendingWriteDrains();
 
 private: // NOLINT(readability-redundant-access-specifiers)
     std::unique_ptr<QTemporaryDir> m_qsettings_dir;
@@ -6790,6 +6793,85 @@ void OptionsModelTests::onboardingLowSpaceAllowsLoweringExistingPruneTarget()
     // Lowering it does not.
     QVERIFY(model.commitPruneSizeGB(QString::number(target_gb - 1), "en_US").isEmpty());
     QCOMPARE(model.pruneSizeGB(), target_gb - 1);
+}
+
+void OptionsModelTests::closeAdmissionThenBeginShutdownEmitsFinishedOnce()
+{
+    MockNode node;
+    ArgsManager model_args;
+    QTemporaryDir model_settings_dir;
+    QVERIFY(model_settings_dir.isValid());
+    PrepareRuntimePersistence(node, model_args, model_settings_dir);
+    ManualExecutor executor;
+    NodeSession session{executor, node};
+    PreferencesStore preferences{executor};
+    OptionsQmlModel model{session, preferences, model_args};
+    executor.drainWithGui();
+    QVERIFY(model.settingsReady());
+
+    QSignalSpy finished{&model, &OptionsQmlModel::shutdownFinished};
+    model.closeAdmission();
+    executor.drainWithGui();
+    QCOMPARE(finished.count(), 0);
+    QCOMPARE(model.coreSettingStatus(QStringLiteral("listen")).value(QStringLiteral("canEdit")).toBool(), false);
+
+    model.beginShutdown();
+    model.beginShutdown();
+    executor.drainWithGui();
+    QCOMPARE(finished.count(), 1);
+}
+
+void OptionsModelTests::closeAdmissionRejectsNewWritesWhilePendingWriteDrains()
+{
+    QSettings settings;
+    const bool had_hide = settings.contains(SettingsKeys::HIDE_AMOUNTS);
+    const QVariant prev_hide = settings.value(SettingsKeys::HIDE_AMOUNTS);
+    const bool had_unit = settings.contains(SettingsKeys::DISPLAY_UNIT);
+    const QVariant prev_unit = settings.value(SettingsKeys::DISPLAY_UNIT);
+    const auto restore_settings = qScopeGuard([&] {
+        if (had_hide) settings.setValue(SettingsKeys::HIDE_AMOUNTS, prev_hide);
+        else settings.remove(SettingsKeys::HIDE_AMOUNTS);
+        if (had_unit) settings.setValue(SettingsKeys::DISPLAY_UNIT, prev_unit);
+        else settings.remove(SettingsKeys::DISPLAY_UNIT);
+    });
+    settings.remove(SettingsKeys::HIDE_AMOUNTS);
+    settings.remove(SettingsKeys::DISPLAY_UNIT);
+
+    MockNode node;
+    ArgsManager model_args;
+    QTemporaryDir model_settings_dir;
+    QVERIFY(model_settings_dir.isValid());
+    PrepareRuntimePersistence(node, model_args, model_settings_dir);
+    ManualExecutor executor;
+    NodeSession session{executor, node};
+    PreferencesStore preferences{executor};
+    OptionsQmlModel model{session, preferences, model_args};
+    executor.drainWithGui();
+    QVERIFY(model.settingsReady());
+    QCOMPARE(model.hideAmounts(), false);
+    const int initial_unit = model.displayUnit();
+
+    // Queue a write before closing admission.
+    model.setHideAmounts(true);
+    QVERIFY(model.settingsPending());
+    QVERIFY(executor.pending() > 0);
+    const size_t pending_before_close = executor.pending();
+
+    QSignalSpy finished{&model, &OptionsQmlModel::shutdownFinished};
+    model.closeAdmission();
+    // New writes after closeAdmission() must be rejected without queuing work.
+    model.setDisplayUnit(initial_unit == 0 ? 1 : 0);
+    QCOMPARE(model.displayUnit(), initial_unit);
+    QCOMPARE(executor.pending(), pending_before_close);
+
+    // Begin shutdown and drain: the pre-admission write persists before shutdownFinished fires.
+    model.beginShutdown();
+    QCOMPARE(finished.count(), 0);
+    executor.drainWithGui();
+    QCOMPARE(finished.count(), 1);
+    QVERIFY(!model.settingsPending());
+    QCOMPARE(settings.value(SettingsKeys::HIDE_AMOUNTS).toBool(), true);
+    QVERIFY(!settings.contains(SettingsKeys::DISPLAY_UNIT));
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN
