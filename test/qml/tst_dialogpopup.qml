@@ -340,4 +340,21 @@ TestCase {
         compare(popup.visibleActions.length, 1)
         compare(findChild(popup.contentItem, "alertNoButton"), null)
     }
+
+    function test_alert_wraps_long_unbreakable_paths() {
+        const previousScale = Theme.textScale
+        try {
+            Theme.textScale = 1.3
+            const popup = openDialog(alertComponent, {
+                message: "Specified blocks directory \"/tmp/qml_tour_minimum_large_text_onboarding_4dg2mv20/missing-blocks\" does not exist."
+            })
+            const messageItem = findChild(popup.contentItem, "alertMessage")
+            verify(messageItem !== null)
+            compare(messageItem.wrapMode, Text.WrapAtWordBoundaryOrAnywhere)
+            tryVerify(function() { return messageItem.lineCount >= 3 })
+            verify(messageItem.contentWidth <= messageItem.width + 1)
+        } finally {
+            Theme.textScale = previousScale
+        }
+    }
 }

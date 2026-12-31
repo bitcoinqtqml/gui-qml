@@ -113,7 +113,7 @@ TestCase {
     }
 
     function verifyWraps(textItem) {
-        compare(textItem.wrapMode, Text.WordWrap)
+        verify(textItem.wrapMode === Text.WordWrap || textItem.wrapMode === Text.WrapAtWordBoundaryOrAnywhere)
         tryVerify(function() {
             return textItem.width > 0 && textItem.lineCount > 1
         }, 3000)
