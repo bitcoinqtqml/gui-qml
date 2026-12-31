@@ -356,7 +356,7 @@ void PsbtQmlModel::sign()
     };
 
     PartiallySignedTransaction psbt_copy{*m_psbt};
-    m_session->run(*m_wallet_task, [psbt = std::move(psbt_copy)](interfaces::Wallet& wallet) mutable -> SignResult {
+    if (!m_session->run(*m_wallet_task, [psbt = std::move(psbt_copy)](interfaces::Wallet& wallet) mutable -> SignResult {
         if (wallet.privateKeysDisabled()) {
             return {std::move(psbt), tr("This wallet cannot sign transactions because private keys are disabled.")};
         }
@@ -377,7 +377,9 @@ void PsbtQmlModel::sign()
         m_broadcast_tx.reset();
         m_psbt = std::make_unique<PartiallySignedTransaction>(std::move(out.psbt));
         refreshState(out.status);
-    });
+    })) {
+        setError(tr("Could not sign PSBT because the wallet is closing."));
+    }
 }
 
 void PsbtQmlModel::broadcast()
@@ -398,7 +400,7 @@ void PsbtQmlModel::broadcast()
 
     const CTransactionRef tx{m_broadcast_tx};
     const QPointer<PsbtQmlModel> guard{this};
-    m_node_session->post([tx, guard](interfaces::Node& node) {
+    if (!m_node_session->post([tx, guard](interfaces::Node& node) {
         std::string error_string;
         const node::TransactionError error{node.broadcastTransaction(
             tx, node::DEFAULT_MAX_RAW_TX_FEE_RATE.GetFeePerK(), node::DEFAULT_MAX_RAW_TX_FEE_RATE, error_string)};
@@ -415,7 +417,9 @@ void PsbtQmlModel::broadcast()
         guithread::PostToGui([guard, status = std::move(status)] {
             if (guard) guard->refreshState(status);
         });
-    });
+    })) {
+        refreshState(tr("Transaction broadcast failed because the node is shutting down."));
+    }
 }
 
 void PsbtQmlModel::copyToClipboard()
@@ -481,7 +485,8 @@ void PsbtQmlModel::refreshState(const QString& status_override)
     };
 
     PartiallySignedTransaction psbt_copy{*m_psbt};
-    m_session->run(*m_wallet_task, [psbt = std::move(psbt_copy), status_override](interfaces::Wallet& wallet) mutable -> RefreshResult {
+    // Coalesced best-effort PSBT analysis refresh; rejected only while closing.
+    (void)m_session->run(*m_wallet_task, [psbt = std::move(psbt_copy), status_override](interfaces::Wallet& wallet) mutable -> RefreshResult {
         RefreshResult out{.psbt = std::move(psbt)};
         bool complete{FinalizePSBT(out.psbt)};
         size_t could_sign{0};

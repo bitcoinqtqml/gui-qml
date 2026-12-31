@@ -39,7 +39,8 @@ void WalletSecurityModel::stop()
 void WalletSecurityModel::refreshState()
 {
     if (!m_session || !m_refresh_task) return;
-    m_session->run(*m_refresh_task, [](interfaces::Wallet& wallet) -> std::pair<bool, bool> {
+    // Coalesced best-effort lock-state refresh; rejected only while closing.
+    (void)m_session->run(*m_refresh_task, [](interfaces::Wallet& wallet) -> std::pair<bool, bool> {
         return {wallet.isCrypted(), wallet.isLocked()};
     }, [this](std::pair<bool, bool> state) {
         applyState(state.first, state.second);

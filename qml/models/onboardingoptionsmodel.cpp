@@ -49,7 +49,7 @@ OnboardingOptionsModel::OnboardingOptionsModel(execution::Executor& executor, st
 
     m_preview_in_flight = true;
     const auto request_id = ++m_preview_request_id;
-    m_startup_task.run(
+    const bool accepted = m_startup_task.run(
         [argv = m_argv, can_listen_ipc = m_can_listen_ipc] {
             return QmlOnboardingSettings::ResolveOnboardingStartupStatus(argv, can_listen_ipc);
         },
@@ -77,6 +77,11 @@ OnboardingOptionsModel::OnboardingOptionsModel(execution::Executor& executor, st
             setPreviewError(tr("The startup settings could not be read."));
             setPreviewPending(false);
         });
+    if (!accepted) {
+        m_preview_in_flight = false;
+        setPreviewError(tr("The startup settings could not be read."));
+        setPreviewPending(false);
+    }
 }
 
 void OnboardingOptionsModel::beginShutdown()
@@ -146,7 +151,7 @@ void OnboardingOptionsModel::prepareNode(ArgsManager& args, std::function<bool(c
     m_storage_task.stop();
     m_lock_check_task.stop();
     Q_EMIT canFinishChanged();
-    m_prepare_task.run(
+    const bool accepted = m_prepare_task.run(
         [&args, request = applyRequest(), prepare_node = std::move(prepare_node)] {
             QString error;
             QmlOnboardingSettings::PendingApply pending;
@@ -172,6 +177,9 @@ void OnboardingOptionsModel::prepareNode(ArgsManager& args, std::function<bool(c
                 finishNodePreparation(false, tr("Unknown exception preparing the node."));
             }
         });
+    if (!accepted) {
+        finishNodePreparation(false, tr("The node could not be prepared."));
+    }
 }
 
 void OnboardingOptionsModel::finishNodePreparation(bool success, const QString& error)
@@ -449,7 +457,7 @@ void OnboardingOptionsModel::requestStorageCheck()
 void OnboardingOptionsModel::startStorageCheck(uint64_t request_id, const QString& path)
 {
     m_storage_check_in_flight = true;
-    m_storage_task.run(
+    const bool accepted = m_storage_task.run(
         [path] { return QmlDataDir::CheckStorageSpace(path); },
         [this, request_id](const QmlDataDir::StorageSpaceResult& result) { applyStorageCheckResult(request_id, result); },
         [this, request_id](std::exception_ptr) {
@@ -457,13 +465,27 @@ void OnboardingOptionsModel::startStorageCheck(uint64_t request_id, const QStrin
             result.message = tr("Available storage could not be checked.");
             applyStorageCheckResult(request_id, result);
         });
+    if (!accepted) {
+        QmlDataDir::StorageSpaceResult result;
+        result.message = tr("Available storage could not be checked.");
+        applyStorageCheckResult(request_id, result);
+    }
 }
 
 void OnboardingOptionsModel::applyStorageCheckResult(uint64_t request_id, const QmlDataDir::StorageSpaceResult& result)
 {
     m_storage_check_in_flight = false;
     if (request_id != m_storage_request_id) {
-        if (!m_preview_pending && !m_stopping) startStorageCheck(m_storage_request_id, m_storage_check_path);
+        if (!m_preview_pending && !m_stopping) {
+            const auto target = m_drain_target;
+            guithread::PostToGui([target] {
+                if (auto* self = target->load(std::memory_order_acquire)) {
+                    if (!self->m_preview_pending && !self->m_stopping && !self->m_storage_check_in_flight) {
+                        self->startStorageCheck(self->m_storage_request_id, self->m_storage_check_path);
+                    }
+                }
+            });
+        }
         return;
     }
 
@@ -563,7 +585,7 @@ void OnboardingOptionsModel::submit(Submission submission)
     Q_EMIT submissionChanged();
     Q_EMIT canFinishChanged();
 
-    m_lock_check_task.run(
+    const bool accepted = m_lock_check_task.run(
         [resolved_data_dir = m_resolved_data_dir,
          resolved_network_dir = m_resolved_network_dir,
          resolved_blocks_dir = m_resolved_blocks_dir,
@@ -580,6 +602,12 @@ void OnboardingOptionsModel::submit(Submission submission)
             result.error = tr("The selected directory could not be checked.");
             applyDataDirLockCheckResult(request_id, result);
         });
+    if (!accepted) {
+        QmlOnboardingSettings::DirectoryLockCheckResult result;
+        result.state = QmlOnboardingSettings::DirectoryLockState::ErrorWrite;
+        result.error = tr("The selected directory could not be checked.");
+        applyDataDirLockCheckResult(request_id, result);
+    }
 }
 
 void OnboardingOptionsModel::applyDataDirLockCheckResult(uint64_t request_id, const QmlOnboardingSettings::DirectoryLockCheckResult& result)
@@ -626,7 +654,7 @@ void OnboardingOptionsModel::startPreview()
     if (m_stopping) return;
     m_preview_in_flight = true;
     const auto request_id = m_preview_request_id;
-    m_preview_task.run(
+    const bool accepted = m_preview_task.run(
         [argv = m_argv, ipc = m_can_listen_ipc,
          selection = QmlOnboardingSettings::DataDirSelection{m_data_dir, m_data_dir_source}] {
             return QmlOnboardingSettings::Preview(argv, ipc, selection);
@@ -652,6 +680,13 @@ void OnboardingOptionsModel::startPreview()
             setPreviewPending(false);
             Q_EMIT dataDirSelectionFinished(false, error);
         });
+    if (!accepted) {
+        m_preview_in_flight = false;
+        const QString error = tr("The selected directory could not be checked.");
+        setPreviewError(error);
+        setPreviewPending(false);
+        Q_EMIT dataDirSelectionFinished(false, error);
+    }
 }
 
 void OnboardingOptionsModel::applyPreview(const QmlOnboardingSettings::PreviewResult& preview)

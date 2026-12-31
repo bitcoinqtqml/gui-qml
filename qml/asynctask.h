@@ -61,8 +61,13 @@ public:
     bool busy() const noexcept { return !m_stopped && ((m_running && !m_discarded) || bool(m_next)); }
     const execution::Executor& executor() const noexcept { return m_executor; }
 
+    // Admission and rejection contract (all state is GUI-thread only):
+    // 1. Executor rejects initial submission -> returns false (no callback).
+    // 2. Busy RejectIfBusy task -> returns false (active run is untouched).
+    // 3. Stopped task -> returns false (no callback).
+    // 4. Accepted trailing task later rejected by executor -> calls on_failed.
     template <typename Work, typename Done, typename Failed = std::function<void(std::exception_ptr)>>
-    bool run(Work work, Done on_done, Failed on_failed = {})
+    [[nodiscard]] bool run(Work work, Done on_done, Failed on_failed = {})
     {
         if (m_stopped) return false;
         if (m_policy == SingleFlightPolicy::RejectIfBusy && m_running) return false;

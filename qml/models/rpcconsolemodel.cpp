@@ -691,7 +691,8 @@ void RpcConsoleModel::clear()
 void RpcConsoleModel::onNodeInitialized()
 {
     if (m_stopping) return;
-    m_session.run(m_commands_list_task,
+    // Best-effort command-completion refresh; rejected only while closing.
+    (void)m_session.run(m_commands_list_task,
         [](interfaces::Node& node) {
             std::vector<std::string> cmds = node.listRpcCommands();
             QStringList list;

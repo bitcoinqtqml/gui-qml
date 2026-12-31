@@ -203,7 +203,8 @@ void AddressListModel::refresh()
     if (m_stopped || !m_session || !m_refresh_task) return;
     const WalletHistory& history = *m_wallet_model->history();
     if (!history.loaded()) return; // its first change brings us back
-    m_session->run(*m_refresh_task, [coins = m_wallet_model->coins()->coins(), paid = history.byAddress(), transactions = history.byId()](interfaces::Wallet& wallet) -> Snapshot {
+    // Coalesced best-effort refresh; rejected only while closing.
+    (void)m_session->run(*m_refresh_task, [coins = m_wallet_model->coins()->coins(), paid = history.byAddress(), transactions = history.byId()](interfaces::Wallet& wallet) -> Snapshot {
         return CollectSnapshot(wallet, coins, paid, transactions);
     }, [this](Snapshot snapshot) {
         if (m_stopped) return;

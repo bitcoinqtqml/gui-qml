@@ -70,6 +70,7 @@ private Q_SLOTS:
     void cancelSubmissionPreventsLateApproval_data();
     void cancelSubmissionPreventsLateApproval();
     void lockCheckFollowsConfigRedirectedDataDir();
+    void rejectedAsyncTasksFailCleanlyWithoutHanging();
 };
 
 void OnboardingAsyncTests::prepareAfterShutdownReportsFailure_data()
@@ -744,6 +745,25 @@ void OnboardingAsyncTests::lockCheckFollowsConfigRedirectedDataDir()
     QSignalSpy drained(&model, &OnboardingOptionsModel::shutdownFinished);
     model.beginShutdown();
     QTRY_COMPARE(drained.count(), 1);
+}
+
+void OnboardingAsyncTests::rejectedAsyncTasksFailCleanlyWithoutHanging()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    ArgsManager args;
+    ManualExecutor executor;
+    executor.close();
+
+    OnboardingOptionsModel model(executor, Arguments(directory.path()), false);
+    QVERIFY(!model.validationPending());
+    QVERIFY(!model.previewError().isEmpty());
+
+    QSignalSpy prepared(&model, &OnboardingOptionsModel::nodePrepared);
+    model.prepareNode(args, [](const QmlOnboardingSettings::PendingApply&) { return true; });
+    QTRY_COMPARE(prepared.count(), 1);
+    QVERIFY(!prepared.first().at(0).toBool());
+    QVERIFY(!prepared.first().at(1).toString().isEmpty());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

@@ -19,7 +19,7 @@ public:
 
     // Schedule a task for asynchronous execution. Returns false if the
     // executor is closed or cannot accept work.
-    virtual bool post(std::function<void()> task) = 0;
+    [[nodiscard]] virtual bool post(std::function<void()> task) = 0;
 };
 
 namespace detail {
@@ -46,7 +46,8 @@ void DropOffGui(Executor& executor, T value)
 {
     if (detail::IsEmptyForDrop(value)) return;
     auto box = std::make_shared<T>(std::move(value));
-    executor.post([box = std::move(box)]() mutable { box.reset(); });
+    // Best-effort off-GUI drop; if the executor is closing, box destroys inline.
+    (void)executor.post([box = std::move(box)]() mutable { box.reset(); });
 }
 
 } // namespace execution

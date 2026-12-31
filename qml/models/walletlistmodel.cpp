@@ -89,7 +89,8 @@ void WalletListModel::refreshDisplayNames()
 void WalletListModel::listWalletDir()
 {
     if (m_stopping) return;
-    m_session.run(m_list_task,
+    // Coalesced best-effort directory refresh; rejected only while closing.
+    (void)m_session.run(m_list_task,
         [](interfaces::Node& node) {
             std::vector<std::pair<QString, QString>> entries;
             for (const auto& [path, format] : node.walletLoader().listWalletDir()) {

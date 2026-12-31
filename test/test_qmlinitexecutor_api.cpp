@@ -79,6 +79,8 @@ private Q_SLOTS:
     void walletDisabledShutdownDrainsNodeSessionAndCallsAppShutdownOnce();
     void nodeSessionRejectsUnownedExecutorAndDrainsAllDomainsBeforeClosed();
     void nodeSessionDestroysOnGuiThreadWhileWorkerHoldsState();
+    void rejectedInterruptEmitsRunawayExceptionInsteadOfClearingFlag();
+    void rejectedShutdownAfterDrainEmitsRunawayExceptionInsteadOfHanging();
 };
 
 void QmlInitExecutorApiTests::initTestCase()
@@ -968,6 +970,62 @@ void QmlInitExecutorApiTests::nodeSessionDestroysOnGuiThreadWhileWorkerHoldsStat
 
     release.release();
     QTRY_VERIFY_WITH_TIMEOUT(worker_finished.load(), SIGNAL_TIMEOUT);
+}
+
+void QmlInitExecutorApiTests::rejectedInterruptEmitsRunawayExceptionInsteadOfClearingFlag()
+{
+    struct RejectingExecutor : execution::Executor {
+        bool post(std::function<void()>) override { return false; }
+    };
+
+    StrictMockNode node;
+    node.ExpectNoCalls(node.calls.startShutdown);
+    node.ExpectNoCalls(node.calls.appShutdown);
+    RejectingExecutor pool;
+    NodeSession session{pool, node};
+    QmlInitExecutor executor{session, node};
+    QSignalSpy runaway_spy(&executor, &QmlInitExecutor::runawayException);
+    QSignalSpy interrupt_spy(&executor, &QmlInitExecutor::interruptResult);
+    QSignalSpy shutdown_spy(&executor, &QmlInitExecutor::shutdownResult);
+
+    executor.interrupt();
+    QCOMPARE(runaway_spy.count(), 1);
+    QVERIFY(runaway_spy.at(0).at(0).toString().contains(QStringLiteral("interrupt")));
+    QCOMPARE(interrupt_spy.count(), 0);
+    QCOMPARE(shutdown_spy.count(), 0);
+
+    // Calling interrupt again must remain a no-op once runawayException fired.
+    executor.interrupt();
+    QCOMPARE(runaway_spy.count(), 1);
+}
+
+void QmlInitExecutorApiTests::rejectedShutdownAfterDrainEmitsRunawayExceptionInsteadOfHanging()
+{
+    struct ToggleRejectingExecutor : execution::Executor {
+        bool reject{false};
+        ManualExecutor inner;
+        bool post(std::function<void()> task) override
+        {
+            return reject ? false : inner.post(std::move(task));
+        }
+    };
+
+    StrictMockNode node;
+    node.ExpectNoCalls(node.calls.appShutdown);
+    ToggleRejectingExecutor pool;
+    NodeSession session{pool, node};
+    QmlInitExecutor executor{session, node};
+    QSignalSpy runaway_spy(&executor, &QmlInitExecutor::runawayException);
+    QSignalSpy shutdown_spy(&executor, &QmlInitExecutor::shutdownResult);
+
+    executor.shutdown();
+    // Complete session drain on worker side so shutdownAfterDrain is queued on GUI.
+    pool.inner.drain();
+    pool.reject = true;
+    // Session close and QmlInitExecutor::shutdown each hop through PostToGui.
+    QTRY_COMPARE_WITH_TIMEOUT(runaway_spy.count(), 1, SIGNAL_TIMEOUT);
+    QVERIFY(runaway_spy.at(0).at(0).toString().contains(QStringLiteral("shutdown")));
+    QCOMPARE(shutdown_spy.count(), 0);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

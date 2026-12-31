@@ -227,7 +227,8 @@ void NetworkTrafficTower::beginShutdown()
 void NetworkTrafficTower::scheduleSample()
 {
     if (m_stopping || !m_sampling_started) return;
-    m_session.run(m_sample_task,
+    // Coalesced best-effort sample; rejected only while closing.
+    (void)m_session.run(m_sample_task,
         [state = m_state](interfaces::Node& node) {
             return state->sample(node);
         },
@@ -272,7 +273,8 @@ void NetworkTrafficTower::setActive(bool active)
     Q_EMIT activeChanged();
 
     const quint64 generation = m_activation_generation;
-    m_session.normalExecutor().post([state = m_state, target = m_drain_target, active, generation] {
+    // Best-effort worker-state update; rejected only while closing.
+    (void)m_session.normalExecutor().post([state = m_state, target = m_drain_target, active, generation] {
         state->active = active;
         state->generation = generation;
         if (!active) {
@@ -293,7 +295,8 @@ void NetworkTrafficTower::setActive(bool active)
 void NetworkTrafficTower::updateFilterWindowSize(int new_size)
 {
     if (m_stopping) return;
-    m_session.normalExecutor().post([state = m_state, target = m_drain_target, new_size] {
+    // Best-effort worker-state update; rejected only while closing.
+    (void)m_session.normalExecutor().post([state = m_state, target = m_drain_target, new_size] {
         const int clamped_size{std::clamp(new_size, 1, MAX_SAMPLES)};
         if (state->filter_window_size == clamped_size) return;
         state->filter_window_size = clamped_size;
