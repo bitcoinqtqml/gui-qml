@@ -24,8 +24,11 @@ Page {
     readonly property bool importedPsbt: wallet && wallet.payment.currentTransactionIsImportedPsbt === true
     readonly property bool canSend: wallet && wallet.payment.currentTransactionCanSend && wallet.keySchemeKind !== WalletQmlModel.WatchOnly
     readonly property bool canBroadcast: wallet && wallet.payment.currentTransactionCanBroadcast
+    readonly property bool canEdit: wallet !== null && wallet.payment.currentTransactionCanEdit === true
     readonly property bool showBroadcast: importedPsbt && canBroadcast
     readonly property bool showSend: !showBroadcast && canSend
+    readonly property int visibleActionCount: 1 + (canEdit ? 1 : 0)
+        + (((showSend && !externalSignerActions.visible) || showBroadcast) ? 1 : 0)
     readonly property string reviewMessage: wallet ? wallet.payment.currentTransactionReviewMessage : ""
     readonly property bool showWarning: reviewMessage.length > 0
         || (wallet && wallet.keySchemeKind === WalletQmlModel.WatchOnly && !canBroadcast)
@@ -55,6 +58,7 @@ Page {
     onVisibleChanged: {
         if (!visible) {
             sweepAlert.close()
+            editReplaceAlert.close()
             scriptInspectPopup.close()
             paymentCompleted = false
             saveStatus = ""
@@ -64,6 +68,7 @@ Page {
     }
 
     signal back()
+    signal edited()
     signal transactionSent(string txid)
 
     // The review is a full-window sheet: Escape goes back like its close button.
@@ -87,13 +92,30 @@ Page {
 
     onWalletChanged: {
         sweepAlert.close()
+        editReplaceAlert.close()
         scriptInspectPopup.close()
         sendPassphrasePopup.close()
     }
     onTransactionChanged: {
         sweepAlert.close()
+        editReplaceAlert.close()
         scriptInspectPopup.close()
         resetScrollPosition()
+    }
+
+    function requestEdit() {
+        if (busy || !wallet || !canEdit) return
+        if (wallet.editCurrentPsbtReplacesDraft()) {
+            editReplaceAlert.reviewedTransaction = wallet.payment.currentTransaction
+            editReplaceAlert.open()
+        } else {
+            commitEdit()
+        }
+    }
+
+    function commitEdit() {
+        if (busy || !wallet || !canEdit) return
+        wallet.editCurrentPsbt()
     }
 
     function requestSend() {
@@ -128,7 +150,13 @@ Page {
         target: root.wallet ? root.wallet.payment : null
         function onCurrentTransactionChanged() {
             if (!root.isCurrentTransaction(sweepAlert.reviewedTransaction)) sweepAlert.close()
+            if (!root.isCurrentTransaction(editReplaceAlert.reviewedTransaction)) editReplaceAlert.close()
             if (!root.isCurrentTransaction(sendPassphrasePopup.reviewedTransaction)) sendPassphrasePopup.close()
+        }
+        function onEditPsbtFinished(success, error) {
+            if (root.visible && success) {
+                root.edited()
+            }
         }
         function onSendTransactionFinished(success, txid, needsUnlock, error) {
             if (sendPassphrasePopup.visible) {
@@ -518,23 +546,36 @@ Page {
             }
 
             Flow {
+                id: actionButtons
                 Layout.fillWidth: true
                 spacing: 12
+                readonly property real buttonWidth: width < SizeClass.stackColumnsMax || root.visibleActionCount <= 1
+                    ? width
+                    : (width - spacing * (root.visibleActionCount - 1)) / root.visibleActionCount
                 NeutralButton {
                     objectName: "sendTransactionReviewSaveButton"
                     buttonSize: NeutralButton.Large
                     enabled: !!root.transaction && !root.busy
-                    width: parent.width < SizeClass.stackColumnsMax || !root.showSend && !root.showBroadcast || externalSignerActions.visible
-                        ? parent.width : (parent.width - 12) / 2
+                    width: actionButtons.buttonWidth
                     height: 46
                     text: qsTr("Save transaction")
                     onClicked: root.startSavePsbt()
+                }
+                NeutralButton {
+                    objectName: "sendTransactionReviewEditButton"
+                    visible: root.canEdit
+                    buttonSize: NeutralButton.Large
+                    enabled: !!root.transaction && !root.busy
+                    width: actionButtons.buttonWidth
+                    height: 46
+                    text: qsTr("Edit")
+                    onClicked: root.requestEdit()
                 }
                 PrimaryButton {
                     objectName: "sendTransactionReviewSendButton"
                     visible: (root.showSend && !externalSignerActions.visible) || root.showBroadcast
                     enabled: !root.busy
-                    width: parent.width < SizeClass.stackColumnsMax ? parent.width : (parent.width - 12) / 2
+                    width: actionButtons.buttonWidth
                     height: 46
                     text: root.showBroadcast ? qsTr("Broadcast transaction") : qsTr("Send transaction")
                     onClicked: root.showBroadcast ? root.commitBroadcast() : root.requestSend()
@@ -627,6 +668,32 @@ Page {
             buttonObjectName: "sendSweepConfirmButton"
             onTriggered: {
                 if (root.isCurrentTransaction(sweepAlert.reviewedTransaction)) root.commitSend()
+            }
+        }
+    }
+
+    AlertPopup {
+        id: editReplaceAlert
+        objectName: "sendEditReplaceAlert"
+        parent: Overlay.overlay
+        confirmOnReturn: false
+        property WalletQmlModelTransaction reviewedTransaction: null
+        //: Confirmation before overwriting an existing unsent Send draft with an imported PSBT.
+        title: qsTr("Overwrite existing Send draft?")
+        //: Explains that a different unsent draft is waiting on the Send screen and will be lost.
+        message: qsTr("You already have an unsent draft on the Send screen. Editing this PSBT will overwrite it.")
+        AlertAction {
+            //: Dismiss the confirmation and keep both the PSBT review and the existing Send draft.
+            text: qsTr("Cancel")
+            role: AlertAction.Cancel
+            buttonObjectName: "sendEditReplaceCancelButton"
+        }
+        AlertAction {
+            //: Overwrite the existing Send draft with the contents of the imported PSBT.
+            text: qsTr("Overwrite")
+            buttonObjectName: "sendEditReplaceConfirmButton"
+            onTriggered: {
+                if (root.isCurrentTransaction(editReplaceAlert.reviewedTransaction)) root.commitEdit()
             }
         }
     }

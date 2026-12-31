@@ -504,11 +504,196 @@ private Q_SLOTS:
                 if (entry.toMap().value(QStringLiteral("isChange")).toBool()) ++change_count;
             }
             QCOMPARE(change_count, 0);
+            QVERIFY(!wallet->payment()->currentTransactionCanEdit());
             QVERIFY(qmltest::Click(m_app, "sendTransactionReviewCloseButton"));
             QTRY_VERIFY(!review_popup->property("visible").toBool());
         };
         check_import(change_path, 1, 2);
         check_import(ext_path, 2, 3);
+    }
+
+    void exportImportEditAndSendRoundTrip()
+    {
+        auto* recipient = qmltest::CreateWallet(m_app, "recipient");
+        QVERIFY(recipient);
+        const auto addr_a = qmltest::NewAddress(m_app, recipient->name());
+        const auto addr_b = qmltest::NewAddress(m_app, recipient->name());
+        auto* wallet = qmltest::CreateWallet(m_app, "editor");
+        QVERIFY(wallet);
+        QVERIFY(qmltest::FundWallet(m_app, *wallet));
+
+        // 1. Prepare an ordinary Send transaction (1 BTC to addr_a, custom fee 2 sat/vB)
+        //    and export it through the Review UI as an unsigned PSBT.
+        QVERIFY(qmltest::Click(m_app, "sendTabButton"));
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", addr_a));
+        QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "1"));
+        wallet->setCustomFeeEnabled(true);
+        wallet->setCustomFeeRate(QStringLiteral("2"));
+        QSignalSpy prepared{wallet->payment(), &WalletPayment::prepareTransactionFinished};
+        QVERIFY2(wallet->prepareTransaction(), qPrintable(wallet->payment()->transactionError()));
+        QTRY_COMPARE_WITH_TIMEOUT(prepared.count(), 1, 30'000);
+        QVERIFY2(prepared.at(0).at(0).toBool(), qPrintable(wallet->payment()->transactionError()));
+
+        QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
+        auto* review_popup = qmltest::Find(m_app, "transactionReviewPopup");
+        QVERIFY(review_popup);
+        QTRY_VERIFY(review_popup->property("opened").toBool());
+
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto exported_path = directory.filePath(QStringLiteral("roundtrip.psbt"));
+        QSignalSpy saved{wallet->payment(), &WalletPayment::psbtSaveFinished};
+        QVERIFY(wallet->payment()->saveCurrentTransactionAsPsbt(exported_path));
+        QTRY_COMPARE_WITH_TIMEOUT(saved.count(), 1, 30'000);
+        QVERIFY2(saved.at(0).at(0).toString().isEmpty(), qPrintable(saved.at(0).at(0).toString()));
+        QVERIFY(QFileInfo{exported_path}.size() > 0);
+        QVERIFY(qmltest::Click(m_app, "sendTransactionReviewCloseButton"));
+        QTRY_VERIFY(!review_popup->property("visible").toBool());
+        wallet->setCustomFeeEnabled(false);
+        wallet->setCustomFeeRate(QString{});
+        // Set an explicit draft target override (10 blocks) and verify that
+        // after editing and sending the PSBT, the draft resets to Core's default (6).
+        wallet->setFeeTargetBlocks(10);
+
+        // 2. Enter an unrelated Send draft (0.25 BTC to addr_b).
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", addr_b));
+        QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "0.25"));
+        QCOMPARE(wallet->sendRecipientList()->currentRecipient()->address()->address(), addr_b);
+        QCOMPARE(wallet->sendRecipientList()->currentRecipient()->amount()->satoshi(), COIN / 4);
+        QVERIFY(wallet->hasSendDraft());
+
+        // 3. Import the exported PSBT via the Send menu -> eligible for Edit, draft untouched.
+        auto* import_path = qmltest::Find(m_app, "psbtImportPathField");
+        QVERIFY(import_path && import_path->setProperty("text", exported_path));
+        QVERIFY(qmltest::Click(m_app, "sendOptionsButton"));
+        QVERIFY(qmltest::Click(m_app, "sendImportPsbtFromFileButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
+        QTRY_VERIFY(review_popup->property("opened").toBool());
+        QVERIFY(wallet->payment()->currentTransaction());
+        QVERIFY(wallet->payment()->currentTransactionIsImportedPsbt());
+        QVERIFY(wallet->payment()->currentTransactionCanEdit());
+        auto* edit_button = qmltest::WaitForVisible(m_app, "sendTransactionReviewEditButton");
+        QVERIFY(edit_button);
+        QCOMPARE(wallet->sendRecipientList()->currentRecipient()->address()->address(), addr_b);
+        QCOMPARE(wallet->sendRecipientList()->currentRecipient()->amount()->satoshi(), COIN / 4);
+
+        // 4. Click Edit -> confirmation opens -> Cancel leaves Review and unrelated draft untouched.
+        QVERIFY(qmltest::Click(m_app, "sendTransactionReviewEditButton"));
+        auto* replace_alert = qmltest::WaitForVisible(m_app, "sendEditReplaceAlert");
+        QVERIFY(replace_alert);
+        QTRY_VERIFY(replace_alert->property("opened").toBool());
+        QVERIFY(qmltest::Click(m_app, "sendEditReplaceCancelButton"));
+        QTRY_VERIFY(!replace_alert->property("visible").toBool());
+        QVERIFY(review_popup->property("opened").toBool());
+        QCOMPARE(wallet->sendRecipientList()->currentRecipient()->address()->address(), addr_b);
+        QCOMPARE(wallet->sendRecipientList()->currentRecipient()->amount()->satoshi(), COIN / 4);
+
+        // 5. Click Edit -> Confirm -> Review closes and Send form holds addr_a, 1 BTC, selected coins, custom fee.
+        QSignalSpy edited_spy{wallet->payment(), &WalletPayment::editPsbtFinished};
+        QVERIFY(qmltest::Click(m_app, "sendTransactionReviewEditButton"));
+        QTRY_VERIFY(replace_alert->property("opened").toBool());
+        QVERIFY(qmltest::Click(m_app, "sendEditReplaceConfirmButton"));
+        QTRY_COMPARE_WITH_TIMEOUT(edited_spy.count(), 1, 30'000);
+        QVERIFY2(edited_spy.at(0).at(0).toBool(), qPrintable(edited_spy.at(0).at(1).toString()));
+        QTRY_VERIFY(!review_popup->property("visible").toBool());
+        QVERIFY(!wallet->payment()->currentTransaction());
+        QCOMPARE(wallet->sendRecipientList()->count(), 1);
+        auto* edited_recipient = wallet->sendRecipientList()->currentRecipient();
+        QCOMPARE(edited_recipient->address()->address(), addr_a);
+        QCOMPARE(edited_recipient->amount()->satoshi(), COIN);
+        QVERIFY(!wallet->listSelectedCoins().empty());
+        QVERIFY(wallet->customFeeEnabled());
+        QVERIFY(wallet->customFeeRateValid());
+
+        // 6. Modify amount to 0.5 BTC and send -> fee overrides clear to Core's default target.
+        QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "0.5"));
+        QCOMPARE(edited_recipient->amount()->satoshi(), COIN / 2);
+        prepared.clear();
+        QVERIFY2(wallet->prepareTransaction(), qPrintable(wallet->payment()->transactionError()));
+        QTRY_COMPARE_WITH_TIMEOUT(prepared.count(), 1, 30'000);
+        QVERIFY2(prepared.at(0).at(0).toBool(), qPrintable(wallet->payment()->transactionError()));
+        QSignalSpy sent{wallet->payment(), &WalletPayment::sendTransactionFinished};
+        QVERIFY2(wallet->payment()->sendTransaction(), qPrintable(wallet->payment()->transactionError()));
+        QTRY_COMPARE_WITH_TIMEOUT(sent.count(), 1, 30'000);
+        QVERIFY2(sent.at(0).at(0).toBool(), qPrintable(wallet->payment()->transactionError()));
+        const auto txid = sent.at(0).at(1).toString();
+        QVERIFY(!txid.isEmpty());
+        const auto pool = qmltest::Rpc(m_app, "getrawmempool");
+        QCOMPARE(pool.size(), 1U);
+        QCOMPARE(pool[0].get_str(), txid.toStdString());
+        auto* complete_page = qmltest::WaitForVisible(m_app, "sendCompletePage");
+        QVERIFY(complete_page);
+        QCOMPARE(complete_page->property("targetBlocks").toInt(), 0);
+        QCOMPARE(complete_page->property("descriptionText").toString(),
+                 QStringLiteral("Your transaction was broadcast. Confirmation depends on its fee rate."));
+        QVERIFY(qmltest::Click(m_app, "sendResultDoneButton"));
+        QTRY_VERIFY(!review_popup->property("visible").toBool());
+        QVERIFY(!wallet->customFeeEnabled());
+        QVERIFY(wallet->customFeeRate().isEmpty());
+        QCOMPARE(wallet->feeTargetBlocks(), 6U);
+        QVERIFY(!wallet->hasSendDraft());
+
+        // 7. Re-importing a finalized PSBT from the exported bytes must not be editable.
+        QFile exported_file{exported_path};
+        QVERIFY(exported_file.open(QIODevice::ReadOnly));
+        const QByteArray exported_bytes = exported_file.readAll();
+        exported_file.close();
+        const auto finalized_b64 = qmltest::Rpc(
+            m_app, "walletprocesspsbt",
+            qmltest::Json("[\"" + exported_bytes.toBase64().toStdString() + "\", true]"),
+            wallet->name()).find_value("psbt").get_str();
+        const auto finalized_path = directory.filePath(QStringLiteral("finalized.psbt"));
+        QFile finalized_file{finalized_path};
+        QVERIFY(finalized_file.open(QIODevice::WriteOnly));
+        const auto finalized_bytes = QByteArray::fromBase64(QByteArray::fromStdString(finalized_b64));
+        QCOMPARE(finalized_file.write(finalized_bytes), finalized_bytes.size());
+        finalized_file.close();
+        QVERIFY(import_path->setProperty("text", finalized_path));
+        QVERIFY(qmltest::Click(m_app, "sendOptionsButton"));
+        QVERIFY(qmltest::Click(m_app, "sendImportPsbtFromFileButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
+        QTRY_VERIFY(review_popup->property("opened").toBool());
+        QVERIFY(!wallet->payment()->currentTransactionCanEdit());
+        auto* hidden_edit = qmltest::Find(m_app, "sendTransactionReviewEditButton");
+        QVERIFY(hidden_edit && !hidden_edit->property("visible").toBool());
+        QVERIFY(qmltest::Click(m_app, "sendTransactionReviewCloseButton"));
+        QTRY_VERIFY(!review_popup->property("visible").toBool());
+
+        // 8. Single-recipient no-change (sweep) PSBT edits as Send Max and prepares cleanly.
+        auto* sweeper = qmltest::CreateWallet(m_app, "sweeper");
+        QVERIFY(sweeper);
+        QVERIFY(qmltest::FundWallet(m_app, *sweeper));
+        const auto unspent = qmltest::Rpc(m_app, "listunspent", qmltest::Json("[1]"), sweeper->name()).get_array();
+        QVERIFY(!unspent.empty());
+        const double total_amount = unspent[0].find_value("amount").get_real();
+        const auto sweep_psbt_b64 = qmltest::Rpc(
+            m_app, "walletcreatefundedpsbt",
+            qmltest::Json("[[], {\"" + addr_a.toStdString() + "\": " + QString::number(total_amount, 'f', 8).toStdString()
+                          + "}, 0, {\"fee_rate\": 2, \"subtractFeeFromOutputs\": [0]}, true]"),
+            sweeper->name()).find_value("psbt").get_str();
+        const auto sweep_path = directory.filePath(QStringLiteral("sweep.psbt"));
+        QFile sweep_file{sweep_path};
+        QVERIFY(sweep_file.open(QIODevice::WriteOnly));
+        const auto sweep_bytes = QByteArray::fromBase64(QByteArray::fromStdString(sweep_psbt_b64));
+        QCOMPARE(sweep_file.write(sweep_bytes), sweep_bytes.size());
+        sweep_file.close();
+
+        QSignalSpy sweep_imported{sweeper->payment(), &WalletPayment::psbtImportFinished};
+        QVERIFY(sweeper->payment()->importPsbtFromFile(sweep_path));
+        QTRY_COMPARE_WITH_TIMEOUT(sweep_imported.count(), 1, 30'000);
+        QVERIFY(sweeper->payment()->currentTransactionCanEdit());
+        QVERIFY(sweeper->payment()->editablePsbtDraft().has_value());
+        QCOMPARE(sweeper->payment()->editablePsbtDraft()->maximum_index, 0);
+
+        QSignalSpy sweep_edited{sweeper->payment(), &WalletPayment::editPsbtFinished};
+        QVERIFY(sweeper->editCurrentPsbt());
+        QTRY_COMPARE_WITH_TIMEOUT(sweep_edited.count(), 1, 30'000);
+        QVERIFY2(sweep_edited.at(0).at(0).toBool(), qPrintable(sweep_edited.at(0).at(1).toString()));
+        QVERIFY(sweeper->maximumRecipient() != nullptr);
+        QSignalSpy sweep_prepared{sweeper->payment(), &WalletPayment::prepareTransactionFinished};
+        QVERIFY2(sweeper->prepareTransaction(), qPrintable(sweeper->payment()->transactionError()));
+        QTRY_COMPARE_WITH_TIMEOUT(sweep_prepared.count(), 1, 30'000);
+        QVERIFY2(sweep_prepared.at(0).at(0).toBool(), qPrintable(sweeper->payment()->transactionError()));
     }
 };
 

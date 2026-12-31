@@ -2463,6 +2463,7 @@ public:
         PreparingWithPassphrase,
         ImportingPsbt,
         ApprovingExternalSigner,
+        EditingPsbt,
         Sending,
         SendingWithPassphrase,
         Broadcasting,
@@ -2485,6 +2486,7 @@ private:
     Q_PROPERTY(bool currentTransactionIsImportedPsbt MEMBER m_current_transaction_is_imported_psbt NOTIFY currentTransactionChanged)
     Q_PROPERTY(bool currentTransactionCanSend MEMBER m_current_transaction_can_send NOTIFY currentTransactionChanged)
     Q_PROPERTY(bool currentTransactionCanBroadcast MEMBER m_current_transaction_can_broadcast NOTIFY currentTransactionChanged)
+    Q_PROPERTY(bool currentTransactionCanEdit MEMBER m_current_transaction_can_edit NOTIFY currentTransactionChanged)
     Q_PROPERTY(QString currentTransactionReviewMessage MEMBER m_current_transaction_review_message NOTIFY currentTransactionChanged)
     Q_PROPERTY(TransactionOperation transactionOperation READ transactionOperation NOTIFY transactionOperationChanged)
     Q_PROPERTY(bool transactionOperationBusy READ transactionOperationBusy NOTIFY transactionOperationChanged)
@@ -2669,6 +2671,7 @@ public:
         ++m_discard_current_transaction_calls;
         m_current_transaction_can_send = false;
         m_current_transaction_can_broadcast = false;
+        m_current_transaction_can_edit = false;
         m_current_transaction_is_imported_psbt = false;
         m_prepared_draft.reset();
         m_current_transaction_review_message.clear();
@@ -2704,6 +2707,7 @@ public:
             m_current_transaction_is_imported_psbt = true;
             m_current_transaction_can_send = (result == WalletCanSign);
             m_current_transaction_can_broadcast = (result == WalletCannotSign);
+            m_current_transaction_can_edit = false;
             m_prepared_draft.reset();
             Q_EMIT currentTransactionChanged();
         }
@@ -2734,6 +2738,7 @@ Q_SIGNALS:
     void sendTransactionFinished(bool success, const QString& txid, bool needsUnlock, const QString& error);
     void broadcastTransactionFinished(bool success, const QString& txid, const QString& error);
     void psbtSaveFinished(const QString& error);
+    void editPsbtFinished(bool success, const QString& error);
     void draftSent(const MockPreparedDraft& sent);
 
 private:
@@ -2756,6 +2761,7 @@ private:
     bool m_current_transaction_is_imported_psbt{false};
     bool m_current_transaction_can_send{true};
     bool m_current_transaction_can_broadcast{false};
+    bool m_current_transaction_can_edit{false};
     QString m_current_transaction_review_message;
     TransactionOperation m_transaction_operation{TransactionOperation::Idle};
     ExternalSignerApprovalState m_external_signer_approval_state{ExternalSignerApprovalState::ExternalSignerInitial};
@@ -2829,6 +2835,10 @@ private:
     Q_PROPERTY(bool sendAmountExhaustsBalance READ sendAmountExhaustsBalance WRITE setSendAmountExhaustsBalance NOTIFY sendAmountExhaustsBalanceChanged)
     Q_PROPERTY(int scheduleFeeEstimatesCalls READ scheduleFeeEstimatesCalls NOTIFY scheduleFeeEstimatesCallsChanged)
     Q_PROPERTY(bool sendDraftSweepsWallet READ sendDraftSweepsWallet WRITE setSendDraftSweepsWallet NOTIFY sendDraftSweepsWalletChanged)
+    Q_PROPERTY(bool editCurrentPsbtReplacesDraftResult MEMBER m_edit_current_psbt_replaces_draft)
+    Q_PROPERTY(int editCurrentPsbtCalls MEMBER m_edit_current_psbt_calls NOTIFY editCurrentPsbtCallsChanged)
+    Q_PROPERTY(bool editCurrentPsbtResult MEMBER m_edit_current_psbt_result)
+    Q_PROPERTY(QString editCurrentPsbtError MEMBER m_edit_current_psbt_error)
     Q_PROPERTY(int useMaximumCalls MEMBER m_use_maximum_calls NOTIFY walletInfoChanged)
     Q_PROPERTY(bool isEncrypted MEMBER m_is_encrypted NOTIFY securityStateChanged)
     Q_PROPERTY(bool isLocked MEMBER m_is_locked NOTIFY securityStateChanged)
@@ -3118,6 +3128,10 @@ public:
     }
     Q_INVOKABLE void clearSelectedCoins() { clearMaximum(); if (auto* c = qobject_cast<MockCoinsListModel*>(m_coins_list_model)) c->reset(); }
     bool m_send_draft_sweeps_wallet{false};
+    bool m_edit_current_psbt_replaces_draft{true};
+    int m_edit_current_psbt_calls{0};
+    bool m_edit_current_psbt_result{true};
+    QString m_edit_current_psbt_error;
     int m_use_maximum_calls{0};
     Q_INVOKABLE void useMaximum()
     {
@@ -3299,6 +3313,23 @@ public:
         clearSelectedCoins();
     }
 
+    Q_INVOKABLE bool editCurrentPsbtReplacesDraft() const
+    {
+        return m_edit_current_psbt_replaces_draft;
+    }
+    Q_INVOKABLE bool editCurrentPsbt()
+    {
+        ++m_edit_current_psbt_calls;
+        Q_EMIT editCurrentPsbtCallsChanged();
+        if (m_edit_current_psbt_result) {
+            m_payment.setProperty("transactionError", QString{});
+            Q_EMIT m_payment.editPsbtFinished(true, {});
+        } else {
+            m_payment.setProperty("transactionError", m_edit_current_psbt_error);
+            Q_EMIT m_payment.editPsbtFinished(false, m_edit_current_psbt_error);
+        }
+        return m_edit_current_psbt_result;
+    }
     Q_INVOKABLE bool prepareTransaction()
     {
         const bool selected_inputs_active{
@@ -3566,6 +3597,7 @@ Q_SIGNALS:
     void feeEstimatePendingChanged();
     void estimatedFeeChanged();
     void sendDraftSweepsWalletChanged();
+    void editCurrentPsbtCallsChanged();
     void maximumRecipientChanged();
     void sendAmountExhaustsBalanceChanged();
     void scheduleFeeEstimatesCallsChanged();
@@ -3640,6 +3672,7 @@ class MockWalletQmlModelTransaction : public QObject
     Q_PROPERTY(QVariantList walletOwnedOutputs MEMBER m_wallet_owned_outputs NOTIFY reviewedRecipientsChanged)
     Q_PROPERTY(QVariantList dataOutputs MEMBER m_data_outputs NOTIFY reviewedRecipientsChanged)
     Q_PROPERTY(int reviewTargetBlocks MEMBER m_review_target_blocks NOTIFY reviewedRecipientsChanged)
+    Q_PROPERTY(int completionTargetBlocks MEMBER m_completion_target_blocks NOTIFY reviewedRecipientsChanged)
     Q_PROPERTY(QString reviewFeeRate MEMBER m_review_fee_rate NOTIFY reviewedRecipientsChanged)
     Q_PROPERTY(QObject* amountAmount READ amountAmount CONSTANT)
     Q_PROPERTY(QObject* feeAmount READ feeAmount CONSTANT)
@@ -3663,6 +3696,7 @@ public:
     QVariantList m_wallet_owned_outputs;
     QVariantList m_data_outputs;
     int m_review_target_blocks{6};
+    int m_completion_target_blocks{6};
     QString m_review_fee_rate{QStringLiteral("2.5")};
     MockBitcoinAmount m_amount_amount;
     MockBitcoinAmount m_fee_amount;

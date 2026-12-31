@@ -257,9 +257,10 @@ bool WalletQmlModelTransaction::setDataOutputs(std::vector<ReviewedRecipient> ou
     return true;
 }
 
-void WalletQmlModelTransaction::setReviewFeeDetails(int target_blocks, const QString& fee_rate)
+void WalletQmlModelTransaction::setReviewFeeDetails(int target_blocks, const QString& fee_rate, int completion_target_blocks)
 {
     m_review_target_blocks = target_blocks;
+    m_completion_target_blocks = completion_target_blocks;
     m_review_fee_rate = fee_rate;
 }
 

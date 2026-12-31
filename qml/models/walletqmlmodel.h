@@ -175,6 +175,9 @@ public:
     bool receiveRequestReconciliationPending() const { return m_receive_reconciliation_pending || m_receive_reconciliation_applying; }
     bool receiveRequestReconciliationApplying() const { return m_receive_reconciliation_applying; }
     bool sendDraftSweepsWallet() const;
+    bool hasSendDraft() const;
+    Q_INVOKABLE bool editCurrentPsbtReplacesDraft() const;
+    Q_INVOKABLE bool editCurrentPsbt();
     QString estimatedFee() const;
     qint64 estimatedFeeSatoshi() const;
     QString estimatedFeeRate() const;
@@ -310,6 +313,7 @@ private:
     void applyFeeEstimates(const QHash<unsigned int, SendFeePreview>& estimates,
                            const QSet<unsigned int>& unavailable_targets,
                            const std::optional<SendFeePreview>& custom_estimate,
+                           unsigned int default_target,
                            quint64 request_id);
     std::optional<CAmount> selectedFeeEstimate() const;
     std::optional<SendFeePreview> selectedFeePreview() const;
@@ -323,6 +327,8 @@ private:
     void applyPreparedPayment(const WalletPayment::PreparedPayment& prepared);
     //! The payment under review was sent. Its form must not offer it again.
     void clearSentDraft(const PaymentDraft& sent);
+    void applyEditablePsbtDraft(const PaymentDraft& draft);
+    void resetDraftFeeOverrides();
     WalletPayment::Request paymentRequest() const;
     bool commitPaymentRequestInternal(std::optional<SecureString> passphrase, bool from_receiving);
     void refreshReceiveRequestPayments();
@@ -397,6 +403,7 @@ private:
     QTimer* m_fee_estimation_timer{nullptr};
     QHash<unsigned int, SendFeePreview> m_fee_estimates;
     QSet<unsigned int> m_unavailable_fee_targets;
+    unsigned int m_default_fee_target{6};
     std::optional<SendFeePreview> m_custom_fee_estimate;
     QString m_custom_fee_rate;
     quint64 m_fee_estimate_request_id{0};
