@@ -1197,4 +1197,64 @@ TestCase {
         compare(flow.creatingWallet, false)
         walletManager.walletLoadInProgress = false
     }
+
+    function test_unchecking_encrypt_clears_and_hides_passphrase() {
+        const flow = createFlow()
+        findChild(flow, "walletTypeRegular").clicked()
+        tryVerify(function() { return findChild(flow, "createWalletFormPage") !== null })
+        const form = findChild(flow, "createWalletFormPage")
+        const passwordEntry = findChild(form, "createWalletPasswordEntry")
+        const confirmEntry = findChild(form, "createWalletConfirmPasswordEntry")
+        const encryptCheck = findChild(form, "createWalletEncryptCheckBox")
+        verify(passwordEntry !== null)
+        verify(confirmEntry !== null)
+        verify(encryptCheck !== null)
+
+        passwordEntry.text = "secret-passphrase"
+        passwordEntry.passwordVisible = true
+        confirmEntry.text = "secret-passphrase"
+        confirmEntry.passwordVisible = true
+
+        encryptCheck.checked = false
+
+        compare(passwordEntry.text, "")
+        compare(passwordEntry.passwordVisible, false)
+        compare(confirmEntry.text, "")
+        compare(confirmEntry.passwordVisible, false)
+    }
+
+    function test_wallet_create_error_clears_and_hides_passphrase() {
+        const flow = createFlow()
+        findChild(flow, "walletTypeRegular").clicked()
+        tryVerify(function() { return findChild(flow, "createWalletFormPage") !== null })
+        const form = findChild(flow, "createWalletFormPage")
+        const passwordEntry = findChild(form, "createWalletPasswordEntry")
+        const confirmEntry = findChild(form, "createWalletConfirmPasswordEntry")
+        verify(passwordEntry !== null)
+        verify(confirmEntry !== null)
+
+        passwordEntry.text = "secret-passphrase"
+        passwordEntry.passwordVisible = true
+        confirmEntry.text = "secret-passphrase"
+        confirmEntry.passwordVisible = true
+
+        // An unrelated error while not creating must leave form secrets untouched.
+        walletManager.walletCreateError = "Unrelated creation error."
+        walletManager.walletCreateFailed("Unrelated creation error.")
+        compare(passwordEntry.text, "secret-passphrase")
+        compare(passwordEntry.passwordVisible, true)
+        compare(confirmEntry.text, "secret-passphrase")
+        compare(confirmEntry.passwordVisible, true)
+
+        walletManager.walletCreateError = ""
+        flow.creatingWallet = true
+        walletManager.walletCreateError = "Wallet creation failed."
+        walletManager.walletCreateFailed("Wallet creation failed.")
+
+        compare(flow.creatingWallet, false)
+        compare(passwordEntry.text, "")
+        compare(passwordEntry.passwordVisible, false)
+        compare(confirmEntry.text, "")
+        compare(confirmEntry.passwordVisible, false)
+    }
 }

@@ -13,6 +13,13 @@ LabeledTextField {
         ? root.objectName + "VisibilityToggle"
         : ""
 
+    function clearSecret() {
+        text = ""
+        passwordVisible = false
+    }
+
+    Component.onDestruction: clearSecret()
+
     onTextChanged: {
         if (!stripTrailingLineEndings) return
         const stripped = text.replace(/[\r\n]+$/, "")

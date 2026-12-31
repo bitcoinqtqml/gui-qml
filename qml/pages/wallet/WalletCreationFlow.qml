@@ -170,7 +170,10 @@ Item {
             root.showReady()
         }
         function onWalletCreateFailed(error) {
-            if (root.creatingWallet) root.creatingWallet = false
+            if (!root.creatingWallet) return
+            root.creatingWallet = false
+            const form = root.currentItem as CreateWalletForm
+            if (form) form.clearSecrets()
         }
         function onOpenWalletsChanged() {
             root.closeIfCompletedWalletClosed()
