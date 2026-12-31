@@ -4761,6 +4761,39 @@ Wallet data will be stored locally in your hard drive.</source>
     </message>
 </context>
 <context>
+    <name>RebroadcastFeedback</name>
+    <message>
+        <location filename="../pages/wallet/RebroadcastFeedback.qml" line="33"/>
+        <source>Could not rebroadcast transaction %1: %2</source>
+        <translation>تعذّر إعادة بث المعاملة %1: %2</translation>
+    </message>
+    <message>
+        <location filename="../pages/wallet/RebroadcastFeedback.qml" line="35"/>
+        <source>Could not rebroadcast transaction %1.</source>
+        <translation>تعذّر إعادة بث المعاملة %1.</translation>
+    </message>
+    <message>
+        <location filename="../pages/wallet/RebroadcastFeedback.qml" line="39"/>
+        <source>Could not rebroadcast transaction: %1</source>
+        <translation>تعذّر إعادة بث المعاملة: %1</translation>
+    </message>
+    <message>
+        <location filename="../pages/wallet/RebroadcastFeedback.qml" line="41"/>
+        <source>Could not rebroadcast transaction.</source>
+        <translation>تعذّر إعادة بث المعاملة.</translation>
+    </message>
+    <message>
+        <location filename="../pages/wallet/RebroadcastFeedback.qml" line="45"/>
+        <source>Transaction %1 submitted for rebroadcast.</source>
+        <translation>تم إرسال المعاملة %1 لإعادة البث.</translation>
+    </message>
+    <message>
+        <location filename="../pages/wallet/RebroadcastFeedback.qml" line="48"/>
+        <source>Transaction submitted for rebroadcast.</source>
+        <translation>تم إرسال المعاملة لإعادة البث.</translation>
+    </message>
+</context>
+<context>
     <name>ReceivePage</name>
     <message>
         <location filename="../pages/wallet/ReceivePage.qml" line="38"/>
@@ -5592,6 +5625,11 @@ Results without keys can be queried with an integer in brackets.
         <location filename="../pages/wallet/SendTransactionReview.qml" line="160"/>
         <source>Save transaction as PSBT</source>
         <translation>حفظ المعاملة بصيغة PSBT</translation>
+    </message>
+    <message>
+        <location filename="../pages/wallet/SendTransactionReview.qml" line="571"/>
+        <source>Edit</source>
+        <translation>تعديل</translation>
     </message>
     <message>
         <location filename="../pages/wallet/SendTransactionReview.qml" line="164"/>
@@ -6478,6 +6516,11 @@ Results without keys can be queried with an integer in brackets.
         <location filename="../components/TransactionActionsMenu.qml" line="36"/>
         <source>Copy raw transaction hex</source>
         <translation>نسخ المعاملة الخام بصيغة hex</translation>
+    </message>
+    <message>
+        <location filename="../components/TransactionActionsMenu.qml" line="59"/>
+        <source>Rebroadcast transaction</source>
+        <translation>إعادة بث المعاملة</translation>
     </message>
     <message>
         <location filename="../components/TransactionActionsMenu.qml" line="70"/>

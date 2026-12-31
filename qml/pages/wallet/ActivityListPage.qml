@@ -16,6 +16,7 @@ Page {
     property var wallet: null
     property bool exportSucceeded: true
     property bool ready: false
+    property real bottomFeedbackInset: 0
     readonly property bool activitySourceEmpty: !wallet || wallet.transactionActivityModel.count === 0
     readonly property bool typeFilterActive: activityFilterProxy.typeFilters.length > 0
     readonly property bool dateFilterActive: activityFilterProxy.dateFilter !== ActivityFilterProxyModel.DateAll
@@ -364,6 +365,7 @@ Page {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.minimumHeight: 0
+            Layout.bottomMargin: root.bottomFeedbackInset
 
             ListView {
                 id: listView

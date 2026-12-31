@@ -3365,4 +3365,36 @@ TestCase {
             Theme.textScale = previousScale
         }
     }
+
+    function test_review_places_save_toast_above_actions_and_frames_script() {
+        const page = makeVisibleSendPage()
+        const popup = findChild(page, "transactionReviewPopup")
+        verify(popup !== null)
+        testWalletModel.payment.currentTransactionIsImportedPsbt = true
+        testWalletModel.payment.currentTransactionCanSend = true
+        testWalletModel.payment.currentTransactionCanEdit = true
+        popup.reviewWallet = testWalletModel
+        popup.importedReview = true
+        popup.open()
+        tryCompare(popup, "opened", true)
+
+        const savedBanner = findChild(popup.contentItem, "sendTransactionSavedBanner")
+        const actions = findChild(popup.contentItem, "sendTransactionReviewActionButtons")
+        const scriptPopup = findChild(popup.contentItem, "sendTransactionReviewScriptPopup")
+        verify(savedBanner !== null && actions !== null && scriptPopup !== null)
+        verify(savedBanner.y <= actions.y)
+
+        const scriptFrame = findChild(scriptPopup.contentItem, "sendTransactionReviewScriptFrame")
+        const scriptText = findChild(scriptPopup.contentItem, "sendTransactionReviewScriptText")
+        verify(scriptFrame !== null && scriptText !== null)
+        scriptPopup.scriptTitle = "Unspendable (OP_RETURN)"
+        scriptPopup.scriptHex = "6a10426974636f696e20436f726520417070"
+        scriptPopup.open()
+        tryCompare(scriptPopup, "opened", true)
+        tryVerify(function() {
+            const textPos = scriptText.mapToItem(scriptFrame, 0, 0)
+            return textPos.x >= Theme.space.ml - 1 && textPos.y >= Theme.space.ml - 1
+        })
+        scriptPopup.close()
+    }
 }
