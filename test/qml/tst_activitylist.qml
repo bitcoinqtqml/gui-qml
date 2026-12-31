@@ -2090,4 +2090,24 @@ TestCase {
         compare(activeMatches, 1)
         compare(pooledViolations, 0)
     }
+
+    function test_amount_filter_popup_fits_range_label_at_large_text() {
+        const previousScale = Theme.textScale
+        try {
+            Theme.textScale = 1.3
+            const page = createPage({ width: 900, height: 600 })
+            const popup = findChild(page, "activityAmountFilterPopup")
+            const label = findChild(page, "activityAmountRangeLabel")
+            verify(popup !== null && label !== null)
+            popup.open()
+            tryCompare(popup, "opened", true)
+            tryVerify(function() {
+                return label.naturalWidth > 0
+                    && popup.width >= label.naturalWidth + 24 + 2 * popup.menuPadding - 1
+            })
+            popup.close()
+        } finally {
+            Theme.textScale = previousScale
+        }
+    }
 }

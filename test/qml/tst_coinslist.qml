@@ -292,4 +292,28 @@ TestCase {
         compare(rowSpy.count, 0)
         compare(testCoinsListModel.isCoinSelected("coin-1"), true)
     }
+
+    function test_amount_filter_popup_fits_range_label_at_large_text() {
+        const previousScale = Theme.textScale
+        try {
+            Theme.textScale = 1.3
+            const coinsList = createTemporaryObject(coinsListComponent, testCase.Window.window.contentItem, {
+                width: 720,
+                height: 600
+            })
+            verify(coinsList !== null)
+            const popup = findChild(coinsList, "coinBrowserAmountFilterPopup")
+            const label = findChild(coinsList, "coinBrowserAmountRangeLabel")
+            verify(popup !== null && label !== null)
+            popup.open()
+            tryCompare(popup, "opened", true)
+            tryVerify(function() {
+                return label.naturalWidth > 0
+                    && popup.width >= label.naturalWidth + Theme.space.ml * 2 + 2 * popup.menuPadding - 1
+            })
+            popup.close()
+        } finally {
+            Theme.textScale = previousScale
+        }
+    }
 }
