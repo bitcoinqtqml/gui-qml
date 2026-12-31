@@ -89,11 +89,13 @@ The GUI thread owns Qt models and publishes results. Keep runtime Core calls, bl
 
 ### Ownership before synchronization
 
-**Required.** Treat custom gates, cancellation tokens, lifetime flags, pending request registries, condition variables and thread ID checks in feature code as signs that ownership may be split. Before adding one, trace the operation from submission through shutdown.
+**Required.** Treat custom gates, additional cancellation tokens, lifetime flags, pending request registries, condition variables and thread ID checks in feature code as signs that ownership may be split. Before adding one, trace the operation from submission through shutdown.
 
 1. Identify who owes the caller a result, who owns each resource and what keeps it alive until the last use. If the view disappears, who finishes or cancels the work?
 2. First try moving responsibility to the resource owner, aligning lifetimes or ordering work on an existing strand. For example, a worker waiting for a Core question needs an answer even if the dialog never opens. Account for the request from the moment the callback accepts it.
 3. If synchronization remains necessary, describe the exact ordering that can fail, why simpler ownership cannot prevent it and how shutdown releases every waiter. Add a deterministic regression test that forces that ordering and verifies the outcome without relying on sleeps.
+
+For work whose result belongs to a model, prefer a model-owned [AsyncTask](qml/asynctask.h). Its completion path suppresses delivery after task destruction. Capture worker inputs by value and check the task’s existing cancellation flag at safe points during long reads. If the work must finish after the model disappears, give the session or another longer-lived resource owner responsibility for completion and cleanup.
 
 Keep low-level synchronization inside the session, executor or other resource owner that can enforce the guarantee. Feature models should normally express operations through those APIs and expose their state to QML.
 
