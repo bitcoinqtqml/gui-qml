@@ -21,7 +21,7 @@ namespace interfaces { class Wallet; }
 // it runs on the wallet's strand.
 
 QString LocalizedString(const bilingual_str& value);
-QString GetAddressLabelOnStrand(interfaces::Wallet& wallet, const QString& address);
+QString GetAddressLabel(interfaces::Wallet& wallet, const QString& address);
 
 //! Core picks a change type from the recipients, then Taproot, SegWit and the
 //! default address type. A wallet that only watches nested SegWit or legacy

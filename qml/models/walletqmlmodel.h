@@ -232,7 +232,7 @@ public:
 
     // Gives the saved requests for an address the same note as the address.
     // Call it with the label's own save, and then show what it returns.
-    static std::vector<QmlRecentRequestEntry> saveRequestNotesOnStrand(
+    static std::vector<QmlRecentRequestEntry> saveRequestNotes(
         interfaces::Wallet& wallet, const QString& address, const QString& note);
     void applySavedRequestNotes(const std::vector<QmlRecentRequestEntry>& updated_entries);
 
