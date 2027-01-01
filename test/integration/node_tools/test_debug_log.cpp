@@ -10,6 +10,7 @@
 
 #include <QDateTime>
 #include <QFile>
+#include <QSignalSpy>
 
 class DebugLogIntegrationTests : public QObject
 {
@@ -79,6 +80,107 @@ private Q_SLOTS:
         QTRY_COMPARE(model->rowCount(), 1);
         QVERIFY(qmltest::SetText(m_app, "debugLogSearchField", ""));
         QTRY_VERIFY(model->rowCount() > 0);
+    }
+
+    void liveLogScrollFollowsTailAndPreservesHistory()
+    {
+        QFile log{QString::fromStdString(fs::PathToString(LogInstance().m_file_path))};
+        QVERIFY(log.open(QIODevice::WriteOnly | QIODevice::Append));
+        const auto append = [&](int number) {
+            QByteArray line{"2026-01-01T00:00:00Z [net] scroll-fixture "};
+            line += QByteArray::number(number);
+            if (number % 5 == 0) line += QByteArray{" wrapped message"}.repeated(24);
+            line += '\n';
+            return log.write(line) == line.size();
+        };
+        for (int i{0}; i < 240; ++i) QVERIFY(append(i));
+        QVERIFY(log.flush());
+
+        auto* model = qmltest::Model<DebugLogModel>(m_app, "debugLogModel");
+        QVERIFY(model);
+        model->setLoadLimit(160);
+        model->setFilter(QStringLiteral("scroll-fixture"));
+        QVERIFY(qmltest::SelectSettings(m_app, "debug-log"));
+        auto* view = qmltest::WaitForVisible(m_app, "debugLogView");
+        auto* list = qobject_cast<QQuickItem*>(qmltest::WaitForVisible(m_app, "debugLogListView"));
+        QVERIFY(view && list);
+        const auto message = [&](int index) {
+            return model->index(index, 0).data(DebugLogModel::MessageRole).toString();
+        };
+        const auto row = [&](int index) {
+            return qobject_cast<QQuickItem*>(qmltest::FindVisible(list, QStringLiteral("debugLogItemRow_%1").arg(index)));
+        };
+        const auto viewport_y = [&](QQuickItem* item) { return item->mapToItem(list, QPointF{}).y(); };
+        const auto at_end = [&] { return list->property("atYEnd").toBool(); };
+        QTRY_VERIFY(model->rowCount() > 100);
+        QTRY_VERIFY(at_end());
+        QVERIFY(model->hasMoreLines());
+
+        // The newest record must actually be in the viewport, even when it wraps.
+        const auto shows_tail = [&](int number) {
+            const int last = model->rowCount() - 1;
+            auto* item = row(last);
+            return item && at_end() && message(last).startsWith(QStringLiteral("scroll-fixture %1").arg(number))
+                && viewport_y(item) < list->height() && viewport_y(item) + item->height() > 0;
+        };
+        QVERIFY(append(240));
+        QVERIFY(log.flush());
+        model->refresh();
+        QTRY_VERIFY(shows_tail(240));
+        const int tail = model->rowCount() - 1;
+        QTRY_VERIFY(row(tail - 1) && row(tail) && row(tail)->height() > row(tail - 1)->height());
+
+        // Read history while the bounded tail evicts old rows on every append.
+        QVERIFY(list->setProperty("contentY", list->property("originY").toReal() + 900));
+        QVERIFY(QMetaObject::invokeMethod(list, "forceLayout"));
+        QTRY_VERIFY(!at_end());
+        int anchor{-1};
+        for (int i{0}; i < model->rowCount(); ++i) {
+            auto* item = row(i);
+            if (item && viewport_y(item) >= 0 && viewport_y(item) + item->height() <= list->height()) {
+                anchor = i;
+                break;
+            }
+        }
+        QVERIFY(anchor > 3);
+        const QString reading = message(anchor);
+        const qreal reading_y = viewport_y(row(anchor));
+        QVERIFY(!reading.isEmpty());
+        const auto stationary = [&](const QString& expected, qreal y) {
+            const auto matches = model->match(model->index(0, 0), DebugLogModel::MessageRole, expected, 1, Qt::MatchExactly);
+            if (matches.isEmpty()) return false;
+            auto* item = row(matches.first().row());
+            return item && item->property("message").toString() == expected && qAbs(viewport_y(item) - y) < 1;
+        };
+        for (int i{1}; i <= 3; ++i) {
+            QVERIFY(append(240 + i));
+            QVERIFY(log.flush());
+            model->refresh();
+            QTRY_COMPARE(message(model->rowCount() - 1), QStringLiteral("scroll-fixture %1").arg(240 + i));
+            QTRY_VERIFY(stationary(reading, reading_y));
+        }
+
+        QVERIFY(message(anchor) != reading);
+
+        // A full reread with an overlapping tail should keep the same record.
+        QSignalSpy refreshed{model, &DebugLogModel::refreshFinished};
+        model->refresh(true);
+        QTRY_VERIFY(!refreshed.isEmpty());
+        QTRY_VERIFY(stationary(reading, reading_y));
+
+        // Exercise the inline header at index zero, where native prepend
+        // positioning differs from an insertion above a middle row.
+        QVERIFY(QMetaObject::invokeMethod(view, "scrollToTop"));
+        QTRY_VERIFY(row(0) && viewport_y(row(0)) >= 0 && viewport_y(row(0)) < list->height());
+        const QString first = message(0);
+        const qreal first_y = viewport_y(row(0));
+        QVERIFY(qmltest::Click(m_app, "debugLogLoadMoreButton"));
+        QTRY_VERIFY(model->rowCount() > 160);
+        QTRY_VERIFY(stationary(first, first_y));
+
+        QVERIFY(qmltest::Click(m_app, "debugLogScrollToBottomButton"));
+        QTRY_VERIFY(at_end());
+        QVERIFY(qmltest::ReturnToNode(m_app));
     }
 
     void liveLogFilteringAndPagination()

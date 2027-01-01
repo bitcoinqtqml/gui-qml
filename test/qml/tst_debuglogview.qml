@@ -482,6 +482,60 @@ TestCase {
         compare(titles.mapToItem(view, 0, 0).y, headerY)
     }
 
+    function test_append_follows_tail_until_user_leaves() {
+        testDebugLogModel.resetForTest(100, false)
+        const view = createView()
+        const list = findChild(view, "debugLogListView")
+        tryCompare(list, "atYEnd", true)
+        testDebugLogModel.appendRowsForTest(3)
+        testDebugLogModel.appendRowsForTest(2)
+        tryCompare(list, "count", 105)
+        tryVerify(function() { return list.atYEnd && list.itemAtIndex(104) !== null })
+
+        // A flick starting before the deferred follow runs takes precedence.
+        testDebugLogModel.appendRowsForTest(1)
+        list.flick(0, 1500)
+        tryCompare(list, "flicking", true)
+        testDebugLogModel.appendRowsForTest(1)
+        tryCompare(list, "moving", false)
+        verify(!list.atYEnd)
+        view.scrollToBottom()
+        tryCompare(list, "atYEnd", true)
+    }
+
+    function test_drag_cancels_automatic_positioning() {
+        testDebugLogModel.resetForTest(100, true)
+        const view = createView()
+        const list = findChild(view, "debugLogListView")
+        tryCompare(list, "atYEnd", true)
+        const start = Math.floor(list.height * 0.25)
+        mousePress(list, 5, start, Qt.LeftButton)
+        try {
+            for (let i = 1; i <= 5; ++i) mouseMove(list, 5, start + i * 25)
+            tryCompare(list, "dragging", true)
+            verify(!list.atYEnd)
+            testDebugLogModel.prependRowsForTest(5)
+            testDebugLogModel.appendRowsForTest(2)
+            wait(0)
+            compare(list.dragging, true)
+            verify(!list.atYEnd)
+        } finally {
+            mouseRelease(list, 5, start + 125, Qt.LeftButton)
+        }
+    }
+
+    function test_reset_while_reading_does_not_force_tail() {
+        testDebugLogModel.resetForTest(100, false)
+        const view = createView()
+        const list = findChild(view, "debugLogListView")
+        tryCompare(list, "atYEnd", true)
+        view.scrollToTop()
+        testDebugLogModel.resetForTest(120, false)
+        tryCompare(list, "count", 120)
+        waitForRendering(list)
+        verify(!list.atYEnd)
+    }
+
     function test_load_older_preserves_visible_anchor() {
         testDebugLogModel.resetForTest(100, true)
         const view = createView()
@@ -501,6 +555,35 @@ TestCase {
             return shifted !== null
                 && Math.abs((shifted.y - list.contentY) - anchorOffset) < 0.5
         })
+    }
+
+    function test_load_older_short_final_page_stays_within_bounds() {
+        testDebugLogModel.resetForTest(100, true)
+        const view = createView()
+        const list = findChild(view, "debugLogListView")
+        tryCompare(list, "atYEnd", true)
+        view.scrollToTop()
+        tryVerify(function() {
+            const first = list.itemAtIndex(0)
+            return first !== null && (first.y - list.contentY) >= 40
+        })
+        const firstMessage = testDebugLogModel.messageAt(0)
+        const firstOffset = list.itemAtIndex(0).y - list.contentY
+
+        // Prepending a single row while the 44px inline header collapses keeps
+        // the previously visible row 0 anchored and keeps contentY within bounds.
+        testDebugLogModel.prependRowsForTest(1)
+        testDebugLogModel.setHasMoreLinesForTest(false)
+        tryCompare(list, "count", 101)
+        wait(0)
+        waitForRendering(list)
+        compare(testDebugLogModel.messageAt(1), firstMessage)
+        const maxY = Math.max(list.originY, list.originY + list.contentHeight - list.height)
+        verify(list.contentY >= list.originY - 0.5)
+        verify(list.contentY <= maxY + 0.5)
+        const shifted = list.itemAtIndex(1)
+        verify(shifted !== null)
+        verify(Math.abs((shifted.y - list.contentY) - firstOffset) < 0.5)
     }
 
     function test_debug_log_messages_wrap_at_word_boundaries() {
