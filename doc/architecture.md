@@ -116,13 +116,13 @@ other spellings keep the ordinary RPC path.
 
 ### Debug Log Reads
 
-`DebugLogModel` does not touch Core interfaces; it copies its file path and
-offset inputs by value and runs its `AsyncTask` directly on the shared
-`ThreadPool` with `SingleFlightPolicy::Coalesce` (no dedicated strand). Rapid
-refreshes fold into at most one trailing read, preserving full-reload requests.
-On shutdown (`DebugLogModel::stop()`), the file watcher, debounce timer, and
-`AsyncTask` stop immediately, setting the task's cooperative cancellation flag
-checked between chunks.
+`DebugLogModel` does not touch Core interfaces. It owns a stateful
+`DebugLogReader` (`m_reader`) cursor moved behind a single coalesced `AsyncTask`
+(`m_read_task`) on the shared `ThreadPool` with `SingleFlightPolicy::Coalesce`
+(no dedicated strand). Rapid refreshes fold into at most one trailing read,
+preserving full-reload requests. On shutdown (`DebugLogModel::stop()`), the file
+watcher, debounce timer, and `AsyncTask` stop immediately, setting the task's
+cooperative cancellation flag checked between chunks.
 
 ### Payment URI File Imports
 
