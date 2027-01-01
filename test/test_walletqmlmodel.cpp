@@ -10366,7 +10366,8 @@ void WalletQmlModelTests::externalSignerApprovalLifecycleAndStaleReviewIsolation
     QCOMPARE(succeeded_spy.count(), 1);
     QVERIFY(payment->currentTransactionCanSend());
 
-    // 5. Closing review A before approval completes leaves Idle, null tx, Initial, 0 approval signals.
+    // 5. Closing review A before approval completes keeps ApprovingExternalSigner
+    //    until the worker finishes, then transitions to Idle with null tx and 0 signals.
     QVERIFY(payment->importPsbtFromFile(path_a));
     executor.drainWithGui();
     succeeded_spy.clear();
@@ -10376,7 +10377,7 @@ void WalletQmlModelTests::externalSignerApprovalLifecycleAndStaleReviewIsolation
     QVERIFY(payment->approveExternalSignerTransaction());
     QCOMPARE(payment->transactionOperation(), Op::ApprovingExternalSigner);
     payment->discardCurrentTransaction();
-    QCOMPARE(payment->transactionOperation(), Op::Idle);
+    QCOMPARE(payment->transactionOperation(), Op::ApprovingExternalSigner);
     QCOMPARE(payment->externalSignerApprovalState(), Approval::ExternalSignerInitial);
     QVERIFY(payment->currentTransaction() == nullptr);
     executor.drainWithGui();
@@ -10387,7 +10388,8 @@ void WalletQmlModelTests::externalSignerApprovalLifecycleAndStaleReviewIsolation
     QCOMPARE(partial_spy.count(), 0);
     QCOMPARE(failed_spy.count(), 0);
 
-    // 6. Replacing review A with review B while A is pending delivers neither A's tx nor status to B.
+    // 6. Discarding review A while pending rejects conflicting import B until A finishes;
+    //    once A drains, importing and approving B succeeds cleanly.
     QVERIFY(payment->importPsbtFromFile(path_a));
     executor.drainWithGui();
     succeeded_spy.clear();
@@ -10397,15 +10399,20 @@ void WalletQmlModelTests::externalSignerApprovalLifecycleAndStaleReviewIsolation
     QVERIFY(payment->approveExternalSignerTransaction());
     QCOMPARE(payment->transactionOperation(), Op::ApprovingExternalSigner);
     payment->discardCurrentTransaction();
+    QVERIFY(!payment->importPsbtFromFile(path_b));
+    QCOMPARE(payment->transactionOperation(), Op::ApprovingExternalSigner);
+    executor.drainWithGui();
+    QCOMPARE(payment->transactionOperation(), Op::Idle);
+    QVERIFY(payment->currentTransaction() == nullptr);
+    QCOMPARE(succeeded_spy.count(), 0);
+    QCOMPARE(partial_spy.count(), 0);
+    QCOMPARE(failed_spy.count(), 0);
     QVERIFY(payment->importPsbtFromFile(path_b));
     executor.drainWithGui();
     QVERIFY(payment->currentTransaction() != nullptr);
     QCOMPARE(payment->currentTransaction()->amountAmount()->satoshi(), CAmount{1'200});
     QCOMPARE(payment->externalSignerApprovalState(), Approval::ExternalSignerInitial);
     QCOMPARE(payment->transactionOperation(), Op::Idle);
-    QCOMPARE(succeeded_spy.count(), 0);
-    QCOMPARE(partial_spy.count(), 0);
-    QCOMPARE(failed_spy.count(), 0);
     // Approving B succeeds cleanly on its own transaction.
     QVERIFY(payment->approveExternalSignerTransaction());
     executor.drainWithGui();
