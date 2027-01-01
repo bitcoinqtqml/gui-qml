@@ -10,7 +10,6 @@
 #include <qml/models/preferencesstore.h>
 #include <qml/nodesession.h>
 
-#include <exception>
 #include <functional>
 #include <optional>
 #include <utility>
@@ -23,7 +22,6 @@ public:
     // A single worker reply. Only the GUI model retains the current values.
     struct Result {
         QString error;
-        std::exception_ptr failure;
         std::optional<NetworkPreferences> display;
         QmlCoreSettings::Values core;
         QmlCoreSettings::Values effective_core;
@@ -45,11 +43,11 @@ public:
         QString address;
     };
 
-    using Command = std::function<QString(interfaces::Node&, ArgsManager&)>;
-    static Command SaveCore(const QString& name, const QmlCoreSettings::Values& values);
-    static Command SaveOverride(const QString& name, const common::SettingsValue& value,
-                                std::function<QString()> validate = {});
-    static Command SaveProxies(std::optional<Proxy> proxy, std::optional<Proxy> onion);
+    using Mutation = std::function<QString(interfaces::Node&, ArgsManager&)>;
+    static Mutation SaveCore(const QString& name, const QmlCoreSettings::Values& values);
+    static Mutation SaveOverride(const QString& name, const common::SettingsValue& value,
+                                 std::function<QString()> validate = {});
+    static Mutation SaveProxies(std::optional<Proxy> proxy, std::optional<Proxy> onion);
 
     RuntimeNodeSettings(NodeSession& session, ArgsManager& args, PreferencesStore& preferences)
         : m_session(session), m_args(args), m_preferences(preferences) {}
@@ -58,7 +56,7 @@ public:
     // strand via an AsyncTask tracked by NodeSession.
     template <typename Done, typename Failed = std::function<void(std::exception_ptr)>>
     [[nodiscard]] bool run(execution::AsyncTask& task,
-                           Command command,
+                           Mutation mutation,
                            bool initial,
                            std::optional<QString> language,
                            Done on_done,
@@ -67,22 +65,19 @@ public:
         return m_session.runOnPreferences(
             m_preferences,
             task,
-            m_preferences.withSettings([args = &m_args, command = std::move(command), initial,
+            m_preferences.withSettings([args = &m_args, mutation = std::move(mutation), initial,
                                         language = std::move(language)](QSettings& settings, interfaces::Node& node) mutable {
-                return execute(node, *args, settings, command, initial, language);
+                return execute(node, *args, settings, mutation, initial, language);
             }),
             std::move(on_done),
             std::move(on_failed));
     }
 
-    // Every accepted write runs on the preferences FIFO, including during shutdown.
-    bool post(Command command, bool initial, std::optional<QString> language, std::function<void(Result)> done);
-
 private:
     static Result execute(interfaces::Node& node,
                           ArgsManager& args,
                           QSettings& settings,
-                          const Command& command,
+                          const Mutation& mutation,
                           bool initial,
                           const std::optional<QString>& language);
 

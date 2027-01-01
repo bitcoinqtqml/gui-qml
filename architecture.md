@@ -125,7 +125,7 @@ Keep low-level synchronization inside the session, executor or other resource ow
 | Wallet lifecycle | NodeSession owns loader subscription, wallet directory access, load/create/restore/migrate serialization. WalletManager reconciles results on the GUI thread |
 | Signer discovery | NodeSession isolates enumeration from ordinary queries. Signing stays with the wallet. A second strand cannot bypass Core's wallet lock |
 | Per open wallet | [WalletSession](qml/walletsession.h) owns one wallet handle, its serialized work, notifications and retirement. Tracked recovery rescans use `runBackground()` with an abort and drain contract |
-| Preferences | [PreferencesStore](qml/models/preferencesstore.h) serializes work for a settings identity. Node-affecting settings use `NodeSession::postOnPreferences` so shutdown accounts for them |
+| Preferences | [PreferencesStore](qml/models/preferencesstore.h) serializes work for a settings identity. Node-affecting settings use `NodeSession::runOnPreferences` so shutdown accounts for them |
 | Independent work | Use the shared executor for isolated jobs with value inputs or exclusively owned worker state. DebugLogReader owns a cursor behind one coalesced read task. Activity CSV export uses a captured snapshot and `QSaveFile` |
 
 ### Choose by effect, then by scheduling policy
@@ -186,7 +186,7 @@ Standalone console `stop` and `stop()` request coordinated quit without history 
 | Wallet | `WalletPreferences` | Use stable wallet identity including the unnamed wallet and network scope. Reject late replies for a retired or reopened instance |
 | Runtime node | `RuntimeNodeSettings`, `CoreSettingsModel` and `OptionsQmlModel` | Respect Core precedence. Distinguish effective startup value, user draft, accepted write, verified readback and restart needed |
 
-**Current:** `OptionsQmlModel` derives restart requirements directly from current versus startup values and combines each Core settings save and readback into one ordered unit on the preferences strand via `NodeSession::postOnPreferences`. **Required:** account for every write even when only the latest matching revision may update visible values. A single FIFO job does not create a transaction across Core and QSettings. Test partial failure, submission rejection, failed readback and close between steps. Never clear a newer edit or hide a persistence failure behind a stale success.
+**Current:** `OptionsQmlModel` derives restart requirements directly from current versus startup values and combines each Core settings save and readback into one ordered unit on the preferences strand via `NodeSession::runOnPreferences` with `TaskPolicy::QueueAll` (using a separate `QueueAll` task for display preferences). **Required:** account for every write and apply UI reconciliation only when no newer write in that task remains in flight. A single FIFO job does not create a transaction across Core and QSettings. Test partial failure, submission rejection, failed readback and close between steps. Never clear a newer edit or hide a persistence failure behind a stale success.
 
 **Required:** onboarding discovers existing directories, configuration and settings without committing a proposed change. Show what is inherited or overridden. Check the chosen directory on selection and revalidate at final apply. Cancel must preserve existing data. Preserve backup and recovery behavior when settings are unreadable. Apply once after consent. Model readiness, error, retry and quit explicitly. A directory probe does not reserve a future lock.
 

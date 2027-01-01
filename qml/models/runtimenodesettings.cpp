@@ -11,7 +11,6 @@
 #include <kernel/mempool_options.h>
 #include <node/chainstatemanager_args.h>
 #include <qml/datadir.h>
-#include <qml/guithread.h>
 #include <qml/models/preferencesstore.h>
 #include <univalue.h>
 
@@ -58,7 +57,7 @@ void ReadSettings(interfaces::Node& node, ArgsManager& args, RuntimeNodeSettings
 }
 } // namespace
 
-RuntimeNodeSettings::Command RuntimeNodeSettings::SaveCore(const QString& name, const QmlCoreSettings::Values& values)
+RuntimeNodeSettings::Mutation RuntimeNodeSettings::SaveCore(const QString& name, const QmlCoreSettings::Values& values)
 {
     return [session = QmlCoreSettings::Session{values}, name](interfaces::Node& node, ArgsManager& args) {
         QString error;
@@ -69,8 +68,8 @@ RuntimeNodeSettings::Command RuntimeNodeSettings::SaveCore(const QString& name, 
     };
 }
 
-RuntimeNodeSettings::Command RuntimeNodeSettings::SaveOverride(const QString& name, const common::SettingsValue& value,
-                                                              std::function<QString()> validate)
+RuntimeNodeSettings::Mutation RuntimeNodeSettings::SaveOverride(const QString& name, const common::SettingsValue& value,
+                                                                std::function<QString()> validate)
 {
     return [name, value, validate = std::move(validate)](interfaces::Node& node, ArgsManager& args) {
         QString error = validate ? validate() : QString{};
@@ -82,7 +81,7 @@ RuntimeNodeSettings::Command RuntimeNodeSettings::SaveOverride(const QString& na
     };
 }
 
-RuntimeNodeSettings::Command RuntimeNodeSettings::SaveProxies(std::optional<Proxy> proxy, std::optional<Proxy> onion)
+RuntimeNodeSettings::Mutation RuntimeNodeSettings::SaveProxies(std::optional<Proxy> proxy, std::optional<Proxy> onion)
 {
     return [proxy, onion](interfaces::Node&, ArgsManager& args) {
         QStringList keys;
@@ -102,7 +101,7 @@ RuntimeNodeSettings::Result RuntimeNodeSettings::execute(
     interfaces::Node& node,
     ArgsManager& args,
     QSettings& settings,
-    const Command& command,
+    const Mutation& mutation,
     bool initial,
     const std::optional<QString>& language)
 {
@@ -112,8 +111,8 @@ RuntimeNodeSettings::Result RuntimeNodeSettings::execute(
     if (language && !QmlCoreSettings::IsCommandLineOverridden(args, QStringLiteral("lang"))) {
         previous_lang = args.GetPersistentSetting("lang");
     }
-    if (command) {
-        result.error = command(node, args);
+    if (mutation) {
+        result.error = mutation(node, args);
         lang_saved_in_core = language.has_value() && result.error.isEmpty();
     }
     ReadSettings(node, args, result, initial);
@@ -141,23 +140,4 @@ RuntimeNodeSettings::Result RuntimeNodeSettings::execute(
         result.language = NetworkPreferences::ReadLanguage(settings, result.chain);
     }
     return result;
-}
-
-bool RuntimeNodeSettings::post(Command command, bool initial, std::optional<QString> language, std::function<void(Result)> done)
-{
-    // Keep persistence and readback in one strand turn. A failed Core save
-    // must restore the displayed value without changing the GUI language key.
-    auto work = [args = &m_args, command = std::move(command), initial, language = std::move(language),
-                 done = std::move(done)](QSettings& settings, interfaces::Node& node) mutable {
-        Result result;
-        try {
-            result = execute(node, *args, settings, command, initial, language);
-        } catch (...) {
-            result.failure = std::current_exception();
-        }
-        guithread::PostToGui([done = std::move(done), result = std::move(result)]() mutable {
-            done(std::move(result));
-        });
-    };
-    return m_session.postOnPreferences(m_preferences, m_preferences.withSettings(std::move(work)));
 }

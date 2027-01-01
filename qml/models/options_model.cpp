@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <exception>
 #include <utility>
 
 #include <QDebug>
@@ -27,6 +28,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
@@ -82,12 +84,32 @@ bool IsThirdPartyTransactionUrlSchemeAllowed(const QUrl& url)
     const QString scheme = url.scheme().toLower();
     return scheme == QStringLiteral("http") || scheme == QStringLiteral("https");
 }
+
+QString FormatSettingsFailure(std::exception_ptr failure)
+{
+    if (!failure) return {};
+    try {
+        std::rethrow_exception(failure);
+    } catch (const std::exception& e) {
+        const QString message = QString::fromUtf8(e.what());
+        return message.isEmpty() ? OptionsQmlModel::tr("Unable to load or save settings.") : message;
+    } catch (...) {
+        return OptionsQmlModel::tr("Unable to load or save settings.");
+    }
+}
+
+struct PreferenceSaveResult {
+    std::optional<NetworkPreferences> saved;
+    QString error;
+};
 } // namespace
 
 OptionsQmlModel::OptionsQmlModel(NodeSession& session, PreferencesStore& preferences, ArgsManager& args)
     : m_runtime{session, args, preferences},
       m_preferences{preferences},
-      m_alive{std::make_shared<std::atomic<OptionsQmlModel*>>(this)},
+      m_node_settings_task{preferences.strand(), execution::TaskPolicy::QueueAll, [this] { syncPending(); }},
+      m_preference_task{preferences.strand(), execution::TaskPolicy::QueueAll, [this] { syncPending(); }},
+      m_shutdown_task{preferences.strand(), execution::TaskPolicy::RejectIfBusy},
       m_signer_task{preferences.strand(), execution::TaskPolicy::CancelPrevious},
       m_datadir_task{preferences.strand(), execution::TaskPolicy::RejectIfBusy}
 {
@@ -98,7 +120,7 @@ OptionsQmlModel::OptionsQmlModel(NodeSession& session, PreferencesStore& prefere
     m_core_settings.setAfterChangeHandler([this](const QmlCoreSettings::Change& change, CoreSettingsModel::ChangeOrigin origin) {
         if (origin == CoreSettingsModel::ChangeOrigin::Preview || !QmlCoreSettings::ValuesChanged(change)) return;
         const auto before = dirtySections(change.before);
-        if (!runCommand(RuntimeNodeSettings::SaveCore(change.setting_name, change.after))) {
+        if (!persistNodeSettings(RuntimeNodeSettings::SaveCore(change.setting_name, change.after))) {
             m_core_settings.clearTouchedSettings();
             m_core_settings.applyPreviewValuesPreservingTouched(change.before, m_core_settings.statuses());
             return;
@@ -106,15 +128,12 @@ OptionsQmlModel::OptionsQmlModel(NodeSession& session, PreferencesStore& prefere
         QmlCoreSettings::EmitCoreSettingSignals(*this, change);
         emitDirtySignals(before);
     });
-    runCommand({});
+    (void)persistNodeSettings({});
 }
 
 OptionsQmlModel::~OptionsQmlModel()
 {
-    m_alive->store(nullptr, std::memory_order_release);
     m_stopping = true;
-    m_signer_task.stop();
-    m_datadir_task.stop();
 }
 
 void OptionsQmlModel::closeAdmission()
@@ -135,20 +154,20 @@ void OptionsQmlModel::beginShutdown()
     closeAdmission();
     if (m_shutdown_drain_started) return;
     m_shutdown_drain_started = true;
-    const bool posted = m_preferences.strand().post([alive = m_alive] {
-        guithread::PostToGui([alive] {
-            if (auto* self = alive->load(std::memory_order_acquire)) {
-                Q_EMIT self->shutdownFinished();
-            }
-        });
-    });
+    const bool posted = m_shutdown_task.run(
+        [] {},
+        [this] { Q_EMIT shutdownFinished(); });
     if (!posted) {
-        guithread::PostToGui([alive = m_alive] {
-            if (auto* self = alive->load(std::memory_order_acquire)) {
-                Q_EMIT self->shutdownFinished();
-            }
+        QPointer<OptionsQmlModel> self{this};
+        guithread::PostToGui([self] {
+            if (self) Q_EMIT self->shutdownFinished();
         });
     }
+}
+
+void OptionsQmlModel::syncPending()
+{
+    setPending(m_node_settings_task.busy() || m_preference_task.busy());
 }
 
 void OptionsQmlModel::setError(const QString& error)
@@ -262,43 +281,50 @@ void OptionsQmlModel::restoreCommittedState()
     emitDirtySignals(before);
 }
 
-bool OptionsQmlModel::runCommand(RuntimeNodeSettings::Command command,
-                                 std::function<void(bool)> on_finished,
-                                 std::optional<QString> language)
+bool OptionsQmlModel::persistNodeSettings(RuntimeNodeSettings::Mutation mutation,
+                                          std::function<void(bool)> on_finished,
+                                          std::optional<QString> language)
 {
     if (m_stopping) {
         if (on_finished) on_finished(false);
         return false;
     }
-    if (m_pending_commands++ == 0) setError({});
-    const quint64 revision = ++m_command_revision;
+    const bool was_pending = settingsPending();
     const bool initial = !m_ready;
-    setPending(true);
-    const bool posted = m_runtime.post(std::move(command), initial, std::move(language),
-        [alive = m_alive, revision, on_finished](RuntimeNodeSettings::Result result) {
-            auto* self = alive->load(std::memory_order_acquire);
-            if (!self) return;
+    const bool accepted = m_runtime.run(
+        m_node_settings_task,
+        std::move(mutation),
+        initial,
+        std::move(language),
+        [this, initial, on_finished](RuntimeNodeSettings::Result result) mutable {
+            const bool ok = result.error.isEmpty();
             // Ordered writes run FIFO on PreferencesStore's strand: advance the
-            // committed baseline for every successful command even if a newer
-            // optimistic edit is already in flight.
-            if (!result.failure && result.error.isEmpty()) {
-                self->updateCommittedState(result);
+            // committed baseline for every successful write even if a newer
+            // optimistic edit is still in flight.
+            if (ok) {
+                updateCommittedState(result);
             }
-            if (revision == self->m_command_revision) {
-                if (!result.failure) {
-                    self->applyResult(result);
-                } else {
-                    self->restoreCommittedState();
-                }
+            if (initial || !m_node_settings_task.busy()) {
+                applyResult(result);
             }
-            self->finishCommand(result.error, result.failure);
-            if (on_finished) on_finished(!result.failure && result.error.isEmpty());
+            if (!result.error.isEmpty()) {
+                setError(result.error);
+            }
+            if (on_finished) on_finished(ok);
+        },
+        [this, on_finished](std::exception_ptr failure) {
+            if (!m_node_settings_task.busy()) {
+                restoreCommittedState();
+            }
+            setError(FormatSettingsFailure(failure));
+            if (on_finished) on_finished(false);
         });
-    if (!posted) {
-        if (--m_pending_commands == 0) setPending(false);
-        if (on_finished) on_finished(false);
+    if (accepted) {
+        if (!was_pending) setError({});
+    } else if (on_finished) {
+        on_finished(false);
     }
-    return posted;
+    return accepted;
 }
 
 OptionsQmlModel::Sections OptionsQmlModel::dirtySections(const QmlCoreSettings::Values& values) const
@@ -368,7 +394,7 @@ bool OptionsQmlModel::canEditCoreSetting(const QString& name) const
 bool OptionsQmlModel::writeCoreSettingOverride(const QString& name, const common::SettingsValue& value)
 {
     if (!canEditCoreSetting(name)) return false;
-    return runCommand(RuntimeNodeSettings::SaveOverride(name, value));
+    return persistNodeSettings(RuntimeNodeSettings::SaveOverride(name, value));
 }
 
 void OptionsQmlModel::refreshCoreSettingStatuses()
@@ -549,7 +575,7 @@ bool OptionsQmlModel::commitProxyDraft(bool proxy_enabled, const QString& proxy_
     }
     m_proxy_save_pending = true;
     Q_EMIT proxySavePendingChanged();
-    const bool accepted = runCommand(RuntimeNodeSettings::SaveProxies(proxy, onion), [this](bool ok) {
+    const bool accepted = persistNodeSettings(RuntimeNodeSettings::SaveProxies(proxy, onion), [this](bool ok) {
         if (m_proxy_save_pending) {
             m_proxy_save_pending = false;
             Q_EMIT proxySavePendingChanged();
@@ -598,7 +624,7 @@ void OptionsQmlModel::setExternalSignerPath(const QString& path)
     if (normalized_path == m_external_signer_path) return;
     const common::SettingsValue value = normalized_path.isEmpty()
         ? common::SettingsValue{} : common::SettingsValue{normalized_path.toStdString()};
-    if (!runCommand(RuntimeNodeSettings::SaveOverride(QStringLiteral("signer"), value,
+    if (!persistNodeSettings(RuntimeNodeSettings::SaveOverride(QStringLiteral("signer"), value,
         [normalized_path] { return SignerPathError(normalized_path); }))) {
         return;
     }
@@ -829,23 +855,6 @@ QString OptionsQmlModel::languageCoverageNote(const QString& locale_tag) const
     return tr("Partially translated (%1%)").arg(percent);
 }
 
-void OptionsQmlModel::finishCommand(const QString& error, std::exception_ptr failure)
-{
-    if (failure) {
-        QString message;
-        try { std::rethrow_exception(failure); }
-        catch (const std::exception& e) { message = QString::fromUtf8(e.what()); }
-        catch (...) { message = tr("Unable to load or save settings."); }
-        if (!error.isEmpty() && !message.contains(error)) {
-            message = error + QLatin1Char(' ') + message;
-        }
-        setError(message);
-    } else if (!error.isEmpty()) {
-        setError(error);
-    }
-    if (--m_pending_commands == 0) setPending(false);
-}
-
 void OptionsQmlModel::emitPreferenceChanges(const NetworkPreferences& previous, bool emit_amounts_hidden)
 {
     if (previous.display_unit != m_display.display_unit) Q_EMIT displayUnitChanged(m_display.display_unit);
@@ -860,58 +869,58 @@ void OptionsQmlModel::emitPreferenceChanges(const NetworkPreferences& previous, 
     }
 }
 
-void OptionsQmlModel::persistPreference(NetworkPreferences::Field field)
+bool OptionsQmlModel::persistPreference(NetworkPreferences::Field field, const NetworkPreferences& requested)
 {
-    if (!m_ready || m_stopping || m_validation_pending) return;
-    if (m_pending_commands++ == 0) setError({});
-    // A display edit must not invalidate an in-flight node rollback or vice versa.
-    const quint64 revision = ++m_preference_revision;
-    setPending(true);
-    const bool posted = m_preferences.post([alive = m_alive, requested = m_display, field, chain = m_chain, revision](QSettings& settings) {
-        std::optional<NetworkPreferences> saved;
-        QString error;
-        std::exception_ptr failure;
-        try {
-            error = requested.save(settings, field);
-            saved = NetworkPreferences::Read(settings, chain);
-        } catch (...) {
-            failure = std::current_exception();
-        }
-        guithread::PostToGui([alive, revision, saved = std::move(saved), error, failure]() mutable {
-            auto* self = alive->load(std::memory_order_acquire);
-            if (!self) return;
+    if (!m_ready || m_stopping || m_validation_pending) return false;
+    const bool was_pending = settingsPending();
+    const bool accepted = m_preference_task.run(
+        m_preferences.withSettings([requested, field, chain = m_chain](QSettings& settings) -> PreferenceSaveResult {
+            PreferenceSaveResult result;
+            result.error = requested.save(settings, field);
+            result.saved = NetworkPreferences::Read(settings, chain);
+            return result;
+        }),
+        [this](PreferenceSaveResult result) {
             // Ordered display writes run FIFO on PreferencesStore's strand:
             // record every successful write in the committed baseline even if a
             // newer optimistic edit is already queued.
-            if (saved && error.isEmpty() && !failure) {
-                self->m_last_committed_display = *saved;
+            if (result.saved && result.error.isEmpty()) {
+                m_last_committed_display = *result.saved;
             }
-            if (revision == self->m_preference_revision) {
-                const NetworkPreferences target = saved ? *saved : self->m_last_committed_display;
-                const NetworkPreferences previous = self->m_display;
-                self->m_display = target;
-                self->emitPreferenceChanges(previous);
-                if (!saved && error.isEmpty() && !failure) {
-                    error = tr("Unable to save settings.");
+            if (!m_preference_task.busy()) {
+                const NetworkPreferences target = result.saved ? *result.saved : m_last_committed_display;
+                const NetworkPreferences previous = m_display;
+                m_display = target;
+                emitPreferenceChanges(previous);
+                if (!result.saved && result.error.isEmpty()) {
+                    result.error = tr("Unable to save settings.");
                 }
             }
-            self->finishCommand(error, failure);
+            if (!result.error.isEmpty()) {
+                setError(result.error);
+            }
+        },
+        [this](std::exception_ptr failure) {
+            if (!m_preference_task.busy()) {
+                const NetworkPreferences previous = m_display;
+                m_display = m_last_committed_display;
+                emitPreferenceChanges(previous);
+            }
+            setError(FormatSettingsFailure(failure));
         });
-    });
-    if (!posted) {
-        const NetworkPreferences previous = m_display;
-        m_display = m_last_committed_display;
-        emitPreferenceChanges(previous);
+    if (!accepted) {
         setError(tr("Unable to save settings."));
-        if (--m_pending_commands == 0) setPending(false);
+        return false;
     }
+    if (!was_pending) setError({});
+    return true;
 }
 
 void OptionsQmlModel::setLanguage(const QString& new_language)
 {
     if (!canEditCoreSetting(QStringLiteral("lang")) || new_language == m_language) return;
-    if (!runCommand(RuntimeNodeSettings::SaveOverride(QStringLiteral("lang"), common::SettingsValue{new_language.toStdString()}),
-                    {}, new_language)) {
+    if (!persistNodeSettings(RuntimeNodeSettings::SaveOverride(QStringLiteral("lang"), common::SettingsValue{new_language.toStdString()}),
+                             {}, new_language)) {
         return;
     }
     m_language = new_language;
@@ -951,17 +960,21 @@ void OptionsQmlModel::setDisplayUnit(int new_display_unit)
 {
     new_display_unit = NetworkPreferences::NormalizeDisplayUnit(new_display_unit);
     if (!m_ready || m_stopping || m_validation_pending || new_display_unit == m_display.display_unit) return;
+    NetworkPreferences requested = m_display;
+    requested.display_unit = new_display_unit;
+    if (!persistPreference(NetworkPreferences::Field::DisplayUnit, requested)) return;
     m_display.display_unit = new_display_unit;
     Q_EMIT displayUnitChanged(m_display.display_unit);
-    persistPreference(NetworkPreferences::Field::DisplayUnit);
 }
 
 void OptionsQmlModel::setThirdPartyTransactionUrls(const QString& urls)
 {
     if (!m_ready || m_stopping || m_validation_pending || urls == m_display.transaction_urls) return;
+    NetworkPreferences requested = m_display;
+    requested.transaction_urls = urls;
+    if (!persistPreference(NetworkPreferences::Field::TransactionUrls, requested)) return;
     m_display.transaction_urls = urls;
     Q_EMIT thirdPartyTransactionUrlsChanged();
-    persistPreference(NetworkPreferences::Field::TransactionUrls);
 }
 
 QVariantList OptionsQmlModel::thirdPartyTransactionLinks(const QString& txid) const
@@ -987,19 +1000,23 @@ void OptionsQmlModel::setMoneyFontChoice(const QString& choice)
 {
     const QString normalized = NetworkPreferences::NormalizeMoneyFont(choice);
     if (!m_ready || m_stopping || m_validation_pending || normalized == m_display.money_font) return;
+    NetworkPreferences requested = m_display;
+    requested.money_font = normalized;
+    if (!persistPreference(NetworkPreferences::Field::MoneyFont, requested)) return;
     m_display.money_font = normalized;
     Q_EMIT moneyFontChoiceChanged();
     Q_EMIT moneyFontChanged();
-    persistPreference(NetworkPreferences::Field::MoneyFont);
 }
 
 void OptionsQmlModel::setHideAmounts(bool hide)
 {
     if (!m_ready || m_stopping || m_validation_pending || hide == m_display.hide_amounts) return;
+    NetworkPreferences requested = m_display;
+    requested.hide_amounts = hide;
+    if (!persistPreference(NetworkPreferences::Field::HideAmounts, requested)) return;
     m_display.hide_amounts = hide;
     Q_EMIT hideAmountsChanged();
     Q_EMIT amountsHiddenChanged();
-    persistPreference(NetworkPreferences::Field::HideAmounts);
 }
 
 QFont OptionsQmlModel::moneyFont() const
