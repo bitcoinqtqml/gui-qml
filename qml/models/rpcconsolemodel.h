@@ -9,7 +9,6 @@
 #include <qml/nodesession.h>
 
 #include <QAbstractListModel>
-#include <QColor>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -105,7 +104,6 @@ class RpcConsoleModel : public QObject
     Q_PROPERTY(QStringList availableCommands READ availableCommands NOTIFY availableCommandsChanged)
     Q_PROPERTY(RpcOutputListModel* outputModel READ outputModel CONSTANT)
     Q_PROPERTY(QString recallWarning READ recallWarning NOTIFY recallWarningChanged)
-    Q_PROPERTY(QColor keyColor MEMBER m_key_color)
 
 public:
     enum MessageCategory {
@@ -195,7 +193,6 @@ private:
     bool m_abort_running{false};
     bool m_executing{false};
     bool m_stopping{false};
-    QColor m_key_color{QStringLiteral("#93C5FD")};
 };
 
 #endif // BITCOIN_QML_MODELS_RPCCONSOLEMODEL_H

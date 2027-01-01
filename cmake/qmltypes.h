@@ -332,7 +332,8 @@ struct PsbtQmlModelForeign {
 struct NodeModelForeign {
     Q_GADGET
     QML_FOREIGN(NodeModel)
-    QML_ANONYMOUS
+    QML_NAMED_ELEMENT(NodeModel)
+    QML_UNCREATABLE("Owned by the application")
 };
 
 struct ChainModelForeign {

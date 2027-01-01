@@ -240,7 +240,7 @@ QVector<OutputLine> EscapeToLines(const QString& text)
     return out.take();
 }
 
-void AppendValue(LineSink& out, const UniValue& value, const QString& key_color_hex)
+void AppendValue(LineSink& out, const UniValue& value)
 {
     struct Frame {
         const UniValue* value;
@@ -272,7 +272,7 @@ void AppendValue(LineSink& out, const UniValue& value, const QString& key_color_
             }
             out.indent(static_cast<int>(stack.size()) * 2);
             if (object) {
-                out.markup(QStringLiteral("<span style='color:") + key_color_hex + QStringLiteral("'>"));
+                out.markup(QStringLiteral("<span class='rpc-key'>"));
                 out.raw(QLatin1Char('"'));
                 out.text(QString::fromStdString(current.getKeys()[frame.next]));
                 out.raw(QLatin1Char('"'));
@@ -306,7 +306,7 @@ void AppendValue(LineSink& out, const UniValue& value, const QString& key_color_
     }
 }
 
-QVector<OutputLine> FormatJsonReply(const std::string& raw, const QString& key_color_hex)
+QVector<OutputLine> FormatJsonReply(const std::string& raw)
 {
     UniValue v;
     if (!v.read(raw) ||
@@ -314,7 +314,7 @@ QVector<OutputLine> FormatJsonReply(const std::string& raw, const QString& key_c
         return EscapeToLines(QString::fromStdString(raw));
     }
     LineSink out;
-    AppendValue(out, v, key_color_hex);
+    AppendValue(out, v);
     return out.take();
 }
 
@@ -325,8 +325,7 @@ struct RpcExecutionResult {
 
 RpcExecutionResult ExecuteAndFormatRpc(interfaces::Node& node,
                                        const QString& command,
-                                       const QString& wallet_name,
-                                       const QString& key_color_hex)
+                                       const QString& wallet_name)
 {
     try {
         std::string executable_command = command.toStdString() + "\n";
@@ -355,14 +354,29 @@ RpcExecutionResult ExecuteAndFormatRpc(interfaces::Node& node,
             return {RpcConsoleModel::CMD_ERROR,
                     EscapeToLines(RpcConsoleModel::tr("Parse error: unbalanced ' or \""))};
         }
-        static constexpr int MAX_RESULT_CHARS = 50'000;
+        static constexpr size_t MAX_RESULT_CHARS = 50'000;
         if (result.size() > MAX_RESULT_CHARS) {
-            QString truncated = QString::fromStdString(result).left(MAX_RESULT_CHARS);
-            truncated += QLatin1Char('\n') + RpcConsoleModel::tr(
-                "[Output truncated at %1 characters. Use bitcoin-cli for the full result.]").arg(MAX_RESULT_CHARS);
-            return {RpcConsoleModel::CMD_REPLY, EscapeToLines(truncated)};
+            size_t slice_end = result.size();
+            if (slice_end > MAX_RESULT_CHARS * 4) {
+                slice_end = MAX_RESULT_CHARS * 4;
+                // Back up over UTF-8 continuation bytes so we never split a code point.
+                while (slice_end > 0 && (static_cast<unsigned char>(result[slice_end]) & 0xC0) == 0x80) {
+                    --slice_end;
+                }
+            }
+            const QString prefix = QString::fromUtf8(result.data(), static_cast<qsizetype>(slice_end));
+            if (result.size() > MAX_RESULT_CHARS * 4 || prefix.size() > static_cast<qsizetype>(MAX_RESULT_CHARS)) {
+                qsizetype cut = std::min(prefix.size(), static_cast<qsizetype>(MAX_RESULT_CHARS));
+                if (cut > 0 && prefix.at(cut - 1).isHighSurrogate()) {
+                    --cut;
+                }
+                QString truncated = prefix.left(cut);
+                truncated += QLatin1Char('\n') + RpcConsoleModel::tr(
+                    "[Output truncated at %1 characters. Use bitcoin-cli for the full result.]").arg(MAX_RESULT_CHARS);
+                return {RpcConsoleModel::CMD_REPLY, EscapeToLines(truncated)};
+            }
         }
-        return {RpcConsoleModel::CMD_REPLY, FormatJsonReply(result, key_color_hex)};
+        return {RpcConsoleModel::CMD_REPLY, FormatJsonReply(result)};
     } catch (UniValue& obj_error) {
         try {
             const int code = obj_error.find_value("code").getInt<int>();
@@ -550,17 +564,16 @@ bool RpcConsoleModel::submitCommand(const QString& command, const QString& walle
     m_command_running = true;
     updateExecuting();
 
-    const QString key_color_hex = m_key_color.name();
     const auto finish = [this] {
         m_command_running = false;
         m_active_scan.reset();
         updateExecuting();
     };
     const bool accepted = m_session.run(m_command_task,
-        [trimmed_command, wallet_name, key_color_hex, running](interfaces::Node& node) {
+        [trimmed_command, wallet_name, running](interfaces::Node& node) {
             running->store(true, std::memory_order_release);
             const auto done = qScopeGuard([running] { running->store(false, std::memory_order_release); });
-            return ExecuteAndFormatRpc(node, trimmed_command, wallet_name, key_color_hex);
+            return ExecuteAndFormatRpc(node, trimmed_command, wallet_name);
         },
         [this, finish](RpcExecutionResult res) {
             if (m_stopping) return;
@@ -586,16 +599,15 @@ bool RpcConsoleModel::submitAbort(ScanKind kind, const QString& command, const Q
     // A wallet abort goes to the rescan's pinned wallet; scan aborts are node-wide.
     const QString endpoint = kind == ScanKind::WalletRescan ? m_active_scan->wallet_name : QString{};
     const auto running = m_active_scan->running;
-    const QString key_color_hex = m_key_color.name();
     const bool accepted = m_session.run(m_abort_task,
-        [command, endpoint, running, key_color_hex](interfaces::Node& node) {
+        [command, endpoint, running](interfaces::Node& node) {
             // The abort may have queued behind other node work. Recheck that the
             // original call is still running before asking Core to abort.
             if (!running->load(std::memory_order_acquire)) {
                 return RpcExecutionResult{RpcConsoleModel::CMD_ERROR,
                                           EscapeToLines(RpcConsoleModel::tr("The scan already finished."))};
             }
-            return ExecuteAndFormatRpc(node, command, endpoint, key_color_hex);
+            return ExecuteAndFormatRpc(node, command, endpoint);
         },
         [this](RpcExecutionResult res) {
             if (m_stopping) return;

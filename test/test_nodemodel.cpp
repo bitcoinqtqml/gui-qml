@@ -174,6 +174,8 @@ private Q_SLOTS:
     void runtimeStartupErrorDialogLetsInitializeResultRequestShutdown();
     void runtimeDialogDefaultsToOkWhenNoButtonsAreSpecified();
     void runtimeDialogExposesFullCoreButtonMask();
+    void runtimeDialogExposesTypedSeverity();
+    void networkActionClearsPendingWhenSessionRejects();
     void runtimeBlockingDialogsAreQueued();
     void runtimeNonBlockingDialogsAreQueued();
     void onlyPassiveRuntimeMessagesGoToDesktop();
@@ -2593,6 +2595,104 @@ void NodeModelTests::nodeInformationRowsSurviveInvalidDataDir()
     gArgs.ForceSetArg("-datadir", regtest_blocker.toStdString());
     gArgs.ClearPathCache();
     QCOMPARE(InformationValue(model, QStringLiteral("Datadir")), QStringLiteral("Unknown"));
+}
+
+void NodeModelTests::runtimeDialogExposesTypedSeverity()
+{
+    MockNode node;
+    MempoolState mempool;
+    interfaces::Node::MessageBoxFn message_box_fn;
+    ConfigureNodeModelDefaults(node);
+    ConfigureMempoolGetters(node, mempool);
+    node.handle_message_box_fn = [&](interfaces::Node::MessageBoxFn fn) {
+        message_box_fn = std::move(fn);
+        return MakeNoopHandler();
+    };
+
+    TestNodeSession ts{node};
+    NodeModel model{ts.session};
+    const auto drain = qScopeGuard([&] { DrainNodeModel(model); });
+    WaitForInitialMempoolRefresh(mempool);
+    QVERIFY(message_box_fn);
+    model.initializeResult(true, {});
+
+    message_box_fn(bilingual_str{"Info", "Info"}, CClientUIInterface::ICON_INFORMATION);
+    QTRY_VERIFY_WITH_TIMEOUT(model.runtimeDialogVisible(), ASYNC_TIMEOUT_MS);
+    QCOMPARE(model.runtimeDialogSeverity(), NodeModel::RuntimeDialogSeverity::Info);
+    model.answerRuntimeDialog(CClientUIInterface::BTN_OK);
+
+    message_box_fn(bilingual_str{"Warn", "Warn"}, CClientUIInterface::ICON_WARNING);
+    QTRY_VERIFY_WITH_TIMEOUT(model.runtimeDialogVisible(), ASYNC_TIMEOUT_MS);
+    QCOMPARE(model.runtimeDialogSeverity(), NodeModel::RuntimeDialogSeverity::Warning);
+    model.answerRuntimeDialog(CClientUIInterface::BTN_OK);
+
+    message_box_fn(bilingual_str{"Err", "Err"}, CClientUIInterface::ICON_ERROR);
+    QTRY_VERIFY_WITH_TIMEOUT(model.runtimeDialogVisible(), ASYNC_TIMEOUT_MS);
+    QCOMPARE(model.runtimeDialogSeverity(), NodeModel::RuntimeDialogSeverity::Error);
+    model.answerRuntimeDialog(CClientUIInterface::BTN_OK);
+}
+
+void NodeModelTests::networkActionClearsPendingWhenSessionRejects()
+{
+    MockNode node;
+    MempoolState mempool;
+    ConfigureNodeModelDefaults(node);
+    ConfigureMempoolGetters(node, mempool);
+    node.get_network_active_fn = [] { return true; };
+
+    ManualExecutor executor;
+    NodeSession session{executor, node};
+    NodeModel model{session, false};
+    const auto drain = qScopeGuard([&] {
+        model.beginShutdown();
+        session.close();
+        executor.drainWithGui();
+    });
+
+    model.initializeResult(true, {}, false, false);
+    executor.drainWithGui();
+    QCOMPARE(model.pause(), false);
+
+    // Closing the session causes submitNetworkAction()'s run() to reject immediately;
+    // pending state must clear and surface the error instead of staying stuck.
+    session.close();
+    const size_t pending_after_close = executor.pending();
+    model.setPause(true);
+    QCOMPARE(model.networkActionPending(), false);
+    QVERIFY(!model.networkActionError().isEmpty());
+    QCOMPARE(executor.pending(), pending_after_close);
+
+    // A worker failure delivered after shutdown started must not publish a new error.
+    struct FailingNode final : MockNode {
+        bool should_throw{true};
+        void setNetworkActive(bool) override
+        {
+            if (should_throw) throw std::runtime_error("network toggle failed");
+        }
+    } failing_node;
+    MempoolState failing_mempool;
+    ConfigureNodeModelDefaults(failing_node);
+    ConfigureMempoolGetters(failing_node, failing_mempool);
+    failing_node.get_network_active_fn = [] { return true; };
+
+    ManualExecutor failing_executor;
+    NodeSession failing_session{failing_executor, failing_node};
+    NodeModel failing_model{failing_session, false};
+    const auto drain_failing = qScopeGuard([&] {
+        failing_model.beginShutdown();
+        failing_session.close();
+        failing_executor.drainWithGui();
+    });
+
+    failing_model.initializeResult(true, {}, false, false);
+    failing_executor.drainWithGui();
+    QCOMPARE(failing_model.pause(), false);
+
+    failing_model.setPause(true);
+    QVERIFY(failing_model.networkActionPending());
+    failing_model.beginShutdown();
+    failing_executor.drainWithGui();
+    QVERIFY(failing_model.networkActionError().isEmpty());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

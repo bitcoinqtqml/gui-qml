@@ -53,9 +53,6 @@ Page {
         root.closeOutputMenu()
     }
 
-    function _pushPalette() {
-        ApplicationModels.rpcConsoleModel.keyColor = consoleKeyColor
-    }
     // Focus the command input when the console becomes the active view, so the
     // user can type immediately. Mirrors Core's RPCConsole, which focuses its
     // line edit when the Console tab is activated. Desktop only: on mobile this
@@ -83,12 +80,7 @@ Page {
     onVisibleChanged: if (visible) focusInput()
 
     Component.onCompleted: {
-        _pushPalette()
         if (initialFocusTimer) initialFocusTimer.restart()
-    }
-    Connections {
-        target: Theme
-        function onDarkChanged() { root._pushPalette() }
     }
 
     Shortcut {
@@ -156,6 +148,7 @@ Page {
         requestColor: root.consoleRequestColor
         errorColor: Theme.color.dangerText
         requestTimestampColor: root.consoleRequestColor
+        syntaxKeyColor: root.consoleKeyColor
         accessibleName: qsTr("Console output")
         autoScrollToBottom: true
         searchText: root.searchText

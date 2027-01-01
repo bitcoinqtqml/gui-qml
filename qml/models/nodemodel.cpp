@@ -69,15 +69,15 @@ QString RuntimeDialogTitle(unsigned int style)
     return QObject::tr("Information");
 }
 
-QString RuntimeDialogIcon(unsigned int style)
+NodeModel::RuntimeDialogSeverity RuntimeDialogSeverityForStyle(unsigned int style)
 {
     if (style & CClientUIInterface::ICON_ERROR) {
-        return QStringLiteral("image://images/error");
+        return NodeModel::RuntimeDialogSeverity::Error;
     }
     if (style & CClientUIInterface::ICON_WARNING) {
-        return QStringLiteral("image://images/alert-filled");
+        return NodeModel::RuntimeDialogSeverity::Warning;
     }
-    return QStringLiteral("image://images/info-filled");
+    return NodeModel::RuntimeDialogSeverity::Info;
 }
 
 unsigned int RuntimeDialogButtons(unsigned int style)
@@ -473,7 +473,7 @@ void NodeModel::submitNetworkAction()
 {
     struct Result { bool paused; uint64_t generation; };
     const bool requested{m_network_desired_pause};
-    m_session.run(m_network_action_task,
+    const bool accepted = m_session.run(m_network_action_task,
         [read_generation = m_session.networkGenerationReader(), requested](interfaces::Node& node) {
             node.setNetworkActive(!requested);
             const uint64_t generation = read_generation();
@@ -503,11 +503,18 @@ void NodeModel::submitNetworkAction()
             Q_EMIT nodeInformationChanged();
         },
         [this](std::exception_ptr) {
+            if (m_shutdown_requested || m_workers_stopping) return;
             m_network_action_pending = false;
             m_network_action_error = tr("Unable to change network activity.");
             Q_EMIT networkActionPendingChanged();
             Q_EMIT networkActionErrorChanged();
         });
+    if (!accepted) {
+        m_network_action_pending = false;
+        m_network_action_error = tr("Unable to change network activity.");
+        Q_EMIT networkActionPendingChanged();
+        Q_EMIT networkActionErrorChanged();
+    }
 }
 
 void NodeModel::setErrorState(bool faulted)
@@ -881,7 +888,7 @@ void NodeModel::showRuntimeDialogRequest(const std::shared_ptr<RuntimeDialogRequ
     m_runtime_dialog_active = request;
     m_runtime_dialog_title = RuntimeDialogTitle(request->style);
     m_runtime_dialog_message = request->message;
-    m_runtime_dialog_icon = RuntimeDialogIcon(request->style);
+    m_runtime_dialog_severity = RuntimeDialogSeverityForStyle(request->style);
     m_runtime_dialog_buttons = RuntimeDialogButtons(request->style);
     m_runtime_dialog_question = request->question || HasMultipleRuntimeDialogButtons(m_runtime_dialog_buttons);
     m_runtime_dialog_visible = true;
