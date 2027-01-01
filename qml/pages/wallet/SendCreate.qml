@@ -98,6 +98,12 @@ PageStack {
         function onPsbtImportFinished(result) {
             sendPage.handlePsbtImportResult(result)
         }
+        function onReviewedDraftInvalidated(message) {
+            if (transactionReviewPopup.visible && !transactionReviewPopup.sent && !transactionReviewPopup.importedReview) {
+                root.prepareTransactionErrorText = root.displayTransactionError(message)
+                transactionReviewPopup.close()
+            }
+        }
     }
 
     function openTransactionReview() {
@@ -519,6 +525,7 @@ PageStack {
                 returnFocusItem = window ? window.activeFocusItem : null
             }
             onClosed: {
+                const wasSent = sent
                 clearSentForm()
                 const focusTarget = returnFocusItem
                 returnFocusItem = null
@@ -530,7 +537,8 @@ PageStack {
                 reviewStack.pop(null, StackView.Immediate)
                 reviewWallet = null
                 importedReview = false
-                if (wallet && wasImported) {
+                if (wallet && (wasImported || !wasSent)
+                        && wallet.payment.transactionOperation === WalletPayment.Idle) {
                     wallet.payment.discardCurrentTransaction()
                 }
             }

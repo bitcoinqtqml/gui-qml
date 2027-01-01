@@ -2684,6 +2684,12 @@ public:
         Q_EMIT discardCurrentTransactionCallsChanged();
     }
 
+    Q_INVOKABLE void invalidateReviewedDraftForTest(const QString& message)
+    {
+        discardCurrentTransaction();
+        Q_EMIT reviewedDraftInvalidated(message);
+    }
+
     Q_INVOKABLE bool importPsbtFromFile(const QString&)
     {
         if (m_transaction_operation != TransactionOperation::Idle) {
@@ -2744,6 +2750,7 @@ Q_SIGNALS:
     void broadcastTransactionFinished(bool success, const QString& txid, const QString& error);
     void psbtSaveFinished(const QString& error);
     void editPsbtFinished(bool success, const QString& error);
+    void reviewedDraftInvalidated(const QString& message);
     void draftSent(const MockPreparedDraft& sent);
 
 private:

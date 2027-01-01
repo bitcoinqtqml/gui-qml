@@ -22,6 +22,7 @@
 #include <interfaces/node.h>
 #include <interfaces/wallet.h>
 #include <key_io.h>
+#include <logging.h>
 #include <node/psbt.h>
 #include <node/transaction.h>
 #include <node/types.h>
@@ -789,6 +790,27 @@ void WalletPayment::rejectStalePreparedPayment()
     Q_EMIT prepareTransactionFinished(false, false, err);
 }
 
+void WalletPayment::invalidateSendDraftIfChanged(const PaymentDraft& current_draft)
+{
+    if (m_current_transaction_source != CurrentTransactionSource::SendDraft
+        || !m_reviewed_draft.has_value()
+        || *m_reviewed_draft == current_draft) {
+        return;
+    }
+    if (m_transaction_operation == TransactionOperation::Idle
+        || m_transaction_operation == TransactionOperation::ApprovingExternalSigner) {
+        discardCurrentTransaction();
+        Q_EMIT reviewedDraftInvalidated(tr("The payment was changed. Review it again."));
+    } else if (m_transaction_operation == TransactionOperation::Sending
+               || m_transaction_operation == TransactionOperation::SendingWithPassphrase) {
+        // Keep m_current_transaction intact while sending so a commit whose own
+        // coin spend triggers invalidation before on_success still completes cleanly.
+        m_reviewed_draft.reset();
+        m_current_transaction_source = CurrentTransactionSource::None;
+        m_current_transaction_can_send = false;
+    }
+}
+
 bool WalletPayment::approveExternalSignerTransaction()
 {
     if (m_transaction_operation != TransactionOperation::Idle) {
@@ -1170,13 +1192,14 @@ bool WalletPayment::sendTransactionInternal(std::optional<SecureString> passphra
         }
     }
 
+    const bool submitted_send_draft{m_current_transaction_source == CurrentTransactionSource::SendDraft};
+    const std::optional<PaymentDraft> submitted_draft{submitted_send_draft ? m_reviewed_draft : std::nullopt};
     const QMap<QString, QString> recipient_labels =
-        (m_current_transaction_source == CurrentTransactionSource::SendDraft)
-            ? m_current_transaction->recipientLabels()
-            : QMap<QString, QString>{};
+        submitted_send_draft ? m_current_transaction->recipientLabels() : QMap<QString, QString>{};
 
     struct SendResult {
         bool ok{false};
+        bool committed{false};
         bool needs_unlock{false};
         bool refresh_security{false};
         bool from_psbt{false};
@@ -1200,6 +1223,33 @@ bool WalletPayment::sendTransactionInternal(std::optional<SecureString> passphra
                     QmlUtil::ClearSecureString(**secret);
                     secret->reset();
                 }
+            };
+            auto finish_committed = [&wallet, &recipient_labels, &out](const CTransactionRef& tx) -> SendResult {
+                out.committed = true;
+                out.signed_tx = tx;
+                try {
+                    SaveSentRecipientLabelsOnStrand(wallet, recipient_labels);
+                } catch (const std::exception& err) {
+                    LogWarning("Failed to save sent recipient labels after transaction commit: %s", err.what());
+                } catch (...) {
+                    LogWarning("Failed to save sent recipient labels after transaction commit.");
+                }
+                try {
+                    if (!CheckCommittedTxAccepted(wallet, tx->GetHash())) {
+                        out.error = tr("The transaction was saved to the wallet, but could not be broadcast to the mempool.");
+                        return out;
+                    }
+                } catch (const std::exception& err) {
+                    LogWarning("Failed to check mempool acceptance after transaction commit: %s", err.what());
+                    out.error = tr("The transaction was saved to the wallet, but mempool acceptance could not be confirmed.");
+                    return out;
+                } catch (...) {
+                    LogWarning("Failed to check mempool acceptance after transaction commit.");
+                    out.error = tr("The transaction was saved to the wallet, but mempool acceptance could not be confirmed.");
+                    return out;
+                }
+                out.ok = true;
+                return out;
             };
 
             if (has_psbt && psbt_shared) {
@@ -1258,14 +1308,7 @@ bool WalletPayment::sendTransactionInternal(std::optional<SecureString> passphra
 
                 const CTransactionRef signed_tx{MakeTransactionRef(std::move(mutable_tx))};
                 wallet.commitTransaction(/*tx=*/signed_tx, /*messages=*/{});
-                if (!CheckCommittedTxAccepted(wallet, signed_tx->GetHash())) {
-                    out.error = tr("The transaction was saved to the wallet, but could not be broadcast to the mempool.");
-                    return out;
-                }
-                SaveSentRecipientLabelsOnStrand(wallet, recipient_labels);
-                out.ok = true;
-                out.signed_tx = signed_tx;
-                return out;
+                return finish_committed(signed_tx);
             }
 
             clear_secret();
@@ -1275,63 +1318,59 @@ bool WalletPayment::sendTransactionInternal(std::optional<SecureString> passphra
             }
 
             wallet.commitTransaction(/*tx=*/prepared_tx, /*messages=*/{});
-            if (!CheckCommittedTxAccepted(wallet, prepared_tx->GetHash())) {
-                out.error = tr("The transaction was saved to the wallet, but could not be broadcast to the mempool.");
-                return out;
-            }
-            SaveSentRecipientLabelsOnStrand(wallet, recipient_labels);
-            out.ok = true;
-            out.signed_tx = prepared_tx;
-            return out;
+            return finish_committed(prepared_tx);
         },
-        [this](SendResult out) {
-            setTransactionOperation(TransactionOperation::Idle);
-            if (m_stopping) return;
-            if (out.refresh_security) Q_EMIT securityStateChanged();
-            if (!out.ok || !out.signed_tx) {
-                setTransactionStatus(out.error, out.needs_unlock);
-                Q_EMIT sendTransactionFinished(false, {}, out.needs_unlock, out.error);
+        [this, submitted_send_draft, submitted_draft](SendResult out) {
+            if (m_stopping) {
+                setTransactionOperation(TransactionOperation::Idle);
                 return;
             }
-            const bool was_send_draft{m_current_transaction_source == CurrentTransactionSource::SendDraft};
-            const QString txid = QString::fromStdString(out.signed_tx->GetHash().GetHex());
-            if (out.from_psbt) {
-                if (m_current_transaction) {
-                    m_current_transaction->setWtx(out.signed_tx);
-                }
-                m_current_psbt.reset();
-                m_current_transaction_source = CurrentTransactionSource::None;
-                m_current_transaction_can_send = true;
-                m_broadcast_tx.reset();
-                m_current_transaction_review_message.clear();
-            } else {
-                m_current_transaction_source = CurrentTransactionSource::None;
+            if (!out.committed || !out.signed_tx) {
+                finishUncommittedSendFailure(submitted_send_draft, out.error, out.needs_unlock, out.refresh_security);
+                return;
             }
+            const QString txid = QString::fromStdString(out.signed_tx->GetHash().GetHex());
+            if (out.from_psbt && m_current_transaction) {
+                m_current_transaction->setWtx(out.signed_tx);
+            }
+            m_current_psbt.reset();
+            m_current_transaction_source = CurrentTransactionSource::None;
+            m_current_transaction_can_send = false;
+            m_broadcast_tx.reset();
+            m_current_transaction_review_message.clear();
             resetExternalSignerApprovalState();
-            clearTransactionStatus();
+            if (out.ok) {
+                clearTransactionStatus();
+            } else {
+                setTransactionStatus(out.error, false);
+            }
             std::optional<PaymentDraft> saved_draft;
             if (m_saved_psbt_draft && m_saved_psbt_draft->unsigned_txids.contains(UnsignedTxid(*out.signed_tx))) {
                 saved_draft = std::move(m_saved_psbt_draft->draft);
                 m_saved_psbt_draft.reset();
             }
             m_editable_psbt_draft.reset();
-            const auto sent_draft = std::exchange(m_reviewed_draft, std::nullopt);
-            if (was_send_draft && sent_draft) {
-                if (m_saved_psbt_draft && m_saved_psbt_draft->draft == *sent_draft) {
-                    m_saved_psbt_draft.reset();
-                }
-                Q_EMIT draftSent(*sent_draft);
+            m_reviewed_draft.reset();
+            if (submitted_send_draft && submitted_draft && m_saved_psbt_draft && m_saved_psbt_draft->draft == *submitted_draft) {
+                m_saved_psbt_draft.reset();
+            }
+            // Publish Idle only after resend is disabled and committed state is cleared.
+            setTransactionOperation(TransactionOperation::Idle);
+            if (out.refresh_security) Q_EMIT securityStateChanged();
+            if (submitted_send_draft && submitted_draft) {
+                Q_EMIT draftSent(*submitted_draft);
             } else if (saved_draft) {
                 Q_EMIT draftSent(*saved_draft);
             }
-            Q_EMIT sendTransactionFinished(true, txid, false, {});
+            Q_EMIT currentTransactionChanged();
+            Q_EMIT sendTransactionFinished(out.ok, out.ok ? txid : QString{}, false, out.ok ? QString{} : out.error);
         },
-        [this](std::exception_ptr) {
-            setTransactionOperation(TransactionOperation::Idle);
-            if (m_stopping) return;
-            const QString err = tr("Failed to send transaction.");
-            setTransactionStatus(err);
-            Q_EMIT sendTransactionFinished(false, {}, false, err);
+        [this, submitted_send_draft](std::exception_ptr) {
+            if (m_stopping) {
+                setTransactionOperation(TransactionOperation::Idle);
+                return;
+            }
+            finishUncommittedSendFailure(submitted_send_draft, tr("Failed to send transaction."), /*needs_unlock=*/false, /*refresh_security=*/false);
         });
 
     if (!accepted) {
@@ -1346,6 +1385,21 @@ bool WalletPayment::sendTransactionInternal(std::optional<SecureString> passphra
         return false;
     }
     return true;
+}
+
+void WalletPayment::finishUncommittedSendFailure(bool submitted_send_draft, const QString& error, bool needs_unlock, bool refresh_security)
+{
+    const bool draft_changed = submitted_send_draft && !m_reviewed_draft.has_value();
+    if (draft_changed) {
+        discardCurrentTransaction();
+    }
+    const QString status_error = draft_changed ? tr("The payment was changed. Review it again.") : error;
+    const bool effective_needs_unlock = !draft_changed && needs_unlock;
+    setTransactionStatus(status_error, effective_needs_unlock);
+    setTransactionOperation(TransactionOperation::Idle);
+    if (refresh_security) Q_EMIT securityStateChanged();
+    if (draft_changed) Q_EMIT reviewedDraftInvalidated(status_error);
+    Q_EMIT sendTransactionFinished(false, {}, effective_needs_unlock, status_error);
 }
 
 bool WalletPayment::importPsbtFromFile(const QString& path)
