@@ -41,6 +41,13 @@ Popup {
     // Keep the menu inside the window.
     margins: Theme.space.ml
 
+    function fittedWidth(hostWidth, contentWidth, minimumWidth) {
+        const overlay = root.Overlay.overlay
+        const available = Math.min(hostWidth, overlay ? overlay.width : hostWidth)
+        return Math.min(Math.max(0, available - leftMargin - rightMargin),
+                        Math.max(minimumWidth, Math.ceil(contentWidth) + 2 * menuPadding))
+    }
+
     // Open below `trigger`, trailing edges aligned. Margins keep it on screen.
     function openBelow(trigger, gap) {
         const host = root.parent ? root.parent : trigger

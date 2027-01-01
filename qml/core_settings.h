@@ -81,6 +81,17 @@ int64_t PruneGBToMiB(int gb);
 common::SettingsValue PruneSetting(bool enabled, int prune_size_gb);
 
 QString DefaultProxyAddress();
+
+inline bool ProxySectionChanged(bool draft_enabled, const QString& draft_addr,
+                                bool current_enabled, const QString& current_addr,
+                                const QString& default_addr)
+{
+    if (draft_enabled != current_enabled) return true;
+    // A disabled, unset proxy displays the default address as a draft.
+    if (!draft_enabled && current_addr.isEmpty() && draft_addr == default_addr) return false;
+    return draft_addr != current_addr;
+}
+
 QString ProxyValidationError(const QString& location);
 common::SettingsValue ProxySetting(bool enabled, const QString& address);
 

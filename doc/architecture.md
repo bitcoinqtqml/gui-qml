@@ -1,5 +1,18 @@
 # Architecture Overview
 
+## Declarative QML layout
+
+Bind geometry to the properties that determine it. For example, use
+`TextMetrics.advanceWidth` for a label whose font changes with text scale.
+Revision counters, tautologies and unused property reads used to force a
+binding to run again are signs that a dependency is missing.
+
+Prefer Qt positioners, layouts and views for variable-height rows and scroll
+anchoring. Before summing child heights, computing row offsets or restoring
+scroll positions manually, document the native limitation and add a regression
+test that demonstrates it on an affected Qt version. For scrolling, track the
+visible item's identity and viewport position across individual insertions.
+
 ## Concurrency and Session Ownership
 
 The application owns one elastic `execution::ThreadPool`. All serialized work
