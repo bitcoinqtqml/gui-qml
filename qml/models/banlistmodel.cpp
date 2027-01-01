@@ -94,7 +94,8 @@ bool BanListModel::unbanAt(int row)
 void BanListModel::refresh()
 {
     if (m_stopping || !m_backend_ready) return;
-    m_session.run(m_refresh_task,
+    // Coalesced best-effort refresh; rejected only while closing.
+    (void)m_session.run(m_refresh_task,
         [](interfaces::Node& node) {
             banmap_t ban_map;
             node.getBanned(ban_map);

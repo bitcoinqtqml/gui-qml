@@ -575,7 +575,8 @@ void WalletQmlModel::setNodeSession(NodeSession* node_session)
     }
     if (m_node_session && m_session) {
         const QPointer<WalletQmlModel> guard{this};
-        m_node_session->post([guard](interfaces::Node& node) {
+        // Best-effort dust-relay-fee refresh; keeps initial session value if closing.
+        (void)m_node_session->post([guard](interfaces::Node& node) {
             const CFeeRate fee = node.getDustRelayFee();
             guithread::PostToGui([guard, fee] {
                 if (guard) guard->m_dust_relay_fee = fee;
@@ -809,7 +810,8 @@ void WalletQmlModel::setCustomFeeTarget(unsigned int target)
 
     const quint64 lookup_id = ++m_custom_fee_lookup_id;
     const QPointer<WalletQmlModel> guard{this};
-    m_session->post([guard, lookup_id, base_coin_control, target](interfaces::Wallet& wallet) {
+    // Best-effort custom fee lookup; rejected only while closing.
+    (void)m_session->post([guard, lookup_id, base_coin_control, target](interfaces::Wallet& wallet) {
         const wallet::CCoinControl control{NetworkTargetCoinControl(wallet, base_coin_control, target)};
         const CAmount rate = control.m_feerate ? control.m_feerate->GetFeePerK()
             : wallet.getMinimumFee(FEE_RATE_BASIS_VBYTES, control, nullptr, nullptr);
@@ -1161,7 +1163,8 @@ bool WalletQmlModel::setCurrentPaymentRequestAddress(QString address)
     }
 
     const QPointer<WalletQmlModel> guard{this};
-    m_session->post([address, guard](interfaces::Wallet& wallet) {
+    // Best-effort address label lookup; rejected only while closing.
+    (void)m_session->post([address, guard](interfaces::Wallet& wallet) {
         const QString label = GetAddressLabelOnStrand(wallet, address);
         if (label.isEmpty()) return;
         guithread::PostToGui([guard, address, label] {
@@ -1458,7 +1461,7 @@ void WalletQmlModel::reloadReceiveRequests()
         m_receive_requests_loading = false;
         updateReceiveRequestReconciliationPending();
     };
-    m_session->run(*m_receive_reload_task, [](interfaces::Wallet& wallet) {
+    if (!m_session->run(*m_receive_reload_task, [](interfaces::Wallet& wallet) {
         return ReceiveRequestHistoryModel::DeserializeEntries(wallet.getAddressReceiveRequests());
     }, [this, loaded](std::vector<QmlRecentRequestEntry> entries) {
         if (!m_stopping) {
@@ -1467,7 +1470,9 @@ void WalletQmlModel::reloadReceiveRequests()
             updateReceivedPaymentRequestAmounts();
         }
         loaded();
-    }, [loaded](std::exception_ptr) { loaded(); });
+    }, [loaded](std::exception_ptr) { loaded(); })) {
+        loaded();
+    }
 }
 
 bool WalletQmlModel::removeReceiveRequest(const QString& request_id)
@@ -1641,13 +1646,15 @@ void WalletQmlModel::markPaidRequests(const QSet<QString>& addresses)
     // The requests stay locked here even if they can't be saved.
     std::set<std::string> paid_addresses;
     for (const auto& entry : paid) paid_addresses.insert(entry.recipient.address);
-    m_session->post([paid_addresses = std::move(paid_addresses)](interfaces::Wallet& wallet) {
+    if (!m_session->post([paid_addresses = std::move(paid_addresses)](interfaces::Wallet& wallet) {
         ChangeRequestsOnStrand(wallet, [&](QmlRecentRequestEntry& stored) {
             if (stored.payment_received || !paid_addresses.contains(stored.recipient.address)) return false;
             stored.payment_received = true;
             return true;
         });
-    });
+    })) {
+        LogWarning("Failed to schedule paid payment request persistence: wallet session is closing");
+    }
 }
 
 bool WalletQmlModel::hasUnreadPayments() const
@@ -1672,7 +1679,8 @@ void WalletQmlModel::handleTransactionChanged(
     if (change == CT_DELETED || !m_notification_unit || notification_generation != m_notification_generation) return;
 
     const QPointer<WalletQmlModel> guard{this};
-    m_session->post([guard, id, notification_generation, unit = *m_notification_unit,
+    // Best-effort transaction notification lookup; rejected only while closing.
+    (void)m_session->post([guard, id, notification_generation, unit = *m_notification_unit,
                      wallet_name = m_include_notification_wallet ? displayName() : QString{}](interfaces::Wallet& wallet) {
         const auto tx = wallet.getWalletTx(id);
         if (!tx.tx) return;
@@ -1834,7 +1842,7 @@ void WalletQmlModel::requestFeeEstimatesNow()
         unsigned int default_target{wallet::DEFAULT_TX_CONFIRM_TARGET};
     };
 
-    m_session->run(*m_fee_estimate_task, [remainder_index, recipients = *recipients, base_coin_control, custom_fee_enabled, custom_fee_rate_per_kvb](interfaces::Wallet& wallet, const std::atomic_bool& cancelled) {
+    if (!m_session->run(*m_fee_estimate_task, [remainder_index, recipients = *recipients, base_coin_control, custom_fee_enabled, custom_fee_rate_per_kvb](interfaces::Wallet& wallet, const std::atomic_bool& cancelled) {
         FeeEstimateResult out;
 
         if (cancelled.load(std::memory_order_acquire)) {
@@ -1891,7 +1899,12 @@ void WalletQmlModel::requestFeeEstimatesNow()
         applyFeeEstimates(result.estimates, result.unavailable_targets, result.custom_estimate, result.default_target, request_id);
     }, [this, request_id](std::exception_ptr) {
         applyFeeEstimates({}, {}, {}, m_default_fee_target, request_id);
-    });
+    })) {
+        if (request_id == m_fee_estimate_request_id && m_fee_estimate_pending) {
+            m_fee_estimate_pending = false;
+            Q_EMIT feeEstimatePendingChanged();
+        }
+    }
 }
 
 void WalletQmlModel::onNewBlockForFeeEstimates()
@@ -2447,7 +2460,8 @@ void WalletQmlModel::setCustomFeeRate(const QString& fee_rate)
         if (const auto requested_rate = ParseCustomFeeRatePerKvB(m_custom_fee_rate, MinimumCustomFeeRatePerKvB(m_session.get()))) {
             const wallet::CCoinControl base_control{m_coin_control};
             const QPointer<WalletQmlModel> guard{this};
-            m_session->post([guard, lookup_id, base_control, requested = *requested_rate](interfaces::Wallet& wallet) {
+            // Best-effort custom fee target-rate lookup; rejected only while closing.
+            (void)m_session->post([guard, lookup_id, base_control, requested = *requested_rate](interfaces::Wallet& wallet) {
                 std::array<CAmount, CUSTOM_FEE_TARGETS.size()> target_rates{};
                 for (size_t i = 0; i < CUSTOM_FEE_TARGETS.size(); ++i) {
                     wallet::CCoinControl control{base_control};
@@ -2515,7 +2529,8 @@ void WalletQmlModel::subscribeToWalletSignals()
     const QPointer<WalletQmlModel> guard{this};
     connect(m_session.get(), &WalletSession::canGetAddressesChanged, this, [this, guard] {
         if (m_stopping || !m_session) return;
-        m_session->post([guard](interfaces::Wallet& w) {
+        // Best-effort supported-address-type refresh; rejected only while closing.
+        (void)m_session->post([guard](interfaces::Wallet& w) {
             auto types = WalletSession::SupportedReceiveAddressTypes(w);
             guithread::PostToGui([guard, types = std::move(types)]() mutable {
                 if (guard && !guard->m_stopping) {

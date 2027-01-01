@@ -73,14 +73,14 @@ public:
     NodeSession& operator=(const NodeSession&) = delete;
 
     // Schedule work on the serialized normal node strand.
-    bool post(std::function<void(interfaces::Node&)> work);
+    [[nodiscard]] bool post(std::function<void(interfaces::Node&)> work);
 
     // Schedule work on the serialized wallet lifecycle strand.
-    bool postWalletLifecycle(std::function<void(interfaces::Node&)> work);
+    [[nodiscard]] bool postWalletLifecycle(std::function<void(interfaces::Node&)> work);
 
     // Schedule work on PreferencesStore's FIFO strand while tracking completion
     // in this session's close barrier. Rejects new submissions once closing.
-    bool postOnPreferences(PreferencesStore& preferences, std::function<void(interfaces::Node&)> work);
+    [[nodiscard]] bool postOnPreferences(PreferencesStore& preferences, std::function<void(interfaces::Node&)> work);
 
     // True iff `executor` is one of this session's owned domain executors.
     bool ownsExecutor(const execution::Executor& executor) const noexcept;
@@ -89,7 +89,7 @@ public:
     // with off-GUI interfaces::Node& access. Rejects unowned executors and
     // rejects submissions after the owning domain or session has begun closing.
     template <typename Work, typename Done, typename Failed = std::function<void(std::exception_ptr)>>
-    bool run(execution::AsyncTask& task, Work work, Done on_done, Failed on_failed = {})
+    [[nodiscard]] bool run(execution::AsyncTask& task, Work work, Done on_done, Failed on_failed = {})
     {
         if (!canSubmitOn(task.executor())) return false;
         auto state = m_state;

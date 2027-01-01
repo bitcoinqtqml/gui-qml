@@ -1935,7 +1935,8 @@ void WalletManager::discardWalletSession(WalletSession::Pending session,
 
 void WalletManager::refreshImportHistoryStart()
 {
-    m_session.run(m_history_start_task, [](interfaces::Node& node) {
+    // Best-effort history-start refresh; rejected only while closing.
+    (void)m_session.run(m_history_start_task, [](interfaces::Node& node) {
         wallet::WalletContext* context{node.walletLoader().context()};
         if (!context || !context->chain) return qint64{-1};
         return qint64{EarliestScanTime(*context->chain).value_or(-1)};

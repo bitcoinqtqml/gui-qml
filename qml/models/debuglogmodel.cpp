@@ -144,7 +144,8 @@ void DebugLogModel::refresh(bool full_load)
     if (full_load) ++m_tail_revision;
     if (!m_active || m_stopping || !m_log_to_file) return;
 
-    m_read_task.run(
+    // Coalesced best-effort read; rejected only when stopped or closing.
+    (void)m_read_task.run(
         [reader = m_reader, limit = m_load_limit, revision = m_tail_revision, on_chunk_read = m_on_chunk_read](const std::atomic_bool& cancelled) {
             return reader->read(limit, revision, cancelled, on_chunk_read);
         },

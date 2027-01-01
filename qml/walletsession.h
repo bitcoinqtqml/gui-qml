@@ -78,13 +78,13 @@ public:
     WalletSession& operator=(const WalletSession&) = delete;
 
     // Schedule read or mutation work on the single-writer wallet strand.
-    bool post(std::function<void(interfaces::Wallet&)> work);
+    [[nodiscard]] bool post(std::function<void(interfaces::Wallet&)> work);
 
     // Run a single-flight AsyncTask bound to this session's wallet strand with
     // guaranteed-valid interfaces::Wallet& access. Rejects unowned executors
     // and skips execution/on_done if closing.
     template <typename Work, typename Done, typename Failed = std::function<void(std::exception_ptr)>>
-    bool run(execution::AsyncTask& task, Work work, Done on_done, Failed on_failed = {})
+    [[nodiscard]] bool run(execution::AsyncTask& task, Work work, Done on_done, Failed on_failed = {})
     {
         if (!ownsExecutor(task.executor()) || isClosing()) return false;
 
@@ -126,7 +126,7 @@ public:
     // when close() begins so the operation unwinds before wallet removal and
     // destruction. `on_finished` runs on the pool worker after the background
     // slot is cleared (and after release scheduling if closing).
-    bool runBackground(
+    [[nodiscard]] bool runBackground(
         std::function<void(interfaces::Wallet&)> work,
         std::function<void()> on_cancel = {},
         std::function<void()> on_finished = {});

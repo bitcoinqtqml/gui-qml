@@ -656,7 +656,8 @@ void WalletDescriptorsModel::refresh()
     };
 
     auto strand_state = m_strand_state;
-    m_session->run(*m_refresh_task, [strand_state](interfaces::Wallet& wallet) -> ExportsSnapshot {
+    // Coalesced best-effort export refresh; rejected only while closing.
+    (void)m_session->run(*m_refresh_task, [strand_state](interfaces::Wallet& wallet) -> ExportsSnapshot {
         ExportsSnapshot out;
         const wallet::CWallet* raw_wallet = wallet.wallet();
         if (!raw_wallet) {
@@ -713,7 +714,8 @@ void WalletDescriptorsModel::ensureImportData()
 void WalletDescriptorsModel::refreshImportData()
 {
     if (m_stopping || !m_session || !m_import_task) return;
-    m_session->run(*m_import_task, [](interfaces::Wallet& wallet) -> ImportSnapshot {
+    // Coalesced best-effort import refresh; rejected only while closing.
+    (void)m_session->run(*m_import_task, [](interfaces::Wallet& wallet) -> ImportSnapshot {
         const wallet::CWallet* raw_wallet = wallet.wallet();
         if (!raw_wallet) return {};
         return BuildImportSnapshot(*raw_wallet);

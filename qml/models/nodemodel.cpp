@@ -212,7 +212,8 @@ void NodeModel::refreshStatus()
     const uint64_t generation = m_session.statusGeneration();
     const uint64_t network_generation = m_session.networkGeneration();
     const bool ready = m_node_ready;
-    m_session.run(m_status_task,
+    // Coalesced best-effort status refresh; rejected only while closing.
+    (void)m_session.run(m_status_task,
         [ready](interfaces::Node& node) {
             StatusSnapshot snapshot;
             snapshot.inbound = static_cast<int>(node.getNodeCount(ConnectionDirection::In));
@@ -331,7 +332,8 @@ void NodeModel::setMempoolInfoPollingActive(bool active)
 void NodeModel::refreshMempoolInfo()
 {
     if (!m_backend_queries_ready || m_workers_stopping || m_shutdown_requested) return;
-    m_session.run(m_mempool_task,
+    // Coalesced best-effort mempool refresh; rejected only while closing.
+    (void)m_session.run(m_mempool_task,
         [](interfaces::Node& node) {
             return MempoolInfo{
                 static_cast<int>(node.getMempoolSize()),

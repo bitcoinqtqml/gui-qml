@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <stdexcept>
 #include <utility>
 
 using namespace std::chrono_literals;
@@ -117,7 +118,7 @@ void QmlInitExecutor::initialize()
         bool initial_block_download{false};
         bool shutdown_requested{false};
     };
-    m_init_task.run(
+    if (!m_init_task.run(
         [node = &m_node, state = m_worker_state](const std::atomic_bool&) {
             try {
                 Result result{};
@@ -141,7 +142,11 @@ void QmlInitExecutor::initialize()
                 Q_EMIT initializeResult(result.success, result.tip, result.initial_block_download, result.shutdown_requested);
             }
         },
-        [this](std::exception_ptr error) { handleRunawayException(error); });
+        [this](std::exception_ptr error) { handleRunawayException(error); })) {
+        if (!m_runaway_exception) {
+            Q_EMIT initializeResult(false, {}, false, m_worker_state->stopping);
+        }
+    }
 }
 
 void QmlInitExecutor::interrupt()
@@ -150,7 +155,7 @@ void QmlInitExecutor::interrupt()
     stopShutdownPolling();
     m_interrupt_requested = true;
     m_worker_state->stopping = true;
-    m_interrupt_task.run(
+    if (!m_interrupt_task.run(
         [node = &m_node](const std::atomic_bool&) {
             node->startShutdown();
         },
@@ -160,7 +165,9 @@ void QmlInitExecutor::interrupt()
         },
         [this](std::exception_ptr error) {
             handleRunawayException(error);
-        });
+        })) {
+        handleRunawayException(std::make_exception_ptr(std::runtime_error{"Failed to schedule node interrupt"}));
+    }
 }
 
 void QmlInitExecutor::shutdown()
@@ -180,7 +187,7 @@ void QmlInitExecutor::shutdownAfterDrain()
 {
     // Direct lifecycle access is intentional: m_session is already closed and
     // rejects ordinary model submissions before appShutdown() runs.
-    m_shutdown_task.run(
+    if (!m_shutdown_task.run(
         [node = &m_node, state = m_worker_state](const std::atomic_bool&) {
             if (state->initialization_threw) return false;
             state->retireSubscription();
@@ -192,7 +199,9 @@ void QmlInitExecutor::shutdownAfterDrain()
             m_app_shutdown_complete = true;
             finishShutdown();
         },
-        [this](std::exception_ptr error) { handleRunawayException(error); });
+        [this](std::exception_ptr error) { handleRunawayException(error); })) {
+        handleRunawayException(std::make_exception_ptr(std::runtime_error{"Failed to schedule node shutdown"}));
+    }
 }
 
 void QmlInitExecutor::finishShutdown()
