@@ -1135,34 +1135,27 @@ TestCase {
         tryCompare(feeSection, "footerText", "")
     }
 
-    function test_new_block_retries_unavailable_fee_estimate() {
+    function test_unavailable_fee_estimate_footer_stays_visible_while_pending() {
         const page = createTemporaryObject(sendComponent, this)
         verify(page !== null)
 
         testWalletModel.feeEstimationUnavailable = true
-        const unavailableCalls = testWalletModel.scheduleFeeEstimatesCalls
-        nodeModel.blockTipHeight += 1
-        tryVerify(function() { return testWalletModel.scheduleFeeEstimatesCalls > unavailableCalls })
-
         testWalletModel.feeEstimatePending = true
-        const pendingCalls = testWalletModel.scheduleFeeEstimatesCalls
-        nodeModel.blockTipHeight += 1
-        wait(50)
-        compare(testWalletModel.scheduleFeeEstimatesCalls, pendingCalls)
         compare(findChild(page, "sendNetworkFeeSection").footerText,
                 "Your node can't estimate fees yet. Choose Custom and enter a fee rate to continue.")
-        testWalletModel.feeEstimatePending = false
-        tryCompare(testWalletModel, "scheduleFeeEstimatesCalls", pendingCalls + 1)
-        testWalletModel.feeEstimatePending = true
-        testWalletModel.feeEstimatePending = false
-        wait(50)
-        compare(testWalletModel.scheduleFeeEstimatesCalls, pendingCalls + 1)
+    }
 
-        testWalletModel.feeEstimationUnavailable = false
-        const availableCalls = testWalletModel.scheduleFeeEstimatesCalls
-        nodeModel.blockTipHeight += 1
-        wait(50)
-        compare(testWalletModel.scheduleFeeEstimatesCalls, availableCalls)
+    function test_wallet_switch_syncs_expanded_recipient() {
+        const page = createTemporaryObject(sendComponent, this)
+        verify(page !== null)
+        try {
+            testSecondWalletModel.recipients.add()
+            compare(testSecondWalletModel.recipients.currentIndex, 2)
+            page.wallet = testSecondWalletModel
+            tryCompare(page.currentItem, "expandedRecipient", 1)
+        } finally {
+            testSecondWalletModel.recipients.clear()
+        }
     }
 
     function test_send_shows_recipient_validation_error() {

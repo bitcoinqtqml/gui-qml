@@ -26,6 +26,10 @@ Pane {
     property string addressErrorText: ""
     property bool pendingCreate: false
     property string pendingUpdateId: ""
+    onWalletChanged: {
+        pendingCreate = false
+        pendingUpdateId = ""
+    }
     readonly property string errorText: amountErrorText || actionErrorText || addressErrorText
     onAmountUnitChanged: {
         if (amountInput && displayAmount.parseDisplayToSatoshi(amountInput.text) >= 0) amountErrorText = ""
@@ -508,10 +512,10 @@ Pane {
             }
             CoreText {
                 objectName: "paymentRequestCreatedDate"
-                visible: root.saved && !!root.request.createdIso
+                visible: root.saved && !!root.request && !!root.request.createdIso
                 Layout.fillWidth: true
                 Layout.topMargin: root.sharing || root.publicDetailsEdited ? 4 : 0
-                text: visible ? qsTr("Created %1").arg(LocaleFormat.formatShortDateTime(new Date(root.request.createdIso))) : ""
+                text: visible && root.request ? qsTr("Created %1").arg(LocaleFormat.formatShortDateTime(new Date(root.request.createdIso))) : ""
                 textStyle: Theme.text.caption
                 color: Theme.color.neutral7
                 horizontalAlignment: Text.AlignHCenter
@@ -762,6 +766,7 @@ Pane {
             enabled: !!root.wallet && !!root.wallet.receiveAddress
                 && root.wallet.receiveAddress.hasUsableAddress
                 && !root.wallet.receiveAddress.busy
+                && !root.pendingCreate
             Layout.fillWidth: true
             text: qsTr("Create payment request")
             onClicked: root.createRequest()

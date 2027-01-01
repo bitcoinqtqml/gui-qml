@@ -389,8 +389,11 @@ Page {
                     onTriggered: listView.ensureFocusedItemVisible()
                 }
                 Connections {
-                    target: root.Window.window
-                    function onActiveFocusItemChanged() { focusScrollTimer.restart() }
+                    id: windowFocusConnections
+                    target: root.visible ? root.Window.window : null
+                    function onActiveFocusItemChanged() {
+                        if (focusScrollTimer) focusScrollTimer.restart()
+                    }
                 }
                 property bool savedAtTop: true
                 property real savedScrollOffset: 0

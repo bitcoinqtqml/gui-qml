@@ -165,8 +165,8 @@ FormSection {
                         Repeater {
                             id: inputs
                             model: root.inputEntries.length
-                            onItemAdded: measurementUpdate.restart()
-                            onItemRemoved: measurementUpdate.restart()
+                            onItemAdded: if (measurementUpdate) measurementUpdate.restart()
+                            onItemRemoved: if (measurementUpdate) measurementUpdate.restart()
                             delegate: TransactionFlowNode {
                                 required property int index
                                 objectName: "transactionFlowInput_" + index
@@ -175,7 +175,7 @@ FormSection {
                                 hidesAmount: root.hidesAmounts
                                 input: true
                                 width: root.inputCardWidth
-                                onImplicitHeightChanged: measurementUpdate.restart()
+                                onImplicitHeightChanged: if (measurementUpdate) measurementUpdate.restart()
                                 y: root.geometry.inputs[index] ? root.geometry.inputs[index].y : 0
                                 walletName: root.walletName
                                 accentColor: root.ownershipColor(entry.ownership)
@@ -185,8 +185,8 @@ FormSection {
                         Repeater {
                             id: outputs
                             model: root.outputEntries.length
-                            onItemAdded: measurementUpdate.restart()
-                            onItemRemoved: measurementUpdate.restart()
+                            onItemAdded: if (measurementUpdate) measurementUpdate.restart()
+                            onItemRemoved: if (measurementUpdate) measurementUpdate.restart()
                             delegate: TransactionFlowNode {
                                 required property int index
                                 objectName: "transactionFlowOutput_" + index
@@ -194,7 +194,7 @@ FormSection {
                                 displayUnit: root.displayUnit
                                 hidesAmount: root.hidesAmounts
                                 width: root.outputCardWidth
-                                onImplicitHeightChanged: measurementUpdate.restart()
+                                onImplicitHeightChanged: if (measurementUpdate) measurementUpdate.restart()
                                 x: root.geometry.outputX
                                 y: root.geometry.outputs[index] ? root.geometry.outputs[index].y : 0
                                 walletName: root.walletName

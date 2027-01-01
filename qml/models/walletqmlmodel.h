@@ -207,6 +207,7 @@ public:
     Q_INVOKABLE QString estimatedFeeForTarget(unsigned int target_blocks) const;
     Q_INVOKABLE int feeTargetIndex(unsigned int target_blocks) const;
     Q_INVOKABLE void scheduleFeeEstimates();
+    void onNewBlockForFeeEstimates();
     Q_INVOKABLE bool setCurrentPaymentRequestAddress(QString address);
     Q_INVOKABLE bool encryptWallet(const QString& passphrase);
     Q_INVOKABLE bool changeWalletPassphrase(const QString& old_passphrase, const QString& new_passphrase);
@@ -377,6 +378,7 @@ private:
     CFeeRate m_dust_relay_fee{DUST_RELAY_TX_FEE};
     bool m_stopping{false};
     NodeSession* m_node_session{nullptr};
+    QMetaObject::Connection m_node_notifications_connection;
     TransactionActivityModel* m_transaction_activity_model{nullptr};
     AddressListModel* m_address_list_model{nullptr};
     BumpTransactionModel* m_bump_transaction_model{nullptr};
@@ -410,6 +412,7 @@ private:
     bool m_custom_fee_enabled{false};
     bool m_custom_fee_rate_auto_suggested{false};
     bool m_fee_estimate_pending{false};
+    bool m_fee_retry_after_pending{false};
     bool m_is_wallet_loaded{false};
     QString m_settings_error;
     QString m_display_name;
