@@ -1166,8 +1166,9 @@ PageStack {
                     CoreText { visible: root.externalSignerWallet; Layout.fillWidth: true; text: qsTr("Have your external signer ready to approve this transaction."); horizontalAlignment: Text.AlignLeft; textStyle: Theme.text.description; color: Theme.color.neutral7 }
                     GridLayout {
                         id: sendSections
+                        objectName: "sendSectionsGrid"
                         Layout.fillWidth: true
-                        columns: width >= SizeClass.wideWidthMin ? 2 : 1
+                        columns: width >= SizeClass.wideWidthMin * Math.max(1.0, Theme.textScale) ? 2 : 1
                         columnSpacing: 24
                         rowSpacing: 24
 

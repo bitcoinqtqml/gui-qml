@@ -44,8 +44,7 @@ Control {
                 color: Theme.color.neutral9
                 textStyle: root.titleTextStyle
                 horizontalAlignment: root.titleAlignment
-                wrap: false
-                elide: Text.ElideRight
+                wrap: true
             }
 
             CoreText {

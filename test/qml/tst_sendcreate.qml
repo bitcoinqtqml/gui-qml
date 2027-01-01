@@ -3348,4 +3348,21 @@ TestCase {
         tryCompare(errorBanner, "shown", true)
         compare(errorBanner.text, "One or more inputs in this PSBT are no longer available to spend.")
     }
+
+    function test_send_sections_stack_at_breakpoint_width_with_large_text() {
+        const previousScale = Theme.textScale
+        try {
+            Theme.textScale = 1.0
+            const page = createTemporaryObject(sendComponent, this, { width: 1000, height: 700 })
+            verify(page !== null)
+            const grid = findChild(page, "sendSectionsGrid")
+            verify(grid !== null)
+            tryCompare(grid, "columns", 2)
+
+            Theme.textScale = 1.3
+            tryCompare(grid, "columns", 1)
+        } finally {
+            Theme.textScale = previousScale
+        }
+    }
 }
