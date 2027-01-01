@@ -98,6 +98,51 @@ RuntimeNodeSettings::Command RuntimeNodeSettings::SaveProxies(std::optional<Prox
     };
 }
 
+RuntimeNodeSettings::Result RuntimeNodeSettings::execute(
+    interfaces::Node& node,
+    ArgsManager& args,
+    QSettings& settings,
+    const Command& command,
+    bool initial,
+    const std::optional<QString>& language)
+{
+    Result result;
+    std::optional<common::SettingsValue> previous_lang;
+    bool lang_saved_in_core{false};
+    if (language && !QmlCoreSettings::IsCommandLineOverridden(args, QStringLiteral("lang"))) {
+        previous_lang = args.GetPersistentSetting("lang");
+    }
+    if (command) {
+        result.error = command(node, args);
+        lang_saved_in_core = language.has_value() && result.error.isEmpty();
+    }
+    ReadSettings(node, args, result, initial);
+    if (initial) result.display = NetworkPreferences::Read(settings, result.chain);
+    if (result.error.isEmpty() && language) {
+        const QString lang_error = NetworkPreferences::SaveLanguage(settings, *language);
+        if (!lang_error.isEmpty()) {
+            result.error = lang_error;
+            if (lang_saved_in_core && previous_lang) {
+                QString rollback_error;
+                QmlCoreSettings::PersistSettings(args, {QStringLiteral("lang")}, [&] {
+                    return QmlCoreSettings::WriteCoreSettingOverride(
+                        args,
+                        QStringLiteral("lang"),
+                        previous_lang->isNull() ? common::SettingsValue{} : *previous_lang);
+                }, &rollback_error);
+                if (!rollback_error.isEmpty()) {
+                    result.error += QLatin1Char(' ') + rollback_error;
+                }
+                ReadSettings(node, args, result, initial);
+            }
+        }
+    }
+    if (result.language.isEmpty() && !QmlCoreSettings::IsCommandLineOverridden(args, QStringLiteral("lang"))) {
+        result.language = NetworkPreferences::ReadLanguage(settings, result.chain);
+    }
+    return result;
+}
+
 bool RuntimeNodeSettings::post(Command command, bool initial, std::optional<QString> language, std::function<void(Result)> done)
 {
     // Keep persistence and readback in one strand turn. A failed Core save
@@ -105,40 +150,8 @@ bool RuntimeNodeSettings::post(Command command, bool initial, std::optional<QStr
     auto work = [args = &m_args, command = std::move(command), initial, language = std::move(language),
                  done = std::move(done)](QSettings& settings, interfaces::Node& node) mutable {
         Result result;
-        std::optional<common::SettingsValue> previous_lang;
-        bool lang_saved_in_core{false};
         try {
-            if (language && !QmlCoreSettings::IsCommandLineOverridden(*args, QStringLiteral("lang"))) {
-                previous_lang = args->GetPersistentSetting("lang");
-            }
-            if (command) {
-                result.error = command(node, *args);
-                lang_saved_in_core = language.has_value() && result.error.isEmpty();
-            }
-            ReadSettings(node, *args, result, initial);
-            if (initial) result.display = NetworkPreferences::Read(settings, result.chain);
-            if (result.error.isEmpty() && language) {
-                const QString lang_error = NetworkPreferences::SaveLanguage(settings, *language);
-                if (!lang_error.isEmpty()) {
-                    result.error = lang_error;
-                    if (lang_saved_in_core && previous_lang) {
-                        QString rollback_error;
-                        QmlCoreSettings::PersistSettings(*args, {QStringLiteral("lang")}, [&] {
-                            return QmlCoreSettings::WriteCoreSettingOverride(
-                                *args,
-                                QStringLiteral("lang"),
-                                previous_lang->isNull() ? common::SettingsValue{} : *previous_lang);
-                        }, &rollback_error);
-                        if (!rollback_error.isEmpty()) {
-                            result.error += QLatin1Char(' ') + rollback_error;
-                        }
-                        ReadSettings(node, *args, result, initial);
-                    }
-                }
-            }
-            if (result.language.isEmpty() && !QmlCoreSettings::IsCommandLineOverridden(*args, QStringLiteral("lang"))) {
-                result.language = NetworkPreferences::ReadLanguage(settings, result.chain);
-            }
+            result = execute(node, *args, settings, command, initial, language);
         } catch (...) {
             result.failure = std::current_exception();
         }

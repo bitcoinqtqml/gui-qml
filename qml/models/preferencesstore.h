@@ -14,6 +14,7 @@
 #include <QVariant>
 #include <QVariantMap>
 
+#include <concepts>
 #include <functional>
 #include <utility>
 
@@ -36,14 +37,16 @@ public:
     bool post(std::function<void(QSettings&)> work);
 
     // Bind the store identity by value for work submitted to strand() through
-    // another gateway (e.g. NodeSession::postOnPreferences). Only the worker opens it.
+    // another gateway (e.g. NodeSession::runOnPreferences). Only the worker opens it.
     template <typename Work>
     auto withSettings(Work work) const
     {
         return [format = m_format, scope = m_scope, org = m_organization_name, app = m_application_name,
-                work = std::move(work)](auto&... args) mutable {
+                work = std::move(work)]<typename... Args>(Args&&... args) mutable
+            requires std::invocable<Work&, QSettings&, Args...>
+        {
             QSettings settings{format, scope, org, app};
-            work(settings, args...);
+            return work(settings, std::forward<Args>(args)...);
         };
     }
 
@@ -57,6 +60,7 @@ public:
 
     void close(std::function<void()> on_closed = {});
     execution::Strand& strand() noexcept { return m_strand; }
+    const execution::Strand& strand() const noexcept { return m_strand; }
 
 private:
     execution::Strand m_strand;

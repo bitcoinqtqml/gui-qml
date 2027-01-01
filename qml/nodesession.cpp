@@ -321,31 +321,22 @@ bool NodeSession::postWalletLifecycle(std::function<void(interfaces::Node&)> wor
     return state->wallet_lifecycle_strand.post([state, work = std::move(work)] { work(state->m_node); });
 }
 
-bool NodeSession::postOnPreferences(PreferencesStore& preferences, std::function<void(interfaces::Node&)> work)
+bool NodeSession::isPreferencesExecutor(const PreferencesStore& preferences, const execution::Executor& executor) const noexcept
 {
-    if (!work) return false;
+    return &executor == &preferences.strand();
+}
+
+std::shared_ptr<void> NodeSession::acquireExternalInflight()
+{
     auto state = m_state;
     {
         std::lock_guard lock{state->external_mutex};
-        if (state->closing.load(std::memory_order_acquire)) return false;
+        if (state->closing.load(std::memory_order_acquire)) return {};
         ++state->external_inflight;
     }
-    const bool posted = preferences.strand().post([state, work = std::move(work)]() mutable {
-        const auto release = qScopeGuard([state] {
-            std::vector<std::function<void()>> waiters;
-            {
-                std::lock_guard lock{state->external_mutex};
-                if (--state->external_inflight == 0 && state->closing.load(std::memory_order_acquire)) {
-                    waiters.swap(state->external_drain_waiters);
-                }
-            }
-            for (const auto& waiter : waiters) {
-                waiter();
-            }
-        });
-        work(state->m_node);
-    });
-    if (!posted) {
+    // Non-null sentinel with custom deleter guarantees external_inflight is
+    // released whether work finishes, throws, or is discarded/rejected.
+    return std::shared_ptr<void>(state.get(), [state](void*) {
         std::vector<std::function<void()>> waiters;
         {
             std::lock_guard lock{state->external_mutex};
@@ -356,8 +347,20 @@ bool NodeSession::postOnPreferences(PreferencesStore& preferences, std::function
         for (const auto& waiter : waiters) {
             waiter();
         }
-    }
-    return posted;
+    });
+}
+
+bool NodeSession::postOnPreferences(PreferencesStore& preferences, std::function<void(interfaces::Node&)> work)
+{
+    if (!work) return false;
+    auto inflight = acquireExternalInflight();
+    if (!inflight) return false;
+    auto state = m_state;
+    return preferences.strand().post([state = std::move(state), inflight = std::move(inflight),
+                                      work = std::move(work)]() mutable {
+        const auto release = std::move(inflight);
+        work(state->m_node);
+    });
 }
 
 bool NodeSession::ownsExecutor(const execution::Executor& executor) const noexcept

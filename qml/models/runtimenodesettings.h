@@ -7,13 +7,13 @@
 
 #include <qml/core_settings.h>
 #include <qml/models/networkpreferences.h>
+#include <qml/models/preferencesstore.h>
 #include <qml/nodesession.h>
 
 #include <exception>
 #include <functional>
 #include <optional>
-
-class PreferencesStore;
+#include <utility>
 
 // Runtime only. Onboarding previews isolated arguments and applies its
 // touched settings once, before a node exists.
@@ -54,10 +54,38 @@ public:
     RuntimeNodeSettings(NodeSession& session, ArgsManager& args, PreferencesStore& preferences)
         : m_session(session), m_args(args), m_preferences(preferences) {}
 
+    // Run a single ordered settings write/readback on PreferencesStore's FIFO
+    // strand via an AsyncTask tracked by NodeSession.
+    template <typename Done, typename Failed = std::function<void(std::exception_ptr)>>
+    [[nodiscard]] bool run(execution::AsyncTask& task,
+                           Command command,
+                           bool initial,
+                           std::optional<QString> language,
+                           Done on_done,
+                           Failed on_failed = {})
+    {
+        return m_session.runOnPreferences(
+            m_preferences,
+            task,
+            m_preferences.withSettings([args = &m_args, command = std::move(command), initial,
+                                        language = std::move(language)](QSettings& settings, interfaces::Node& node) mutable {
+                return execute(node, *args, settings, command, initial, language);
+            }),
+            std::move(on_done),
+            std::move(on_failed));
+    }
+
     // Every accepted write runs on the preferences FIFO, including during shutdown.
     bool post(Command command, bool initial, std::optional<QString> language, std::function<void(Result)> done);
 
 private:
+    static Result execute(interfaces::Node& node,
+                          ArgsManager& args,
+                          QSettings& settings,
+                          const Command& command,
+                          bool initial,
+                          const std::optional<QString>& language);
+
     NodeSession& m_session;
     ArgsManager& m_args;
     PreferencesStore& m_preferences;

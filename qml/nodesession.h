@@ -82,6 +82,34 @@ public:
     // in this session's close barrier. Rejects new submissions once closing.
     [[nodiscard]] bool postOnPreferences(PreferencesStore& preferences, std::function<void(interfaces::Node&)> work);
 
+    // Run an AsyncTask bound to PreferencesStore's FIFO strand with tracked
+    // off-GUI interfaces::Node& access. Rejects tasks bound to any other
+    // executor and rejects submissions once this session begins closing.
+    template <typename Work, typename Done, typename Failed = std::function<void(std::exception_ptr)>>
+    [[nodiscard]] bool runOnPreferences(PreferencesStore& preferences,
+                                        execution::AsyncTask& task,
+                                        Work work,
+                                        Done on_done,
+                                        Failed on_failed = {})
+    {
+        if (!isPreferencesExecutor(preferences, task.executor())) return false;
+        auto inflight = acquireExternalInflight();
+        if (!inflight) return false;
+        auto state = m_state;
+        return task.run(
+            [state = std::move(state), inflight = std::move(inflight), work = std::move(work)](
+                const std::atomic_bool& cancelled) mutable {
+                const auto release = std::move(inflight);
+                if constexpr (std::invocable<Work&, interfaces::Node&, const std::atomic_bool&>) {
+                    return work(state->m_node, cancelled);
+                } else {
+                    return work(state->m_node);
+                }
+            },
+            std::move(on_done),
+            std::move(on_failed));
+    }
+
     // True iff `executor` is one of this session's owned domain executors.
     bool ownsExecutor(const execution::Executor& executor) const noexcept;
 
@@ -207,6 +235,8 @@ private:
     };
 
     bool canSubmitOn(const execution::Executor& executor) const noexcept;
+    bool isPreferencesExecutor(const PreferencesStore& preferences, const execution::Executor& executor) const noexcept;
+    std::shared_ptr<void> acquireExternalInflight();
     void deliverNotifications();
     std::shared_ptr<State> state() const noexcept { return m_state; }
 
