@@ -471,6 +471,8 @@ Pane {
                     iconColor: Theme.color.info
                     messageColor: Theme.color.infoText
                 }
+                // Hide amounts conceals displayed amounts on screen, while keeping an
+                // unpaid request's QR code scannable so Receive remains usable.
                 QRImage {
                     id: qrImage
                     objectName: "requestPaymentQRImage"
