@@ -78,11 +78,13 @@ struct HistoryRecord
  *
  * Core announces every transaction that enters or leaves a block
  * (CWallet::AddToWallet), so a confirmed transaction is never read again
- * unless it is announced. What Core does not announce only affects
- * transactions that are not confirmed: refresh() re-reads those once a second,
- * and also the conflicted and abandoned ones when the tip moved. A payment that
- * another one replaces isn't announced either, so it is read with its
- * replacement.
+q` * unless it is announced. What Core does not announce only affects
+ * transactions that are not confirmed: refresh() looks at those again that can
+ * leave the mempool or become able to be sent, and at the conflicted and
+ * abandoned ones too when the tip moved. A payment that another one replaces
+ * isn't announced either, so it is read with its replacement.
+ *
+ * However many there are, one turn on the strand reads a limited number.
  */
 class WalletHistory final : public QObject
 {
@@ -176,13 +178,19 @@ private:
 
     const std::shared_ptr<WalletSession> m_session;
     std::unique_ptr<execution::AsyncTask> m_read_task;
+    //! Calls refresh() once a second, because Core has no notification for two
+    //! things. One is what happens to the watched transactions. The other is
+    //! the block the wallet has reached: a block with none of its transactions
+    //! still confirms the others and matures rewards. So this is also needed
+    //! when nothing is watched.
     QTimer m_refresh_timer;
     Index m_index;
     QHash<QString, QString> m_labels;
     QSet<QString> m_changed; // announced and not read yet
+    QSet<QString> m_recheck; // not announced, but may have changed
     Tip m_tip;
-    bool m_reload{true}, m_read_labels{true}, m_refresh{false};
-    bool m_reading{false}, m_loaded{false}, m_loading{false}, m_failed{false}, m_started{false}, m_stopped{false};
+    bool m_reload{true}, m_read_labels{true}, m_probe{false};
+    bool m_loaded{false}, m_loading{false}, m_failed{false}, m_started{false}, m_stopped{false};
 };
 
 #endif // BITCOIN_QML_WALLETHISTORY_H

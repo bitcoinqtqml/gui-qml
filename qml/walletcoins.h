@@ -118,10 +118,10 @@ private:
     std::unique_ptr<execution::AsyncTask> m_read_task;
     QTimer m_locks_timer;
     StatePtr m_state;
-    std::set<int> m_maturity_heights; // of every mining reward
+    std::set<int> m_maturity_heights; // of the mining rewards in the active chain
     int m_tip{-1};
     bool m_refresh{false}, m_check_locks{false};
-    bool m_reading{false}, m_loaded{false}, m_started{false}, m_stopped{false};
+    bool m_loaded{false}, m_started{false}, m_stopped{false};
 };
 
 #endif // BITCOIN_QML_WALLETCOINS_H

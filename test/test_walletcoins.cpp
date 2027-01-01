@@ -242,6 +242,23 @@ private Q_SLOTS:
         QCOMPARE(f.coins->available(), CAmount{1000});
     }
 
+    void aRewardThatIsGoneIsNotWaitedFor()
+    {
+        Fixture f;
+        f.wallet->add(1, 1000, 90);
+        const auto gone = f.wallet->add(2, 50 * COIN, 5, /*coinbase=*/true);
+        f.wallet->add(3, 25 * COIN, 8, /*coinbase=*/true);
+        f.open();
+        f.wallet->entries.erase(gone.hash);
+        f.announce(gone);
+        f.forget();
+        f.block(5); // would have matured it
+        QCOMPARE(f.wallet->coin_reads, 0);
+        f.block(3);
+        QCOMPARE(f.wallet->coin_reads, 1);
+        QCOMPARE(f.coins->balance(), 25 * COIN + 1000);
+    }
+
     void rewardThatMaturedBeforeTheHistoryWasReadIsFound()
     {
         Fixture f;
@@ -316,6 +333,37 @@ private Q_SLOTS:
         f.check();
         QCOMPARE(f.wallet->coin_reads, 0);
         QCOMPARE(f.changes, 2);
+    }
+
+    void locksAreAppliedInOrderWithReads()
+    {
+        Fixture f;
+        const auto coin = f.wallet->add(1, 1000, 90), other = f.wallet->add(2, 2000, 91);
+        f.open();
+        f.coins->refresh(); // has not seen the first lock
+        QVERIFY(f.coins->setLocked({coin}, true));
+        QVERIFY(f.coins->setLocked({other}, true));
+        QVERIFY(f.coins->setLocked({coin}, false));
+        f.settle();
+        QVERIFY(!f.coins->find(coin)->locked && f.coins->find(other)->locked);
+        QCOMPARE(f.coins->available(), CAmount{1000});
+        QCOMPARE(f.coins->lockedTotal(), CAmount{2000});
+        f.check();
+        QCOMPARE(f.wallet->coin_reads, 1);
+    }
+
+    void aLockThatFinishesAfterStopIsKeptInTheWallet()
+    {
+        Fixture f;
+        const auto coin = f.wallet->add(1, 1000, 90);
+        f.open();
+        bool told{false};
+        QVERIFY(f.coins->setLocked({coin}, true, [&](const auto&) { told = true; }));
+        f.coins->stop();
+        f.settle();
+        QCOMPARE(f.wallet->locks, std::set<COutPoint>{coin});
+        QVERIFY(!told);
+        QCOMPARE(f.changes, 0);
     }
 
     void requestsDuringAReadShareTheNextOne()

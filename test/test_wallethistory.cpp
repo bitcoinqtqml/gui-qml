@@ -505,6 +505,84 @@ private Q_SLOTS:
                                [](const auto& a, const auto& b) { return WalletHistory::Newer(*a, *b); }));
     }
 
+    // A block can touch every transaction that is not confirmed. Reading them
+    // must not hold up the rest of the wallet, or a new payment.
+    void aLongRoundLeavesRoomForOtherWork()
+    {
+        Fixture f;
+        std::vector<interfaces::WalletTx> pending;
+        for (int i = 0; i < 2200; ++i) {
+            pending.push_back(Payment(1, 1000, i));
+            f.put(pending.back(), Place::Unconfirmed, 0, true);
+        }
+        f.open();
+        f.forget();
+        const auto turn = [&] {
+            QVERIFY(f.pool.step());
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        };
+
+        for (const auto& tx : pending) f.put(tx, Place::Conflicted, 101); // unannounced
+        f.wallet->tip = 101;
+        f.history->refresh();
+        int read_before{-1};
+        QVERIFY(f.session->post([&](interfaces::Wallet&) { read_before = f.wallet->full_reads; }));
+        turn();
+        turn();
+        QCOMPARE(read_before, 500);
+        QCOMPARE(f.history->tip(), 101);
+        QVERIFY(f.history->settled()); // nothing announced is waiting
+
+        const auto payment = Payment(2, 2000, 5000);
+        f.put(payment, Place::Unconfirmed, 0, true);
+        f.history->transactionChanged(Id(payment));
+        f.history->refresh(); // does not start over
+        turn();
+        turn();
+        QVERIFY(f.history->find(Id(payment)));
+        QVERIFY(f.history->settled());
+        QCOMPARE(f.wallet->full_reads, 1500);
+
+        // A failure keeps what is left for the next refresh.
+        f.wallet->fail = true;
+        f.settle();
+        QVERIFY(!f.history->failed());
+        f.wallet->fail = false;
+        f.refresh();
+        QCOMPARE(f.wallet->read.size(), size_t{2201});
+        for (const auto& tx : pending) QCOMPARE(f.record(tx).place, Place::Conflicted);
+        CompareWithFreshRead(f);
+
+        f.forget();
+        f.refresh();
+        QCOMPARE(f.wallet->full_reads, 1); // the payment
+    }
+
+    void manyReplacedPaymentsAreReadInParts()
+    {
+        Fixture f;
+        std::vector<interfaces::WalletTx> originals;
+        for (uint32_t i = 1; i <= 700; ++i) {
+            originals.push_back(Payment(1, 1000, i, false, i));
+            f.put(originals.back(), Place::Unconfirmed, 0, true);
+        }
+        f.open();
+        f.forget();
+        int most{0}, before{0};
+        connect(f.history.get(), &WalletHistory::changed, this, [&] { most = std::max(most, f.wallet->full_reads - std::exchange(before, f.wallet->full_reads)); });
+        for (uint32_t i = 1; i <= 700; ++i) {
+            const auto replacement = Payment(2, 900, 1000 + i, false, i);
+            f.put(originals[i - 1], Place::Unconfirmed, 0, false);
+            f.put(replacement, Place::Unconfirmed, 0, true);
+            f.history->transactionChanged(Id(replacement));
+        }
+        f.settle();
+        QVERIFY(most <= 500);
+        QCOMPARE(f.history->received(Address(1)), CAmount{0});
+        QCOMPARE(f.history->received(Address(2)), CAmount{700 * 900});
+        CompareWithFreshRead(f);
+    }
+
     void aReloadReportsOnlyWhatChanged()
     {
         Fixture f;
