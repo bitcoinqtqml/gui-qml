@@ -340,6 +340,7 @@ private:
     void refreshSecurityState();
     //! The Send form as it is now.
     PaymentDraft currentDraft() const;
+    void invalidateReviewedDraft();
     void applyPreparedPayment(const WalletPayment::PreparedPayment& prepared);
     //! The payment under review was sent. Its form must not offer it again.
     void clearSentDraft(const PaymentDraft& sent);

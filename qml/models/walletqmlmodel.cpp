@@ -520,6 +520,15 @@ WalletQmlModel::WalletQmlModel(std::shared_ptr<WalletSession> session, WalletPre
         if (m_payment) m_payment->clearSavedPsbtDraft();
         resetDraftFeeOverrides();
     });
+    connect(m_send_recipients, &QAbstractItemModel::dataChanged, this, [this] { invalidateReviewedDraft(); });
+    connect(m_send_recipients, &QAbstractItemModel::rowsInserted, this, [this] { invalidateReviewedDraft(); });
+    connect(m_send_recipients, &QAbstractItemModel::rowsRemoved, this, [this] { invalidateReviewedDraft(); });
+    connect(m_send_recipients, &QAbstractItemModel::modelReset, this, [this] { invalidateReviewedDraft(); });
+    connect(m_send_recipients, &SendRecipientsListModel::listCleared, this, [this] { invalidateReviewedDraft(); });
+    connect(this, &WalletQmlModel::maximumRecipientChanged, this, [this] { invalidateReviewedDraft(); });
+    connect(this, &WalletQmlModel::feeTargetBlocksChanged, this, [this] { invalidateReviewedDraft(); });
+    connect(this, &WalletQmlModel::customFeeEnabledChanged, this, [this] { invalidateReviewedDraft(); });
+    connect(this, &WalletQmlModel::customFeeRateChanged, this, [this] { invalidateReviewedDraft(); });
     initializeFeeEstimator();
     if (m_session) {
         refreshSecurityState();
@@ -541,10 +550,15 @@ WalletQmlModel::~WalletQmlModel()
         m_fee_estimation_timer->stop();
     }
     delete m_payment;
+    m_payment = nullptr;
     delete m_transaction_activity_model;
+    m_transaction_activity_model = nullptr;
     delete m_address_list_model;
+    m_address_list_model = nullptr;
     delete m_coins_list_model;
+    m_coins_list_model = nullptr;
     delete m_send_recipients;
+    m_send_recipients = nullptr;
     delete m_sign_verify_message_model;
     delete m_receive_address_model;
     delete m_current_payment_request;
@@ -2066,6 +2080,12 @@ bool WalletQmlModel::prepareTransactionWithPassphrase(const QString& passphrase)
         std::optional<SecureString>{QmlUtil::SecureStringFromQString(passphrase)});
 }
 
+void WalletQmlModel::invalidateReviewedDraft()
+{
+    if (m_stopping || m_updating_maximum || !m_payment || !m_send_recipients) return;
+    m_payment->invalidateSendDraftIfChanged(currentDraft());
+}
+
 void WalletQmlModel::applyPreparedPayment(const WalletPayment::PreparedPayment& prepared)
 {
     if (!m_payment) return;
@@ -2087,6 +2107,7 @@ void WalletQmlModel::clearSentDraft(const PaymentDraft& sent)
     // The user may have started another payment since.
     if (currentDraft() != sent) return;
     m_send_recipients->clear();
+    clearSelectedCoins();
 }
 
 bool WalletQmlModel::hasSendDraft() const
@@ -2332,6 +2353,7 @@ void WalletQmlModel::selectCoin(const COutPoint& output)
     m_coin_control.Select(output);
     updateManualInputs(true);
     if (!was_selected) {
+        invalidateReviewedDraft();
         Q_EMIT sendAmountExhaustsBalanceChanged();
     }
     scheduleFeeEstimates();
@@ -2342,6 +2364,7 @@ void WalletQmlModel::unselectCoin(const COutPoint& output)
     const bool was_selected{m_coin_control.IsSelected(output)};
     m_coin_control.UnSelect(output);
     if (was_selected) {
+        invalidateReviewedDraft();
         Q_EMIT sendAmountExhaustsBalanceChanged();
     }
     scheduleFeeEstimates();
@@ -2400,6 +2423,7 @@ void WalletQmlModel::setSelectedCoins(const std::vector<COutPoint>& outputs)
     for (const auto& output : outputs) m_coin_control.Select(output);
     if (!outputs.empty()) updateManualInputs(true);
     if (m_coins_list_model) m_coins_list_model->refreshSelection();
+    invalidateReviewedDraft();
     Q_EMIT sendAmountExhaustsBalanceChanged();
     scheduleFeeEstimates();
 }

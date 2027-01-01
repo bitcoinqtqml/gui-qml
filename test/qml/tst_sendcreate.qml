@@ -748,6 +748,28 @@ TestCase {
         tryCompare(testWalletModel.payment, "discardCurrentTransactionCalls", discardCallsBefore + 1)
     }
 
+    function test_closing_unsent_send_draft_review_discards_transaction() {
+        const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem)
+        verify(page !== null)
+        page.width = testCase.width
+        page.height = testCase.height
+        page.visible = true
+
+        const popup = findChild(page, "transactionReviewPopup")
+        verify(popup !== null)
+
+        const discardCallsBefore = testWalletModel.payment.discardCurrentTransactionCalls
+        popup.reviewWallet = testWalletModel
+        popup.importedReview = false
+        popup.sent = false
+        popup.open()
+        tryCompare(popup, "opened", true)
+
+        popup.close()
+        tryCompare(popup, "opened", false)
+        tryCompare(testWalletModel.payment, "discardCurrentTransactionCalls", discardCallsBefore + 1)
+    }
+
     function test_successful_psbt_broadcast_pushes_send_complete() {
         const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem)
         verify(page !== null)
@@ -915,6 +937,7 @@ TestCase {
         page.width = testCase.width
         page.height = testCase.height
         page.visible = true
+        verify(testWalletModel.prepareTransaction())
         page.openTransactionReview()
         const popup = findChild(page, "transactionReviewPopup")
         const reviewStack = findChild(popup, "sendTransactionReviewStack")
@@ -3410,5 +3433,46 @@ TestCase {
             return textPos.x >= Theme.space.ml - 1 && textPos.y >= Theme.space.ml - 1
         })
         scriptPopup.close()
+    }
+
+    function test_invalidating_reviewed_draft_closes_open_review_popup_with_message() {
+        const page = createTemporaryObject(sendComponent, this)
+        verify(page !== null)
+        const popup = findChild(page, "transactionReviewPopup")
+        verify(popup !== null)
+
+        // Unsent Send draft review closes with the invalidation message.
+        verify(testWalletModel.prepareTransaction())
+        page.openTransactionReview()
+        tryCompare(popup, "opened", true)
+        testWalletModel.payment.invalidateReviewedDraftForTest("The payment was changed. Review it again.")
+        tryCompare(popup, "opened", false)
+        compare(page.prepareTransactionErrorText, "The payment was changed. Review it again.")
+
+        // Imported PSBT review is unaffected by Send draft invalidation.
+        page.clearPrepareTransactionError()
+        testWalletModel.payment.currentTransactionIsImportedPsbt = true
+        testWalletModel.payment.currentTransactionCanSend = true
+        page.openTransactionReview()
+        tryCompare(popup, "opened", true)
+        testWalletModel.payment.invalidateReviewedDraftForTest("The payment was changed. Review it again.")
+        wait(0)
+        compare(popup.opened, true)
+        compare(page.prepareTransactionErrorText, "")
+        popup.close()
+        tryCompare(popup, "opened", false)
+
+        // Already-sent review popup is unaffected.
+        testWalletModel.payment.currentTransactionIsImportedPsbt = false
+        verify(testWalletModel.prepareTransaction())
+        page.openTransactionReview()
+        tryCompare(popup, "opened", true)
+        popup.sent = true
+        testWalletModel.payment.invalidateReviewedDraftForTest("The payment was changed. Review it again.")
+        wait(0)
+        compare(popup.opened, true)
+        compare(page.prepareTransactionErrorText, "")
+        popup.close()
+        tryCompare(popup, "opened", false)
     }
 }

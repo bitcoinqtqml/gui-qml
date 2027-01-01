@@ -1552,10 +1552,10 @@ void TransactionActivityModelTests::savesBatchRecipientNotesWhenSending()
         QTRY_COMPARE(approved.count(), 1);
     }
     // The committed notes belong to the reviewed transaction, not a new draft.
-    recipients->clear();
     {
         QSignalSpy send_spy(f.wallet->payment(), &WalletPayment::sendTransactionFinished);
         QVERIFY(f.wallet->payment()->sendTransaction());
+        recipients->clear();
         QTRY_COMPARE(send_spy.count(), 1);
         QVERIFY(send_spy.last().at(0).toBool());
     }

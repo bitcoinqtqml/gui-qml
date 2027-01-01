@@ -130,6 +130,7 @@ public:
     bool prepare(const Request& request, std::optional<SecureString> passphrase = std::nullopt);
     void acceptPreparedPayment(const PreparedPayment& prepared);
     void rejectStalePreparedPayment();
+    void invalidateSendDraftIfChanged(const PaymentDraft& current_draft);
 
     WalletQmlModelTransaction* currentTransaction() const { return m_current_transaction; }
     QVariantMap currentTransactionFlow() const;
@@ -179,6 +180,8 @@ Q_SIGNALS:
     void editDraftReady(const PaymentDraft& draft);
     //! Emitted on the GUI thread when an Edit request completes or fails.
     void editPsbtFinished(bool success, const QString& error);
+    //! Emitted on the GUI thread when editing the Send draft discards the reviewed transaction.
+    void reviewedDraftInvalidated(const QString& message);
     //! Emitted when a wallet unlock/relock operation may have changed lock state.
     void securityStateChanged();
 
@@ -194,6 +197,7 @@ private:
     void setExternalSignerApprovalState(ExternalSignerApprovalState state, const QString& error = {});
     void resetExternalSignerApprovalState();
     bool sendTransactionInternal(std::optional<SecureString> passphrase = std::nullopt);
+    void finishUncommittedSendFailure(bool submitted_send_draft, const QString& error, bool needs_unlock, bool refresh_security);
     void clearTransactionStatus();
     void setTransactionStatus(const QString& error, bool needs_unlock = false);
 

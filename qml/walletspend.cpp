@@ -137,7 +137,11 @@ util::Result<wallet::CreatedTransactionResult> CreateSendAllTransaction(
     CAmount total{0};
     for (const auto& input : inputs) {
         const auto* source = wallet->GetWalletTx(input.hash);
-        if (!source || input.n >= source->GetTx()->vout.size() || wallet->IsSpent(input)
+        if (!source || input.n >= source->GetTx()->vout.size()
+            || source->isAbandoned()
+            || wallet->IsSpent(input)
+            || wallet->GetTxDepthInMainChain(*source) < 0
+            || wallet->GetTxBlocksToMaturity(*source) > 0
             || !wallet->IsMine(source->GetTx()->vout[input.n])) {
             return util::Error{Untranslated("A selected input is no longer available.")};
         }
