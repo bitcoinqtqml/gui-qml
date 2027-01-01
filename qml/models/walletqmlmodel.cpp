@@ -528,6 +528,7 @@ WalletQmlModel::WalletQmlModel(std::shared_ptr<WalletSession> session, WalletPre
     connect(this, &WalletQmlModel::customFeeEnabledChanged, this, [this] { invalidateReviewedDraft(); });
     connect(this, &WalletQmlModel::customFeeRateChanged, this, [this] { invalidateReviewedDraft(); });
     initializeFeeEstimator();
+    watchNodeForNewBlocks();
     if (m_session) {
         refreshSecurityState();
         subscribeToWalletSignals();
@@ -592,20 +593,21 @@ WalletDescriptorsModel* WalletQmlModel::descriptors()
     return m_descriptors_model;
 }
 
+void WalletQmlModel::watchNodeForNewBlocks()
+{
+    QObject::disconnect(m_node_notifications_connection);
+    if (!m_node_session) return;
+    m_node_notifications_connection = connect(
+        m_node_session, &NodeSession::notificationsReceived, this,
+        [this](const NodeSession::NotificationBatch& batch) {
+            if (batch.block) onNewBlockForFeeEstimates();
+        });
+}
+
 void WalletQmlModel::setNodeSession(NodeSession* node_session)
 {
-    if (m_node_notifications_connection) {
-        QObject::disconnect(m_node_notifications_connection);
-        m_node_notifications_connection = {};
-    }
     m_node_session = node_session;
-    if (m_node_session) {
-        m_node_notifications_connection = connect(
-            m_node_session, &NodeSession::notificationsReceived, this,
-            [this](const NodeSession::NotificationBatch& batch) {
-                if (batch.block) onNewBlockForFeeEstimates();
-            });
-    }
+    watchNodeForNewBlocks();
     if (m_node_session && m_session) {
         const QPointer<WalletQmlModel> guard{this};
         // Best-effort dust-relay-fee refresh; keeps initial session value if closing.
