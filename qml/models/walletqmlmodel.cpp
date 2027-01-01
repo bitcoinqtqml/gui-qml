@@ -1745,12 +1745,16 @@ void WalletQmlModel::applySavedRequestNotes(const std::vector<QmlRecentRequestEn
     for (const auto& entry : updated_entries) {
         const QString request_id = QString::number(entry.id);
         const QString label = QString::fromStdString(entry.recipient.noteSelf);
+        const auto shown = m_receive_requests->entryById(request_id);
         m_receive_requests->prependOrReplace(entry);
         if (m_detail_payment_request && m_detail_payment_request->id() == request_id) {
             m_detail_payment_request->setNoteSelf(label);
         }
+        // An open edit keeps the note the user typed. A note that wasn't edited
+        // follows, or saving the edit would bring the old one back.
         if (m_current_payment_request && m_current_payment_request->id() == request_id &&
-            !m_current_payment_request->isEditing()) {
+            (!m_current_payment_request->isEditing() ||
+             (shown && m_current_payment_request->noteSelf().toStdString() == shown->recipient.noteSelf))) {
             m_current_payment_request->setNoteSelf(label);
         }
     }

@@ -1146,6 +1146,8 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void editedAddressBookLabelSyncsRequestNote();
     void requestEditSurvivesNoteSave_data();
     void requestEditSurvivesNoteSave();
+    void openRequestEditFollowsNoteSave_data();
+    void openRequestEditFollowsNoteSave();
     void secondRequestEditKeepsTheFirst();
     void deletedRequestStaysDeletedAfterNoteSave();
     void deletedRequestStaysDeletedAfterPayment();
@@ -4345,6 +4347,45 @@ void WalletQmlModelTests::requestEditSurvivesNoteSave()
         QCOMPARE(QString::fromStdString(entry.recipient.label), QStringLiteral("Changed"));
         QCOMPARE(QString::fromStdString(entry.recipient.noteSelf), saved_note);
     }
+}
+
+void WalletQmlModelTests::openRequestEditFollowsNoteSave_data()
+{
+    requestEditSurvivesNoteSave_data();
+}
+
+// The note of the address is saved while the request is open for editing.
+void WalletQmlModelTests::openRequestEditFollowsNoteSave()
+{
+    QFETCH(QString, edited_note);
+    QFETCH(QString, saved_note);
+    auto [wallet, model] = MakePasswordWalletModel();
+    QVERIFY(model);
+    wallet->get_address_result = true;
+    PaymentRequest* request = model->currentPaymentRequest();
+    request->amount()->setSatoshi(10000);
+    request->setNoteSelf(QStringLiteral("Old note"));
+    QVERIFY(CommitPaymentRequestAndWait(*model));
+    const QString id = request->id();
+
+    request->edit();
+    request->setNoteSelf(edited_note);
+    QVERIFY(model->addressListModel()->setAddressLabel(request->address(), QStringLiteral("Address note")));
+    QTRY_COMPARE(QString::fromStdString(model->receiveRequests()->entryById(id)->recipient.noteSelf), QStringLiteral("Address note"));
+    QCOMPARE(request->noteSelf(), saved_note);
+    request->amount()->setSatoshi(20000);
+    QVERIFY(CommitPaymentRequestAndWait(*model));
+    QVERIFY(DrainWalletStrand(*model));
+
+    const auto stored = ReceiveRequestHistoryModel::DeserializeEntries(wallet->getAddressReceiveRequests());
+    QCOMPARE(stored.size(), size_t{1});
+    const auto listed = model->receiveRequests()->entryById(id);
+    QVERIFY(listed);
+    for (const auto& entry : {stored.front(), *listed}) {
+        QCOMPARE(entry.recipient.amount, CAmount{20000});
+        QCOMPARE(QString::fromStdString(entry.recipient.noteSelf), saved_note);
+    }
+    QCOMPARE(QString::fromStdString(wallet->last_set_address_book_label), saved_note);
 }
 
 // The second edit starts from what was shown before the first one was saved.
