@@ -27,7 +27,6 @@
 
 class NodeSession;
 class PartiallySignedTransaction;
-class PsbtQmlModel;
 class WalletSession;
 
 /** The payment a wallet has under review, and the one operation that runs on it.
@@ -86,7 +85,8 @@ private:
     Q_PROPERTY(bool currentTransactionCanBroadcast READ currentTransactionCanBroadcast NOTIFY currentTransactionChanged)
     Q_PROPERTY(bool currentTransactionCanEdit READ currentTransactionCanEdit NOTIFY currentTransactionChanged)
     Q_PROPERTY(QString currentTransactionReviewMessage READ currentTransactionReviewMessage NOTIFY currentTransactionChanged)
-    Q_PROPERTY(PsbtQmlModel* importedPsbt READ importedPsbt CONSTANT)
+    Q_PROPERTY(QString importedPsbtError READ importedPsbtError NOTIFY importedPsbtStatusChanged)
+    Q_PROPERTY(QString importedPsbtMatchedTxid READ importedPsbtMatchedTxid NOTIFY importedPsbtStatusChanged)
 
 public:
     //! The Send form, ready for the wallet. Or why it isn't.
@@ -146,7 +146,9 @@ public:
     Q_INVOKABLE bool importPsbtFromFile(const QString& path);
     Q_INVOKABLE bool saveCurrentTransactionAsPsbt(const QString& path);
     Q_INVOKABLE void discardCurrentTransaction();
-    PsbtQmlModel* importedPsbt() const { return m_imported_psbt_model; }
+    Q_INVOKABLE void clearImportedPsbtStatus();
+    QString importedPsbtError() const { return m_imported_psbt_error; }
+    QString importedPsbtMatchedTxid() const { return m_imported_psbt_matched_txid; }
     QString transactionError() const { return m_transaction_error; }
     bool transactionNeedsUnlock() const { return m_transaction_needs_unlock; }
     bool currentTransactionCanSend() const { return m_current_transaction && m_current_transaction_can_send; }
@@ -165,6 +167,7 @@ Q_SIGNALS:
     void broadcastTransactionFinished(bool success, const QString& txid, const QString& error);
     void psbtImportFinished(WalletPayment::PsbtImportResult result);
     void psbtSaveFinished(const QString& error);
+    void importedPsbtStatusChanged();
     void transactionErrorChanged();
     void transactionNeedsUnlockChanged();
     void externalSignerApprovalChanged();
@@ -196,6 +199,8 @@ private:
     bool sendTransactionInternal(std::optional<SecureString> passphrase = std::nullopt);
     void clearTransactionStatus();
     void setTransactionStatus(const QString& error, bool needs_unlock = false);
+    void setImportedPsbtError(const QString& error);
+    void setImportedPsbtMatchedTxid(const QString& txid);
 
     const std::shared_ptr<WalletSession> m_session;
     NodeSession* m_node_session;
@@ -218,7 +223,8 @@ private:
     QString m_current_transaction_review_message;
     QString m_transaction_error;
     bool m_transaction_needs_unlock{false};
-    PsbtQmlModel* m_imported_psbt_model;
+    QString m_imported_psbt_error;
+    QString m_imported_psbt_matched_txid;
     //! The Send draft that produced the currently reviewed ordinary payment.
     std::optional<PaymentDraft> m_reviewed_draft;
     //! Live originating draft saved as one or more PSBTs, keyed by its

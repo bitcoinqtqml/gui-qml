@@ -423,11 +423,11 @@ PageStack {
             } else if (result === WalletPayment.WalletCannotSign) {
                 root.openTransactionReview()
             } else if (result === WalletPayment.TransactionAlreadyKnown) {
-                knownPsbtTxPopup.txid = root.wallet.payment.importedPsbt.matchedTxid
+                knownPsbtTxPopup.txid = root.wallet.payment.importedPsbtMatchedTxid
                 knownPsbtTxPopup.open()
             } else if (result === WalletPayment.PsbtUnsupported) {
-                unsupportedPsbtPopup.message = root.wallet.payment.importedPsbt.error.length > 0
-                    ? root.wallet.payment.importedPsbt.error
+                unsupportedPsbtPopup.message = root.wallet.payment.importedPsbtError.length > 0
+                    ? root.wallet.payment.importedPsbtError
                     : qsTr("This PSBT is not supported yet.")
                 unsupportedPsbtPopup.open()
             }
@@ -622,7 +622,7 @@ PageStack {
             messageObjectName: "unsupportedPsbtPopupMessage"
 
             onClosed: {
-                if (root.wallet) root.wallet.payment.importedPsbt.clear()
+                if (root.wallet) root.wallet.payment.clearImportedPsbtStatus()
             }
 
             AlertAction {
@@ -642,7 +642,7 @@ PageStack {
             property string txid: ""
 
             onClosed: {
-                if (root.wallet) root.wallet.payment.importedPsbt.clear()
+                if (root.wallet) root.wallet.payment.clearImportedPsbtStatus()
             }
 
             AlertAction {

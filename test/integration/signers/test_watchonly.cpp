@@ -4,7 +4,7 @@
 
 #include <test/integration/runner/test_cases.h>
 #include <test/integration/fixture/test_wallet.h>
-#include <qml/models/psbtqmlmodel.h>
+#include <qml/psbtutil.h>
 
 #include <base58.h>
 #include <util/fs.h>
@@ -208,7 +208,7 @@ private Q_SLOTS:
         QVERIFY(!wallet->payment()->broadcastCurrentTransaction());
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
         PartiallySignedTransaction psbt{CMutableTransaction{}, /*version=*/2};
-        QCOMPARE(PsbtQmlModel::LoadPsbtFromFile(path, psbt), QString{});
+        QCOMPARE(psbt::LoadPsbtFromFile(path, psbt), QString{});
         QVERIFY(!psbt.inputs.empty());
         for (const auto& input : psbt.inputs) QVERIFY(input.partial_sigs.empty());
     }
