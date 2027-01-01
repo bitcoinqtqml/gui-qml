@@ -425,6 +425,17 @@ TestCase {
             const page = createDetail()
             page.detailsExpanded = true
             verify(waitForRendering(page))
+            const summaryAmount = findChild(page, "transactionSummaryAmount")
+            verify(summaryAmount !== null)
+            compare(summaryAmount.shownText, summaryAmount.maskText)
+            compare(summaryAmount.Accessible.name, "Hidden amount")
+            const flowInput = findChild(page, "transactionFlowInput_0")
+            verify(flowInput !== null)
+            verify(flowInput.Accessible.name.includes("Hidden amount"))
+            const flowAmount = findChild(flowInput, flowInput.compact ? "transactionFlowAmountCompact" : "transactionFlowAmountWide")
+            verify(flowAmount !== null)
+            compare(flowAmount.shownText, flowAmount.maskText)
+            compare(flowAmount.Accessible.name, "Hidden amount")
             const fee = findChild(page, "transactionFeeRowValue")
             compare(fee.shownText, fee.maskText)
             compare(fee.Accessible.name, "Hidden amount")
@@ -436,6 +447,11 @@ TestCase {
                 compare(value.Accessible.name, "Hidden amount", key)
             }
             optionsModel.hideAmounts = false
+            compare(summaryAmount.shownText, summaryAmount.text)
+            compare(summaryAmount.Accessible.name, summaryAmount.text)
+            verify(!flowInput.Accessible.name.includes("Hidden amount"))
+            compare(flowAmount.shownText, flowAmount.text)
+            compare(flowAmount.Accessible.name, flowAmount.text)
             compare(fee.shownText, "800 sats")
             for (const key in revealing) {
                 const value = findChild(page, "transaction" + key + "RowValue")

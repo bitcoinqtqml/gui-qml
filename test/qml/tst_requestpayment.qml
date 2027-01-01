@@ -28,9 +28,11 @@ TestCase {
         id: paymentFieldComponent
 
         PaymentRequestField {
+            property bool optInHide: false
             width: 480
             label: "Requested amount"
             fieldObjectName: "resizingPaymentInput"
+            amountHidden: optInHide && optionsModel.hideAmounts
             unitControl: AmountUnitButton {
                 unit: BitcoinAmount.BTC
             }
@@ -45,7 +47,7 @@ TestCase {
         optionsModel.hideAmounts = true
         try {
             const field = createTemporaryObject(paymentFieldComponent, this, {
-                hidesAmount: true, value: data.value, placeholderText: "0"
+                optInHide: true, value: data.value, placeholderText: "0"
             })
             verify(waitForRendering(field))
             compare(field.field.placeholderText, "")
@@ -1775,6 +1777,29 @@ TestCase {
             optionsModel.hideAmounts = false
             compare(savedAmount.echoMode, TextInput.Normal)
             compare(savedMask.visible, false)
+            page.requestModal.close()
+        } finally {
+            optionsModel.hideAmounts = false
+        }
+    }
+
+    function test_hide_amounts_conceals_saved_amount_but_keeps_unpaid_qr_scannable() {
+        const page = createPage()
+        try {
+            optionsModel.hideAmounts = true
+            const saved = createRequest(page)
+            const savedAmount = findChild(saved, "requestPaymentAmountInput")
+            const savedMask = findChild(saved, "requestPaymentAmountInputMask")
+            const qrImage = findChild(saved, "requestPaymentQRImage")
+            verify(savedAmount !== null)
+            verify(savedMask !== null)
+            verify(qrImage !== null)
+            compare(savedAmount.echoMode, TextInput.NoEcho)
+            compare(savedMask.visible, true)
+            // Unpaid request QR stays scannable while Hide amounts conceals displayed text.
+            compare(qrImage.visible, true)
+            verify(qrImage.code.length > 0)
+            compare(qrImage.code, saved.request.qrPayload)
             page.requestModal.close()
         } finally {
             optionsModel.hideAmounts = false

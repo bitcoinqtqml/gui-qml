@@ -48,6 +48,7 @@ SettingsPage {
         }
 
         SwitchRow {
+            objectName: "natpmpSettingRow"
             Layout.fillWidth: true
             title: qsTr("Map port using NAT-PMP")
             dividerColor: Theme.color.surfaceDivider
@@ -59,6 +60,7 @@ SettingsPage {
         }
 
         SwitchRow {
+            objectName: "serverSettingRow"
             Layout.fillWidth: true
             title: qsTr("Enable RPC server")
             supportingText: root.serverSetting.infoText

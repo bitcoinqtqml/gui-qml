@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
-import org.bitcoincore.qt 1.0
 import "AmountDisplayLayout.js" as AmountLayout
 
 BitcoinAmountDisplayLabelBase {
@@ -19,7 +18,7 @@ BitcoinAmountDisplayLabelBase {
         for (let i = 0; i < 10; ++i) result += i.toLocaleString(numberLocale, "f", 0)
         return result
     }
-    property int displayUnit: ApplicationModels.optionsModel.displayUnit
+    property int displayUnit: 0
     // A layout can temporarily give an intrinsic-width label its old width
     // while a sibling changes. Parents with a known allocation can provide it.
     property real animationAvailableWidth: -1

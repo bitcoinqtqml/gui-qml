@@ -614,6 +614,10 @@ TestCase {
                 optionsModel.hideAmounts = hidden
                 for (const entry of fixture) {
                     const item = findRow(page, entry.txid)
+                    const rowAmount = findChild(item, data.width < 560 ? "activityRowCompactAmount" : "activityRowAmount")
+                    verify(rowAmount !== null)
+                    compare(rowAmount.shownText, hidden ? rowAmount.maskText : entry.amount)
+                    compare(rowAmount.Accessible.name, hidden ? "Hidden amount" : entry.amount)
                     const parent = testAccessibility.info(findChild(item, "activityRowOpenButton"))
                     verify(parent.description.includes(hidden ? "Hidden amount" : entry.amount))
                     if (hidden) verify(!parent.description.includes(entry.amount))
@@ -2374,5 +2378,50 @@ TestCase {
         verify(list.flicking || !list.atYBeginning)
         tryCompare(list, "moving", false)
         verify(!list.atYBeginning)
+    }
+
+    Component {
+        id: defaultHiddenActivityRowComponent
+        ActivityRow {
+            width: 700
+            activityId: "tx-default-hidden"
+            txid: "tx-default-hidden"
+            requestId: ""
+            label: "Savings"
+            address: "bcrt1qexampleaddress012345678901234567890"
+            amount: "0.5 BTC"
+            netAmountSat: -50000000
+            dateTimeLabel: "Nov 22"
+            activityType: 0
+            status: 0
+            depth: 1
+            blocksToMaturity: 0
+            statusKnown: true
+            isInactive: false
+            isPendingRequest: false
+            replacedByTxid: ""
+            hasPaymentRequest: false
+            actions: []
+        }
+    }
+
+    function test_activityRow_hides_amounts_when_preference_omitted() {
+        const original = optionsModel.hideAmounts
+        try {
+            optionsModel.hideAmounts = false
+            const row = createTemporaryObject(defaultHiddenActivityRowComponent, testCase)
+            verify(row !== null)
+            compare(row.amountHidden, true)
+            const amountLabel = findChild(row, "activityRowAmount")
+            verify(amountLabel !== null)
+            compare(amountLabel.shownText, amountLabel.maskText)
+            compare(amountLabel.Accessible.name, "Hidden amount")
+            const openButton = findChild(row, "activityRowOpenButton")
+            verify(openButton !== null)
+            verify(openButton.Accessible.description.includes("Hidden amount"))
+            verify(!openButton.Accessible.description.includes("0.5 BTC"))
+        } finally {
+            optionsModel.hideAmounts = original
+        }
     }
 }

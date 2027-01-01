@@ -112,6 +112,7 @@ SettingsPage {
         description: qsTr("Route peer connections through a SOCKS5 proxy. IPv4, IPv6, and Tor connections are supported.")
 
         SwitchRow {
+            objectName: "proxyEnableRow"
             Layout.fillWidth: true
             dividerColor: Theme.color.surfaceDivider
             title: qsTr("Enable")
@@ -154,6 +155,7 @@ SettingsPage {
         description: qsTr("Route Tor connections through a dedicated SOCKS5 proxy.")
 
         SwitchRow {
+            objectName: "torEnableRow"
             Layout.fillWidth: true
             dividerColor: Theme.color.surfaceDivider
             title: qsTr("Enable")

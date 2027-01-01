@@ -3,7 +3,6 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 import QtQuick 2.15
-import org.bitcoincore.qt 1.0
 
 Item {
     id: root
@@ -14,11 +13,9 @@ Item {
     // text remains available for models that already expose a formatted amount.
     property string text: !amount.length || !unit.length ? amount
         : unitPrefix ? unit + " " + amount : amount + " " + unit
-    // Shows a fixed mask instead while the Hide amounts setting is on. Off by
-    // default: amounts people must check, as on Send, stay visible.
-    property bool hidesAmount: false
-    readonly property bool amountHidden: hidesAmount && typeof optionsModel !== "undefined" && ApplicationModels.optionsModel
-        && ApplicationModels.optionsModel.hideAmounts === true
+    // Shows a fixed mask instead of the amount. Off by default: amounts people
+    // must check, as on Send, stay visible unless a caller opts in.
+    property bool amountHidden: false
     readonly property string maskText: "∗∗∗∗∗∗∗∗∗∗"
     readonly property string shownText: amountHidden ? maskText : text
     property string displayText: shownText

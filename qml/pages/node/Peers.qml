@@ -474,7 +474,7 @@ Page {
                             Rectangle {
                                 Layout.alignment: Qt.AlignTop
                                 Layout.preferredWidth: Math.max(42, idText.implicitWidth + 16)
-                                Layout.preferredHeight: 32
+                                Layout.preferredHeight: Math.max(32, idText.implicitHeight + Theme.space.m)
                                 radius: 8
                                 color: Theme.color.surface2
                                 CoreText {

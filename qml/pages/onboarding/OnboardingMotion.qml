@@ -381,6 +381,7 @@ Item {
         sourceSize.width: 224
         sourceSize.height: 224
         fillMode: Image.PreserveAspectFit
+        Accessible.ignored: true
         opacity: root.logoOpacity
     }
 
@@ -468,6 +469,7 @@ Item {
         sourceSize.width: 400
         sourceSize.height: 400
         fillMode: Image.PreserveAspectFit
+        Accessible.ignored: true
         opacity: root.clockDetailsOpacity
     }
 

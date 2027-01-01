@@ -92,6 +92,7 @@ class OptionsQmlModel : public QObject
     Q_PROPERTY(QString moneyFontChoice READ moneyFontChoice WRITE setMoneyFontChoice NOTIFY moneyFontChoiceChanged)
     Q_PROPERTY(QFont moneyFont READ moneyFont NOTIFY moneyFontChanged)
     Q_PROPERTY(bool hideAmounts READ hideAmounts WRITE setHideAmounts NOTIFY hideAmountsChanged)
+    Q_PROPERTY(bool amountsHidden READ amountsHidden NOTIFY amountsHiddenChanged)
 
 public:
     explicit OptionsQmlModel(NodeSession& session, PreferencesStore& preferences, ArgsManager& args = gArgs);
@@ -192,6 +193,7 @@ public:
     QFont moneyFont() const;
     bool hideAmounts() const { return m_display.hide_amounts; }
     void setHideAmounts(bool hide);
+    bool amountsHidden() const { return !m_ready || m_display.hide_amounts; }
 
 public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void setCustomDataDirString(const QString &new_custom_datadir_string) {
@@ -239,6 +241,7 @@ Q_SIGNALS:
     void moneyFontChoiceChanged();
     void moneyFontChanged();
     void hideAmountsChanged();
+    void amountsHiddenChanged();
 
 private:
     enum class Section { Connection = 1, Storage = 2, Developer = 4, Mempool = 8, Proxy = 16, Wallet = 32 };
@@ -259,7 +262,7 @@ private:
     bool runCommand(RuntimeNodeSettings::Command command, std::function<void(bool)> on_finished = {},
                     std::optional<QString> language = std::nullopt);
     void finishCommand(const QString& error, std::exception_ptr failure);
-    void emitPreferenceChanges(const NetworkPreferences& previous);
+    void emitPreferenceChanges(const NetworkPreferences& previous, bool emit_amounts_hidden = true);
     void persistPreference(NetworkPreferences::Field field);
     void setPending(bool pending);
     void setError(const QString& error);

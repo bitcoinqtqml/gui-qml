@@ -46,7 +46,7 @@ AbstractButton {
             base.a)
     }
 
-    implicitHeight: large ? 46 : 34
+    implicitHeight: Math.max(large ? 46 : 34, contentItem.implicitHeight + topPadding + bottomPadding)
     implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
     horizontalPadding: large ? 20 : 13
     hoverEnabled: enabled && AppMode.isDesktop

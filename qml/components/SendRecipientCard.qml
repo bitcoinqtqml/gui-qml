@@ -70,6 +70,7 @@ Pane {
                     }
                     BitcoinAmountDisplayLabel {
                         visible: !recipientCard.expanded && !!recipientCard.recipientObject
+                        animateUnitChanges: false
                         amount: visible && recipientCard.recipientObject ? recipientCard.recipientObject.amount.localizedDisplay : ""
                         unit: visible && recipientCard.recipientObject ? recipientCard.recipientObject.amount.unitLabel : ""
                         textStyle: Theme.text.amountDescription

@@ -188,8 +188,6 @@ SettingsPage {
         id: helpFooter
         objectName: "rpcConsoleHelpFooter"
         Layout.fillWidth: true
-        Layout.leftMargin: 12
-        Layout.rightMargin: 12
         text: qsTr("Use ↑↓ arrows to navigate history. Type help for an overview of available commands. Type help-console for console syntax help.")
         color: Theme.color.neutral7
         textStyle: Theme.text.caption

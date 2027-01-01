@@ -12,6 +12,7 @@ Grid {
     required property var fields
     required property int wideColumns
     property bool lastRowDivider: false
+    property bool amountsHidden: false
     Layout.fillWidth: true
     columns: width >= SizeClass.wideWidthMin ? wideColumns : width >= 520 ? 2 : 1
     columnSpacing: Theme.space.l
@@ -46,7 +47,7 @@ Grid {
                     objectName: visible ? fieldRow.objectName + "Value" : ""
                     Layout.fillWidth: true
                     text: fieldRow.value
-                    hidesAmount: fieldRow.modelData.hidesAmount === true
+                    amountHidden: fieldsGrid.amountsHidden && fieldRow.modelData.amountValue === true
                     textStyle: fieldRow.modelData.mono ? Theme.text.monoDescription : Theme.text.amountDescription
                     horizontalAlignment: Text.AlignLeft
                     wrap: true

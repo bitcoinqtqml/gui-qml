@@ -101,15 +101,19 @@ OnboardingView {
             const summary = qsTr("Extended key. Imported as %1 receive and change addresses.").arg(types)
             return importInfo.warning ? summary + " " + importInfo.warning : summary
         }
-        let summary = importInfo.descriptorCount === 1
-            //: %1 is an address type, such as "Bech32 (SegWit)".
-            ? qsTr("1 descriptor: %1.").arg(types)
-            //: %1 is a number of descriptors, %2 lists address types, such as "Bech32 (SegWit), Bech32m (Taproot)".
-            : qsTr("%1 descriptors: %2.").arg(importInfo.descriptorCount).arg(types)
-        if (importInfo.createdTime >= 0) {
-            //: %1 is the date the oldest pasted descriptor was created.
-            summary += " " + qsTr("Created %1.").arg(new Date(importInfo.createdTime * 1000).toLocaleDateString(Qt.locale(), "d MMM yyyy"))
-        }
+        const dateText = importInfo.createdTime >= 0
+            ? LocaleFormat.latinDigits(new Date(importInfo.createdTime * 1000).toLocaleDateString(Qt.locale(), Locale.ShortFormat), Qt.locale())
+            : ""
+        const count = importInfo.descriptorCount
+        const summary = dateText.length > 0
+            //: %n is a number of descriptors, %1 lists address types, %2 is the date the oldest pasted descriptor was created.
+            ? (count === 1
+                ? qsTr("%n descriptor: %1. Created %2.", "", count).arg(types).arg(dateText)
+                : qsTr("%n descriptors: %1. Created %2.", "", count).arg(types).arg(dateText))
+            //: %n is a number of descriptors, %1 lists address types, such as "Bech32 (SegWit), Bech32m (Taproot)".
+            : (count === 1
+                ? qsTr("%n descriptor: %1.", "", count).arg(types)
+                : qsTr("%n descriptors: %1.", "", count).arg(types))
         return importInfo.warning ? summary + " " + importInfo.warning : summary
     }
 

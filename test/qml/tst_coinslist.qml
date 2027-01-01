@@ -8,6 +8,7 @@ import QtTest 1.2
 import org.bitcoincore.qt 1.0
 import "../../qml/components"
 import "../../qml/controls"
+import "../../qml/pages/wallet"
 
 TestCase {
     id: testCase
@@ -23,6 +24,16 @@ TestCase {
             wallet: testWalletModel
             width: 820
             height: 620
+        }
+    }
+
+    Component {
+        id: walletCoinsPageComponent
+
+        WalletCoins {
+            wallet: testWalletModel
+            width: 900
+            height: 700
         }
     }
 
@@ -321,5 +332,146 @@ TestCase {
         } finally {
             Theme.textScale = previousScale
         }
+    }
+
+    function test_wallet_coins_hide_amounts_toggles_visual_and_accessible() {
+        const originalHide = optionsModel.hideAmounts
+        try {
+            optionsModel.hideAmounts = false
+            const walletCoins = createCoinsList({ selectionMode: false })
+            const row = waitForRow(walletCoins, 0)
+            const trailingChildren = findChild(row, "coinTrailingRow").children
+            let amountLabel = null
+            for (let i = 0; i < trailingChildren.length; ++i) {
+                if (trailingChildren[i] && trailingChildren[i].maskText !== undefined) {
+                    amountLabel = trailingChildren[i]
+                    break
+                }
+            }
+            verify(amountLabel !== null)
+            const expectedRowText = amountLabel.text
+            const summary = findChild(walletCoins, "coinBrowserSummary")
+            verify(summary !== null)
+            const summaryLabels = []
+            for (let i = 0; i < summary.content.length; ++i) {
+                const item = summary.content[i]
+                if (item && item.amountValue && item.visible) summaryLabels.push(item)
+            }
+            verify(summaryLabels.length >= 2)
+
+            compare(amountLabel.shownText, expectedRowText)
+            compare(amountLabel.Accessible.name, expectedRowText)
+            verify(!row.Accessible.name.includes("Hidden amount"))
+
+            optionsModel.hideAmounts = true
+            compare(walletCoins.amountsHidden, true)
+            compare(amountLabel.shownText, amountLabel.maskText)
+            compare(amountLabel.Accessible.name, "Hidden amount")
+            verify(row.Accessible.name.includes("Hidden amount"))
+            const slider = findChild(walletCoins, "coinBrowserAmountRangeSlider")
+            verify(slider !== null)
+            compare(slider.valuesHidden, true)
+            compare(slider.first.handle.value, undefined)
+            for (const valueRow of summaryLabels) {
+                compare(valueRow.amountHidden, true)
+            }
+
+            optionsModel.hideAmounts = false
+            compare(walletCoins.amountsHidden, false)
+            compare(amountLabel.shownText, expectedRowText)
+            compare(amountLabel.Accessible.name, expectedRowText)
+            verify(!row.Accessible.name.includes("Hidden amount"))
+            compare(slider.valuesHidden, false)
+
+            // Selection mode (coin control when sending) keeps amounts visible.
+            const picker = createCoinsList({ selectionMode: true })
+            const pickerRow = waitForRow(picker, 0)
+            const pickerChildren = findChild(pickerRow, "coinTrailingRow").children
+            let pickerAmount = null
+            for (let i = 0; i < pickerChildren.length; ++i) {
+                if (pickerChildren[i] && pickerChildren[i].maskText !== undefined) {
+                    pickerAmount = pickerChildren[i]
+                    break
+                }
+            }
+            verify(pickerAmount !== null)
+            optionsModel.hideAmounts = true
+            compare(picker.amountsHidden, false)
+            compare(pickerAmount.shownText, pickerAmount.text)
+            verify(!pickerRow.Accessible.name.includes("Hidden amount"))
+        } finally {
+            optionsModel.hideAmounts = originalHide
+        }
+    }
+
+    function test_wallet_coins_hide_amounts_when_options_model_missing() {
+        const originalHide = optionsModel.hideAmounts
+        try {
+            optionsModel.hideAmounts = false
+            ApplicationModels.setPreInitForTest(true)
+            const walletCoins = createCoinsList({ selectionMode: false })
+            compare(walletCoins.hideAmounts, true)
+            compare(walletCoins.amountsHidden, true)
+            const row = waitForRow(walletCoins, 0)
+            const trailingChildren = findChild(row, "coinTrailingRow").children
+            let amountLabel = null
+            for (let i = 0; i < trailingChildren.length; ++i) {
+                if (trailingChildren[i] && trailingChildren[i].maskText !== undefined) {
+                    amountLabel = trailingChildren[i]
+                    break
+                }
+            }
+            verify(amountLabel !== null)
+            compare(amountLabel.shownText, amountLabel.maskText)
+            compare(amountLabel.Accessible.name, "Hidden amount")
+            verify(row.Accessible.name.includes("Hidden amount"))
+        } finally {
+            ApplicationModels.setPreInitForTest(false)
+            optionsModel.hideAmounts = originalHide
+        }
+    }
+
+    function test_wallet_coins_hide_amounts_until_settings_ready() {
+        const originalReady = optionsModel.settingsReady
+        const originalHide = optionsModel.hideAmounts
+        try {
+            optionsModel.hideAmounts = false
+            optionsModel.settingsReady = false
+            const walletCoins = createCoinsList({ selectionMode: false })
+            compare(walletCoins.hideAmounts, true)
+            compare(walletCoins.amountsHidden, true)
+            const row = waitForRow(walletCoins, 0)
+            const trailingChildren = findChild(row, "coinTrailingRow").children
+            let amountLabel = null
+            for (let i = 0; i < trailingChildren.length; ++i) {
+                if (trailingChildren[i] && trailingChildren[i].maskText !== undefined) {
+                    amountLabel = trailingChildren[i]
+                    break
+                }
+            }
+            verify(amountLabel !== null)
+            const expectedText = amountLabel.text
+            verify(expectedText.length > 0)
+            compare(amountLabel.shownText, amountLabel.maskText)
+            compare(amountLabel.Accessible.name, "Hidden amount")
+            verify(row.Accessible.name.includes("Hidden amount"))
+
+            optionsModel.settingsReady = true
+            compare(walletCoins.hideAmounts, false)
+            compare(walletCoins.amountsHidden, false)
+            compare(amountLabel.shownText, expectedText)
+            compare(amountLabel.Accessible.name, expectedText)
+            verify(!row.Accessible.name.includes("Hidden amount"))
+        } finally {
+            optionsModel.settingsReady = originalReady
+            optionsModel.hideAmounts = originalHide
+        }
+    }
+
+    function test_wallet_coins_page_opens_without_error() {
+        const page = createTemporaryObject(walletCoinsPageComponent, testCase.Window.window.contentItem)
+        verify(page !== null)
+        const row = waitForRow(page, 0)
+        verify(row !== null)
     }
 }

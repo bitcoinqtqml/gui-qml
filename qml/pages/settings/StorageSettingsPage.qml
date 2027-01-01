@@ -58,6 +58,7 @@ SettingsPage {
 
         TextFieldRow {
             id: pruneTargetRow
+            objectName: "pruneTargetRow"
             Layout.fillWidth: true
             title: qsTr("Block storage limit (GB)")
             enabled: root.pruneSetting.enabled && root.pruneSetting.canEdit

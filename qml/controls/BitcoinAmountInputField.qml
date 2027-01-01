@@ -30,6 +30,7 @@ ColumnLayout {
     signal textEdited
     signal editingFinished(string value)
     signal pasteRequested()
+    signal displayUnitChangeRequested(int unit)
 
     function syncFromAmount(force) {
         amountInput.syncFromAmount(force)
@@ -274,7 +275,7 @@ ColumnLayout {
             unit: root.amount ? root.amount.unit : BitcoinAmount.BTC
             onClicked: {
                 amountInput.commitAmountText()
-                ApplicationModels.optionsModel.displayUnit = root.flippedDisplayUnit(root.amount.unit)
+                root.displayUnitChangeRequested(root.flippedDisplayUnit(root.amount.unit))
             }
         }
     }

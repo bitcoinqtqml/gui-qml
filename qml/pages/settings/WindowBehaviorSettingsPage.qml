@@ -21,6 +21,7 @@ SettingsPage {
         title: qsTr("Window behavior")
 
         SwitchRow {
+            objectName: "showTrayIconRow"
             Layout.fillWidth: true
             title: qsTr("Show tray icon")
             description: qsTr("Keep the app available in the system tray.")
@@ -31,6 +32,7 @@ SettingsPage {
         }
 
         SwitchRow {
+            objectName: "minimizeToTrayRow"
             Layout.fillWidth: true
             title: qsTr("Minimize to tray")
             description: qsTr("Hide the window in the tray when minimized.")
@@ -42,6 +44,7 @@ SettingsPage {
         }
 
         SwitchRow {
+            objectName: "minimizeOnCloseRow"
             Layout.fillWidth: true
             title: qsTr("Minimize on close")
             description: qsTr("Keep the node running when the window is closed.")
@@ -57,6 +60,7 @@ SettingsPage {
         Layout.fillWidth: true
 
         SwitchRow {
+            objectName: "desktopNotificationsRow"
             Layout.fillWidth: true
             //: Window behavior setting for native operating system notifications.
             title: qsTr("Desktop notifications")

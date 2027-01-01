@@ -15,6 +15,7 @@ ColumnLayout {
     property string label
     property string amount
     property bool hasAmount
+    property bool amountHidden: true
     property string category
     property string scriptType
     property bool used
@@ -78,7 +79,7 @@ ColumnLayout {
         ValueRow {
             objectName: "addressDetailsAmountRow"
             amountValue: true
-            hidesAmount: true
+            amountHidden: root.amountHidden
             Layout.fillWidth: true
             title: qsTr("Amount")
             value: root.amount

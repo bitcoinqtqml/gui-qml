@@ -262,10 +262,10 @@ Page {
 
             implicitWidth: hoverActionsRow.implicitWidth + 4
             implicitHeight: hoverActionsRow.implicitHeight + 4
-            radius: 6
-            color: Theme.color.neutral1
+            radius: Theme.radius.m
+            color: Theme.color.surface1
             border.width: 1
-            border.color: Theme.dark ? Theme.color.neutral2 : Theme.color.neutral3
+            border.color: Theme.color.menuBorder
 
             Row {
                 id: hoverActionsRow
@@ -279,7 +279,7 @@ Page {
                     implicitHeight: 24
                     copyText: hoverActions.onCommand ? qsTr("Copy command") : qsTr("Copy output")
                     ToolTip.visible: hovered
-                    ToolTip.delay: 500
+                    ToolTip.delay: Theme.motion.tooltipDelay
                     ToolTip.text: text
                     onCopyRequested: Clipboard.setText(outputView.entryTextAt(hoverActions.row))
                 }
@@ -291,7 +291,7 @@ Page {
                     iconSource: "qrc:/icons/edit"
                     accessibleName: qsTr("Edit command")
                     ToolTip.visible: hovered
-                    ToolTip.delay: 500
+                    ToolTip.delay: Theme.motion.tooltipDelay
                     ToolTip.text: qsTr("Edit command")
                     onClicked: root.editCommandAt(hoverActions.row)
                 }
@@ -402,7 +402,7 @@ Page {
             right: parent.right
             bottom: parent.bottom
         }
-        height: 64
+        height: Math.max(64, inputContent.implicitHeight + Theme.space.l)
         color: Theme.color.surface1
         radius: Theme.radius.card
 

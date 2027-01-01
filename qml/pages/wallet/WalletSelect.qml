@@ -17,6 +17,7 @@ Popup {
     property alias model: listView.model
     property real verticalOffset: 0
     property var activeContextMenu: null
+    readonly property bool hideAmounts: ApplicationModels.optionsModel ? ApplicationModels.optionsModel.amountsHidden : true
     implicitWidth: 360
     implicitHeight: layout.implicitHeight + 2 * padding
     padding: 6
@@ -142,7 +143,7 @@ Popup {
                 required property string section
                 objectName: "walletSelectSection_" + section
                 width: listView.width
-                height: 34
+                height: Math.max(34, implicitHeight)
                 leftPadding: 10
                 rightPadding: 10
                 text: section === "open" ? qsTr("Open wallets") : qsTr("Closed wallets")
@@ -214,7 +215,7 @@ Popup {
                 bottomPadding: 0
                 Accessible.role: Accessible.ListItem
                 Accessible.name: delegate.displayName
-                Accessible.description: delegate.loadState === WalletListModel.Open && ApplicationModels.optionsModel.hideAmounts
+                Accessible.description: delegate.loadState === WalletListModel.Open && root.hideAmounts
                     ? qsTr("Hidden amount") : delegate.statusText
                 Accessible.selected: delegate.checked
 
@@ -293,7 +294,8 @@ Popup {
                             elide: Text.ElideRight
                             visible: text.length > 0
                             animateUnitChanges: delegate.loadState === WalletListModel.Open
-                            hidesAmount: delegate.loadState === WalletListModel.Open
+                            displayUnit: ApplicationModels.optionsModel ? ApplicationModels.optionsModel.displayUnit : 0
+                            amountHidden: delegate.loadState === WalletListModel.Open && root.hideAmounts
                         }
                     }
 

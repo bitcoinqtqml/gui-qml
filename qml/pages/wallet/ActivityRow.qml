@@ -34,6 +34,8 @@ Item {
     property bool lastInSection: true
     property bool isCompact: false
     property bool pooled: false
+    property bool amountHidden: true
+    property int displayUnit: 0
     readonly property bool compact: width < 560
     readonly property int previewActionCount: actions ? actions.length : 0
     readonly property int totalActionCount: Math.max(actionCount, previewActionCount)
@@ -121,7 +123,7 @@ Item {
         focusPolicy: Qt.StrongFocus
         Accessible.role: Accessible.ListItem
         Accessible.name: root.hasLabel ? root.displayLabel : root.address || qsTr("Transaction")
-        Accessible.description: [!root.hasAmount ? "" : ApplicationModels.optionsModel.hideAmounts ? qsTr("Hidden amount") : root.amount, root.address, root.metadata,
+        Accessible.description: [!root.hasAmount ? "" : root.amountHidden ? qsTr("Hidden amount") : root.amount, root.address, root.metadata,
             root.hasChildren ? qsTr("%1 actions").arg(root.totalActionCount) : ""].filter(function(value) { return value.length > 0 }).join(". ")
         onClicked: root.activated(root.txid, root.requestId, root.isPendingRequest)
         HoverHandler {
@@ -260,7 +262,7 @@ Item {
                 readonly property string actionLabel: modelData.label.trim().length > 0 ? modelData.label : ""
                 Accessible.role: Accessible.ListItem
                 Accessible.name: actionLabel || modelData.address || qsTr("Wallet contribution")
-                Accessible.description: modelData.address + ". " + (ApplicationModels.optionsModel.hideAmounts ? qsTr("Hidden amount") : modelData.amount)
+                Accessible.description: modelData.address + ". " + (root.amountHidden ? qsTr("Hidden amount") : modelData.amount)
                 RowLayout {
                     id: childLayout
                     anchors.left: parent.left
@@ -420,7 +422,8 @@ Item {
     }
 
     component AmountText: BitcoinAmountDisplayLabel {
-        hidesAmount: true
+        amountHidden: root.amountHidden
+        displayUnit: root.displayUnit
         textStyle: Theme.text.amountDescription
         horizontalAlignment: Text.AlignRight
         wrap: false

@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 import QtQuick 2.15
 import QtQuick.Layouts 1.15
+import org.bitcoincore.qt 1.0
 import "../controls"
 
 ColumnLayout {
@@ -107,6 +108,7 @@ ColumnLayout {
         onActionRequested: { root.wallet.useMaximum(); amountField.syncFromAmount(true) }
         BitcoinAmountInputField {
             id: amountField
+            objectName: "sendAmountField"
             Layout.fillWidth: true
             showLabel: false
             showErrorMessage: false
@@ -120,6 +122,7 @@ ColumnLayout {
             // Text edits already update the draft and fee estimate. Formatting
             // on focus loss must not disable Review during its mouse press.
             onPasteRequested: root.pasteRequested("amount")
+            onDisplayUnitChangeRequested: function(unit) { ApplicationModels.optionsModel.displayUnit = unit }
         }
     }
 

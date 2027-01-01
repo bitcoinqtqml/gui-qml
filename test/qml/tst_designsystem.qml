@@ -865,4 +865,34 @@ TestCase {
         verify(findChild(page, "designSystemProxyLocationField") !== null)
         verify(findChild(page, "designSystemDataDirectoryValue") !== null)
     }
+
+    Component {
+        id: qrImageComponent
+        QRImage { width: 160; height: 160 }
+    }
+
+    function test_qrImageStaysDarkOnLightAndAccessibleAcrossThemes() {
+        const originalPalette = Theme.paletteId
+        const qrComponent = createTemporaryObject(qrImageComponent, testCase)
+        verify(qrComponent !== null)
+        try {
+            const longUri = "bitcoin:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq?amount=1.23456789&label=Payment%20Request&message=" + "x".repeat(120)
+            qrComponent.code = longUri
+            for (const palette of ["core-light", "core-dark"]) {
+                Theme.paletteId = palette
+                compare(String(qrComponent.foregroundColor).toLowerCase(), "#000000")
+                compare(String(qrComponent.backgroundColor).toLowerCase(), "#ffffff")
+                compare(qrComponent.smooth, false)
+                compare(qrComponent.Accessible.name, "QR code")
+                verify(String(qrComponent.Accessible.name).indexOf("1.23456789") === -1)
+                verify(String(qrComponent.source).indexOf("fg=%23000000") !== -1)
+                verify(String(qrComponent.source).indexOf("bg=%23ffffff") !== -1)
+            }
+            qrComponent.code = ""
+            compare(String(qrComponent.source), "")
+            compare(qrComponent.Accessible.ignored, true)
+        } finally {
+            Theme.paletteId = originalPalette
+        }
+    }
 }

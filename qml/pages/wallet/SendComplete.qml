@@ -35,6 +35,7 @@ Page {
     background: Rectangle { color: Theme.color.background }
 
     Component.onCompleted: {
+        if (!visible) return
         badgeEntrance.start()
         textEntrance.start()
         buttonsEntrance.start()
@@ -43,6 +44,14 @@ Page {
             badgeEntrance.complete()
             textEntrance.complete()
             buttonsEntrance.complete()
+        }
+    }
+
+    onVisibleChanged: {
+        if (!visible) {
+            badgeEntrance.stop()
+            textEntrance.stop()
+            buttonsEntrance.stop()
         }
     }
 
@@ -145,7 +154,7 @@ Page {
             NeutralButton {
                 objectName: "sendResultViewTransactionButton"
                 Layout.fillWidth: true
-                Layout.preferredHeight: 46
+                Layout.minimumHeight: Theme.size.controlLarge
                 buttonSize: NeutralButton.Large
                 text: qsTr("View transaction")
                 onClicked: root.viewNewTransaction(root.txid)
@@ -155,7 +164,7 @@ Page {
                 id: doneButton
                 objectName: "sendResultDoneButton"
                 Layout.fillWidth: true
-                Layout.preferredHeight: 46
+                Layout.minimumHeight: Theme.size.controlLarge
                 text: qsTr("Done")
                 onClicked: root.done()
             }
@@ -165,34 +174,34 @@ Page {
     ParallelAnimation {
         id: badgeEntrance
         SequentialAnimation {
-            PauseAnimation { duration: 180 }
+            PauseAnimation { duration: Theme.motion.delay(180) }
             ParallelAnimation {
-                NumberAnimation { target: successBadge; property: "opacity"; from: 0; to: 1; duration: 500; easing.type: Easing.OutCubic }
-                NumberAnimation { target: successBadge; property: "rotation"; from: 80; to: 0; duration: 500; easing.type: Easing.OutCubic }
-                NumberAnimation { target: badgeOffset; property: "y"; from: 40; to: 0; duration: 500; easing.type: Easing.OutBack }
+                NumberAnimation { target: successBadge; property: "opacity"; from: 0; to: 1; duration: Theme.motion.fade(500); easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: successBadge; property: "rotation"; from: 80; to: 0; duration: Theme.motion.travel(500); easing.type: Theme.motion.easing.enter }
+                NumberAnimation { target: badgeOffset; property: "y"; from: 40; to: 0; duration: Theme.motion.travel(500); easing.type: Theme.motion.easing.enter }
             }
         }
         SequentialAnimation {
-            PauseAnimation { duration: 260 }
-            NumberAnimation { target: checkCanvas; property: "progress"; from: 0; to: 1; duration: 500; easing.type: Easing.OutCubic }
+            PauseAnimation { duration: Theme.motion.delay(260) }
+            NumberAnimation { target: checkCanvas; property: "progress"; from: 0; to: 1; duration: Theme.motion.travel(500); easing.type: Theme.motion.easing.enter }
         }
     }
 
     SequentialAnimation {
         id: textEntrance
-        PauseAnimation { duration: 260 }
+        PauseAnimation { duration: Theme.motion.delay(260) }
         ParallelAnimation {
-            NumberAnimation { target: message; property: "opacity"; from: 0; to: 1; duration: 420; easing.type: Easing.OutCubic }
-            NumberAnimation { target: messageOffset; property: "y"; from: 12; to: 0; duration: 420; easing.type: Easing.OutCubic }
+            NumberAnimation { target: message; property: "opacity"; from: 0; to: 1; duration: Theme.motion.fade(420); easing.type: Theme.motion.easing.enter }
+            NumberAnimation { target: messageOffset; property: "y"; from: 12; to: 0; duration: Theme.motion.travel(420); easing.type: Theme.motion.easing.enter }
         }
     }
 
     SequentialAnimation {
         id: buttonsEntrance
-        PauseAnimation { duration: 340 }
+        PauseAnimation { duration: Theme.motion.delay(340) }
         ParallelAnimation {
-            NumberAnimation { target: actions; property: "opacity"; from: 0; to: 1; duration: 420; easing.type: Easing.OutCubic }
-            NumberAnimation { target: actionsOffset; property: "y"; from: 12; to: 0; duration: 420; easing.type: Easing.OutCubic }
+            NumberAnimation { target: actions; property: "opacity"; from: 0; to: 1; duration: Theme.motion.fade(420); easing.type: Theme.motion.easing.enter }
+            NumberAnimation { target: actionsOffset; property: "y"; from: 12; to: 0; duration: Theme.motion.travel(420); easing.type: Theme.motion.easing.enter }
         }
     }
 }

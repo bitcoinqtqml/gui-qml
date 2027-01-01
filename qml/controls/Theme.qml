@@ -135,6 +135,7 @@ Control {
         readonly property int slow: animated ? 300 : 0
         readonly property int navigation: slow
         readonly property int tooltipDelay: animated ? 450 : 0
+        readonly property int spinnerLoop: 800
 
         readonly property EasingSet easing: EasingSet {}
 
@@ -417,6 +418,12 @@ Control {
         }
 
         // Amounts: the Display setting's money font
+        readonly property TextStyle amountHero: TextStyle {
+            family: textSetRoot.moneyFamily
+            weight: textSetRoot.moneyWeight
+            pixelSize: Math.round(48 * textSetRoot.scale)
+            lineHeight: Math.round(48 * textSetRoot.scale)
+        }
         readonly property TextStyle amountLead: TextStyle {
             family: textSetRoot.moneyFamily
             weight: textSetRoot.moneyWeight

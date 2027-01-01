@@ -69,6 +69,38 @@ TestCase {
         }
     }
 
+    function test_open_wallet_privacy_toggle_masks_balance_and_accessible_description() {
+        const originalHide = optionsModel.hideAmounts
+        try {
+            optionsModel.hideAmounts = false
+            const popup = openWalletSelect()
+            const list = findChild(popup, "walletSelectList")
+            const openRow = list.itemAtIndex(0)
+            const closedRow = list.itemAtIndex(1)
+            const status = findChild(openRow, "walletSelectStatus_testwallet")
+            verify(status !== null)
+            const expectedText = status.text
+            verify(expectedText.length > 0)
+
+            compare(status.shownText, expectedText)
+            compare(status.Accessible.name, expectedText)
+            compare(openRow.Accessible.description, expectedText)
+
+            optionsModel.hideAmounts = true
+            compare(status.shownText, status.maskText)
+            compare(status.Accessible.name, "Hidden amount")
+            compare(openRow.Accessible.description, "Hidden amount")
+            compare(closedRow.Accessible.description, "")
+
+            optionsModel.hideAmounts = false
+            compare(status.shownText, expectedText)
+            compare(status.Accessible.name, expectedText)
+            compare(openRow.Accessible.description, expectedText)
+        } finally {
+            optionsModel.hideAmounts = originalHide
+        }
+    }
+
     function test_closed_wallet_uses_generic_icon_data() {
         return [
             { tag: "single-key", kind: 0, icon: "key" },

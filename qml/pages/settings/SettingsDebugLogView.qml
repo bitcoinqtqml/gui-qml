@@ -238,9 +238,11 @@ SettingsPage {
 
             header: Item {
                 width: logList.width
-                height: ApplicationModels.debugLogModel.hasMoreLines ? 44 : 0
+                height: ApplicationModels.debugLogModel.hasMoreLines
+                    ? Math.max(44, loadMoreButton.implicitHeight + Theme.space.m) : 0
 
                 NeutralButton {
+                    id: loadMoreButton
                     objectName: "debugLogLoadMoreButton"
                     anchors.centerIn: parent
                     buttonSize: NeutralButton.Medium
@@ -294,7 +296,7 @@ SettingsPage {
             id: tableFooter
             objectName: "debugLogTableFooter"
             Layout.fillWidth: true
-            Layout.preferredHeight: 44
+            Layout.preferredHeight: Math.max(44, scrollToBottomButton.implicitHeight + Theme.space.m)
             color: Theme.color.surface1
             radius: Theme.radius.card
 

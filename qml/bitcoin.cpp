@@ -1213,7 +1213,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             // and lazy activity views. Only cached GUI state is read here.
             const auto update_notifications = [&] {
                 std::optional<int> unit;
-                if (!shutdown_coordinator.isStopping() && options_model.settingsReady() && !options_model.hideAmounts() &&
+                if (!shutdown_coordinator.isStopping() && !options_model.amountsHidden() &&
                     node_model.initialSyncComplete() && !node_model.blockSyncActive() &&
                     desktop_window_behavior_model.desktopNotifications() && desktop_tray_icon_controller.notificationsAvailable()) {
                     unit = options_model.displayUnit();
@@ -1234,7 +1234,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
             watch(wallet_manager.get(), &WalletManager::openWalletsChanged);
             watch(&options_model, &OptionsQmlModel::settingsReadyChanged);
             watch(&options_model, &OptionsQmlModel::displayUnitChanged);
-            watch(&options_model, &OptionsQmlModel::hideAmountsChanged);
+            watch(&options_model, &OptionsQmlModel::amountsHiddenChanged);
             watch(&node_model, &NodeModel::initialSyncCompleteChanged);
             watch(&node_model, &NodeModel::blockSyncActiveChanged);
             watch(&desktop_window_behavior_model, &DesktopWindowBehaviorModel::desktopNotificationsChanged);

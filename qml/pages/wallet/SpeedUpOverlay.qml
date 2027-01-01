@@ -146,6 +146,7 @@ DialogPopup {
                 rowSpacing: 12
 
                 NeutralButton {
+                    objectName: "speedUpCancelButton"
                     buttonSize: NeutralButton.Large
                     text: qsTr("Cancel")
                     Layout.fillWidth: true

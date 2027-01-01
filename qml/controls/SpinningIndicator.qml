@@ -43,10 +43,10 @@ Item {
         target: root
         from: 0
         to: 360
-        duration: 800
+        duration: Theme.motion.spinnerLoop
         easing.type: Theme.motion.easing.loop
         loops: Animation.Infinite
         // Spinners keep turning under reduced motion; only tests turn them off.
-        running: root.running && Theme.motion.animated
+        running: root.running && root.visible && Theme.motion.animated
     }
 }

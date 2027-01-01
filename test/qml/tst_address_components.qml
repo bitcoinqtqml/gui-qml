@@ -83,6 +83,24 @@ TestCase {
             scriptType: "P2WPKH"
             isUsed: false
             canEditLabel: true
+            amountHidden: optionsModel.hideAmounts
+        }
+    }
+
+    Component {
+        id: defaultHiddenRowComponent
+        AddressRow {
+            index: 0
+            width: 520
+            address: "bcrt1qexampleaddress"
+            label: ""
+            pendingLabel: ""
+            category: "single-use"
+            displayAmount: "₿ 1.25"
+            hasAmount: true
+            scriptType: "P2WPKH"
+            isUsed: false
+            canEditLabel: true
         }
     }
 
@@ -91,6 +109,8 @@ TestCase {
         BitcoinAmountDisplayLabel {
             property string amountOverride: ""
             width: 200
+            displayUnit: optionsModel.displayUnit
+            amountHidden: false
             text: amountOverride.length ? amountOverride
                 : optionsModel.displayUnit === BitcoinAmount.BTC ? "1.2 BTC" : "12345678 sats"
         }
@@ -102,6 +122,7 @@ TestCase {
             property bool intrinsicSizing: false
             width: intrinsicSizing ? implicitWidth : 280
             anchors.right: parent.right
+            displayUnit: optionsModel.displayUnit
             amount: optionsModel.displayUnit === BitcoinAmount.BTC ? "0.00012300" : "12,300"
             unit: optionsModel.displayUnit === BitcoinAmount.BTC ? "BTC" : "sat"
         }
@@ -321,7 +342,8 @@ TestCase {
     function test_amountDisplayLabel_hides_amounts_that_opt_in() {
         optionsModel.displayUnit = BitcoinAmount.BTC
         optionsModel.hideAmounts = false
-        const label = createTemporaryObject(amountDisplayComponent, host, { hidesAmount: true })
+        const label = createTemporaryObject(amountDisplayComponent, host)
+        label.amountHidden = Qt.binding(function() { return optionsModel.hideAmounts })
         const other = createTemporaryObject(amountDisplayComponent, host)
         try {
             optionsModel.hideAmounts = true
@@ -354,7 +376,8 @@ TestCase {
     function test_summary_rolls_to_the_mask_and_keeps_its_unit() {
         optionsModel.displayUnit = BitcoinAmount.BTC
         optionsModel.hideAmounts = false
-        const summary = createTemporaryObject(animatedSummaryComponent, host, { hidesAmount: true })
+        const summary = createTemporaryObject(animatedSummaryComponent, host)
+        summary.amountHidden = Qt.binding(function() { return optionsModel.hideAmounts })
         verify(waitForItemPolished(summary))
         const amount = findObject(summary, "transactionSummaryAmount")
         const unit = findObject(summary, "transactionSummaryUnit")
@@ -535,6 +558,51 @@ TestCase {
         tryCompare(button, "visible", false)
         details.hasPaymentRequest = false
         tryCompare(button, "visible", false)
+    }
+
+    function test_addressList_hides_amounts_in_rows_and_details() {
+        const originalHide = optionsModel.hideAmounts
+        Theme.motion.mode = "off"
+        try {
+            optionsModel.hideAmounts = false
+            const page = createTemporaryObject(addressListComponent, host)
+            verify(page !== null)
+            page.addressModel.resetForTest()
+            const list = findObject(page, "addressListView")
+            tryVerify(function() { return list.itemAtIndex(0) !== null })
+            const row = list.itemAtIndex(0)
+            const rowAmount = findObject(row, "addressRowAmountText")
+            verify(rowAmount !== null)
+            const detailsButton = findObject(row, "addressRowDetailsButton")
+            mouseClick(detailsButton, detailsButton.width / 2, detailsButton.height / 2)
+            const popup = findChild(page, "addressDetailsPopup")
+            tryCompare(popup, "opened", true)
+            const details = findObject(popup, "addressDetails")
+            const detailAmount = findObject(details, "addressDetailsAmountRowValue")
+            verify(detailAmount !== null)
+
+            const expectedRow = rowAmount.text
+            const expectedDetail = detailAmount.text
+            verify(expectedRow.length > 0 && expectedDetail.length > 0)
+            compare(rowAmount.shownText, expectedRow)
+            compare(rowAmount.Accessible.name, expectedRow)
+            compare(detailAmount.shownText, expectedDetail)
+            compare(detailAmount.Accessible.name, expectedDetail)
+
+            optionsModel.hideAmounts = true
+            compare(rowAmount.shownText, rowAmount.maskText)
+            compare(rowAmount.Accessible.name, "Hidden amount")
+            compare(detailAmount.shownText, detailAmount.maskText)
+            compare(detailAmount.Accessible.name, "Hidden amount")
+
+            optionsModel.hideAmounts = false
+            compare(rowAmount.shownText, expectedRow)
+            compare(rowAmount.Accessible.name, expectedRow)
+            compare(detailAmount.shownText, expectedDetail)
+            compare(detailAmount.Accessible.name, expectedDetail)
+        } finally {
+            optionsModel.hideAmounts = originalHide
+        }
     }
 
     function test_addressLabel_alternates_color_every_four_characters() {
@@ -1107,5 +1175,75 @@ TestCase {
 
         noteField.forceActiveFocus(Qt.TabFocusReason)
         verify(!noteField.activeFocus)
+    }
+
+    function test_address_components_hide_amounts_when_preference_missing() {
+        const originalHide = optionsModel.hideAmounts
+        Theme.motion.mode = "off"
+        try {
+            optionsModel.hideAmounts = false
+            const row = createTemporaryObject(defaultHiddenRowComponent, host)
+            verify(row !== null)
+            compare(row.amountHidden, true)
+            const rowAmount = findChild(row, "addressRowAmountText")
+            verify(rowAmount !== null)
+            compare(rowAmount.shownText, rowAmount.maskText)
+            compare(rowAmount.Accessible.name, "Hidden amount")
+
+            const details = createTemporaryObject(detailsComponent, host)
+            verify(details !== null)
+            compare(details.amountHidden, true)
+            const detailAmount = findObject(details, "addressDetailsAmountRowValue")
+            verify(detailAmount !== null)
+            compare(detailAmount.shownText, detailAmount.maskText)
+            compare(detailAmount.Accessible.name, "Hidden amount")
+
+            ApplicationModels.setPreInitForTest(true)
+            const page = createTemporaryObject(addressListComponent, host)
+            verify(page !== null)
+            compare(page.hideAmounts, true)
+            page.addressModel.resetForTest()
+            const list = findObject(page, "addressListView")
+            tryVerify(function() { return list.itemAtIndex(0) !== null })
+            const listRow = list.itemAtIndex(0)
+            const listAmount = findObject(listRow, "addressRowAmountText")
+            verify(listAmount !== null)
+            compare(listAmount.shownText, listAmount.maskText)
+            compare(listAmount.Accessible.name, "Hidden amount")
+        } finally {
+            ApplicationModels.setPreInitForTest(false)
+            optionsModel.hideAmounts = originalHide
+        }
+    }
+
+    function test_addressList_hides_amounts_until_settings_ready() {
+        const originalReady = optionsModel.settingsReady
+        const originalHide = optionsModel.hideAmounts
+        Theme.motion.mode = "off"
+        try {
+            optionsModel.hideAmounts = false
+            optionsModel.settingsReady = false
+            const page = createTemporaryObject(addressListComponent, host)
+            verify(page !== null)
+            compare(page.hideAmounts, true)
+            page.addressModel.resetForTest()
+            const list = findObject(page, "addressListView")
+            tryVerify(function() { return list.itemAtIndex(0) !== null })
+            const listRow = list.itemAtIndex(0)
+            const listAmount = findObject(listRow, "addressRowAmountText")
+            verify(listAmount !== null)
+            const expectedText = listAmount.text
+            verify(expectedText.length > 0)
+            compare(listAmount.shownText, listAmount.maskText)
+            compare(listAmount.Accessible.name, "Hidden amount")
+
+            optionsModel.settingsReady = true
+            compare(page.hideAmounts, false)
+            compare(listAmount.shownText, expectedText)
+            compare(listAmount.Accessible.name, expectedText)
+        } finally {
+            optionsModel.settingsReady = originalReady
+            optionsModel.hideAmounts = originalHide
+        }
     }
 }

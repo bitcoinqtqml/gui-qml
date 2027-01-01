@@ -121,7 +121,7 @@ AlertPopup {
     }
     property AlertAction confirmLinkAction: AlertAction {
         //: Button that confirms opening the external link in the browser.
-        text: qsTr("OK")
+        text: qsTr("Open link")
         buttonObjectName: "externalLinkConfirm"
         closesPopup: false
         onTriggered: externalConfirmPopup.attemptOpen()

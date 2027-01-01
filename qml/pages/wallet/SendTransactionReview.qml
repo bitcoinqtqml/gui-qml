@@ -569,8 +569,8 @@ Page {
                     buttonSize: NeutralButton.Large
                     enabled: !!root.transaction && !root.busy
                     width: actionButtons.buttonWidth
-                    height: 46
-                    text: qsTr("Save transaction")
+                    height: Math.max(Theme.size.controlLarge, implicitHeight)
+                    text: qsTr("Save transaction…")
                     onClicked: root.startSavePsbt()
                 }
                 NeutralButton {
@@ -579,7 +579,7 @@ Page {
                     buttonSize: NeutralButton.Large
                     enabled: !!root.transaction && !root.busy
                     width: actionButtons.buttonWidth
-                    height: 46
+                    height: Math.max(Theme.size.controlLarge, implicitHeight)
                     text: qsTr("Edit")
                     onClicked: root.requestEdit()
                 }
@@ -588,7 +588,7 @@ Page {
                     visible: (root.showSend && !externalSignerActions.visible) || root.showBroadcast
                     enabled: !root.busy
                     width: actionButtons.buttonWidth
-                    height: 46
+                    height: Math.max(Theme.size.controlLarge, implicitHeight)
                     text: root.showBroadcast ? qsTr("Broadcast transaction") : qsTr("Send transaction")
                     onClicked: root.showBroadcast ? root.commitBroadcast() : root.requestSend()
                 }

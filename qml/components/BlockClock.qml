@@ -153,8 +153,8 @@ Item {
             objectName: "blockClockEstimatingAnimation"
             running: root.presentationActive && subText.estimating && Theme.motion.decorativeLoops
             loops: Animation.Infinite
-            ColorAnimation { target: subText; property: "color"; from: Theme.color.neutral4; to: Theme.color.neutral6; duration: 1000 }
-            ColorAnimation { target: subText; property: "color"; from: Theme.color.neutral6; to: Theme.color.neutral4; duration: 1000 }
+            ColorAnimation { target: subText; property: "color"; from: Theme.color.neutral4; to: Theme.color.neutral6; duration: Theme.motion.travel(1000); easing.type: Theme.motion.easing.move }
+            ColorAnimation { target: subText; property: "color"; from: Theme.color.neutral6; to: Theme.color.neutral4; duration: Theme.motion.travel(1000); easing.type: Theme.motion.easing.move }
         }
 
     }

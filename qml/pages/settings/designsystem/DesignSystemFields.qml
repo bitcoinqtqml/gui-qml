@@ -337,7 +337,7 @@ DesignSystemSection {
         objectName: "designSystemBitcoinAmountInputField"
         Layout.fillWidth: true
         name: "BitcoinAmountInputField"
-        note: "The unit toggle writes the display unit setting, so the sample with an amount is disabled."
+        note: "The unit toggle emits displayUnitChangeRequested so callers decide whether to change the display unit setting."
 
         DesignSystemState {
             width: 400
