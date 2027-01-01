@@ -238,6 +238,7 @@ private:
         bool remove_wallet_on_close{false};
         bool release_scheduled{false};
         bool background_active{false};
+        bool background_cancel_active{false};
         std::function<void()> background_cancel;
 
         std::mutex receiver_mutex;

@@ -272,6 +272,126 @@ private Q_SLOTS:
         QVERIFY(!session->backgroundActive());
     }
 
+    void closeWaitsForDelayedCancelAfterBackgroundScanFinishes()
+    {
+        std::atomic<bool> wallet_destroyed{false};
+        std::atomic<bool> wallet_removed{false};
+        std::atomic<std::thread::id> destroyed_thread{};
+        QSemaphore bg_started, allow_bg_exit, cancel_started, allow_cancel_exit, closed_sem;
+        std::atomic_bool bg_finished{false};
+        std::atomic_bool cancel_finished{false};
+        std::atomic_bool closed_after_both{false};
+        execution::ThreadPool pool{execution::ThreadPool::Config{.min_threads = 3}};
+        auto session = WalletSession::Create(
+            pool,
+            std::make_unique<LifecycleWallet>("bg-delayed-cancel", wallet_destroyed, destroyed_thread, wallet_removed));
+
+        const auto cleanup = qScopeGuard([&] {
+            allow_bg_exit.release();
+            allow_cancel_exit.release();
+            pool.stopAndJoin();
+        });
+
+        QVERIFY(session->runBackground(
+            [&](interfaces::Wallet&) {
+                bg_started.release();
+                allow_bg_exit.acquire();
+                bg_finished.store(true, std::memory_order_release);
+            },
+            [&] {
+                cancel_started.release();
+                allow_cancel_exit.acquire();
+                cancel_finished.store(true, std::memory_order_release);
+            }));
+
+        QVERIFY(bg_started.tryAcquire(1, 5000));
+        session->close(/*remove_wallet=*/true, [&] {
+            closed_after_both.store(
+                bg_finished.load(std::memory_order_acquire) &&
+                    cancel_finished.load(std::memory_order_acquire) &&
+                    wallet_removed.load(std::memory_order_acquire),
+                std::memory_order_release);
+            closed_sem.release();
+        });
+        QVERIFY(cancel_started.tryAcquire(1, 5000));
+
+        // Let the background scan finish first while on_cancel is still running:
+        // m_wallet must remain alive until on_cancel finishes too.
+        allow_bg_exit.release();
+        QTRY_VERIFY_WITH_TIMEOUT(!session->backgroundActive(), 5000);
+        QVERIFY(bg_finished.load(std::memory_order_acquire));
+        QVERIFY(!wallet_removed.load(std::memory_order_acquire));
+        QVERIFY(!wallet_destroyed.load(std::memory_order_acquire));
+        QCOMPARE(closed_sem.available(), 0);
+
+        allow_cancel_exit.release();
+        QTRY_VERIFY_WITH_TIMEOUT(closed_sem.available() == 1, 5000);
+        QVERIFY(closed_after_both.load(std::memory_order_acquire));
+        QVERIFY(wallet_removed.load(std::memory_order_acquire));
+        QVERIFY(wallet_destroyed.load(std::memory_order_acquire));
+    }
+
+    void closeRunsCancelFallbackInlineWhenPoolRejectsCancel()
+    {
+        struct RejectNextPostExecutor final : execution::Executor {
+            execution::Executor& inner;
+            std::atomic_int reject_next{0};
+            explicit RejectNextPostExecutor(execution::Executor& in) : inner(in) {}
+            bool post(std::function<void()> task) override
+            {
+                int expected = reject_next.load(std::memory_order_acquire);
+                while (expected > 0) {
+                    if (reject_next.compare_exchange_weak(expected, expected - 1, std::memory_order_acq_rel)) {
+                        return false;
+                    }
+                }
+                return inner.post(std::move(task));
+            }
+        };
+
+        std::atomic<bool> wallet_destroyed{false};
+        std::atomic<bool> wallet_removed{false};
+        std::atomic<std::thread::id> destroyed_thread{};
+        QSemaphore bg_started, allow_bg_exit;
+        std::atomic_bool cancel_ran{false};
+        std::thread::id cancel_thread{};
+        execution::ThreadPool pool{execution::ThreadPool::Config{.min_threads = 2}};
+        RejectNextPostExecutor gated_pool{pool};
+        auto session = WalletSession::Create(
+            gated_pool,
+            std::make_unique<LifecycleWallet>("bg-reject-cancel", wallet_destroyed, destroyed_thread, wallet_removed));
+
+        const auto cleanup = qScopeGuard([&] {
+            allow_bg_exit.release();
+            pool.stopAndJoin();
+        });
+
+        QVERIFY(session->runBackground(
+            [&](interfaces::Wallet&) {
+                bg_started.release();
+                allow_bg_exit.acquire();
+            },
+            [&] {
+                cancel_thread = std::this_thread::get_id();
+                cancel_ran.store(true, std::memory_order_release);
+            }));
+
+        QVERIFY(bg_started.tryAcquire(1, 5000));
+        // Reject only the on_cancel post; strand release still executes on pool.
+        gated_pool.reject_next.store(1, std::memory_order_release);
+        bool closed{false};
+        session->close(/*remove_wallet=*/true, [&] { closed = true; });
+        QVERIFY(cancel_ran.load(std::memory_order_acquire));
+        QCOMPARE(cancel_thread, std::this_thread::get_id());
+        QVERIFY(!wallet_removed.load(std::memory_order_acquire));
+        QVERIFY(!wallet_destroyed.load(std::memory_order_acquire));
+
+        allow_bg_exit.release();
+        QTRY_VERIFY_WITH_TIMEOUT(closed, 5000);
+        QVERIFY(wallet_removed.load(std::memory_order_acquire));
+        QVERIFY(wallet_destroyed.load(std::memory_order_acquire));
+    }
+
     void emitsTypedSignalsAndCapturesScanState()
     {
         std::atomic<bool> wallet_destroyed{false};

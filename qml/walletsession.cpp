@@ -331,7 +331,7 @@ bool WalletSession::State::runBackground(std::function<void(interfaces::Wallet&)
             std::lock_guard lock{self->lifecycle_mutex};
             self->background_active = false;
             self->background_cancel = {};
-            if (self->closing && !self->release_scheduled) {
+            if (self->closing && !self->release_scheduled && !self->background_cancel_active) {
                 self->release_scheduled = true;
                 schedule_release = true;
                 remove_wallet = self->remove_wallet_on_close;
@@ -380,14 +380,42 @@ void WalletSession::State::closeInternal(bool remove_wallet,
         first_close = !std::exchange(closing, true);
         closing_flag.store(true, std::memory_order_release);
         cancel_bg = std::exchange(background_cancel, {});
-        if (!background_active && !release_scheduled) {
+        if (cancel_bg) {
+            background_cancel_active = true;
+        }
+        if (!background_active && !background_cancel_active && !release_scheduled) {
             release_scheduled = true;
             schedule_release = true;
         }
     }
 
     if (cancel_bg) {
-        cancel_bg();
+        auto self = shared_from_this();
+        // Relies on pinned Core src/wallet/interfaces.cpp:160 where
+        // abortRescan() only sets an atomic flag, so inline fallback is
+        // non-blocking if the pool rejects the task during shutdown.
+        auto run_cancel = [self, cancel_bg = std::move(cancel_bg)] {
+            const auto finish_cancel = qScopeGuard([&self] {
+                bool release_after_cancel{false};
+                bool remove_after_cancel{false};
+                {
+                    std::lock_guard lock{self->lifecycle_mutex};
+                    self->background_cancel_active = false;
+                    if (self->closing && !self->release_scheduled && !self->background_active) {
+                        self->release_scheduled = true;
+                        release_after_cancel = true;
+                        remove_after_cancel = self->remove_wallet_on_close;
+                    }
+                }
+                if (release_after_cancel) {
+                    self->scheduleReleaseAndCloseStrand(remove_after_cancel);
+                }
+            });
+            cancel_bg();
+        };
+        if (!pool.post(run_cancel)) {
+            run_cancel();
+        }
     }
     if (schedule_release) {
         scheduleReleaseAndCloseStrand(effective_remove);

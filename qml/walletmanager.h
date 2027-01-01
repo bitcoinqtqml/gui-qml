@@ -18,6 +18,7 @@
 #include <support/allocators/secure.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -63,18 +64,25 @@ private:
 };
 
 //! Lets the GUI thread stop a wallet rescan that runs on a worker.
+//! Core's abortRescan() borrows interfaces::Wallet& with no upstream
+//! cancellation handle; during the pre-adoption handoff, detach() must wait
+//! for an in-flight abort() before moving or destroying the temporary
+//! unique_ptr<interfaces::Wallet>.
 class RescanControl
 {
 public:
     //! Sets how to stop the rescan. False once cancelled.
     bool attach(std::function<void()> abort);
     void detach();
+    void markCancelled();
     void cancel();
     bool cancelled() const;
 
 private:
     mutable std::mutex m_mutex;
+    std::condition_variable m_cv;
     std::function<void()> m_abort;
+    bool m_aborting{false};
     bool m_cancelled{false};
 };
 
