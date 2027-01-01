@@ -6,6 +6,7 @@
 
 #include <interfaces/wallet.h>
 #include <qml/bitcoinamount.h>
+#include <qml/bitcoinunits.h>
 #include <qml/models/walletunlock.h>
 #include <qml/util.h>
 #include <wallet/coincontrol.h>
@@ -13,10 +14,9 @@
 namespace {
 QString FormatFee(CAmount amount, int display_unit)
 {
-    BitcoinAmount bitcoin_amount;
-    bitcoin_amount.setUnit(static_cast<BitcoinAmount::Unit>(display_unit));
-    bitcoin_amount.setSatoshi(amount);
-    return bitcoin_amount.localizedDisplayWithUnit();
+    const auto unit = QmlBitcoinUnits::fromDisplayUnit(display_unit);
+    return QmlBitcoinUnits::formatForDisplay(unit, amount) + QLatin1Char(' ')
+        + QmlBitcoinUnits::label(unit, amount);
 }
 } // namespace
 
@@ -114,6 +114,9 @@ void BumpTransactionModel::setSecurityStateChangedFn(std::function<void()> fn)
 
 void BumpTransactionModel::prepareFeeBump(const QString& txid, unsigned int targetBlocks)
 {
+    if (m_state == Preparing || m_state == Committing || (m_task && m_task->busy())) {
+        return;
+    }
     if (!m_session || !m_task) {
         setError(tr("No wallet available."));
         return;
@@ -296,6 +299,9 @@ bool BumpTransactionModel::confirmFeeBumpInternal(std::optional<SecureString> pa
 
 void BumpTransactionModel::reset()
 {
+    if (m_state == Committing) {
+        return;
+    }
     if (m_task) m_task->cancel();
     m_state = Idle;
     m_action_type = SpeedUp;

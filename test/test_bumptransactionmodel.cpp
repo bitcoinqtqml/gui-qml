@@ -7,6 +7,7 @@
 #include <qml/models/bumptransactionmodel.h>
 #include <qml/threadpool.h>
 #include <qml/walletsession.h>
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/mockwallet.h>
 
 #include <QCoreApplication>
@@ -35,6 +36,26 @@ struct BumpHarness {
     {
         model.detachWallet();
         if (session) session->close();
+    }
+};
+
+struct ManualBumpHarness {
+    ManualExecutor executor;
+    MockWallet* wallet{nullptr};
+    std::shared_ptr<WalletSession> session;
+    BumpTransactionModel model;
+
+    explicit ManualBumpHarness(std::unique_ptr<MockWallet> w)
+        : wallet(w.get())
+        , session(WalletSession::Create(executor, std::move(w)))
+        , model(session)
+    {
+    }
+    ~ManualBumpHarness()
+    {
+        model.detachWallet();
+        if (session) session->close();
+        executor.drainWithGui();
     }
 };
 
@@ -247,6 +268,76 @@ private Q_SLOTS:
         QVERIFY(h.model.oldFee().contains(QStringLiteral("500")));
         QVERIFY(h.model.oldFee().contains(QStringLiteral("sats")));
         QVERIFY(h.model.feeIncrease().contains(QStringLiteral("sats")));
+
+        // Out-of-range display unit must fall back cleanly instead of casting out of range.
+        h.model.setDisplayUnit(999);
+        QVERIFY(!h.model.oldFee().isEmpty());
+    }
+
+    void prepareFeeBump_whileBusyDoesNotClobberState()
+    {
+        int create_calls{0};
+        auto wallet = MakeBumpableWallet();
+        wallet->create_bump_transaction_fn = [&](const Txid&, const wallet::CCoinControl&, std::vector<bilingual_str>&,
+                                                 CAmount& old_fee, CAmount& new_fee, CMutableTransaction&) {
+            ++create_calls;
+            old_fee = 500;
+            new_fee = 1000;
+            return true;
+        };
+
+        ManualBumpHarness h(std::move(wallet));
+        h.model.prepareFeeBump(TEST_TXID, 1);
+        QVERIFY(h.executor.pending() > 0);
+        QCOMPARE(h.model.state(), BumpTransactionModel::Preparing);
+
+        // Neither an invalid txid nor a second valid request may clobber Preparing.
+        h.model.prepareFeeBump(QStringLiteral("not-a-txid"), 1);
+        h.model.prepareFeeBump(TEST_TXID, 2);
+        QCOMPARE(h.model.state(), BumpTransactionModel::Preparing);
+        QVERIFY(h.model.errorText().isEmpty());
+
+        h.executor.drainWithGui();
+        QCOMPARE(create_calls, 1);
+        QCOMPARE(h.model.state(), BumpTransactionModel::NeedsConfirmation);
+    }
+
+    void reset_andPrepareIgnoredWhileCommitting()
+    {
+        int commit_calls{0};
+        auto wallet = MakeBumpableWallet();
+        wallet->create_bump_transaction_fn = [](const Txid&, const wallet::CCoinControl&, std::vector<bilingual_str>&,
+                                                CAmount& old_fee, CAmount& new_fee, CMutableTransaction&) {
+            old_fee = 500;
+            new_fee = 1000;
+            return true;
+        };
+        wallet->sign_bump_transaction_fn = [](CMutableTransaction&) { return true; };
+        wallet->commit_bump_transaction_fn = [&](const Txid&, CMutableTransaction&&, std::vector<bilingual_str>&, Txid& bumped_txid) {
+            ++commit_calls;
+            bumped_txid = Txid::FromUint256(*uint256::FromHex("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"));
+            return true;
+        };
+
+        ManualBumpHarness h(std::move(wallet));
+        h.model.prepareFeeBump(TEST_TXID, 1);
+        h.executor.drainWithGui();
+        QCOMPARE(h.model.state(), BumpTransactionModel::NeedsConfirmation);
+        QVERIFY(h.model.confirmFeeBump());
+        QVERIFY(h.executor.pending() > 0);
+        QCOMPARE(h.model.state(), BumpTransactionModel::Committing);
+
+        h.model.reset();
+        h.model.prepareFeeBump(QStringLiteral("not-a-txid"), 1);
+        QCOMPARE(h.model.state(), BumpTransactionModel::Committing);
+        QVERIFY(h.model.errorText().isEmpty());
+
+        h.executor.drainWithGui();
+        QCOMPARE(commit_calls, 1);
+        QCOMPARE(h.model.state(), BumpTransactionModel::Succeeded);
+        QVERIFY(!h.model.newTxid().isEmpty());
+        h.model.reset();
+        QCOMPARE(h.model.state(), BumpTransactionModel::Idle);
     }
 };
 

@@ -467,7 +467,7 @@ WalletPayment::WalletPayment(std::shared_ptr<WalletSession> session, NodeSession
     };
     m_send_task = task();
     m_external_signer_task = std::make_unique<execution::AsyncTask>(
-        m_session->strand(), execution::SingleFlightPolicy::CancelPrevious);
+        m_session->strand(), execution::SingleFlightPolicy::RejectIfBusy);
     m_psbt_save_task = task();
 }
 
@@ -897,7 +897,7 @@ bool WalletPayment::approveExternalSignerTransaction()
             return;
         }
         if (!origin_tx || origin_tx != m_current_transaction) {
-            if (m_transaction_operation == TransactionOperation::ApprovingExternalSigner && !m_current_transaction) {
+            if (m_transaction_operation == TransactionOperation::ApprovingExternalSigner) {
                 setTransactionOperation(TransactionOperation::Idle);
             }
             return;
@@ -937,7 +937,7 @@ bool WalletPayment::approveExternalSignerTransaction()
             return;
         }
         if (!origin_tx || origin_tx != m_current_transaction) {
-            if (m_transaction_operation == TransactionOperation::ApprovingExternalSigner && !m_current_transaction) {
+            if (m_transaction_operation == TransactionOperation::ApprovingExternalSigner) {
                 setTransactionOperation(TransactionOperation::Idle);
             }
             return;
@@ -1781,11 +1781,6 @@ void WalletPayment::discardCurrentTransaction()
         m_current_transaction_can_send ||
         m_broadcast_tx ||
         !m_current_transaction_review_message.isEmpty()};
-
-    if (m_transaction_operation == TransactionOperation::ApprovingExternalSigner) {
-        if (m_external_signer_task) m_external_signer_task->cancel();
-        setTransactionOperation(TransactionOperation::Idle);
-    }
 
     delete m_current_transaction;
     m_current_transaction = nullptr;
