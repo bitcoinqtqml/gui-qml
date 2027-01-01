@@ -88,8 +88,8 @@ OptionsQmlModel::OptionsQmlModel(NodeSession& session, PreferencesStore& prefere
     : m_runtime{session, args, preferences},
       m_preferences{preferences},
       m_alive{std::make_shared<std::atomic<OptionsQmlModel*>>(this)},
-      m_signer_task{preferences.strand(), execution::SingleFlightPolicy::CancelPrevious},
-      m_datadir_task{preferences.strand(), execution::SingleFlightPolicy::RejectIfBusy}
+      m_signer_task{preferences.strand(), execution::TaskPolicy::CancelPrevious},
+      m_datadir_task{preferences.strand(), execution::TaskPolicy::RejectIfBusy}
 {
     buildAvailableLanguages();
     m_initial_core_values = m_core_settings.values();

@@ -410,10 +410,10 @@ bool IsStandaloneStop(const std::optional<ParsedCall>& call)
 RpcConsoleModel::RpcConsoleModel(NodeSession& session, QObject* parent)
     : QObject(parent),
       m_session(session),
-      m_command_task(session.consoleExecutor(), execution::SingleFlightPolicy::RejectIfBusy),
+      m_command_task(session.consoleExecutor(), execution::TaskPolicy::RejectIfBusy),
       // A scan blocks the console strand, so its abort runs on the normal node strand.
-      m_abort_task(session.normalExecutor(), execution::SingleFlightPolicy::RejectIfBusy),
-      m_commands_list_task(session.consoleExecutor(), execution::SingleFlightPolicy::Coalesce),
+      m_abort_task(session.normalExecutor(), execution::TaskPolicy::RejectIfBusy),
+      m_commands_list_task(session.consoleExecutor(), execution::TaskPolicy::Coalesce),
       m_output_model(&session.pool())
 {
 }

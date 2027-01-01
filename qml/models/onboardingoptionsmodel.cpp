@@ -25,11 +25,11 @@ OnboardingOptionsModel::OnboardingOptionsModel(execution::Executor& executor, st
     : QObject{parent}
     , m_strand{executor}
     , m_drain_target{std::make_shared<std::atomic<OnboardingOptionsModel*>>(this)}
-    , m_startup_task{m_strand, execution::SingleFlightPolicy::RejectIfBusy}
-    , m_preview_task{m_strand, execution::SingleFlightPolicy::CancelPrevious}
-    , m_storage_task{m_strand, execution::SingleFlightPolicy::CancelPrevious}
-    , m_lock_check_task{m_strand, execution::SingleFlightPolicy::CancelPrevious}
-    , m_prepare_task{m_strand, execution::SingleFlightPolicy::RejectIfBusy}
+    , m_startup_task{m_strand, execution::TaskPolicy::RejectIfBusy}
+    , m_preview_task{m_strand, execution::TaskPolicy::CancelPrevious}
+    , m_storage_task{m_strand, execution::TaskPolicy::CancelPrevious}
+    , m_lock_check_task{m_strand, execution::TaskPolicy::CancelPrevious}
+    , m_prepare_task{m_strand, execution::TaskPolicy::RejectIfBusy}
     , m_argv{std::move(argv)}
     , m_can_listen_ipc{can_listen_ipc}
     , m_lock_probe{std::move(lock_probe)}

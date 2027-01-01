@@ -210,11 +210,11 @@ private Q_SLOTS:
             pool,
             std::make_unique<LifecycleWallet>("reject-test", wallet_destroyed, destroyed_thread, wallet_removed));
 
-        execution::AsyncTask foreign_task{foreign_strand, execution::SingleFlightPolicy::RejectIfBusy};
+        execution::AsyncTask foreign_task{foreign_strand, execution::TaskPolicy::RejectIfBusy};
         QVERIFY(!session->ownsExecutor(foreign_strand));
         QVERIFY(!session->run(foreign_task, [](interfaces::Wallet&) {}, [] {}));
 
-        execution::AsyncTask owned_task{session->strand(), execution::SingleFlightPolicy::RejectIfBusy};
+        execution::AsyncTask owned_task{session->strand(), execution::TaskPolicy::RejectIfBusy};
         QVERIFY(session->ownsExecutor(session->strand()));
         bool closed{false};
         session->close(/*remove_wallet=*/false, [&] { closed = true; });

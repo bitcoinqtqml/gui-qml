@@ -464,11 +464,11 @@ WalletPayment::WalletPayment(std::shared_ptr<WalletSession> session, NodeSession
 {
     if (!m_session) return;
     const auto task = [this] {
-        return std::make_unique<execution::AsyncTask>(m_session->strand(), execution::SingleFlightPolicy::RejectIfBusy);
+        return std::make_unique<execution::AsyncTask>(m_session->strand(), execution::TaskPolicy::RejectIfBusy);
     };
     m_send_task = task();
     m_external_signer_task = std::make_unique<execution::AsyncTask>(
-        m_session->strand(), execution::SingleFlightPolicy::RejectIfBusy);
+        m_session->strand(), execution::TaskPolicy::RejectIfBusy);
     m_psbt_save_task = task();
 }
 

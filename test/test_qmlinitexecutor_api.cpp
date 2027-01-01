@@ -855,7 +855,7 @@ void QmlInitExecutorApiTests::finalShutdownRunsAfterNodeSessionClosedAndRejectsN
     QVERIFY(!ts.session.post([](interfaces::Node&) {}));
     QVERIFY(!ts.session.postWalletLifecycle([](interfaces::Node&) {}));
     QVERIFY(!ts.session.postOnPreferences(ts.preferences, [](interfaces::Node&) {}));
-    execution::AsyncTask task{ts.session.normalExecutor(), execution::SingleFlightPolicy::RejectIfBusy};
+    execution::AsyncTask task{ts.session.normalExecutor(), execution::TaskPolicy::RejectIfBusy};
     QVERIFY(!ts.session.run(task, [](interfaces::Node&) {}, [] {}));
 
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, SIGNAL_TIMEOUT);
@@ -895,7 +895,7 @@ void QmlInitExecutorApiTests::nodeSessionRejectsUnownedExecutorAndDrainsAllDomai
     StrictMockNode node;
     TestNodeSession ts{node};
     execution::Strand foreign_strand{ts.pool};
-    execution::AsyncTask foreign_task{foreign_strand, execution::SingleFlightPolicy::RejectIfBusy};
+    execution::AsyncTask foreign_task{foreign_strand, execution::TaskPolicy::RejectIfBusy};
     QVERIFY(!ts.session.ownsExecutor(foreign_strand));
     QVERIFY(!ts.session.run(foreign_task, [](interfaces::Node&) {}, [] {}));
 
@@ -913,7 +913,7 @@ void QmlInitExecutorApiTests::nodeSessionRejectsUnownedExecutorAndDrainsAllDomai
         release_prefs.acquire();
         prefs_done.store(true);
     }));
-    execution::AsyncTask signer_task{ts.session.signerExecutor(), execution::SingleFlightPolicy::RejectIfBusy};
+    execution::AsyncTask signer_task{ts.session.signerExecutor(), execution::TaskPolicy::RejectIfBusy};
     QVERIFY(ts.session.run(signer_task, [&](interfaces::Node&) {
         entered_signer.release();
         release_signer.acquire();

@@ -134,10 +134,10 @@ Keep low-level synchronization inside the session, executor or other resource ow
 
 | Semantics | Mechanism | Required behavior |
 | --- | --- | --- |
-| One accepted action, such as signing or export | `AsyncTask::run` with `SingleFlightPolicy::RejectIfBusy` | Reject overlap visibly. Accepted work can finish after the UI stops listening. Do not imply rollback |
+| One accepted action, such as signing or export | `AsyncTask::run` with `TaskPolicy::RejectIfBusy` | Reject overlap visibly. Accepted work can finish after the UI stops listening. Do not imply rollback |
 | Only the newest query matters | `CancelPrevious` | Cooperatively stop obsolete work, suppress its result and retain the latest queued input. Never use this to discard a wallet mutation |
 | Notification burst | `Coalesce` | Allow current work to publish and run at most one trailing refresh. Merge invalidations so a full reload cannot be lost |
-| Every accepted change matters | Owning FIFO executor with checked admission | Run all writes in order. Separate operation completion from the revision allowed to update the display. Do not squeeze a write queue into a single-flight task |
+| Every accepted change matters | `AsyncTask::run` with `TaskPolicy::QueueAll` on a serial `Strand` (or direct `Strand::post` for fire-and-forget prefs) | Let the strand own the FIFO queue. Every accepted write runs to completion even after `cancel()`/`stop()`, while callbacks are suppressed on teardown and rejected submissions do not disturb earlier accepted writes |
 
 For every async operation define admission, inputs, effects, completion, invalidation and teardown. Capture values and the relevant resource identity. On delivery check lifetime **and** relevance. A live receiver can refer to a different wallet, address or transaction. Distinguish failure from a superseded result. Capture transient notification facts when Core emits them.
 
@@ -146,7 +146,7 @@ For every async operation define admission, inputs, effects, completion, invalid
 
 **Proposed.** Mark these submission methods `[[nodiscard]]` so the compiler can flag unchecked calls.
 
-[AsyncTask](qml/asynctask.h) is controlled on the GUI thread. `cancel()` allows reuse and `stop()` ends admission. Neither waits for a worker. Cooperative cancellation requires checkpoints, and blocking calls may return later. `RejectIfBusy` preserves accepted work. Use session closure and explicit drain callbacks for resource safety. [DropOffGui](qml/executor.h) is best effort and can destroy inline after rejection. It cannot guarantee thread-affine teardown.
+[AsyncTask](qml/asynctask.h) is controlled on the GUI thread. `cancel()` allows reuse and `stop()` ends admission. Neither waits for a worker. Cooperative cancellation requires checkpoints, and blocking calls may return later. `RejectIfBusy` and `QueueAll` preserve accepted work while suppressing GUI callbacks and destroying discarded results off-GUI. `QueueAll` requires a serial executor (`Strand`) so FIFO execution and completion order match submission order. Use session closure and explicit drain callbacks for resource safety. [DropOffGui](qml/executor.h) is best effort and can destroy inline after rejection. It cannot guarantee thread-affine teardown.
 
 Treat cancellation, backend interruption and resource release separately. If an abort must unblock a running job, it needs a path that can run while that job is blocked. Release the target only after both calls finish. Use the drain callback to confirm resource release.
 

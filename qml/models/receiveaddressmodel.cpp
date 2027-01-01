@@ -59,7 +59,7 @@ ReceiveAddressModel::ReceiveAddressModel(std::shared_ptr<WalletSession> session,
         m_available = !m_session->isUnloaded() && !m_session->isClosing();
         m_reservation_task = std::make_unique<execution::AsyncTask>(
             m_session->strand(),
-            execution::SingleFlightPolicy::RejectIfBusy);
+            execution::TaskPolicy::RejectIfBusy);
     } else {
         m_available = false;
     }

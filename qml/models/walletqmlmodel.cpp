@@ -626,9 +626,9 @@ void WalletQmlModel::initializeBackend()
     if (m_session) {
         m_dust_relay_fee = m_session->dustRelayFee();
         m_fee_estimate_task = std::make_unique<execution::AsyncTask>(
-            m_session->strand(), execution::SingleFlightPolicy::CancelPrevious);
+            m_session->strand(), execution::TaskPolicy::CancelPrevious);
         m_receive_reload_task = std::make_unique<execution::AsyncTask>(
-            m_session->strand(), execution::SingleFlightPolicy::Coalesce);
+            m_session->strand(), execution::TaskPolicy::Coalesce);
     }
 }
 

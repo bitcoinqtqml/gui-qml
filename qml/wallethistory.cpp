@@ -218,7 +218,7 @@ WalletHistory::WalletHistory(std::shared_ptr<WalletSession> session, QObject* pa
 {
     m_loading = m_session != nullptr;
     if (!m_session) return;
-    m_read_task = std::make_unique<execution::AsyncTask>(m_session->strand(), execution::SingleFlightPolicy::RejectIfBusy);
+    m_read_task = std::make_unique<execution::AsyncTask>(m_session->strand(), execution::TaskPolicy::RejectIfBusy);
     connect(m_session.get(), &WalletSession::transactionChanged, this, [this](const Txid& txid) { transactionChanged(QString::fromStdString(txid.ToString())); });
     connect(m_session.get(), &WalletSession::addressBookChanged, this, &WalletHistory::labelsChanged);
     connect(m_session.get(), &WalletSession::unloaded, this, &WalletHistory::stop);

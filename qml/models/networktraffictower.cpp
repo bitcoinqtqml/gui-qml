@@ -195,7 +195,7 @@ NetworkTrafficTower::NetworkTrafficTower(NodeSession& session, int sample_interv
     : m_session(session),
       m_state(std::make_shared<SamplerState>()),
       m_drain_target(std::make_shared<std::atomic<NetworkTrafficTower*>>(this)),
-      m_sample_task(session.normalExecutor(), execution::SingleFlightPolicy::Coalesce)
+      m_sample_task(session.normalExecutor(), execution::TaskPolicy::Coalesce)
 {
     m_timer.setInterval(std::max(1, sample_interval_ms));
     connect(&m_timer, &QTimer::timeout, this, &NetworkTrafficTower::scheduleSample);

@@ -119,10 +119,10 @@ struct NodeModel::StatusSnapshot {
 NodeModel::NodeModel(NodeSession& session, bool backend_ready)
     : m_session{session},
       m_runtime_dialogs{std::make_shared<RuntimeDialogQueue>()},
-      m_status_task{session.normalExecutor(), execution::SingleFlightPolicy::Coalesce},
-      m_mempool_task{session.normalExecutor(), execution::SingleFlightPolicy::Coalesce},
-      m_network_action_task{session.normalExecutor(), execution::SingleFlightPolicy::Coalesce},
-      m_peer_action_task{session.normalExecutor(), execution::SingleFlightPolicy::RejectIfBusy},
+      m_status_task{session.normalExecutor(), execution::TaskPolicy::Coalesce},
+      m_mempool_task{session.normalExecutor(), execution::TaskPolicy::Coalesce},
+      m_network_action_task{session.normalExecutor(), execution::TaskPolicy::Coalesce},
+      m_peer_action_task{session.normalExecutor(), execution::TaskPolicy::RejectIfBusy},
       m_backend_queries_ready{backend_ready}
 {
     m_runtime_dialogs->receiver = this;
