@@ -230,10 +230,11 @@ public:
     bool available() const { return m_session && !m_session->isUnloaded() && !m_unload_requested->load(); }
     void beginShutdown(bool remove_wallet = false);
 
-    bool setAddressLabel(const QString& address, const QString& label);
-    // Propagate an edited address book label to any payment request saved for
-    // that address (the reverse of the request-save address book sync).
-    void syncPaymentRequestNoteToAddress(const QString& address, const QString& label);
+    // Gives the saved requests for an address the same note as the address.
+    // Call it with the label's own save, and then show what it returns.
+    static std::vector<QmlRecentRequestEntry> saveRequestNotesOnStrand(
+        interfaces::Wallet& wallet, const QString& address, const QString& note);
+    void applySavedRequestNotes(const std::vector<QmlRecentRequestEntry>& updated_entries);
 
     void selectCoin(const COutPoint& output);
     void unselectCoin(const COutPoint& output);
@@ -354,7 +355,6 @@ private:
     void handleTransactionChanged(const Txid& id, ChangeType change,
                                   std::optional<quint64> notification_generation);
     void updateReceivedPaymentRequestAmounts();
-    void applyPersistedPaymentRequestNoteUpdates(const std::vector<QmlRecentRequestEntry>& updated_entries);
     void setSettingsError(const QString& error);
     void setSupportedReceiveAddressTypes(std::vector<OutputType> types);
     void clearPendingRebroadcasts();

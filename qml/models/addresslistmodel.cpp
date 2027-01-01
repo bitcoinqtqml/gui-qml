@@ -287,8 +287,10 @@ bool AddressListModel::setAddressLabel(const QString& address, const QString& la
             });
             return;
         }
-        guithread::PostToGui([guard, wallet_guard, address, label, request_id] {
-            if (wallet_guard) wallet_guard->syncPaymentRequestNoteToAddress(address, label);
+        // In the same step, so that a later edit of the request comes after both.
+        auto requests = WalletQmlModel::saveRequestNotesOnStrand(wallet, address, label);
+        guithread::PostToGui([guard, wallet_guard, address, label, request_id, requests = std::move(requests)] {
+            if (wallet_guard) wallet_guard->applySavedRequestNotes(requests);
             if (!guard || guard->m_stopped) return;
             for (auto& entry : guard->m_all_receive) {
                 if (entry.address == address) entry.label = label;

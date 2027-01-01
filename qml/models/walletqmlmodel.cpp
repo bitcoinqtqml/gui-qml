@@ -150,6 +150,48 @@ void SyncAddressBookLabelForRequestOnStrand(
     }
 }
 
+//! Changes saved requests and returns those that were saved. \p change gets each
+//! request as the wallet has it now, and returns false to leave it alone. A copy
+//! taken from the list in the GUI must not be written instead: it would undo an
+//! edit, or bring back a request, that was queued in between.
+std::vector<QmlRecentRequestEntry> ChangeRequestsOnStrand(
+    interfaces::Wallet& wallet, const std::function<bool(QmlRecentRequestEntry&)>& change)
+{
+    std::vector<QmlRecentRequestEntry> saved;
+    for (auto& entry : ReceiveRequestHistoryModel::DeserializeEntries(wallet.getAddressReceiveRequests())) {
+        if (!change(entry)) continue;
+        if (wallet.setAddressReceiveRequest(DecodeDestination(entry.recipient.address), std::to_string(entry.id),
+                                            ReceiveRequestHistoryModel::SerializeEntry(entry))) {
+            saved.push_back(std::move(entry));
+        }
+    }
+    return saved;
+}
+
+//! Saves the fields in which \p edited differs from \p shown, the request that
+//! the edit started from. Returns what the wallet has now, or nothing if the
+//! request was deleted or can't be saved.
+std::optional<QmlRecentRequestEntry> SaveEditedRequestOnStrand(
+    interfaces::Wallet& wallet, const QmlRecentRequestEntry& shown, const QmlRecentRequestEntry& edited)
+{
+    const auto saved = ChangeRequestsOnStrand(wallet, [&](QmlRecentRequestEntry& stored) {
+        if (stored.id != edited.id || stored.recipient.address != edited.recipient.address) return false;
+        const auto change = [&](auto field) {
+            if (edited.recipient.*field != shown.recipient.*field) stored.recipient.*field = edited.recipient.*field;
+        };
+        change(&QmlReceiveRequestRecipient::amount);
+        change(&QmlReceiveRequestRecipient::label);
+        change(&QmlReceiveRequestRecipient::message);
+        change(&QmlReceiveRequestRecipient::noteSelf);
+        return true;
+    });
+    if (saved.empty()) return std::nullopt;
+    SyncAddressBookLabelForRequestOnStrand(wallet, QString::fromStdString(edited.recipient.address),
+                                           QString::fromStdString(edited.recipient.noteSelf),
+                                           QString::fromStdString(shown.recipient.noteSelf));
+    return saved.front();
+}
+
 bool PaysAddress(const interfaces::WalletTx& tx, const QString& address)
 {
     const auto activity = TransactionActivity::fromWalletTx(tx);
@@ -1201,21 +1243,20 @@ bool WalletQmlModel::commitPaymentRequestInternal(std::optional<SecureString> pa
         return false;
     }
 
-    std::optional<QString> previous_note;
-    bool existing_payment_received{false};
-    QDateTime entry_date = is_update ? m_current_payment_request->created() : QDateTime::currentDateTime();
+    std::optional<QmlRecentRequestEntry> existing;
+    // The wallet stores whole seconds.
+    QDateTime entry_date = is_update ? m_current_payment_request->created()
+                                     : QDateTime::fromSecsSinceEpoch(QDateTime::currentSecsSinceEpoch());
     if (is_update) {
         if (!m_receive_requests) {
             clear_pass();
             return false;
         }
-        const auto existing = m_receive_requests->entryById(request_id_text);
+        existing = m_receive_requests->entryById(request_id_text);
         if (!existing || m_current_payment_request->address().toStdString() != existing->recipient.address) {
             clear_pass();
             return false;
         }
-        previous_note = QString::fromStdString(existing->recipient.noteSelf);
-        existing_payment_received = existing->payment_received;
         if (existing->payment_received &&
             (m_current_payment_request->amount()->satoshi() != existing->recipient.amount ||
              m_current_payment_request->label().toStdString() != existing->recipient.label ||
@@ -1251,7 +1292,7 @@ bool WalletQmlModel::commitPaymentRequestInternal(std::optional<SecureString> pa
     QmlRecentRequestEntry request_entry;
     request_entry.id = request_id;
     request_entry.date = entry_date;
-    request_entry.payment_received = existing_payment_received;
+    request_entry.payment_received = existing && existing->payment_received;
     request_entry.recipient.address = initial_address.toStdString();
     request_entry.recipient.label = m_current_payment_request->label().toStdString();
     request_entry.recipient.amount = m_current_payment_request->amount()->satoshi();
@@ -1281,7 +1322,7 @@ bool WalletQmlModel::commitPaymentRequestInternal(std::optional<SecureString> pa
     const QPointer<WalletQmlModel> guard{this};
     const bool posted = m_session->post(
         [guard, secure_pass, from_receiving, check_payments, is_update, request_id_text,
-         initial_address, initial_dest, output_type, previous_note,
+         initial_address, initial_dest, output_type, existing = std::move(existing),
          request_entry = std::move(request_entry)](interfaces::Wallet& wallet) mutable {
             CommitResult out;
             out.from_receiving = from_receiving;
@@ -1352,14 +1393,18 @@ bool WalletQmlModel::commitPaymentRequestInternal(std::optional<SecureString> pa
                 out.entry.recipient.address = final_address.toStdString();
             }
 
-            const bool saved = wallet.setAddressReceiveRequest(
-                out.destination,
-                request_id_text.toStdString(),
-                ReceiveRequestHistoryModel::SerializeEntry(out.entry));
-            if (saved) {
+            if (existing) {
+                if (auto saved = SaveEditedRequestOnStrand(wallet, *existing, out.entry)) {
+                    out.ok = true;
+                    out.entry = std::move(*saved);
+                }
+            } else if (wallet.setAddressReceiveRequest(
+                           out.destination,
+                           request_id_text.toStdString(),
+                           ReceiveRequestHistoryModel::SerializeEntry(out.entry))) {
                 out.ok = true;
                 SyncAddressBookLabelForRequestOnStrand(
-                    wallet, final_address, QString::fromStdString(out.entry.recipient.noteSelf), previous_note);
+                    wallet, final_address, QString::fromStdString(out.entry.recipient.noteSelf), /*previous_note=*/std::nullopt);
             }
             relock_guard.relock();
 
@@ -1516,33 +1561,21 @@ bool WalletQmlModel::updatePaymentRequest(const QString& request_id, qint64 amou
         return false;
     }
 
-    const CTxDestination destination = DecodeDestination(existing->recipient.address);
-    if (!IsValidDestination(destination)) return false;
-
-    QmlRecentRequestEntry updated = *existing;
-    updated.recipient.amount = amount;
-    updated.recipient.label = edited_label;
-    updated.recipient.message = edited_message;
-    updated.recipient.noteSelf = note.toStdString();
-    const QString address = QString::fromStdString(existing->recipient.address);
-    const std::optional<QString> previous_note = QString::fromStdString(existing->recipient.noteSelf);
+    QmlRecentRequestEntry edited = *existing;
+    edited.recipient.amount = amount;
+    edited.recipient.label = edited_label;
+    edited.recipient.message = edited_message;
+    edited.recipient.noteSelf = note.toStdString();
 
     const QPointer<WalletQmlModel> guard{this};
     return m_session->post(
-        [guard, destination, request_id, address, note, previous_note,
-         updated = std::move(updated)](interfaces::Wallet& wallet) mutable {
-            const bool saved = wallet.setAddressReceiveRequest(
-                destination,
-                request_id.toStdString(),
-                ReceiveRequestHistoryModel::SerializeEntry(updated));
-            if (saved) {
-                SyncAddressBookLabelForRequestOnStrand(wallet, address, note, previous_note);
-            }
-            guithread::PostToGui([guard, request_id, saved, updated = std::move(updated)]() mutable {
+        [guard, request_id, shown = *existing, edited = std::move(edited)](interfaces::Wallet& wallet) {
+            auto saved = SaveEditedRequestOnStrand(wallet, shown, edited);
+            guithread::PostToGui([guard, request_id, saved = std::move(saved)] {
                 if (!guard || guard->m_stopping) return;
                 if (saved && guard->m_receive_requests) {
-                    guard->m_receive_requests->prependOrReplace(updated);
-                    guard->markPaidRequests({QString::fromStdString(updated.recipient.address)});
+                    guard->m_receive_requests->prependOrReplace(*saved);
+                    guard->markPaidRequests({QString::fromStdString(saved->recipient.address)});
                     if (guard->m_detail_payment_request && guard->m_detail_payment_request->id() == request_id) {
                         guard->loadPaymentRequestDetail(request_id);
                     }
@@ -1550,7 +1583,7 @@ bool WalletQmlModel::updatePaymentRequest(const QString& request_id, qint64 amou
                         guard->loadPaymentRequest(request_id);
                     }
                 }
-                Q_EMIT guard->paymentRequestUpdated(request_id, saved);
+                Q_EMIT guard->paymentRequestUpdated(request_id, saved.has_value());
             });
         });
 }
@@ -1606,11 +1639,14 @@ void WalletQmlModel::markPaidRequests(const QSet<QString>& addresses)
         }
     }
     // The requests stay locked here even if they can't be saved.
-    m_session->post([paid = std::move(paid)](interfaces::Wallet& wallet) {
-        for (const auto& entry : paid) {
-            wallet.setAddressReceiveRequest(DecodeDestination(entry.recipient.address), std::to_string(entry.id),
-                                            ReceiveRequestHistoryModel::SerializeEntry(entry));
-        }
+    std::set<std::string> paid_addresses;
+    for (const auto& entry : paid) paid_addresses.insert(entry.recipient.address);
+    m_session->post([paid_addresses = std::move(paid_addresses)](interfaces::Wallet& wallet) {
+        ChangeRequestsOnStrand(wallet, [&](QmlRecentRequestEntry& stored) {
+            if (stored.payment_received || !paid_addresses.contains(stored.recipient.address)) return false;
+            stored.payment_received = true;
+            return true;
+        });
     });
 }
 
@@ -1693,89 +1729,37 @@ unsigned int WalletQmlModel::nextPaymentRequestId() const
     return static_cast<unsigned int>(max_id + 1);
 }
 
-void WalletQmlModel::applyPersistedPaymentRequestNoteUpdates(const std::vector<QmlRecentRequestEntry>& updated_entries)
+std::vector<QmlRecentRequestEntry> WalletQmlModel::saveRequestNotesOnStrand(
+    interfaces::Wallet& wallet, const QString& address, const QString& note)
 {
-    if (!m_receive_requests) return;
+    return ChangeRequestsOnStrand(wallet, [address = address.toStdString(), note = note.toStdString()](auto& entry) {
+        if (entry.recipient.address != address || entry.recipient.noteSelf == note) return false;
+        entry.recipient.noteSelf = note;
+        return true;
+    });
+}
+
+void WalletQmlModel::applySavedRequestNotes(const std::vector<QmlRecentRequestEntry>& updated_entries)
+{
+    if (m_stopping || !m_receive_requests || updated_entries.empty()) return;
     for (const auto& entry : updated_entries) {
         const QString request_id = QString::number(entry.id);
         const QString label = QString::fromStdString(entry.recipient.noteSelf);
+        const auto shown = m_receive_requests->entryById(request_id);
         m_receive_requests->prependOrReplace(entry);
         if (m_detail_payment_request && m_detail_payment_request->id() == request_id) {
             m_detail_payment_request->setNoteSelf(label);
         }
+        // An open edit keeps the note the user typed. A note that wasn't edited
+        // follows, or saving the edit would bring the old one back.
         if (m_current_payment_request && m_current_payment_request->id() == request_id &&
-            !m_current_payment_request->isEditing()) {
+            (!m_current_payment_request->isEditing() ||
+             (shown && m_current_payment_request->noteSelf().toStdString() == shown->recipient.noteSelf))) {
             m_current_payment_request->setNoteSelf(label);
         }
     }
     // A payment may have arrived since these were read.
     markPaidRequests(m_receive_requests->requestAddresses());
-}
-
-bool WalletQmlModel::setAddressLabel(const QString& address, const QString& label)
-{
-    if (!m_session || address.isEmpty()) return false;
-    const CTxDestination destination{DecodeDestination(address.toStdString())};
-    if (!IsValidDestination(destination)) return false;
-
-    std::vector<QmlRecentRequestEntry> entries_to_sync;
-    if (m_receive_requests) {
-        for (QmlRecentRequestEntry entry : m_receive_requests->entriesForAddress(address)) {
-            if (QString::fromStdString(entry.recipient.noteSelf) == label) continue;
-            entry.recipient.noteSelf = label.toStdString();
-            entries_to_sync.push_back(std::move(entry));
-        }
-    }
-
-    const QPointer<WalletQmlModel> guard{this};
-    return m_session->post(
-        [guard, destination, address, label,
-         entries = std::move(entries_to_sync)](interfaces::Wallet& wallet) mutable {
-            if (!WriteAddressBookLabelOnStrand(wallet, address, label)) return;
-            std::vector<QmlRecentRequestEntry> persisted;
-            for (auto& entry : entries) {
-                if (wallet.setAddressReceiveRequest(destination, QString::number(entry.id).toStdString(),
-                                                    ReceiveRequestHistoryModel::SerializeEntry(entry))) {
-                    persisted.push_back(std::move(entry));
-                }
-            }
-            guithread::PostToGui([guard, persisted = std::move(persisted)]() mutable {
-                if (!guard || guard->m_stopping) return;
-                guard->applyPersistedPaymentRequestNoteUpdates(persisted);
-            });
-        });
-}
-
-void WalletQmlModel::syncPaymentRequestNoteToAddress(const QString& address, const QString& label)
-{
-    if (!m_session || !m_receive_requests) return;
-    const CTxDestination destination{DecodeDestination(address.toStdString())};
-    if (!IsValidDestination(destination)) return;
-
-    std::vector<QmlRecentRequestEntry> entries_to_sync;
-    for (QmlRecentRequestEntry entry : m_receive_requests->entriesForAddress(address)) {
-        if (QString::fromStdString(entry.recipient.noteSelf) == label) continue;
-        entry.recipient.noteSelf = label.toStdString();
-        entries_to_sync.push_back(std::move(entry));
-    }
-
-    if (entries_to_sync.empty()) return;
-
-    const QPointer<WalletQmlModel> guard{this};
-    m_session->post([guard, destination, entries = std::move(entries_to_sync)](interfaces::Wallet& wallet) mutable {
-        std::vector<QmlRecentRequestEntry> persisted;
-        for (auto& entry : entries) {
-            if (wallet.setAddressReceiveRequest(destination, QString::number(entry.id).toStdString(),
-                                                ReceiveRequestHistoryModel::SerializeEntry(entry))) {
-                persisted.push_back(std::move(entry));
-            }
-        }
-        if (persisted.empty()) return;
-        guithread::PostToGui([guard, persisted = std::move(persisted)]() mutable {
-            if (!guard || guard->m_stopping) return;
-            guard->applyPersistedPaymentRequestNoteUpdates(persisted);
-        });
-    });
 }
 
 void WalletQmlModel::scheduleFeeEstimates()
