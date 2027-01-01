@@ -144,8 +144,7 @@ TestCase {
         compare(statusText.visible, true)
         compare(statusText.text, "Reading payment request…")
         page.fileImport.complete({success: false, error: "Missing file"})
-        compare(sendPage.paymentRequestStatus, "Missing file")
-        compare(sendPage.paymentRequestIsError, true)
+        compare(sendPage.paymentRequestError, "Missing file")
         compare(statusText.visible, true)
         compare(statusText.text, "Missing file")
         compare(page.recipient.address.address, "bcrt1qfile")
@@ -209,7 +208,7 @@ TestCase {
 
         sendPage.applyPaymentRequestFromFile("second.txt")
         verify(page.fileImport.pending)
-        sendPage.applyPaymentRequestFromText("bitcoin:bcrt1qnewer", "drag and drop")
+        sendPage.applyPaymentRequestFromText("bitcoin:bcrt1qnewer")
         verify(!page.fileImport.pending)
         tryCompare(overwritePopup, "opened", true)
         findChild(overwritePopup.contentItem, "sendPaymentUriOverwriteConfirmButton").clicked()
@@ -260,7 +259,7 @@ TestCase {
         tryCompare(overwritePopup, "visible", false)
         compare(testSendRecipient.address.address, "bcrt1qfileother")
         compare(testSendRecipient.amount.satoshi, 1000000)
-        compare(sendPage.paymentRequestStatus, "Payment request imported from file")
+        compare(sendPage.paymentRequestError, "")
 
         // Open payment request (manual entry) also confirms before overwriting.
         sendPage.openPaymentRequestImport()
@@ -276,7 +275,7 @@ TestCase {
         tryCompare(overwritePopup, "visible", false)
         compare(testSendRecipient.address.address, "bcrt1qmanual")
         compare(testSendRecipient.amount.satoshi, 2000000)
-        compare(sendPage.paymentRequestStatus, "Payment request imported from manual entry")
+        compare(sendPage.paymentRequestError, "")
     }
 
     function test_drop_area_is_disabled_while_modal_popup_is_open() {
@@ -307,7 +306,7 @@ TestCase {
         page.applyPaymentRequest("bitcoin:bcrt1qsecond?amount=0.01&label=Alice", "command line")
         tryCompare(review, "opened", true)
         compare(dropArea.enabled, false)
-        sendPage.applyPaymentRequestFromText("bitcoin:bcrt1qthird?amount=0.02&label=Bob", "drag and drop")
+        sendPage.applyPaymentRequestFromText("bitcoin:bcrt1qthird?amount=0.02&label=Bob")
         compare(overwritePopup.visible, false)
         compare(review.opened, true)
         findChild(review, "paymentRequestReviewApplyButton").clicked()
@@ -356,7 +355,7 @@ TestCase {
         compare(testSendRecipient.address.address, address)
         compare(testSendRecipient.amount.satoshi, 2000000)
         compare(testSendRecipient.paymentRequestLabel, "Alice")
-        compare(sendPage.paymentRequestStatus, "Payment request imported from command line")
+        compare(sendPage.paymentRequestError, "")
     }
 
     function test_discarded_payment_request_leaves_the_form_untouched() {
@@ -1345,8 +1344,7 @@ TestCase {
 
         const callsBefore = testWalletModel.scheduleFeeEstimatesCalls
         sendPage.applyPaymentRequestFromText(
-            "bitcoin:bcrt1qdavt4j2sd7dlhqsavtnfxvzppw6k7qy97tmnu9?amount=0.02000000&label=uri-label",
-            "clipboard"
+            "bitcoin:bcrt1qdavt4j2sd7dlhqsavtnfxvzppw6k7qy97tmnu9?amount=0.02000000&label=uri-label"
         )
 
         // The mocked amount input still emits one schedule request when the
@@ -1357,8 +1355,7 @@ TestCase {
         compare(testSendRecipient.amount.display, "0.02000000")
         compare(testSendRecipient.paymentRequestLabel, "uri-label")
         compare(testSendRecipient.label, "")
-        compare(sendPage.paymentRequestStatus, "Payment request imported from clipboard")
-        compare(sendPage.paymentRequestIsError, false)
+        compare(sendPage.paymentRequestError, "")
     }
 
     function test_send_uri_import_dialog_focuses_field_and_applies_on_return() {
@@ -1377,7 +1374,7 @@ TestCase {
         keyClick(Qt.Key_Return)
         tryCompare(popup, "opened", false)
         compare(testSendRecipient.amount.display, "0.01000000")
-        compare(sendPage.paymentRequestStatus, "Payment request imported from manual entry")
+        compare(sendPage.paymentRequestError, "")
     }
 
     function test_send_payment_uri_paste_applies_from_each_recipient_field_data() {
@@ -1434,9 +1431,7 @@ TestCase {
         compare(testSendRecipient.paymentRequestLabel, "Alice")
         compare(testSendRecipient.label, "Pay me - Alice")
         compare(findChild(page, "sendNoteInput").text, "Pay me - Alice")
-        compare(sendPage.paymentRequestMessage, "Pay me")
-        compare(sendPage.paymentRequestStatus, "Payment request imported from clipboard")
-        compare(sendPage.paymentRequestIsError, false)
+        compare(sendPage.paymentRequestError, "")
     }
 
     function test_send_payment_request_details_data() {
@@ -1463,7 +1458,7 @@ TestCase {
         compare(section.visible, false)
 
         sendPage.applyParsedPaymentRequest(
-            BitcoinUri.parseBitcoinUri("bitcoin:bcrt1qreplacement" + data.params), "clipboard")
+            BitcoinUri.parseBitcoinUri("bitcoin:bcrt1qreplacement" + data.params))
         compare(testSendRecipient.hasPaymentRequest, true)
         compare(testSendRecipient.label, data.note)
         compare(findChild(page, "sendNoteInput").text, data.note)
@@ -1486,7 +1481,7 @@ TestCase {
 
         // Importing another request without public details hides the section.
         sendPage.applyParsedPaymentRequest(
-            BitcoinUri.parseBitcoinUri("bitcoin:bcrt1qreplacement?amount=0.01"), "clipboard")
+            BitcoinUri.parseBitcoinUri("bitcoin:bcrt1qreplacement?amount=0.01"))
         compare(section.visible, false)
         compare(testSendRecipient.label, "My edited note")
     }
@@ -1503,8 +1498,7 @@ TestCase {
         const message = "<img src=\"http://127.0.0.1:9/pixel.png\" width=\"400\" height=\"400\">"
         sendPage.applyPaymentRequestFromText(
             "bitcoin:bcrt1qreplacement?label=" + encodeURIComponent(label)
-                + "&message=" + encodeURIComponent(message),
-            "clipboard")
+                + "&message=" + encodeURIComponent(message))
 
         const payToText = findChild(page, "sendPaymentRequestPayToValue")
         const messageText = findChild(page, "sendPaymentRequestMessageTextValue")
@@ -1591,6 +1585,80 @@ TestCase {
         compare(testSendRecipient.amount.satoshi, 2000000)
         compare(testSendRecipient.paymentRequestLabel, "replacement-label")
         compare(testSendRecipient.label, "existing label")
+    }
+
+    function test_clipboard_request_is_offered_until_the_form_has_it() {
+        testSendRecipient.address.setAddress("")
+        const page = makeVisibleSendPage()
+        const sendPage = findChild(page, "walletSendPage")
+        const offered = () => findChild(page, "clipboardUriPasteButton").visible
+        const uri = "bitcoin:bcrt1qoffered?amount=0.02&label=Alice"
+
+        compare(offered(), false)
+        Clipboard.currentText = uri
+        sendPage.checkClipboard()
+        compare(offered(), true)
+
+        sendPage.applyPaymentRequestFromText(uri)
+        compare(offered(), false)
+        testSendRecipient.label = "private note"
+        compare(offered(), false)
+
+        // Offered again as soon as the form says something else, and not after that is undone.
+        testSendRecipient.amount.satoshi = 1000000
+        compare(offered(), true)
+        testSendRecipient.amount.satoshi = 2000000
+        compare(offered(), false)
+    }
+
+    function test_clipboard_request_with_other_details_is_offered_data() {
+        return [
+            {tag: "other-message", params: "?amount=0.02&label=Alice&message=Invoice456"},
+            {tag: "no-message", params: "?amount=0.02&label=Alice"},
+            {tag: "other-label", params: "?amount=0.02&label=Bob&message=Invoice123"},
+            {tag: "no-label", params: "?amount=0.02&message=Invoice123"}
+        ]
+    }
+
+    function test_clipboard_request_with_other_details_is_offered(data) {
+        testSendRecipient.address.setAddress("")
+        const page = makeVisibleSendPage()
+        const sendPage = findChild(page, "walletSendPage")
+        const offered = () => findChild(page, "clipboardUriPasteButton").visible
+        const uri = "bitcoin:bcrt1qoffered?amount=0.02&label=Alice&message=Invoice123"
+
+        Clipboard.currentText = uri
+        sendPage.applyPaymentRequestFromText(uri)
+        compare(offered(), false)
+        Clipboard.currentText = "bitcoin:bcrt1qoffered" + data.params
+        sendPage.checkClipboard()
+        compare(offered(), true)
+    }
+
+    function test_clipboard_request_is_offered_while_sending_the_maximum() {
+        testSendRecipient.address.setAddress("")
+        const page = makeVisibleSendPage()
+        const sendPage = findChild(page, "walletSendPage")
+        const offered = () => findChild(page, "clipboardUriPasteButton").visible
+        const uri = "bitcoin:bcrt1qoffered?amount=0.02"
+
+        Clipboard.currentText = uri
+        sendPage.applyPaymentRequestFromText(uri)
+        compare(offered(), false)
+
+        // The amount stays the same, but only the request makes it a fixed one.
+        testWalletModel.useMaximum()
+        compare(testSendRecipient.amount.satoshi, 2000000)
+        compare(offered(), true)
+        testWalletModel.clearMaximum()
+        compare(testSendRecipient.amount.satoshi, 2000000)
+        compare(offered(), false)
+
+        // Without an amount, applying the request keeps the maximum.
+        testWalletModel.useMaximum()
+        Clipboard.currentText = "bitcoin:bcrt1qoffered"
+        sendPage.checkClipboard()
+        compare(offered(), false)
     }
 
     function test_send_payment_uri_model_label_is_not_reparsed() {
@@ -2405,10 +2473,9 @@ TestCase {
         verify(sendPage !== null)
 
         page.applyPaymentRequest("bitcoin://bcrt1qreviewaddress", "command line")
-        tryCompare(sendPage, "paymentRequestIsError", true)
-        verify(sendPage.paymentRequestStatus.indexOf("Payment request from command line rejected: ") === 0,
-               sendPage.paymentRequestStatus)
-        verify(sendPage.paymentRequestStatus.indexOf("bitcoin://") >= 0, sendPage.paymentRequestStatus)
+        verify(sendPage.paymentRequestError.indexOf("Payment request from command line rejected: ") === 0,
+               sendPage.paymentRequestError)
+        verify(sendPage.paymentRequestError.indexOf("bitcoin://") >= 0, sendPage.paymentRequestError)
         compare(testSendRecipient.address.address, "bcrt1qsendtoaddress")
     }
 

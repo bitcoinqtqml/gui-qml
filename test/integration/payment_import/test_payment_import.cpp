@@ -66,9 +66,6 @@ private Q_SLOTS:
         QCOMPARE(recipient->paymentRequestLabel(), QStringLiteral("Alice"));
         QCOMPARE(recipient->message(), QStringLiteral("Lunch"));
         QCOMPARE(recipient->label(), QStringLiteral("Lunch - Alice"));
-        auto* status = qmltest::Find(m_app, "sendPaymentRequestStatusText");
-        QVERIFY(status);
-        QTRY_VERIFY(status->property("text").toString().contains(QStringLiteral("clipboard")));
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
     }
 
@@ -105,7 +102,7 @@ private Q_SLOTS:
         QTRY_VERIFY(!overwrite->property("visible").toBool());
         QTRY_COMPARE(recipient->amount()->satoshi(), 2'000'000);
         QCOMPARE(recipient->paymentRequestLabel(), QStringLiteral("manual"));
-        QTRY_VERIFY(status->property("text").toString().contains(QStringLiteral("manual entry")));
+        QTRY_VERIFY(!status->property("visible").toBool());
     }
 
     void droppedFileRequiresConfirmationBeforeOverwriting()
@@ -167,7 +164,7 @@ private Q_SLOTS:
         QVERIFY(page);
         const QString uri = "bitcoin:" + m_address + "?amount=0.5";
         QVERIFY(QMetaObject::invokeMethod(page, "applyPaymentRequestFromText",
-            Q_ARG(QVariant, uri), Q_ARG(QVariant, QStringLiteral("drag and drop"))));
+            Q_ARG(QVariant, uri)));
         auto* recipient = m_wallet->sendRecipientList()->currentRecipient();
         QTRY_COMPARE(recipient->address()->address(), m_address);
         QCOMPARE(input->property("text").toString(), QStringLiteral("0.50000000"));
@@ -203,9 +200,6 @@ private Q_SLOTS:
         QTRY_COMPARE(recipient->amount()->satoshi(), 3'000'000);
         QCOMPARE(recipient->paymentRequestLabel(), QStringLiteral("file"));
         QCOMPARE(recipient->message(), QStringLiteral("invoice"));
-        auto* status = qmltest::Find(m_app, "sendPaymentRequestStatusText");
-        QVERIFY(status);
-        QTRY_VERIFY(status->property("text").toString().contains(QStringLiteral("file")));
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
     }
 
@@ -228,9 +222,6 @@ private Q_SLOTS:
         auto* recipient = m_wallet->sendRecipientList()->currentRecipient();
         QTRY_COMPARE(recipient->amount()->satoshi(), 7'000'000);
         QCOMPARE(recipient->paymentRequestLabel(), QStringLiteral("field-paste"));
-        auto* status = qmltest::Find(m_app, "sendPaymentRequestStatusText");
-        QVERIFY(status);
-        QTRY_VERIFY(status->property("text").toString().contains(QStringLiteral("clipboard")));
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
     }
 
@@ -284,10 +275,6 @@ private Q_SLOTS:
         auto* recipient = m_wallet->sendRecipientList()->currentRecipient();
         QTRY_COMPARE(recipient->amount()->satoshi(), 4'000'000);
         QCOMPARE(recipient->paymentRequestLabel(), QStringLiteral("dropped"));
-        auto* status = qmltest::Find(m_app, "sendPaymentRequestStatusText");
-        QVERIFY(status);
-        QTRY_VERIFY(status->property("text").toString().contains(
-            kind == "file-url" ? QStringLiteral("file") : QStringLiteral("drag and drop")));
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
     }
 

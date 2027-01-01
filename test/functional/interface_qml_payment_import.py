@@ -274,10 +274,6 @@ def command_line_uri_startup(harness, checkpoint):
     assert gui.get_property(REVIEW_POPUP, "replacesValues") is False
     _apply_review(gui)
     gui.wait_for_property(
-        "sendPaymentRequestStatusText", "text",
-        lambda v: "command line" in str(v), timeout_ms=20000,
-    )
-    gui.wait_for_property(
         "sendPaymentRequestPayToValue", "text",
         lambda v: "startup-label" in str(v), timeout_ms=10000,
     )

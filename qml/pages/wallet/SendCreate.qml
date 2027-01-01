@@ -245,12 +245,7 @@ PageStack {
         if (!root.wallet) return
         root.clearPrepareTransactionError()
         sendPage.expandedRecipient = 0
-        sendPage.paymentRequestStatus = ""
-        sendPage.paymentRequestIsError = false
-        sendPage.paymentRequestMessage = ""
-        sendPage.m_pendingClipboardUri = ""
-        sendPage.m_filledUri = ""
-        sendPage.m_dismissedUri = ""
+        sendPage.paymentRequestError = ""
         sendPage.showClipboardUriBanner = false
         sendPage.clearPendingPaymentUriPaste()
     }
@@ -307,14 +302,8 @@ PageStack {
         root.pop()
         // Clear URI import state so stale results from the previous wallet
         // are not shown when this page is pointed at another wallet.
-        sendPage.paymentRequestStatus = ""
-        sendPage.paymentRequestIsError = false
-        sendPage.paymentRequestMessage = ""
+        sendPage.paymentRequestError = ""
         sendPage.showClipboardUriBanner = false
-        sendPage.m_pendingClipboardUri = ""
-        sendPage.m_filledUri = ""
-        sendPage.m_dismissedUri = ""
-        sendPage.m_applyingUri = false
         root.interruptPaymentRequest()
         sendPage.clearPendingPaymentUriPaste()
         paymentUriOverwritePopup.close()
@@ -349,9 +338,7 @@ PageStack {
             root.draftChanged()
             root.clearPrepareTransactionError()
             root.scheduleFeeEstimates()
-            sendPage.paymentRequestStatus = ""
-            sendPage.paymentRequestIsError = false
-            sendPage.paymentRequestMessage = ""
+            sendPage.paymentRequestError = ""
             sendPage.expandedRecipient = root.wallet.recipients.currentIndex - 1
             sendPage.checkClipboard()
             sendPage.clearPendingPaymentUriPaste()
@@ -388,7 +375,10 @@ PageStack {
         function onSendDraftSweepsWalletChanged() {
             if (root.wallet && !root.wallet.sendDraftSweepsWallet) reviewSweepAlert.invalidate()
         }
-        function onMaximumRecipientChanged() { root.draftChanged() }
+        function onMaximumRecipientChanged() {
+            root.draftChanged()
+            sendPage.checkClipboard()
+        }
         function onCustomFeeEnabledChanged() {
             root.clearPrepareTransactionError()
         }
@@ -668,29 +658,11 @@ PageStack {
         }
 
         // URI import state
-        property string paymentRequestStatus: ""
-        property bool paymentRequestIsError: false
-        property string paymentRequestMessage: ""
+        property string paymentRequestError: ""
 
-        // Clipboard URI detection
+        // The clipboard has a payment request that isn't in the form.
         property bool showClipboardUriBanner: false
-        // Cache the clipboard text at detection time to avoid a TOCTOU race:
-        // the "Fill" button applies this value rather than re-reading the
-        // clipboard, which may have changed since the banner appeared.
-        property string m_pendingClipboardUri: ""
-        // Soft suppress (Fill): URI that was most recently applied to the form.
-        // The banner stays hidden while all URI-specified fields still match the
-        // form; as soon as any field diverges the banner re-appears.
-        property string m_filledUri: ""
-        // Hard suppress (Dismiss): URI the user explicitly dismissed.
-        // The banner only re-appears when the clipboard contains a different URI.
-        property string m_dismissedUri: ""
-        // Guard that prevents field-change Connections from triggering a
-        // re-check while a programmatic URI fill is writing to the form.
-        property bool m_applyingUri: false
         property var m_pendingPastedPaymentRequest: null
-        property string m_pendingPastedPaymentRequestText: ""
-        property string m_pendingPastedPaymentRequestSource: ""
         property bool m_incomingPaymentRequest: false
 
         function looksLikePaymentUri(text) {
@@ -743,20 +715,7 @@ PageStack {
 
         function clearPendingPaymentUriPaste() {
             m_pendingPastedPaymentRequest = null
-            m_pendingPastedPaymentRequestText = ""
-            m_pendingPastedPaymentRequestSource = ""
             m_pendingPastedRecipient = null
-        }
-
-        function applyPaymentRequestResult(result, text, source) {
-            applyParsedPaymentRequest(result, source)
-            // If the applied URI matches what's on the clipboard, treat it like
-            // the Fill button: soft-suppress the banner so it stays hidden while
-            // the form still reflects what the URI specified.
-            if (result.success && text && Clipboard.text() === text) {
-                m_filledUri = text
-                showClipboardUriBanner = false
-            }
         }
 
         function handleIncomingPaymentUri(text, source) {
@@ -764,14 +723,11 @@ PageStack {
             if (!result.success) {
                 // Named, so it is not read as an error in the recipient already in the form.
                 //: Error below the Send form when an incoming payment request is rejected. %1 is its source, such as "command line"; %2 is the reason.
-                paymentRequestStatus = qsTr("Payment request from %1 rejected: %2").arg(source).arg(result.error)
-                paymentRequestIsError = true
+                paymentRequestError = qsTr("Payment request from %1 rejected: %2").arg(source).arg(result.error)
                 root.finishIncomingPaymentRequest(false)
                 return
             }
             m_pendingPastedPaymentRequest = result
-            m_pendingPastedPaymentRequestText = text
-            m_pendingPastedPaymentRequestSource = source
             paymentRequestReviewPopup.walletName = root.wallet.displayName
             paymentRequestReviewPopup.source = source
             paymentRequestReviewPopup.address = result.address
@@ -786,28 +742,26 @@ PageStack {
             paymentRequestReviewPopup.open()
         }
 
-        function confirmOrApplyPaymentRequest(result, text, source, sourceField) {
+        function confirmOrApplyPaymentRequest(result, sourceField) {
             // The request under review owns the form until it is applied or discarded.
             if (paymentRequestReviewPopup.visible) return
             if (root.fileImport && root.fileImport.pending) root.fileImport.cancel()
             if (!result.success) {
-                applyParsedPaymentRequest(result, source)
+                applyParsedPaymentRequest(result)
                 return
             }
             if (paymentUriConflicts(result, sourceField)) {
                 m_pendingPastedPaymentRequest = result
-                m_pendingPastedPaymentRequestText = text
-                m_pendingPastedPaymentRequestSource = source
                 m_pendingPastedRecipient = root.recipient
                 paymentUriOverwritePopup.isClipboardPaste = sourceField.length > 0
                 paymentUriOverwritePopup.open()
                 return
             }
-            applyPaymentRequestResult(result, text, source)
+            applyParsedPaymentRequest(result)
         }
 
         function handlePaymentUriPaste(text, sourceField) {
-            confirmOrApplyPaymentRequest(BitcoinUri.parseBitcoinUri(text), text, qsTr("clipboard"), sourceField)
+            confirmOrApplyPaymentRequest(BitcoinUri.parseBitcoinUri(text), sourceField)
         }
 
         function handleClipboardPaste(field, editor) {
@@ -826,51 +780,28 @@ PageStack {
                 showClipboardUriBanner = false
                 return
             }
+            const request = BitcoinUri.parseBitcoinUri(Clipboard.text())
+            showClipboardUriBanner = request.success && !formHasPaymentRequest(request)
+        }
 
-            const text = Clipboard.text()
-            const parsed = BitcoinUri.parseBitcoinUri(text)
-            if (!parsed.success) {
-                showClipboardUriBanner = false
-                m_pendingClipboardUri = ""
-                return
-            }
-
-            // Hard suppress: user dismissed this exact URI.
-            // Only lifts when the clipboard changes to a different URI.
-            if (text === m_dismissedUri) {
-                showClipboardUriBanner = false
-                return
-            }
-
-            // Soft suppress: user filled this URI. Hide the banner while every
-            // field the URI specified still matches its current form value.
-            // As soon as any field diverges the banner re-appears automatically.
-            if (text === m_filledUri) {
-                const formMatches =
-                    root.recipient.address.address === parsed.address
-                    && (!parsed.hasAmount || root.recipient.amount.satoshi === parsed.amountSats)
-                    && (!parsed.hasLabel  || root.recipient.paymentRequestLabel === parsed.label)
-                if (formMatches) {
-                    showClipboardUriBanner = false
-                    return
-                }
-                // Form diverged — lift fill suppression.
-                m_filledUri = ""
-            }
-
-            m_pendingClipboardUri = text
-            showClipboardUriBanner = true
+        // True when applying the request would change nothing but the note,
+        // which is the user's own. Applying one clears what it leaves out,
+        // except the amount.
+        function formHasPaymentRequest(request) {
+            return root.recipient.address.address === request.address
+                && root.recipient.paymentRequestLabel === (request.hasLabel ? request.label : "")
+                && root.recipient.message === (request.hasMessage ? request.uriMessage : "")
+                && (!request.hasAmount || root.wallet.maximumRecipient !== root.recipient
+                    && root.recipient.amount.satoshi === request.amountSats)
         }
 
         // Apply a pre-parsed URI result to the current recipient form fields.
-        function applyParsedPaymentRequest(result, source) {
+        function applyParsedPaymentRequest(result) {
             if (root.fileImport && root.fileImport.pending) root.fileImport.cancel()
             if (!result.success) {
-                paymentRequestStatus = result.error
-                paymentRequestIsError = true
+                paymentRequestError = result.error
                 return
             }
-            m_applyingUri = true
             sendPage.expandedRecipient = root.wallet.recipients.currentIndex - 1
             root.recipient.applyPaymentRequest(result.address, result.hasLabel ? result.label : "", result.hasMessage ? result.uriMessage : "")
             // Only fields present in the URI are applied. Amount is intentionally
@@ -882,26 +813,20 @@ PageStack {
             }
             const note = paymentRequestNote(result)
             if (note.length > 0) root.recipient.label = note
-            // Lower the guard only after all writes are done. Field-change
-            // Connections must not fire checkClipboard() before the Fill
-            // handler has had a chance to set m_filledUri.
-            m_applyingUri = false
             root.scheduleFeeEstimates()
-            paymentRequestMessage = result.hasMessage ? result.uriMessage : ""
-            paymentRequestStatus = qsTr("Payment request imported from %1").arg(source)
-            paymentRequestIsError = false
+            paymentRequestError = ""
+            checkClipboard()
         }
 
         // Parse a URI from text and apply to form, confirming before overwriting.
-        function applyPaymentRequestFromText(text, source) {
-            confirmOrApplyPaymentRequest(BitcoinUri.parseBitcoinUri(text), text, source, "")
+        function applyPaymentRequestFromText(text) {
+            confirmOrApplyPaymentRequest(BitcoinUri.parseBitcoinUri(text), "")
         }
 
         // Parse a URI from a file path and apply to form.
         function applyPaymentRequestFromFile(path) {
             if (root.visible && root.paymentFormFree && root.fileImport) {
-                paymentRequestStatus = ""
-                paymentRequestIsError = false
+                paymentRequestError = ""
                 root.fileImport.load(path)
             }
         }
@@ -910,7 +835,7 @@ PageStack {
             target: root.fileImport
             function onFinished(result) {
                 if (root.visible && root.paymentFormFree) {
-                    sendPage.confirmOrApplyPaymentRequest(result, "", qsTr("file"), "")
+                    sendPage.confirmOrApplyPaymentRequest(result, "")
                 }
             }
         }
@@ -924,11 +849,9 @@ PageStack {
                 // An interrupted request is offered again, so it is not applied here.
                 const accept = accepted && sendPage.m_incomingPaymentRequest
                 const result = sendPage.m_pendingPastedPaymentRequest
-                const text = sendPage.m_pendingPastedPaymentRequestText
-                const source = sendPage.m_pendingPastedPaymentRequestSource
                 sendPage.clearPendingPaymentUriPaste()
                 if (accept && result) {
-                    sendPage.applyPaymentRequestResult(result, text, source)
+                    sendPage.applyParsedPaymentRequest(result)
                 }
                 root.finishIncomingPaymentRequest(false)
             }
@@ -961,11 +884,9 @@ PageStack {
                 closesPopup: false
                 onTriggered: {
                     const result = sendPage.m_pendingPastedPaymentRequest
-                    const text = sendPage.m_pendingPastedPaymentRequestText
-                    const source = sendPage.m_pendingPastedPaymentRequestSource
                     const target = sendPage.m_pendingPastedRecipient
                     paymentUriOverwritePopup.close()
-                    if (result && target === root.recipient) sendPage.applyPaymentRequestResult(result, text, source)
+                    if (result && target === root.recipient) sendPage.applyParsedPaymentRequest(result)
                 }
             }
         }
@@ -975,35 +896,27 @@ PageStack {
             function onDataChanged() { sendPage.checkClipboard() }
         }
 
-        // Re-check the clipboard whenever any form field changes due to user
-        // input. checkClipboard() compares current values against the filled URI
-        // and re-shows the banner if any specified field has diverged.
-        // The m_applyingUri guard prevents these from firing during a programmatic
-        // fill, which would trigger a re-check before m_filledUri is set.
+        // An edit can make the form differ from the request on the clipboard.
         Connections {
             target: root.recipient ? root.recipient.address : null
             function onAddressChanged() {
-                if (!sendPage.m_applyingUri) {
-                    if (root.recipient && root.recipient.address.address === "") {
-                        sendPage.paymentRequestStatus = ""
-                        sendPage.paymentRequestIsError = false
-                        sendPage.paymentRequestMessage = ""
-                    }
-                    sendPage.checkClipboard()
+                if (root.recipient && root.recipient.address.address === "") {
+                    sendPage.paymentRequestError = ""
                 }
+                sendPage.checkClipboard()
             }
         }
         Connections {
             target: root.recipient ? root.recipient.amount : null
             function onAmountChanged() {
-                if (!sendPage.m_applyingUri) sendPage.checkClipboard()
+                sendPage.checkClipboard()
             }
         }
         Connections {
             target: root.recipient
             function onLabelChanged() {
                 if (root.fileImport) root.fileImport.cancel()
-                if (!sendPage.m_applyingUri) sendPage.checkClipboard()
+                sendPage.checkClipboard()
             }
         }
 
@@ -1050,7 +963,7 @@ PageStack {
                 text: qsTr("Apply")
                 buttonObjectName: "sendUriImportApplyButton"
                 enabled: uriImportInput.text.trim().length > 0
-                onTriggered: sendPage.applyPaymentRequestFromText(uriImportInput.text, qsTr("manual entry"))
+                onTriggered: sendPage.applyPaymentRequestFromText(uriImportInput.text)
             }
         }
 
@@ -1068,10 +981,10 @@ PageStack {
                         // to derive the correct local path on all platforms.
                         sendPage.applyPaymentRequestFromFile(url)
                     } else {
-                        sendPage.applyPaymentRequestFromText(url, qsTr("drag and drop"))
+                        sendPage.applyPaymentRequestFromText(url)
                     }
                 } else if (drop.hasText) {
-                    sendPage.applyPaymentRequestFromText(drop.text, qsTr("drag and drop"))
+                    sendPage.applyPaymentRequestFromText(drop.text)
                 }
             }
         }
@@ -1218,11 +1131,11 @@ PageStack {
                             CoreText {
                                 objectName: "sendPaymentRequestStatusText"
                                 readonly property bool readingFile: root.fileImport !== null && root.fileImport.pending
-                                visible: readingFile || (sendPage.paymentRequestIsError && sendPage.paymentRequestStatus.length > 0)
+                                visible: readingFile || sendPage.paymentRequestError.length > 0
                                 Layout.leftMargin: 16; Layout.rightMargin: 16
                                 Layout.fillWidth: true
                                 //: Status below the Send recipient form while a dropped payment request file is being read.
-                                text: readingFile ? qsTr("Reading payment request…") : sendPage.paymentRequestStatus
+                                text: readingFile ? qsTr("Reading payment request…") : sendPage.paymentRequestError
                                 horizontalAlignment: Text.AlignLeft
                                 color: readingFile ? Theme.color.neutral7 : Theme.color.dangerText
                                 textStyle: Theme.text.description
