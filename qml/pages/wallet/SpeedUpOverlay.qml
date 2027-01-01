@@ -36,6 +36,7 @@ DialogPopup {
     }
 
     onClosed: {
+        speedUpPassphrasePopup.awaitingPassphraseResult = false
         if (root.bumpModel) {
             root.bumpModel.reset()
         }
@@ -51,6 +52,7 @@ DialogPopup {
         function onNeedsUnlockChanged() {
             if (!root.bumpModel || !root.bumpModel.needsUnlock) return
             if (!speedUpPassphrasePopup.opened) {
+                speedUpPassphrasePopup.awaitingPassphraseResult = false
                 speedUpPassphrasePopup.errorText = ""
                 speedUpPassphrasePopup.open()
             }
@@ -58,15 +60,20 @@ DialogPopup {
         function onStateChanged() {
             if (!root.bumpModel) return
             if (root.bumpModel.state === BumpTransactionModel.Succeeded) {
+                speedUpPassphrasePopup.awaitingPassphraseResult = false
                 speedUpPassphrasePopup.close()
                 root.newTxid = root.bumpModel.newTxid
                 root.close()
                 root.bumpSucceeded()
             } else if (root.bumpModel.state === BumpTransactionModel.NeedsConfirmation) {
-                if (speedUpPassphrasePopup.opened && root.bumpModel.errorText.length > 0) {
-                    speedUpPassphrasePopup.errorText = root.bumpModel.errorText
+                if (speedUpPassphrasePopup.awaitingPassphraseResult) {
+                    speedUpPassphrasePopup.awaitingPassphraseResult = false
+                    if (speedUpPassphrasePopup.opened && root.bumpModel.errorText.length > 0) {
+                        speedUpPassphrasePopup.errorText = root.bumpModel.errorText
+                    }
                 }
             } else if (root.bumpModel.state === BumpTransactionModel.Failed) {
+                speedUpPassphrasePopup.awaitingPassphraseResult = false
                 speedUpPassphrasePopup.close()
                 root.bumpFailed()
             }
@@ -166,6 +173,7 @@ DialogPopup {
 
     WalletPassphrasePopup {
         id: speedUpPassphrasePopup
+        property bool awaitingPassphraseResult: false
         parent: Overlay.overlay
         popupObjectName: "speedUpPassphrasePopup"
         passphraseFieldObjectName: "speedUpPassphraseField"
@@ -177,12 +185,15 @@ DialogPopup {
         confirmText: qsTr("Unlock and update")
         busyConfirmText: qsTr("Unlocking…")
         busy: root.bumpModel !== null && root.bumpModel.state === BumpTransactionModel.Committing
+        onClosed: awaitingPassphraseResult = false
         onSubmitted: (passphrase) => {
             if (!root.bumpModel) {
                 return
             }
             speedUpPassphrasePopup.errorText = ""
+            speedUpPassphrasePopup.awaitingPassphraseResult = true
             if (!root.bumpModel.confirmFeeBumpWithPassphrase(passphrase)) {
+                speedUpPassphrasePopup.awaitingPassphraseResult = false
                 speedUpPassphrasePopup.errorText = root.bumpModel.errorText
             }
         }

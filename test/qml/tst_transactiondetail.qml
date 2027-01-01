@@ -64,27 +64,53 @@ TestCase {
         backSpy.clear()
     }
     function test_speed_up_prompts_for_wallet_password() {
-        testBumpModel.requireUnlock = true
-        const page = createDetail()
-        findChild(page, "speedUpBanner").primaryClicked()
-        const overlay = findChild(page, "speedUpOverlay")
-        tryCompare(overlay, "opened", true)
-        const updateButton = findChild(overlay, "updateTransactionButton")
-        tryCompare(updateButton, "enabled", true)
-        verify(waitForRendering(overlay.contentItem))
-        mouseClick(updateButton)
-        const popup = findChild(overlay, "speedUpPassphrasePopup")
-        tryCompare(popup, "opened", true)
-        compare(findChild(overlay, "speedUpPassphraseErrorText").text, "")
-        testBumpModel.state = BumpTransactionModel.Committing
-        compare(overlay.busy, true)
-        compare(popup.busy, true)
-        testBumpModel.state = BumpTransactionModel.NeedsConfirmation
-        compare(overlay.busy, false)
-        compare(popup.busy, false)
-        popup.close()
-        overlay.close()
-        tryCompare(overlay, "visible", false)
+        const previousMotionMode = Theme.motion.mode
+        Theme.motion.mode = "off"
+        try {
+            testBumpModel.requireUnlock = true
+            const page = createDetail()
+            findChild(page, "speedUpBanner").primaryClicked()
+            const overlay = findChild(page, "speedUpOverlay")
+            tryCompare(overlay, "opened", true)
+            const updateButton = findChild(overlay, "updateTransactionButton")
+            tryCompare(updateButton, "enabled", true)
+            verify(waitForRendering(overlay.contentItem))
+            mouseClick(updateButton)
+            const popup = findChild(overlay, "speedUpPassphrasePopup")
+            tryCompare(popup, "opened", true)
+            const errorText = findChild(popup.contentItem, "speedUpPassphraseErrorText")
+            const field = findChild(popup.contentItem, "speedUpPassphraseField")
+            const confirmButton = findChild(popup.contentItem, "speedUpPassphraseConfirmButton")
+            verify(errorText !== null && field !== null && confirmButton !== null)
+            // Initial unlock prompt must not appear as an error even when motion
+            // is off and the popup is already opened when NeedsConfirmation arrives.
+            compare(errorText.text, "")
+            testBumpModel.state = BumpTransactionModel.Committing
+            compare(overlay.busy, true)
+            compare(popup.busy, true)
+            testBumpModel.state = BumpTransactionModel.NeedsConfirmation
+            compare(overlay.busy, false)
+            compare(popup.busy, false)
+            compare(errorText.text, "")
+
+            // Submitting an incorrect password shows the error and clears the field.
+            testBumpModel.rejectPassphraseError = "The wallet password you entered was incorrect."
+            field.text = "wrong-pass"
+            verify(confirmButton.enabled)
+            confirmButton.clicked()
+            compare(field.text, "")
+            compare(errorText.text, "The wallet password you entered was incorrect.")
+            compare(popup.opened, true)
+
+            // Submitting the right password clears the error and completes the bump.
+            testBumpModel.rejectPassphraseError = ""
+            field.text = "right-pass"
+            confirmButton.clicked()
+            tryCompare(popup, "visible", false)
+            tryCompare(overlay, "visible", false)
+        } finally {
+            Theme.motion.mode = previousMotionMode
+        }
     }
 
     function createDetail(data, properties) {

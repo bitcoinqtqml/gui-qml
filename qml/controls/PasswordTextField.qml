@@ -18,7 +18,12 @@ LabeledTextField {
         passwordVisible = false
     }
 
-    Component.onDestruction: clearSecret()
+    // Avoid calling QML methods during teardown; older Qt 6 versions can
+    // already have torn down component methods by Component.onDestruction.
+    Component.onDestruction: {
+        text = ""
+        passwordVisible = false
+    }
 
     onTextChanged: {
         if (!stripTrailingLineEndings) return

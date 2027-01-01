@@ -205,6 +205,16 @@ Page {
         navigationController.requestSettingsSection(section)
     }
 
+    function migrationRejectedError() {
+        if (ApplicationModels.walletManager.walletOperationInProgress) {
+            return qsTr("Another wallet operation is in progress. Try again when it finishes.")
+        }
+        if (ApplicationModels.walletManager.walletMigrationError.length > 0) {
+            return ApplicationModels.walletManager.walletMigrationError
+        }
+        return qsTr("Wallet update could not be started. Try again in a moment.")
+    }
+
     Connections {
         target: ApplicationModels.walletManager
         function onWalletLoadStateChanged(name, state, error) {
@@ -518,8 +528,11 @@ Page {
         busy: ApplicationModels.walletManager.walletMigrationInProgress
         onConfirmed: {
             migrationRequiredPopup.errorText = ""
-            migrationRequiredPopup.close()
-            ApplicationModels.walletManager.migrateWallet(root.pendingMigrationPath, "")
+            if (ApplicationModels.walletManager.migrateWallet(root.pendingMigrationPath, "")) {
+                migrationRequiredPopup.close()
+            } else {
+                migrationRequiredPopup.errorText = root.migrationRejectedError()
+            }
         }
     }
 
@@ -537,7 +550,10 @@ Page {
         busyConfirmText: qsTr("Updating…")
         busy: ApplicationModels.walletManager.walletMigrationInProgress
         onSubmitted: (passphrase) => {
-            ApplicationModels.walletManager.migrateWallet(root.pendingMigrationPath, passphrase)
+            migrationPassphrasePopup.errorText = ""
+            if (!ApplicationModels.walletManager.migrateWallet(root.pendingMigrationPath, passphrase)) {
+                migrationPassphrasePopup.errorText = root.migrationRejectedError()
+            }
         }
     }
 

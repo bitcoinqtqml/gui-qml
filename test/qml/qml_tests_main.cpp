@@ -5923,6 +5923,7 @@ class MockBumpTransactionModel : public QObject
     Q_PROPERTY(QString newTxid MEMBER m_new_txid NOTIFY resultChanged)
     Q_PROPERTY(QString errorText MEMBER m_error_text NOTIFY resultChanged)
     Q_PROPERTY(QString prepareError MEMBER m_prepare_error NOTIFY resultChanged)
+    Q_PROPERTY(QString rejectPassphraseError MEMBER m_reject_passphrase_error NOTIFY resultChanged)
     Q_PROPERTY(bool needsUnlock MEMBER m_needs_unlock NOTIFY needsUnlockChanged)
 
 public:
@@ -5969,11 +5970,13 @@ public:
     Q_INVOKABLE bool confirmFeeBump()
     {
         if (m_require_unlock) {
+            setState(Committing);
             m_error_text = QStringLiteral("Enter your wallet password to update this transaction.");
             m_needs_unlock = true;
             Q_EMIT resultChanged();
             Q_EMIT needsUnlockChanged();
-            return false;
+            setState(NeedsConfirmation);
+            return true;
         }
 
         m_new_txid = QStringLiteral("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
@@ -5987,6 +5990,15 @@ public:
     Q_INVOKABLE bool confirmFeeBumpWithPassphrase(const QString& passphrase)
     {
         Q_UNUSED(passphrase);
+        if (!m_reject_passphrase_error.isEmpty()) {
+            setState(Committing);
+            m_error_text = m_reject_passphrase_error;
+            m_needs_unlock = true;
+            Q_EMIT resultChanged();
+            Q_EMIT needsUnlockChanged();
+            setState(NeedsConfirmation);
+            return true;
+        }
         m_require_unlock = false;
         return confirmFeeBump();
     }
@@ -6000,6 +6012,7 @@ public:
         m_old_txid.clear();
         m_new_txid.clear();
         m_error_text.clear();
+        m_reject_passphrase_error.clear();
         m_needs_unlock = false;
         m_require_unlock = false;
         Q_EMIT stateChanged();
@@ -6022,6 +6035,7 @@ private:
     QString m_new_txid;
     QString m_error_text;
     QString m_prepare_error;
+    QString m_reject_passphrase_error;
     bool m_needs_unlock{false};
     bool m_require_unlock{false};
 };

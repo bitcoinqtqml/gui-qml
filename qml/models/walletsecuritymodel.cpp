@@ -97,7 +97,6 @@ bool WalletSecurityModel::encryptWallet(const QString& passphrase)
     });
     if (!accepted) {
         QmlUtil::ClearSecureString(*secure_pass);
-        return false;
     }
     return accepted;
 }
@@ -156,7 +155,6 @@ bool WalletSecurityModel::changeWalletPassphrase(const QString& old_passphrase, 
     if (!accepted) {
         QmlUtil::ClearSecureString(*old_secure);
         QmlUtil::ClearSecureString(*new_secure);
-        return false;
     }
     return accepted;
 }
