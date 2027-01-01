@@ -168,17 +168,17 @@ void DebugLogModel::loadMore()
 bool DebugLogModel::openLogFile()
 {
     const QString path_str = QString::fromStdString(m_log_path.utf8string());
-    // A missing log is a state of the log, not the outcome of this click, so
-    // it is left to the background reader to report and keep reporting. The
-    // UI disables this action while the log is unavailable; the check remains
-    // because the method is invokable from QML at any time. With file logging
-    // off, a file at the path is stale and must not be handed out either.
-    if (!m_log_to_file || !fs::exists(m_log_path)) return false;
+    // Avoid synchronous filesystem I/O on the GUI thread: wait for at least
+    // one background read and rely on m_log_available. With file logging off,
+    // a stale file at the path must not be handed out either.
+    if (!canOpenLogFile()) return false;
     const bool ok = m_url_opener.openLocalPath(path_str);
     if (!ok) {
         m_external_open_error = tr("Could not open debug log file. "
                                    "No application is associated with this file type.");
         Q_EMIT openErrorChanged();
+        // Reconcile log availability asynchronously in case the file disappeared.
+        refresh(/*full_load=*/false);
         return false;
     }
     if (!m_external_open_error.isEmpty()) {
@@ -210,13 +210,23 @@ void DebugLogModel::onReadCompleted(const ReadResult& result)
 {
     if (!m_active || m_stopping) return;
 
+    const bool was_can_open = canOpenLogFile();
+    m_has_read_log = true;
     // Propagate open-error state from the background read.
     if (m_log_available != result.file_opened) {
         m_log_available = result.file_opened;
         Q_EMIT logAvailableChanged();
     }
+    if (canOpenLogFile() != was_can_open) {
+        Q_EMIT canOpenLogFileChanged();
+    }
     if (!result.file_opened) {
-        if (m_open_error != result.error_message) {
+        // If the log itself cannot be opened, drop any stale external-open
+        // error (such as "no associated application") so the reader's missing
+        // or unreadable log error is shown instead.
+        const bool cleared_external = !m_external_open_error.isEmpty();
+        if (cleared_external) m_external_open_error.clear();
+        if (cleared_external || m_open_error != result.error_message) {
             m_open_error = result.error_message;
             Q_EMIT openErrorChanged();
         }

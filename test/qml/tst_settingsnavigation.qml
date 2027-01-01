@@ -280,6 +280,53 @@ TestCase {
         compare(optionsModel.coreSettings.entry("proxy").address, "10.0.0.1:9050")
     }
 
+    function test_proxySaveDisablesEditingAndBackWhilePending() {
+        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem,
+            { "wallet": testWalletModel })
+        try {
+            optionsModel.deferProxyDraftSave = true
+            view.selectSection("connection")
+            findChild(view, "proxySettingsRow").clicked()
+            tryCompare(view.pageContainer, "depth", 2)
+            const proxyPage = view.pageContainer.currentItem
+            const save = findChild(proxyPage, "proxySettingsSaveButton")
+            const proxySwitch = findChild(proxyPage, "proxyEnableSwitch")
+            const proxyInput = findChild(proxyPage, "proxyAddressRow")
+            const torSwitch = findChild(proxyPage, "torEnableSwitch")
+            proxyPage.draftProxyEnabled = true
+            proxyPage.updateProxyAddress("10.0.0.2:9050")
+            verify(save.enabled)
+            proxyPage.save()
+            compare(optionsModel.proxySavePending, true)
+            compare(save.enabled, false)
+            compare(proxySwitch.enabled, false)
+            compare(proxyInput.enabled, false)
+            compare(torSwitch.enabled, false)
+
+            // Back navigation is ignored while save is in flight.
+            proxyPage.requestBack()
+            compare(view.pageContainer.depth, 2)
+
+            // Failure retains draft and re-enables editing.
+            optionsModel.proxySavePending = false
+            optionsModel.proxyDraftSaved(false)
+            compare(view.pageContainer.depth, 2)
+            compare(proxyPage.draftProxyAddress, "10.0.0.2:9050")
+            verify(save.enabled)
+            verify(proxySwitch.enabled)
+
+            // Success closes the page.
+            proxyPage.save()
+            compare(optionsModel.proxySavePending, true)
+            optionsModel.proxySavePending = false
+            optionsModel.proxyDraftSaved(true)
+            tryCompare(view.pageContainer, "depth", 1)
+        } finally {
+            optionsModel.proxySavePending = false
+            optionsModel.deferProxyDraftSave = false
+        }
+    }
+
     function test_pendingSavePreservesEditorFocus_data() {
         return [
             { tag: "switch-tab", control: "displayHideAmountsRowSwitch", reason: Qt.TabFocusReason, moveFocus: false },

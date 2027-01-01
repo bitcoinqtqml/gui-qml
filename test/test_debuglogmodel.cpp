@@ -86,6 +86,7 @@ private Q_SLOTS:
     void openErrorPersistsAcrossSuccessfulRead();
     void clearOpenErrorClearsOnlyWhenSet();
     void openMissingFileIsLeftToTheReader();
+    void deletedLogAfterReadReplacesExternalOpenErrorWithReadError();
     void logAvailableTracksReadFailures();
     void fileLoggingOff_readsNothingAndSaysWhy();
     void coalescedRefresh_runsSingleTrailingRead();
@@ -792,15 +793,21 @@ void DebugLogModelTests::openErrorPersistsAcrossSuccessfulRead()
     execution::ThreadPool test_pool;
     FakeUrlOpener url_opener{/*open_result=*/false};
     DebugLogModel model(test_pool, log_path, url_opener);
+    // openLogFile() waits for at least one background read before handing out
+    // the path without GUI-thread filesystem checks.
+    model.setActive(true);
+    QTRY_COMPARE(model.rowCount(), 2);
     QVERIFY(!model.openLogFile());
     QCOMPARE(url_opener.openedUrls().size(), 1);
     QCOMPARE(url_opener.lastOpenedUrl().toLocalFile(), path);
     const QString action_error = model.openError();
     QVERIFY(!action_error.isEmpty());
 
-    // Let a background read succeed.
-    model.setActive(true);
-    QTRY_COMPARE(model.rowCount(), 2);
+    // Wait for a subsequent background read to succeed (triggered by open failure).
+    QSignalSpy refresh_spy(&model, &DebugLogModel::refreshFinished);
+    model.refresh(/*full_load=*/true);
+    QTRY_VERIFY(refresh_spy.count() >= 1);
+    QCOMPARE(model.rowCount(), 2);
 
     // The read succeeded, but the click failure must still be reported.
     QCOMPARE(model.openError(), action_error);
@@ -824,6 +831,19 @@ void DebugLogModelTests::clearOpenErrorClearsOnlyWhenSet()
     // No pending error: no change, no signal.
     model.clearOpenError();
     QCOMPARE(error_spy.count(), 0);
+
+    // Starts optimistic so controls do not flash disabled, yet canOpenLogFile()
+    // stays false and openLogFile() skips before the first background read completes.
+    QSignalSpy can_open_spy(&model, &DebugLogModel::canOpenLogFileChanged);
+    QVERIFY(model.logAvailable());
+    QVERIFY(!model.canOpenLogFile());
+    QVERIFY(!model.openLogFile());
+    QCOMPARE(url_opener.openedUrls().size(), 0);
+
+    model.setActive(true);
+    QTRY_COMPARE(model.rowCount(), 1);
+    QVERIFY(model.canOpenLogFile());
+    QCOMPARE(can_open_spy.count(), 1);
 
     QVERIFY(!model.openLogFile());
     QCOMPARE(url_opener.openedUrls().size(), 1);
@@ -862,6 +882,36 @@ void DebugLogModelTests::openMissingFileIsLeftToTheReader()
     QVERIFY(!model.openError().isEmpty());
 }
 
+// If the log disappears after a successful read and openLogFile() fails, the
+// follow-up background read must replace the transient external-open error
+// ("no application associated") with the reader's missing-file error.
+void DebugLogModelTests::deletedLogAfterReadReplacesExternalOpenErrorWithReadError()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    const QString path = temp_dir.filePath("debug.log");
+    QVERIFY(WriteBytes(path, NumberedRecords(0, 2)));
+
+    execution::ThreadPool test_pool;
+    FakeUrlOpener url_opener{/*open_result=*/false};
+    DebugLogModel model(test_pool, fs::PathFromString(path.toStdString()), url_opener);
+
+    model.setActive(true);
+    QTRY_COMPARE(model.rowCount(), 2);
+    QVERIFY(model.logAvailable());
+
+    QVERIFY(QFile::remove(path));
+    QVERIFY(!model.openLogFile());
+    QTRY_VERIFY(!model.logAvailable());
+    QVERIFY(!model.canOpenLogFile());
+    QVERIFY(!model.openError().isEmpty());
+    QVERIFY(!model.openError().contains(QStringLiteral("No application is associated")));
+
+    // Owned by the reader now, so clearOpenError() does not drop it.
+    model.clearOpenError();
+    QVERIFY(!model.openError().isEmpty());
+}
+
 // logAvailable drives the controls that only make sense against readable log
 // content, so it has to follow the reader in both directions.
 void DebugLogModelTests::logAvailableTracksReadFailures()
@@ -882,6 +932,7 @@ void DebugLogModelTests::logAvailableTracksReadFailures()
     model.setActive(true);
     QTRY_VERIFY(!model.logAvailable());
     QCOMPARE(available_spy.count(), 1);
+    QVERIFY(!model.openError().isEmpty());
 
     // The log appears and a refresh picks it up.
     QVERIFY(WriteBytes(path, NumberedRecords(0, 2)));

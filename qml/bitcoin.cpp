@@ -1049,6 +1049,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     BlockClockModel block_clock_model{block_clock_history};
 
     DesktopWindowBehaviorModel desktop_window_behavior_model{network_store};
+    QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted,
+                     &desktop_window_behavior_model, &DesktopWindowBehaviorModel::beginShutdown);
     DesktopTrayIconController desktop_tray_icon_controller;
     QObject::connect(&payment_uri_server, &PaymentUriServer::requestsReceived,
                      &desktop_tray_icon_controller, &DesktopTrayIconController::showMainWindow);
@@ -1183,8 +1185,13 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         network_style->getTrayAndWindowIcon().pixmap(QSize(256, 256)));
     desktop_tray_icon_controller.setToolTip(
         QString(QObject::tr("%1 client").arg(CLIENT_NAME) + " " + network_style->getTitleAddText()).trimmed());
-    desktop_tray_icon_controller.setVisible(
-        app_mode.isDesktop() && desktop_window_behavior_model.showTrayIcon());
+    const auto sync_tray_visibility = [&] {
+        desktop_tray_icon_controller.setVisible(
+            app_mode.isDesktop() && desktop_window_behavior_model.loaded() && desktop_window_behavior_model.showTrayIcon());
+    };
+    sync_tray_visibility();
+    QObject::connect(&desktop_window_behavior_model, &DesktopWindowBehaviorModel::loadedChanged,
+                     &desktop_tray_icon_controller, sync_tray_visibility);
     QObject::connect(&desktop_tray_icon_controller, &DesktopTrayIconController::supportedChanged,
         [&desktop_window_behavior_model](bool supported) {
             if (!supported) desktop_window_behavior_model.setShowTrayIcon(false);

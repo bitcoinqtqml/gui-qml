@@ -93,6 +93,7 @@ OptionsQmlModel::OptionsQmlModel(NodeSession& session, PreferencesStore& prefere
 {
     buildAvailableLanguages();
     m_initial_core_values = m_core_settings.values();
+    m_last_committed_core_values = m_initial_core_values;
     refreshCoreSettingStatuses();
     m_core_settings.setAfterChangeHandler([this](const QmlCoreSettings::Change& change, CoreSettingsModel::ChangeOrigin origin) {
         if (origin == CoreSettingsModel::ChangeOrigin::Preview || !QmlCoreSettings::ValuesChanged(change)) return;
@@ -120,6 +121,10 @@ void OptionsQmlModel::closeAdmission()
 {
     if (m_stopping) return;
     m_stopping = true;
+    if (m_proxy_save_pending) {
+        m_proxy_save_pending = false;
+        Q_EMIT proxySavePendingChanged();
+    }
     m_signer_task.stop();
     m_datadir_task.stop();
     refreshCoreSettingStatuses();
@@ -173,6 +178,9 @@ void OptionsQmlModel::applyResult(RuntimeNodeSettings::Result& result)
     const bool default_data_dir_changed = m_default_data_dir != result.default_data_dir;
     const bool custom_data_dir_changed = m_custom_datadir_string != result.custom_data_dir;
     const bool language_changed = m_language != result.language;
+    if (initial) {
+        updateCommittedState(result);
+    }
     m_core_setting_statuses = std::move(result.statuses);
     m_core_settings.clearTouchedSettings();
     const auto change = m_core_settings.applyPreviewValuesPreservingTouched(result.core, {});
@@ -186,7 +194,9 @@ void OptionsQmlModel::applyResult(RuntimeNodeSettings::Result& result)
     m_language = std::move(result.language);
     const bool languages_changed = listLanguage(m_language);
     m_chain = std::move(result.chain);
-    if (result.display) std::swap(m_display, *result.display);
+    if (result.display) {
+        std::swap(m_display, *result.display);
+    }
     m_ready = true;
     if (initial) {
         // Restart warnings compare edits to the running node, including
@@ -213,6 +223,43 @@ void OptionsQmlModel::applyResult(RuntimeNodeSettings::Result& result)
     if (initial) Q_EMIT settingsReadyChanged();
 }
 
+void OptionsQmlModel::updateCommittedState(const RuntimeNodeSettings::Result& result)
+{
+    m_last_committed_core_values = result.core;
+    m_last_committed_dbcache_size_mib = result.dbcache;
+    m_last_committed_max_mempool_size_mb = result.mempool;
+    m_last_committed_script_threads = result.threads;
+    m_last_committed_external_signer_path = result.signer;
+    m_last_committed_language = result.language;
+    if (result.display) {
+        m_last_committed_display = *result.display;
+    }
+}
+
+void OptionsQmlModel::restoreCommittedState()
+{
+    const auto before = dirtySections();
+    const bool dbcache_changed = m_dbcache_size_mib != m_last_committed_dbcache_size_mib;
+    const bool mempool_changed = m_max_mempool_size_mb != m_last_committed_max_mempool_size_mb;
+    const bool threads_changed = m_script_threads != m_last_committed_script_threads;
+    const bool signer_changed = m_external_signer_path != m_last_committed_external_signer_path;
+    const bool language_changed = m_language != m_last_committed_language;
+    m_core_settings.clearTouchedSettings();
+    const auto change = m_core_settings.applyPreviewValuesPreservingTouched(m_last_committed_core_values, m_core_settings.statuses());
+    m_dbcache_size_mib = m_last_committed_dbcache_size_mib;
+    m_max_mempool_size_mb = m_last_committed_max_mempool_size_mb;
+    m_script_threads = m_last_committed_script_threads;
+    m_external_signer_path = m_last_committed_external_signer_path;
+    m_language = m_last_committed_language;
+    QmlCoreSettings::EmitCoreSettingSignals(*this, change);
+    if (dbcache_changed) Q_EMIT dbcacheSizeMiBChanged(m_dbcache_size_mib);
+    if (mempool_changed) Q_EMIT maxMempoolSizeMBChanged(m_max_mempool_size_mb);
+    if (threads_changed) Q_EMIT scriptThreadsChanged(m_script_threads);
+    if (signer_changed) Q_EMIT externalSignerPathChanged(m_external_signer_path);
+    if (language_changed) Q_EMIT languageChanged();
+    emitDirtySignals(before);
+}
+
 bool OptionsQmlModel::runCommand(RuntimeNodeSettings::Command command,
                                  std::function<void(bool)> on_finished,
                                  std::optional<QString> language)
@@ -229,7 +276,19 @@ bool OptionsQmlModel::runCommand(RuntimeNodeSettings::Command command,
         [alive = m_alive, revision, on_finished](RuntimeNodeSettings::Result result) {
             auto* self = alive->load(std::memory_order_acquire);
             if (!self) return;
-            if (!result.failure && revision == self->m_command_revision) self->applyResult(result);
+            // Ordered writes run FIFO on PreferencesStore's strand: advance the
+            // committed baseline for every successful command even if a newer
+            // optimistic edit is already in flight.
+            if (!result.failure && result.error.isEmpty()) {
+                self->updateCommittedState(result);
+            }
+            if (revision == self->m_command_revision) {
+                if (!result.failure) {
+                    self->applyResult(result);
+                } else {
+                    self->restoreCommittedState();
+                }
+            }
             self->finishCommand(result.error, result.failure);
             if (on_finished) on_finished(!result.failure && result.error.isEmpty());
         });
@@ -464,7 +523,7 @@ bool OptionsQmlModel::commitTorLocation(const QString& location)
 bool OptionsQmlModel::commitProxyDraft(bool proxy_enabled, const QString& proxy_address,
                                        bool tor_enabled, const QString& tor_address)
 {
-    if (!m_ready || m_stopping || m_validation_pending) return false;
+    if (!m_ready || m_stopping || m_validation_pending || m_proxy_save_pending) return false;
     const QString trimmed_proxy = proxy_address.trimmed();
     const QString trimmed_tor = tor_address.trimmed();
     if (proxy_enabled && !QmlCoreSettings::ProxyValidationError(trimmed_proxy).isEmpty()) return false;
@@ -486,9 +545,20 @@ bool OptionsQmlModel::commitProxyDraft(bool proxy_enabled, const QString& proxy_
         Q_EMIT proxyDraftSaved(true);
         return true;
     }
-    return runCommand(RuntimeNodeSettings::SaveProxies(proxy, onion), [this](bool ok) {
+    m_proxy_save_pending = true;
+    Q_EMIT proxySavePendingChanged();
+    const bool accepted = runCommand(RuntimeNodeSettings::SaveProxies(proxy, onion), [this](bool ok) {
+        if (m_proxy_save_pending) {
+            m_proxy_save_pending = false;
+            Q_EMIT proxySavePendingChanged();
+        }
         Q_EMIT proxyDraftSaved(ok);
     });
+    if (!accepted && m_proxy_save_pending) {
+        m_proxy_save_pending = false;
+        Q_EMIT proxySavePendingChanged();
+    }
+    return accepted;
 }
 
 QString OptionsQmlModel::defaultProxyAddress() const
@@ -760,9 +830,14 @@ QString OptionsQmlModel::languageCoverageNote(const QString& locale_tag) const
 void OptionsQmlModel::finishCommand(const QString& error, std::exception_ptr failure)
 {
     if (failure) {
+        QString message;
         try { std::rethrow_exception(failure); }
-        catch (const std::exception& e) { setError(QString::fromUtf8(e.what())); }
-        catch (...) { setError(tr("Unable to load or save settings.")); }
+        catch (const std::exception& e) { message = QString::fromUtf8(e.what()); }
+        catch (...) { message = tr("Unable to load or save settings."); }
+        if (!error.isEmpty() && !message.contains(error)) {
+            message = error + QLatin1Char(' ') + message;
+        }
+        setError(message);
     } else if (!error.isEmpty()) {
         setError(error);
     }
@@ -800,14 +875,31 @@ void OptionsQmlModel::persistPreference(NetworkPreferences::Field field)
         guithread::PostToGui([alive, revision, saved = std::move(saved), error, failure]() mutable {
             auto* self = alive->load(std::memory_order_acquire);
             if (!self) return;
-            if (saved && revision == self->m_preference_revision) {
-                std::swap(self->m_display, *saved);
-                self->emitPreferenceChanges(*saved);
+            // Ordered display writes run FIFO on PreferencesStore's strand:
+            // record every successful write in the committed baseline even if a
+            // newer optimistic edit is already queued.
+            if (saved && error.isEmpty() && !failure) {
+                self->m_last_committed_display = *saved;
+            }
+            if (revision == self->m_preference_revision) {
+                const NetworkPreferences target = saved ? *saved : self->m_last_committed_display;
+                const NetworkPreferences previous = self->m_display;
+                self->m_display = target;
+                self->emitPreferenceChanges(previous);
+                if (!saved && error.isEmpty() && !failure) {
+                    error = tr("Unable to save settings.");
+                }
             }
             self->finishCommand(error, failure);
         });
     });
-    if (!posted && --m_pending_commands == 0) setPending(false);
+    if (!posted) {
+        const NetworkPreferences previous = m_display;
+        m_display = m_last_committed_display;
+        emitPreferenceChanges(previous);
+        setError(tr("Unable to save settings."));
+        if (--m_pending_commands == 0) setPending(false);
+    }
 }
 
 void OptionsQmlModel::setLanguage(const QString& new_language)

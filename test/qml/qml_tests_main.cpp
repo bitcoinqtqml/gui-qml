@@ -4669,6 +4669,8 @@ class MockOptionsModel : public QObject
     Q_OBJECT
     Q_PROPERTY(bool settingsReady MEMBER m_settings_ready NOTIFY settingsReadyChanged)
     Q_PROPERTY(bool settingsPending MEMBER m_settings_pending NOTIFY settingsPendingChanged)
+    Q_PROPERTY(bool proxySavePending MEMBER m_proxy_save_pending NOTIFY proxySavePendingChanged)
+    Q_PROPERTY(bool deferProxyDraftSave MEMBER m_defer_proxy_draft_save)
     Q_PROPERTY(QString settingsError MEMBER m_settings_error NOTIFY settingsErrorChanged)
     Q_PROPERTY(bool validationPending MEMBER m_validation_pending NOTIFY validationPendingChanged)
     Q_PROPERTY(bool signerPathValidationPending MEMBER m_signer_path_validation_pending NOTIFY signerPathValidationChanged)
@@ -4956,8 +4958,15 @@ public:
     Q_INVOKABLE QString validateProxyLocation(const QString& location) const { return location.length() > 0 ? QString{} : QStringLiteral("Proxy location is required."); }
     Q_INVOKABLE bool commitProxyLocation(const QString&) { return true; }
     Q_INVOKABLE bool commitTorLocation(const QString&) { return true; }
+    bool m_proxy_save_pending{false};
+    bool m_defer_proxy_draft_save{false};
     Q_INVOKABLE bool commitProxyDraft(bool proxy_enabled, const QString& proxy_address,
                                       bool tor_enabled, const QString& tor_address) {
+        if (m_defer_proxy_draft_save) {
+            m_proxy_save_pending = true;
+            Q_EMIT proxySavePendingChanged();
+            return true;
+        }
         auto* proxy_entry = m_core_settings.entry(QStringLiteral("proxy"));
         auto* onion_entry = m_core_settings.entry(QStringLiteral("onion"));
         if (proxy_entry && proxy_entry->canEdit()) {
@@ -5110,6 +5119,7 @@ Q_SIGNALS:
     void settingsReadyChanged();
     void proxyDraftSaved(bool ok);
     void settingsPendingChanged();
+    void proxySavePendingChanged();
     void settingsErrorChanged();
     void validationPendingChanged();
     void signerPathValidationChanged();
@@ -6887,6 +6897,7 @@ class MockDebugLogModel : public QAbstractListModel
     Q_PROPERTY(bool warningsAndErrorsOnly READ warningsAndErrorsOnly WRITE setWarningsAndErrorsOnly NOTIFY warningsAndErrorsOnlyChanged)
     Q_PROPERTY(QString openError READ openError NOTIFY openErrorChanged)
     Q_PROPERTY(bool logAvailable READ logAvailable NOTIFY logAvailableChanged)
+    Q_PROPERTY(bool canOpenLogFile READ canOpenLogFile NOTIFY canOpenLogFileChanged)
     Q_PROPERTY(bool fileLoggingEnabled READ fileLoggingEnabled NOTIFY fileLoggingEnabledChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     Q_PROPERTY(int loadMoreCalls READ loadMoreCalls NOTIFY loadMoreCallsChanged)
@@ -6954,6 +6965,14 @@ public:
         if (m_log_available == available) return;
         m_log_available = available;
         Q_EMIT logAvailableChanged();
+        setCanOpenLogFile(available);
+    }
+    bool canOpenLogFile() const { return m_can_open_log_file; }
+    Q_INVOKABLE void setCanOpenLogFile(bool can_open)
+    {
+        if (m_can_open_log_file == can_open) return;
+        m_can_open_log_file = can_open;
+        Q_EMIT canOpenLogFileChanged();
     }
     bool fileLoggingEnabled() const { return m_file_logging_enabled; }
     Q_INVOKABLE void setFileLoggingEnabled(bool enabled)
@@ -7007,6 +7026,7 @@ public:
         m_open_result = true;
         m_pending_error.clear();
         setLogAvailable(true);
+        setCanOpenLogFile(true);
         setFileLoggingEnabled(true);
         if (!m_open_error.isEmpty()) {
             m_open_error.clear();
@@ -7152,6 +7172,7 @@ Q_SIGNALS:
     void warningsAndErrorsOnlyChanged();
     void openErrorChanged();
     void logAvailableChanged();
+    void canOpenLogFileChanged();
     void fileLoggingEnabledChanged();
     void newLinesAdded(int count);
     void countChanged();
@@ -7189,6 +7210,7 @@ private:
     QString m_pending_error;
     bool m_open_result{true};
     bool m_log_available{true};
+    bool m_can_open_log_file{true};
     bool m_file_logging_enabled{true};
 };
 

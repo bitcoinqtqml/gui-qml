@@ -1115,6 +1115,7 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void availableReceiveAddressTypesHideUnavailableTaproot();
     void walletPreferencesIgnoreLateReservation();
     void walletPreferencesSerializesReopenBehindQueuedWrite();
+    void walletPreferencesRestoresPreferredTypeOnRejectedWrite();
     void receiveWaitsForSavedReservationBeforeGeneratingAddress();
     void walletShutdownDrainsAndSuppressesPreferenceWrites();
     void importedAddressTypeIsUsedForReceiveAndChange_data();
@@ -1586,6 +1587,25 @@ void WalletQmlModelTests::walletPreferencesSerializesReopenBehindQueuedWrite()
     QVERIFY(cli_override.configuredAddressType().isEmpty());
     executor.drain();
     QCoreApplication::processEvents();
+}
+
+void WalletQmlModelTests::walletPreferencesRestoresPreferredTypeOnRejectedWrite()
+{
+    ReceiveAddressSettings fixture;
+    ManualExecutor executor;
+    PreferencesStore store{executor};
+    const QString name = QString::fromLatin1(TEST_WALLET_NAME);
+    WalletPreferences prefs{name, store, &fixture.args};
+    executor.drainWithGui();
+    QVERIFY(prefs.isReady());
+
+    prefs.setPreferredReceiveAddressType(QStringLiteral("bech32"));
+    executor.drainWithGui();
+    QCOMPARE(prefs.preferredReceiveAddressType(), QStringLiteral("bech32"));
+
+    store.close();
+    prefs.setPreferredReceiveAddressType(QStringLiteral("legacy"));
+    QCOMPARE(prefs.preferredReceiveAddressType(), QStringLiteral("bech32"));
 }
 
 void WalletQmlModelTests::receiveWaitsForSavedReservationBeforeGeneratingAddress()

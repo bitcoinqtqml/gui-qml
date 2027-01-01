@@ -47,6 +47,7 @@ class OptionsQmlModel : public QObject
     Q_OBJECT
     Q_PROPERTY(bool settingsReady READ settingsReady NOTIFY settingsReadyChanged)
     Q_PROPERTY(bool settingsPending READ settingsPending NOTIFY settingsPendingChanged)
+    Q_PROPERTY(bool proxySavePending READ proxySavePending NOTIFY proxySavePendingChanged)
     Q_PROPERTY(QString settingsError READ settingsError NOTIFY settingsErrorChanged)
     Q_PROPERTY(bool validationPending READ validationPending NOTIFY validationPendingChanged)
     Q_PROPERTY(bool signerPathValidationPending READ signerPathValidationPending NOTIFY signerPathValidationChanged)
@@ -98,6 +99,7 @@ public:
     ~OptionsQmlModel() override;
     bool settingsReady() const { return m_ready; }
     bool settingsPending() const { return m_pending; }
+    bool proxySavePending() const { return m_proxy_save_pending; }
     QString settingsError() const { return m_error; }
     bool validationPending() const { return m_validation_pending; }
     bool signerPathValidationPending() const { return m_signer_validation_pending; }
@@ -199,6 +201,7 @@ public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
 Q_SIGNALS:
     void settingsReadyChanged();
     void settingsPendingChanged();
+    void proxySavePendingChanged();
     void settingsErrorChanged();
     void validationPendingChanged();
     void signerPathValidationChanged();
@@ -251,6 +254,8 @@ private:
     execution::AsyncTask m_signer_task;
     execution::AsyncTask m_datadir_task;
     void applyResult(RuntimeNodeSettings::Result& result);
+    void updateCommittedState(const RuntimeNodeSettings::Result& result);
+    void restoreCommittedState();
     bool runCommand(RuntimeNodeSettings::Command command, std::function<void(bool)> on_finished = {},
                     std::optional<QString> language = std::nullopt);
     void finishCommand(const QString& error, std::exception_ptr failure);
@@ -260,6 +265,7 @@ private:
     void setError(const QString& error);
     bool m_ready{false};
     bool m_pending{false};
+    bool m_proxy_save_pending{false};
     int m_pending_commands{0};
     quint64 m_command_revision{0};
     quint64 m_preference_revision{0};
@@ -296,6 +302,13 @@ private:
     int m_initial_max_mempool_size_mb{DEFAULT_MAX_MEMPOOL_SIZE_MB};
     int m_initial_script_threads{DEFAULT_SCRIPTCHECK_THREADS};
     QString m_initial_external_signer_path;
+    QmlCoreSettings::Values m_last_committed_core_values;
+    int m_last_committed_dbcache_size_mib{DEFAULT_KERNEL_CACHE / 1_MiB};
+    int m_last_committed_max_mempool_size_mb{DEFAULT_MAX_MEMPOOL_SIZE_MB};
+    int m_last_committed_script_threads{DEFAULT_SCRIPTCHECK_THREADS};
+    QString m_last_committed_external_signer_path;
+    QString m_last_committed_language;
+    NetworkPreferences m_last_committed_display;
     QString m_language;
     QStringList m_available_languages;
     QHash<QString, int> m_translation_coverage;

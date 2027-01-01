@@ -112,6 +112,8 @@ private:
     OptionsQmlModel& m_options;
     // The command line can't change while the app runs.
     const bool m_command_line;
+    const bool m_command_line_signer_negated;
+    const QString m_command_line_signer_path;
     execution::AsyncTask m_discovery_task;
     QString m_draft_path;
     bool m_draft_edited{false};

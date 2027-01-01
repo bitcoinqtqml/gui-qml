@@ -6,6 +6,7 @@
 
 #include <qml/models/desktopwindowbehaviormodel.h>
 #include <qml/threadpool.h>
+#include <test/mocks/manualexecutor.h>
 
 #include <atomic>
 #include <memory>
@@ -40,6 +41,7 @@ private Q_SLOTS:
     void loadSettings_clampsMinimizeToTrayWhenTrayHidden();
     void settings_persistAcrossInstances();
     void notificationsRequireOptInAndPersist();
+    void loadedFlagAndBeginShutdown();
 
 private: // NOLINT(readability-redundant-access-specifiers)
     // Use a unique org/app name so tests don't pollute the user's real settings.
@@ -275,6 +277,26 @@ void DesktopWindowBehaviorModelTests::settings_persistAcrossInstances()
         QTRY_COMPARE(model.minimizeOnClose(), true);
         QTRY_COMPARE(model.showTrayIcon(), false);
     }
+}
+
+void DesktopWindowBehaviorModelTests::loadedFlagAndBeginShutdown()
+{
+    ManualExecutor executor;
+    PreferencesStore prefs{executor};
+    DesktopWindowBehaviorModel model(/*desktop_platform=*/true, prefs);
+    QVERIFY(!model.loaded());
+    QVERIFY(model.showTrayIcon());
+
+    QSignalSpy loaded_spy{&model, &DesktopWindowBehaviorModel::loadedChanged};
+    executor.drainWithGui();
+    QVERIFY(model.loaded());
+    QCOMPARE(loaded_spy.count(), 1);
+
+    model.beginShutdown();
+    model.setShowTrayIcon(false);
+    model.setMinimizeOnClose(true);
+    QVERIFY(model.showTrayIcon());
+    QVERIFY(!model.minimizeOnClose());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

@@ -36,6 +36,9 @@ QString SignerPathSetting(interfaces::Node& node, ArgsManager& args, bool comman
 ExternalSignerModel::ExternalSignerModel(NodeSession& session, ArgsManager& args, OptionsQmlModel& options, QObject* parent)
     : QObject(parent), m_session{session}, m_args{args}, m_options{options},
       m_command_line{QmlCoreSettings::IsCommandLineOverridden(args, QStringLiteral("signer"))},
+      m_command_line_signer_negated{m_command_line && args.IsArgNegated("-signer")},
+      m_command_line_signer_path{m_command_line && !m_command_line_signer_negated
+          ? QString::fromStdString(args.GetArg("-signer", "")).trimmed() : QString{}},
       m_discovery_task{session.signerExecutor(), execution::SingleFlightPolicy::RejectIfBusy}
 {
     m_draft_path = m_options.externalSignerPath();
@@ -156,8 +159,7 @@ bool ExternalSignerModel::canCheck() const
 QString ExternalSignerModel::effectivePath() const
 {
     if (m_command_line) {
-        if (m_args.IsArgNegated("-signer")) return {};
-        return QString::fromStdString(m_args.GetArg("-signer", "")).trimmed();
+        return m_command_line_signer_negated ? QString{} : m_command_line_signer_path;
     }
     return OptionsQmlModel::normalizeSignerPath(m_draft_path);
 }

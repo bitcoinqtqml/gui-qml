@@ -45,6 +45,7 @@ class DebugLogModel : public QAbstractListModel
     Q_PROPERTY(bool warningsAndErrorsOnly READ warningsAndErrorsOnly WRITE setWarningsAndErrorsOnly NOTIFY warningsAndErrorsOnlyChanged)
     Q_PROPERTY(QString openError READ openError   NOTIFY openErrorChanged)
     Q_PROPERTY(bool logAvailable READ logAvailable NOTIFY logAvailableChanged)
+    Q_PROPERTY(bool canOpenLogFile READ canOpenLogFile NOTIFY canOpenLogFileChanged)
     Q_PROPERTY(bool fileLoggingEnabled READ fileLoggingEnabled CONSTANT)
 
 public:
@@ -101,9 +102,13 @@ public:
     QString openError() const { return m_external_open_error.isEmpty() ? m_open_error : m_external_open_error; }
 
     //! False while the log cannot be read. Controls that only make sense
-    //! against readable log content (searching it, opening it in another
-    //! application) are disabled on this.
+    //! against readable log content (searching and filtering) are disabled on this.
     bool logAvailable() const { return m_log_available; }
+
+    //! True once a background read has confirmed the log file can be opened.
+    //! Keeps the "Open debug.log" action disabled until availability is verified
+    //! without flashing search/filter disabled on initial page entry.
+    bool canOpenLogFile() const { return m_log_to_file && m_has_read_log && m_log_available; }
 
     //! False when the node writes no log file. That is the user's own setting,
     //! not a failure, so the page reports it as information.
@@ -126,6 +131,7 @@ Q_SIGNALS:
     void warningsAndErrorsOnlyChanged();
     void openErrorChanged();
     void logAvailableChanged();
+    void canOpenLogFileChanged();
     //! Emitted when new lines are appended during an auto-refresh.
     void newLinesAdded(int count);
     void refreshFinished();
@@ -168,6 +174,9 @@ private:
     //! Whether the last background read could open the log. Starts true so the
     //! page does not flash a disabled state before the first read lands.
     bool m_log_available{true};
+    //! True once at least one background read has completed, so openLogFile()
+    //! waits for reader-confirmed availability without GUI-thread I/O.
+    bool m_has_read_log{false};
 
     const UrlOpener& m_url_opener;
 
