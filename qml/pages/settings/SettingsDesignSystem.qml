@@ -51,8 +51,8 @@ DesignSystemPage {
           description: "Amounts, addresses, QR codes, transaction parts and log output." }
     ]
     readonly property var pages: foundations.concat(componentGroups)
-    // The segmented pickers move under their labels on a narrow page.
-    readonly property bool stacksControls: SizeClass.isCompact(layoutWidth)
+    // The segmented pickers move under their labels on a narrow page or at large text.
+    readonly property bool stacksControls: SizeClass.isCompact(layoutWidth) || Theme.textScale > 1.0
 
     // Subpages keep the mode while they're open; leaving the design system resets it.
     Component.onDestruction: Theme.motion.resetMode()
@@ -111,7 +111,6 @@ DesignSystemPage {
             trailingItem: SegmentedPicker {
                 objectName: "designSystemMotionModePicker"
                 Layout.fillWidth: true
-                implicitWidth: 260
                 model: root.motionModes
                 currentIndex: Math.max(0, root.motionModes.indexOf(Theme.motion.mode))
                 onSelected: function(index, option) {
@@ -123,14 +122,13 @@ DesignSystemPage {
         FormRow {
             objectName: "designSystemTextSizeRow"
             Layout.fillWidth: true
-            stacksTrailingItem: root.stacksControls
+            stacksTrailingItem: root.stacksControls || root.layoutWidth < 780
             title: "Text size"
             description: "The Display text size setting, to check every role and control at each size."
             showDivider: false
             trailingItem: SegmentedPicker {
                 objectName: "designSystemTextSizePicker"
                 Layout.fillWidth: true
-                implicitWidth: 360
                 model: Theme.textScales.map(function(scale) { return Math.round(scale * 100) + "%" })
                 currentIndex: Math.max(0, Theme.textScales.indexOf(Theme.textScale))
                 onSelected: function(index, option) {
@@ -149,7 +147,6 @@ DesignSystemPage {
             trailingItem: SegmentedPicker {
                 objectName: "designSystemDevicePicker"
                 Layout.fillWidth: true
-                implicitWidth: 260
                 model: root.devices
                 currentIndex: SizeClass.mobilePreview ? 1 : 0
                 onSelected: function(index, option) {
@@ -168,7 +165,6 @@ DesignSystemPage {
             trailingItem: SegmentedPicker {
                 objectName: "designSystemPageWidthPicker"
                 Layout.fillWidth: true
-                implicitWidth: 260
                 model: root.previewWidths
                 currentIndex: Math.max(0, root.previewWidths.findIndex(function(option) {
                     return option.value === root.previewWidth

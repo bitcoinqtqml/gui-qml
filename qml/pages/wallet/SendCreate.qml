@@ -1263,7 +1263,6 @@ PageStack {
                                     showDivider: root.manualCoinSelection
                                     trailingItem: SegmentedPicker {
                                         objectName: "sendCoinControlPicker"
-                                        implicitWidth: 190
                                         model: [qsTr("Automatic"), qsTr("Manual")]
                                         currentIndex: root.manualCoinSelection ? 1 : 0
                                         onSelected: function(index, option) { root.wallet.manualInputs = index === 1 }
