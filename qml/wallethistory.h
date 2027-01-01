@@ -78,7 +78,7 @@ struct HistoryRecord
  *
  * Core announces every transaction that enters or leaves a block
  * (CWallet::AddToWallet), so a confirmed transaction is never read again
-q` * unless it is announced. What Core does not announce only affects
+ * unless it is announced. What Core does not announce only affects
  * transactions that are not confirmed: refresh() looks at those again that can
  * leave the mempool or become able to be sent, and at the conflicted and
  * abandoned ones too when the tip moved. A payment that another one replaces
