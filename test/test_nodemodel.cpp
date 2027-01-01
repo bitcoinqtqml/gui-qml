@@ -170,6 +170,7 @@ private Q_SLOTS:
     void startupWarningsAreShownOnceAndDoNotBecomeCurrentWarnings();
     void runtimeMessageHandlerOpensAfterInitialization();
     void runtimeQuestionHandlerBlocksForAnswerAndReturnsResult();
+    void runtimeDialogCallbacksFromWorkerResolveFalseAfterDestruction();
     void runtimeStartupQuestionFailureLetsInitializeResultRequestShutdown();
     void runtimeStartupErrorDialogLetsInitializeResultRequestShutdown();
     void runtimeDialogDefaultsToOkWhenNoButtonsAreSpecified();
@@ -179,6 +180,7 @@ private Q_SLOTS:
     void runtimeBlockingDialogsAreQueued();
     void runtimeNonBlockingDialogsAreQueued();
     void onlyPassiveRuntimeMessagesGoToDesktop();
+    void passiveMessagesDoNotWaitForOpenDialog();
     void initializeFailureShowsStartupWarningsWithoutMakingThemCurrentWarnings();
     void initializeFailureUsesNodeErrorMessages();
     void runawayExceptionSetsFatalStartupError();
@@ -194,6 +196,10 @@ private Q_SLOTS:
     void initEmitsRequestedInitialize();
     void initGuardBlocksSecondEmission();
     void shutdownPollingOnlyRequestsLifecycleControl();
+    void statusRefreshUpdatesReadyFieldsAfterPreReadyAndFailure();
+    void runtimeQuestionUnblocksOnShutdownBeforeGuiDelivery();
+    void runtimeQuestionUnblocksOnShutdownWhenQueuedAfterGuiDelivery();
+    void runtimeQuestionUnblocksOnShutdownWhenActive();
 };
 
 void NodeModelTests::refreshMempoolInfoUpdatesProperties()
@@ -729,16 +735,16 @@ void NodeModelTests::bannedListNotificationFromGuiThreadIsNotDeliveredReentrantl
     QCOMPARE(banned_list_spy.count(), 0);
 
     // Process queued calls only: delivery must not depend on a timer firing.
-    QCoreApplication::sendPostedEvents(&ts.session, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(qApp, QEvent::MetaCall);
     QCOMPARE(banned_list_spy.count(), 1);
 
     // A burst needs only one queued delivery, and a later change must wake the
     // GUI again after the previous batch has been consumed.
     for (int i = 0; i < 100; ++i) banned_list_changed_fn();
-    QCoreApplication::sendPostedEvents(&ts.session, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(qApp, QEvent::MetaCall);
     QCOMPARE(banned_list_spy.count(), 2);
     banned_list_changed_fn();
-    QCoreApplication::sendPostedEvents(&ts.session, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(qApp, QEvent::MetaCall);
     QCOMPARE(banned_list_spy.count(), 3);
 }
 
@@ -836,7 +842,7 @@ void NodeModelTests::blockTipUpdatesQueuedAcrossThreadsRetainPayloadValues()
     });
     worker.join();
 
-    QCoreApplication::sendPostedEvents(&ts.session, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(qApp, QEvent::MetaCall);
     QCOMPARE(seen_progress.size(), size_t{1});
     QTRY_COMPARE_WITH_TIMEOUT(seen_heights.size(), size_t{1}, ASYNC_TIMEOUT_MS);
     QTRY_COMPARE_WITH_TIMEOUT(seen_times.size(), size_t{1}, ASYNC_TIMEOUT_MS);
@@ -1677,6 +1683,65 @@ void NodeModelTests::onlyPassiveRuntimeMessagesGoToDesktop()
     model.answerRuntimeDialog(CClientUIInterface::BTN_OK);
 }
 
+void NodeModelTests::passiveMessagesDoNotWaitForOpenDialog()
+{
+    MockNode node;
+    MempoolState mempool;
+    interfaces::Node::MessageBoxFn message_box;
+    ConfigureNodeModelDefaults(node);
+    ConfigureMempoolGetters(node, mempool);
+    node.handle_message_box_fn = [&](interfaces::Node::MessageBoxFn fn) {
+        message_box = std::move(fn);
+        return MakeNoopHandler();
+    };
+
+    TestNodeSession ts{node};
+    NodeModel model{ts.session};
+    const auto drain = qScopeGuard([&] { DrainNodeModel(model); });
+    WaitForInitialMempoolRefresh(mempool);
+    QVERIFY(message_box);
+
+    QStringList notifications;
+    model.setRuntimeNotificationHandler([&](const QString& title, const QString& message, unsigned int) {
+        notifications << title << message;
+        return true;
+    });
+
+    // Startup warnings must be recorded immediately while a startup modal error
+    // dialog is open, and showStartupWarnings() must deliver them to desktop
+    // notifications without waiting for that dialog to be answered.
+    message_box(bilingual_str{"Startup fatal", "Startup fatal"}, CClientUIInterface::MSG_ERROR);
+    QVERIFY(model.runtimeDialogVisible());
+    QCOMPARE(model.runtimeDialogMessage(), QStringLiteral("Startup fatal"));
+    message_box(bilingual_str{"Startup warn", "Startup warn"}, CClientUIInterface::ICON_WARNING);
+    model.initializeResult(true, {});
+    QCOMPARE(notifications, QStringList({QStringLiteral("Warning"), QStringLiteral("Startup warn")}));
+    QVERIFY(model.runtimeDialogVisible());
+    QCOMPARE(model.runtimeDialogMessage(), QStringLiteral("Startup fatal"));
+    notifications.clear();
+    model.answerRuntimeDialog(CClientUIInterface::BTN_OK);
+    QVERIFY(!model.runtimeDialogVisible());
+
+    // After startup, passive notifications must reach the desktop notification
+    // handler right away even while a modal dialog is open, while another
+    // dialog still queues behind the active one.
+    message_box(bilingual_str{"First modal", "First modal"}, CClientUIInterface::MSG_ERROR);
+    QVERIFY(model.runtimeDialogVisible());
+    QCOMPARE(model.runtimeDialogMessage(), QStringLiteral("First modal"));
+
+    message_box(bilingual_str{"Second modal", "Second modal"}, CClientUIInterface::MSG_ERROR);
+    message_box(bilingual_str{"Background warn", "Background warn"}, CClientUIInterface::ICON_WARNING);
+    QCOMPARE(notifications, QStringList({QStringLiteral("Warning"), QStringLiteral("Background warn")}));
+    QCOMPARE(model.runtimeDialogMessage(), QStringLiteral("First modal"));
+
+    model.answerRuntimeDialog(CClientUIInterface::BTN_OK);
+    QVERIFY(model.runtimeDialogVisible());
+    QCOMPARE(model.runtimeDialogMessage(), QStringLiteral("Second modal"));
+
+    model.answerRuntimeDialog(CClientUIInterface::BTN_OK);
+    QVERIFY(!model.runtimeDialogVisible());
+}
+
 void NodeModelTests::runtimeNonBlockingDialogsAreQueued()
 {
     MockNode node;
@@ -2337,7 +2402,7 @@ void NodeModelTests::newerNetworkNotificationSupersedesPendingCommandResult()
     QSignalSpy information{&model, &NodeModel::nodeInformationChanged};
     active = true;
     network_changed(true);
-    QCoreApplication::sendPostedEvents(&session, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(qApp, QEvent::MetaCall);
     QVERIFY(!information.isEmpty());
     QVERIFY(!model.pause());
     executor.drainWithGui();
@@ -2464,7 +2529,6 @@ void NodeModelTests::overlappingStatusNotificationsPublishEachCompletedSnapshot(
     for (int completed = 1; completed <= 3; ++completed) {
         connections_changed(100 + completed);
         warnings_changed();
-        QCoreApplication::sendPostedEvents(&session, QEvent::MetaCall);
         QCoreApplication::sendPostedEvents(qApp, QEvent::MetaCall);
         QCOMPARE(model.numInboundPeers(), completed);
         QCOMPARE(model.numOutboundPeers(), 2 * completed);
@@ -2474,11 +2538,14 @@ void NodeModelTests::overlappingStatusNotificationsPublishEachCompletedSnapshot(
         QCOMPARE(snapshots, completed + 1);
     }
     executor.drainWithGui();
-    QCOMPARE(snapshots, 4);
-    QCOMPARE(model.numInboundPeers(), 4);
-    QCOMPARE(model.numOutboundPeers(), 8);
+    // Because NodeSession and AsyncTask both deliver on qApp's MetaCall queue,
+    // snapshot k's reply runs before the notification queued after it, leaving
+    // one coalesced follow-up refresh pending after snapshot 4.
+    QCOMPARE(snapshots, 5);
+    QCOMPARE(model.numInboundPeers(), 5);
+    QCOMPARE(model.numOutboundPeers(), 10);
     QCOMPARE(model.numPeers(), 103);
-    QCOMPARE(model.warnings(), QStringLiteral("Status 4"));
+    QCOMPARE(model.warnings(), QStringLiteral("Status 5"));
 }
 
 void NodeModelTests::networkNotificationSupersedesPendingStatusSnapshot()
@@ -2511,7 +2578,7 @@ void NodeModelTests::networkNotificationSupersedesPendingStatusSnapshot()
     QVERIFY(network_changed);
     active = false;
     network_changed(false);
-    QCoreApplication::sendPostedEvents(&session, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(qApp, QEvent::MetaCall);
     QVERIFY(model.pause());
     QSignalSpy pause_changes{&model, &NodeModel::pauseChanged};
     executor.drainWithGui();
@@ -2693,6 +2760,285 @@ void NodeModelTests::networkActionClearsPendingWhenSessionRejects()
     failing_model.beginShutdown();
     failing_executor.drainWithGui();
     QVERIFY(failing_model.networkActionError().isEmpty());
+}
+
+void NodeModelTests::runtimeDialogCallbacksFromWorkerResolveFalseAfterDestruction()
+{
+    MockNode node;
+    MempoolState mempool;
+    std::mutex cb_mutex;
+    interfaces::Node::MessageBoxFn message_box_fn;
+    interfaces::Node::QuestionFn question_fn;
+
+    ConfigureNodeModelDefaults(node);
+    ConfigureMempoolGetters(node, mempool);
+    node.handle_message_box_fn = [&](interfaces::Node::MessageBoxFn fn) {
+        std::lock_guard lock{cb_mutex};
+        message_box_fn = std::move(fn);
+        return MakeNoopHandler();
+    };
+    node.handle_question_fn = [&](interfaces::Node::QuestionFn fn) {
+        std::lock_guard lock{cb_mutex};
+        question_fn = std::move(fn);
+        return MakeNoopHandler();
+    };
+
+    TestNodeSession ts{node};
+    auto model = std::make_unique<NodeModel>(ts.session);
+    WaitForInitialMempoolRefresh(mempool);
+
+    interfaces::Node::MessageBoxFn message_cb;
+    interfaces::Node::QuestionFn question_cb;
+    QTRY_VERIFY_WITH_TIMEOUT([&] {
+        std::lock_guard lock{cb_mutex};
+        if (!message_box_fn || !question_fn) return false;
+        message_cb = message_box_fn;
+        question_cb = question_fn;
+        return true;
+    }(), ASYNC_TIMEOUT_MS);
+
+    model.reset();
+
+    std::atomic_bool worker_done{false};
+    std::atomic_bool question_result{true};
+    std::thread worker([&] {
+        message_cb(bilingual_str{"After destroy", "After destroy"}, CClientUIInterface::MSG_ERROR);
+        const bool answer = question_cb(
+            bilingual_str{"Question after destroy?", "Question after destroy?"},
+            "Non interactive",
+            CClientUIInterface::MSG_ERROR | CClientUIInterface::BTN_ABORT);
+        question_result.store(answer, std::memory_order_release);
+        worker_done.store(true, std::memory_order_release);
+    });
+    const auto join = qScopeGuard([&] { worker.join(); });
+
+    QTRY_VERIFY_WITH_TIMEOUT(worker_done.load(std::memory_order_acquire), ASYNC_TIMEOUT_MS);
+    QVERIFY(!question_result.load(std::memory_order_acquire));
+}
+
+void NodeModelTests::statusRefreshUpdatesReadyFieldsAfterPreReadyAndFailure()
+{
+    MockNode node;
+    MempoolState mempool;
+    ConfigureNodeModelDefaults(node);
+    ConfigureMempoolGetters(node, mempool);
+
+    int snapshots{0};
+    bool should_throw{false};
+    int net_local_addr_calls{0};
+    interfaces::Node::NotifyNumConnectionsChangedFn connections_changed;
+    node.handle_notify_num_connections_changed_fn = [&](interfaces::Node::NotifyNumConnectionsChangedFn callback) {
+        connections_changed = std::move(callback);
+        return MakeNoopHandler();
+    };
+    node.get_node_count_fn = [&](ConnectionDirection direction) {
+        if (direction == ConnectionDirection::In) {
+            ++snapshots;
+            if (should_throw) throw std::runtime_error("transient status failure");
+            return static_cast<size_t>(snapshots);
+        }
+        return size_t{0};
+    };
+    node.get_net_local_addresses_fn = [&] {
+        ++net_local_addr_calls;
+        return std::map<CNetAddr, LocalServiceInfo>{};
+    };
+
+    ManualExecutor executor;
+    NodeSession session{executor, node};
+    NodeModel model{session, /*backend_ready=*/true};
+    const auto drain = qScopeGuard([&] {
+        model.beginShutdown();
+        executor.drainWithGui();
+    });
+
+    // Keep the initial pre-ready refresh queued (node_ready == false) while
+    // flipping ready via initializeResult(true): AsyncTask coalescing must
+    // follow up with a ready refresh so local addresses are fetched.
+    QVERIFY(executor.pending() > 0);
+    model.initializeResult(true, {}, false, false);
+    executor.drainWithGui();
+    QVERIFY(snapshots >= 2);
+    QVERIFY(net_local_addr_calls >= 1);
+    const int snapshots_after_ready = snapshots;
+
+    // A refresh failure must not block subsequent notifications from refreshing.
+    should_throw = true;
+    connections_changed(5);
+    executor.drainWithGui();
+    QCOMPARE(snapshots, snapshots_after_ready + 1);
+
+    should_throw = false;
+    connections_changed(6);
+    executor.drainWithGui();
+    QCOMPARE(snapshots, snapshots_after_ready + 2);
+}
+
+void NodeModelTests::runtimeQuestionUnblocksOnShutdownBeforeGuiDelivery()
+{
+    NodeModel::RuntimeDialogQueue queue;
+    auto request = std::make_shared<NodeModel::RuntimeDialogRequest>();
+    request->message = QStringLiteral("Pending question?");
+    request->style = CClientUIInterface::MSG_ERROR | CClientUIInterface::BTN_ABORT;
+    request->question = true;
+    request->blocking = true;
+
+    std::future<bool> future;
+    QVERIFY(queue.enqueueFromWorker(request, &future));
+
+    QSemaphore worker_entered;
+    QSemaphore worker_done;
+    std::atomic_bool question_result{true};
+    std::thread worker([&] {
+        worker_entered.release();
+        question_result.store(future.get(), std::memory_order_release);
+        worker_done.release();
+    });
+    const auto cleanup = qScopeGuard([&] {
+        queue.close();
+        if (worker.joinable()) worker.join();
+    });
+
+    QVERIFY(worker_entered.tryAcquire(1, ASYNC_TIMEOUT_MS));
+    QVERIFY(!worker_done.tryAcquire(1));
+
+    queue.close();
+    QVERIFY(worker_done.tryAcquire(1, ASYNC_TIMEOUT_MS));
+    QVERIFY(!question_result.load(std::memory_order_acquire));
+
+    auto late_request = std::make_shared<NodeModel::RuntimeDialogRequest>();
+    late_request->question = true;
+    late_request->blocking = true;
+    std::future<bool> late_future;
+    QVERIFY(!queue.enqueueFromWorker(late_request, &late_future));
+}
+
+void NodeModelTests::runtimeQuestionUnblocksOnShutdownWhenQueuedAfterGuiDelivery()
+{
+    MockNode node;
+    MempoolState mempool;
+    std::mutex cb_mutex;
+    interfaces::Node::QuestionFn question_fn;
+
+    ConfigureNodeModelDefaults(node);
+    ConfigureMempoolGetters(node, mempool);
+    node.handle_question_fn = [&](interfaces::Node::QuestionFn fn) {
+        std::lock_guard lock{cb_mutex};
+        question_fn = std::move(fn);
+        return MakeNoopHandler();
+    };
+
+    ManualExecutor executor;
+    NodeSession session{executor, node};
+    NodeModel model{session};
+    executor.drain();
+
+    interfaces::Node::QuestionFn question_cb;
+    {
+        std::lock_guard lock{cb_mutex};
+        question_cb = question_fn;
+    }
+    QVERIFY(question_cb);
+
+    QSemaphore first_done;
+    QSemaphore second_entered;
+    QSemaphore second_done;
+    std::atomic_bool first_result{true};
+    std::atomic_bool second_result{true};
+
+    std::thread first_worker([&] {
+        first_result.store(question_cb(
+            bilingual_str{"First question?", "First question?"},
+            "Non interactive",
+            CClientUIInterface::MSG_ERROR | CClientUIInterface::BTN_ABORT),
+            std::memory_order_release);
+        first_done.release();
+    });
+    std::thread second_worker;
+    const auto cleanup = qScopeGuard([&] {
+        model.beginShutdown();
+        if (first_worker.joinable()) first_worker.join();
+        if (second_worker.joinable()) second_worker.join();
+        executor.drainWithGui();
+    });
+
+    QTRY_VERIFY_WITH_TIMEOUT(model.runtimeDialogVisible(), ASYNC_TIMEOUT_MS);
+    QCOMPARE(model.runtimeDialogMessage(), QStringLiteral("First question?"));
+
+    second_worker = std::thread([&] {
+        second_entered.release();
+        second_result.store(question_cb(
+            bilingual_str{"Second question?", "Second question?"},
+            "Non interactive",
+            CClientUIInterface::MSG_ERROR | CClientUIInterface::BTN_ABORT),
+            std::memory_order_release);
+        second_done.release();
+    });
+    QVERIFY(second_entered.tryAcquire(1, ASYNC_TIMEOUT_MS));
+    QCoreApplication::sendPostedEvents(qApp, QEvent::MetaCall);
+    // Second request must not replace the active dialog before shutdown.
+    QCOMPARE(model.runtimeDialogMessage(), QStringLiteral("First question?"));
+    QVERIFY(!first_done.tryAcquire(1));
+    QVERIFY(!second_done.tryAcquire(1));
+
+    model.beginShutdown();
+    QVERIFY(first_done.tryAcquire(1, ASYNC_TIMEOUT_MS));
+    QVERIFY(second_done.tryAcquire(1, ASYNC_TIMEOUT_MS));
+    QVERIFY(!first_result.load(std::memory_order_acquire));
+    QVERIFY(!second_result.load(std::memory_order_acquire));
+}
+
+void NodeModelTests::runtimeQuestionUnblocksOnShutdownWhenActive()
+{
+    MockNode node;
+    MempoolState mempool;
+    std::mutex cb_mutex;
+    interfaces::Node::QuestionFn question_fn;
+
+    ConfigureNodeModelDefaults(node);
+    ConfigureMempoolGetters(node, mempool);
+    node.handle_question_fn = [&](interfaces::Node::QuestionFn fn) {
+        std::lock_guard lock{cb_mutex};
+        question_fn = std::move(fn);
+        return MakeNoopHandler();
+    };
+
+    ManualExecutor executor;
+    NodeSession session{executor, node};
+    NodeModel model{session};
+    executor.drain();
+
+    interfaces::Node::QuestionFn question_cb;
+    {
+        std::lock_guard lock{cb_mutex};
+        question_cb = question_fn;
+    }
+    QVERIFY(question_cb);
+
+    QSemaphore worker_done;
+    std::atomic_bool question_result{true};
+
+    std::thread worker([&] {
+        question_result.store(question_cb(
+            bilingual_str{"Active question?", "Active question?"},
+            "Non interactive",
+            CClientUIInterface::MSG_ERROR | CClientUIInterface::BTN_ABORT),
+            std::memory_order_release);
+        worker_done.release();
+    });
+    const auto cleanup = qScopeGuard([&] {
+        model.beginShutdown();
+        if (worker.joinable()) worker.join();
+        executor.drainWithGui();
+    });
+
+    QTRY_VERIFY_WITH_TIMEOUT(model.runtimeDialogVisible(), ASYNC_TIMEOUT_MS);
+    QCOMPARE(model.runtimeDialogMessage(), QStringLiteral("Active question?"));
+    QVERIFY(!worker_done.tryAcquire(1));
+
+    model.beginShutdown();
+    QVERIFY(worker_done.tryAcquire(1, ASYNC_TIMEOUT_MS));
+    QVERIFY(!question_result.load(std::memory_order_acquire));
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

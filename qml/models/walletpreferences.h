@@ -7,6 +7,7 @@
 
 #include <QString>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -44,7 +45,7 @@ private:
         bool preferred_overridden{false};
         bool reservation_overridden{false};
         bool ready{true};
-        bool stopping{false};
+        std::atomic<bool> stopping{false};
         std::vector<std::function<void()>> ready_callbacks;
     };
 

@@ -70,6 +70,7 @@ add_executable(bitcoinqml_unit_tests
   test_imageprovider.cpp
   test_qmlengine.cpp
   test_nodemodel.cpp
+  test_nodesession.cpp
   test_networkstyle.cpp
   test_networkstatusmodel.cpp
   test_networktraffictower.cpp

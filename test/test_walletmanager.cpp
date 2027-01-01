@@ -42,6 +42,7 @@
 #include <atomic>
 #include <mutex>
 #include <stdexcept>
+#include <thread>
 
 #ifdef Q_OS_UNIX
 #include <unistd.h>
@@ -428,6 +429,7 @@ private Q_SLOTS:
     void initTestCase();
     void shutdownDrainsWalletQueueAndPlaceholder();
     void shutdownDrainsPendingWalletPreferences();
+    void walletPreferencesShutdownConcurrentWithInitialLoad();
     void shutdownRetiresQueuedLoadNotificationOffGui();
     void shutdownReleasesNotificationsBeforeMigrationRollback();
     void shutdownWaitsForNotificationRetirement();
@@ -3617,6 +3619,29 @@ void WalletManagerTests::watchOnlyCreateCompletingDuringShutdownRetiresSessionBe
     QVERIFY(probe->off_gui.load());
     QVERIFY(!manager.isWalletOpen("watch_only"));
     QCOMPARE(create_spy.count(), 0);
+}
+
+void WalletManagerTests::walletPreferencesShutdownConcurrentWithInitialLoad()
+{
+    ManualExecutor executor;
+    PreferencesStore store{executor};
+    WalletPreferences prefs{QStringLiteral("concurrent_prefs"), store};
+    bool ready_called{false};
+    prefs.whenReady([&ready_called] { ready_called = true; });
+    QVERIFY(!prefs.isReady());
+
+    // Simulate initial worker load posting GUI delivery concurrently with
+    // beginShutdown() invoked from a worker thread.
+    std::thread worker([&prefs] { prefs.beginShutdown(); });
+    executor.drain();
+    worker.join();
+    QCoreApplication::sendPostedEvents(qApp, QEvent::MetaCall);
+
+    QVERIFY(prefs.isReady());
+    QVERIFY(!ready_called);
+    bool late_called{false};
+    prefs.whenReady([&late_called] { late_called = true; });
+    QVERIFY(!late_called);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

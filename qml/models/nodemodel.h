@@ -16,6 +16,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 
 #include <QObject>
 #include <QElapsedTimer>
@@ -145,6 +146,40 @@ public:
     using RuntimeNotification = std::function<bool(const QString&, const QString&, unsigned int)>;
     void setRuntimeNotificationHandler(RuntimeNotification handler);
 
+    struct RuntimeDialogRequest {
+        QString message;
+        unsigned int style{0};
+        bool question{false};
+        bool blocking{false};
+        bool answer{false};
+        std::atomic_bool resolved{false};
+        std::promise<bool> promise;
+        std::function<void()> on_gui_resolved;
+
+        void resolve(bool value)
+        {
+            if (!resolved.exchange(true, std::memory_order_acq_rel)) {
+                answer = value;
+                if (blocking) promise.set_value(value);
+                if (on_gui_resolved) on_gui_resolved();
+            }
+        }
+    };
+
+    struct RuntimeDialogQueue {
+        std::mutex mutex;
+        bool closed{false};
+        NodeModel* receiver{nullptr};
+        std::shared_ptr<RuntimeDialogRequest> active;
+        std::deque<std::shared_ptr<RuntimeDialogRequest>> queued;
+        std::deque<std::shared_ptr<RuntimeDialogRequest>> waiting_dialogs;
+
+        bool enqueueFromWorker(const std::shared_ptr<RuntimeDialogRequest>& request,
+                               std::future<bool>* future);
+        NodeModel* enqueueOnGui(const std::shared_ptr<RuntimeDialogRequest>& request);
+        void close();
+    };
+
     Q_INVOKABLE void answerRuntimeDialog(unsigned int button);
 
 public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
@@ -191,7 +226,7 @@ Q_SIGNALS:
 private:
     struct StatusSnapshot;
     NodeSession& m_session;
-    std::shared_ptr<std::atomic<NodeModel*>> m_drain_target;
+    std::shared_ptr<RuntimeDialogQueue> m_runtime_dialogs;
     execution::AsyncTask m_status_task;
     execution::AsyncTask m_mempool_task;
     execution::AsyncTask m_network_action_task;
@@ -219,26 +254,6 @@ private:
         int transaction_count{0};
         double usage_mb{0.0};
         double max_usage_mb{0.0};
-    };
-
-    struct RuntimeDialogRequest {
-        QString message;
-        unsigned int style{0};
-        bool question{false};
-        bool blocking{false};
-        bool answer{false};
-        std::atomic_bool resolved{false};
-        std::promise<bool> promise;
-        std::function<void()> on_gui_resolved;
-
-        void resolve(bool value)
-        {
-            if (!resolved.exchange(true, std::memory_order_acq_rel)) {
-                answer = value;
-                if (blocking) promise.set_value(value);
-                if (on_gui_resolved) on_gui_resolved();
-            }
-        }
     };
 
     // Properties that are exposed to QML.
@@ -284,8 +299,6 @@ private:
     QString m_runtime_dialog_message;
     RuntimeDialogSeverity m_runtime_dialog_severity{RuntimeDialogSeverity::Info};
     unsigned int m_runtime_dialog_buttons{0};
-    std::shared_ptr<RuntimeDialogRequest> m_runtime_dialog_active;
-    std::deque<std::shared_ptr<RuntimeDialogRequest>> m_runtime_dialog_queue;
 
     SyncProgressTracker m_sync_progress_tracker;
     QElapsedTimer m_sync_progress_clock;
@@ -299,11 +312,19 @@ private:
     void setBlockSyncActive(bool active);
     void setHeaderSyncState(int height, int64_t block_time, bool presync);
     void updateSyncCompletion();
-    void showRuntimeMessageBox(const QString& message, unsigned int style);
-    bool showRuntimeQuestion(const QString& message, unsigned int style);
-    void enqueueRuntimeDialogOnGui(const std::shared_ptr<RuntimeDialogRequest>& request);
+    static bool dispatchRuntimeDialog(const std::shared_ptr<RuntimeDialogQueue>& dialogs,
+                                      const QString& message,
+                                      unsigned int style,
+                                      bool question);
+    static void dispatchRuntimeMessageBox(const std::shared_ptr<RuntimeDialogQueue>& dialogs,
+                                          const QString& message,
+                                          unsigned int style);
+    static bool dispatchRuntimeQuestion(const std::shared_ptr<RuntimeDialogQueue>& dialogs,
+                                        const QString& message,
+                                        unsigned int style);
+    void presentNextRuntimeDialog();
     void showRuntimeDialogRequest(const std::shared_ptr<RuntimeDialogRequest>& request);
-    void resolveAllRuntimeDialogs();
+    void closeRuntimeDialogs();
     void applyMempoolInfo(const MempoolInfo& info);
 };
 

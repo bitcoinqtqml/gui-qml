@@ -8,7 +8,6 @@
 #include <qml/guithread.h>
 #include <qml/models/preferencesstore.h>
 
-#include <QMetaObject>
 #include <QScopeGuard>
 
 #include <utility>
@@ -47,15 +46,15 @@ void NodeSession::State::scheduleNotificationsDelivery()
 {
     // Called with notifications_mutex held.
     if (delivery_pending) return;
-    NodeSession* target{nullptr};
+    bool has_receiver{false};
     {
         std::lock_guard lock{receiver_mutex};
-        target = receiver;
+        has_receiver = receiver != nullptr;
     }
-    if (!target) return;
+    if (!has_receiver) return;
     delivery_pending = true;
     auto self = shared_from_this();
-    QMetaObject::invokeMethod(target, [self] {
+    guithread::PostToGui([self] {
         NodeSession* gui_target{nullptr};
         {
             std::lock_guard lock{self->receiver_mutex};
@@ -67,7 +66,7 @@ void NodeSession::State::scheduleNotificationsDelivery()
             std::lock_guard lock{self->notifications_mutex};
             self->delivery_pending = false;
         }
-    }, Qt::QueuedConnection);
+    });
 }
 
 NodeSession::NotificationBatch NodeSession::State::takeNotifications()
