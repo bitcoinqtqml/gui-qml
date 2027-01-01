@@ -171,7 +171,7 @@ bool DebugLogModel::openLogFile()
     // Avoid synchronous filesystem I/O on the GUI thread: wait for at least
     // one background read and rely on m_log_available. With file logging off,
     // a stale file at the path must not be handed out either.
-    if (!m_log_to_file || !m_has_read_log || !m_log_available) return false;
+    if (!canOpenLogFile()) return false;
     const bool ok = m_url_opener.openLocalPath(path_str);
     if (!ok) {
         m_external_open_error = tr("Could not open debug log file. "
@@ -210,11 +210,15 @@ void DebugLogModel::onReadCompleted(const ReadResult& result)
 {
     if (!m_active || m_stopping) return;
 
+    const bool was_can_open = canOpenLogFile();
     m_has_read_log = true;
     // Propagate open-error state from the background read.
     if (m_log_available != result.file_opened) {
         m_log_available = result.file_opened;
         Q_EMIT logAvailableChanged();
+    }
+    if (canOpenLogFile() != was_can_open) {
+        Q_EMIT canOpenLogFileChanged();
     }
     if (!result.file_opened) {
         // If the log itself cannot be opened, drop any stale external-open

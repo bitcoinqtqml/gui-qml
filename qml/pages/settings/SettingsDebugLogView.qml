@@ -171,9 +171,9 @@ SettingsPage {
 
                 ContextMenuButton {
                     objectName: "debugLogOpenFileButton"
-                    // Nothing to hand to another application while the log cannot
-                    // be read.
-                    enabled: ApplicationModels.debugLogModel.logAvailable
+                    // Wait until a background read confirms the log file is
+                    // readable so clicks do not silently no-op before first read.
+                    enabled: ApplicationModels.debugLogModel.canOpenLogFile
                     text: qsTr("Open debug.log")
                     iconSource: "image://images/export"
                     onTriggered: ApplicationModels.debugLogModel.openLogFile()

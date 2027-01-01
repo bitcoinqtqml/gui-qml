@@ -259,6 +259,16 @@ TestCase {
         compare(filterButton.enabled, true)
         compare(openFileButton.enabled, true)
         compare(emptyText.visible, true)
+
+        // Before the first background read lands, search and filter stay enabled
+        // while Open debug.log waits for canOpenLogFile.
+        testDebugLogModel.setCanOpenLogFile(false)
+        compare(searchBar.enabled, true)
+        compare(filterButton.enabled, true)
+        compare(openFileButton.enabled, false)
+
+        testDebugLogModel.setCanOpenLogFile(true)
+        compare(openFileButton.enabled, true)
     }
 
     // A read or open failure is an error, but file logging being off is the

@@ -6832,6 +6832,7 @@ class MockDebugLogModel : public QAbstractListModel
     Q_PROPERTY(bool warningsAndErrorsOnly READ warningsAndErrorsOnly WRITE setWarningsAndErrorsOnly NOTIFY warningsAndErrorsOnlyChanged)
     Q_PROPERTY(QString openError READ openError NOTIFY openErrorChanged)
     Q_PROPERTY(bool logAvailable READ logAvailable NOTIFY logAvailableChanged)
+    Q_PROPERTY(bool canOpenLogFile READ canOpenLogFile NOTIFY canOpenLogFileChanged)
     Q_PROPERTY(bool fileLoggingEnabled READ fileLoggingEnabled NOTIFY fileLoggingEnabledChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     Q_PROPERTY(int loadMoreCalls READ loadMoreCalls NOTIFY loadMoreCallsChanged)
@@ -6899,6 +6900,14 @@ public:
         if (m_log_available == available) return;
         m_log_available = available;
         Q_EMIT logAvailableChanged();
+        setCanOpenLogFile(available);
+    }
+    bool canOpenLogFile() const { return m_can_open_log_file; }
+    Q_INVOKABLE void setCanOpenLogFile(bool can_open)
+    {
+        if (m_can_open_log_file == can_open) return;
+        m_can_open_log_file = can_open;
+        Q_EMIT canOpenLogFileChanged();
     }
     bool fileLoggingEnabled() const { return m_file_logging_enabled; }
     Q_INVOKABLE void setFileLoggingEnabled(bool enabled)
@@ -6952,6 +6961,7 @@ public:
         m_open_result = true;
         m_pending_error.clear();
         setLogAvailable(true);
+        setCanOpenLogFile(true);
         setFileLoggingEnabled(true);
         if (!m_open_error.isEmpty()) {
             m_open_error.clear();
@@ -7097,6 +7107,7 @@ Q_SIGNALS:
     void warningsAndErrorsOnlyChanged();
     void openErrorChanged();
     void logAvailableChanged();
+    void canOpenLogFileChanged();
     void fileLoggingEnabledChanged();
     void newLinesAdded(int count);
     void countChanged();
@@ -7134,6 +7145,7 @@ private:
     QString m_pending_error;
     bool m_open_result{true};
     bool m_log_available{true};
+    bool m_can_open_log_file{true};
     bool m_file_logging_enabled{true};
 };
 

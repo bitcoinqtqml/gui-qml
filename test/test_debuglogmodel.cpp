@@ -832,14 +832,18 @@ void DebugLogModelTests::clearOpenErrorClearsOnlyWhenSet()
     model.clearOpenError();
     QCOMPARE(error_spy.count(), 0);
 
-    // Starts optimistic so controls do not flash disabled, yet openLogFile()
-    // still skips before the first background read completes.
+    // Starts optimistic so controls do not flash disabled, yet canOpenLogFile()
+    // stays false and openLogFile() skips before the first background read completes.
+    QSignalSpy can_open_spy(&model, &DebugLogModel::canOpenLogFileChanged);
     QVERIFY(model.logAvailable());
+    QVERIFY(!model.canOpenLogFile());
     QVERIFY(!model.openLogFile());
     QCOMPARE(url_opener.openedUrls().size(), 0);
 
     model.setActive(true);
     QTRY_COMPARE(model.rowCount(), 1);
+    QVERIFY(model.canOpenLogFile());
+    QCOMPARE(can_open_spy.count(), 1);
 
     QVERIFY(!model.openLogFile());
     QCOMPARE(url_opener.openedUrls().size(), 1);
@@ -899,6 +903,7 @@ void DebugLogModelTests::deletedLogAfterReadReplacesExternalOpenErrorWithReadErr
     QVERIFY(QFile::remove(path));
     QVERIFY(!model.openLogFile());
     QTRY_VERIFY(!model.logAvailable());
+    QVERIFY(!model.canOpenLogFile());
     QVERIFY(!model.openError().isEmpty());
     QVERIFY(!model.openError().contains(QStringLiteral("No application is associated")));
 
