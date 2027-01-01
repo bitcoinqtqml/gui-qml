@@ -471,7 +471,6 @@ WalletQmlModel::WalletQmlModel(std::shared_ptr<WalletSession> session, WalletPre
     if (m_session) {
         reloadReceiveRequests();
     }
-    m_address_list_model = new AddressListModel(this);
     m_security_model = new WalletSecurityModel(m_session, this);
     connect(m_security_model, &WalletSecurityModel::securityStateChanged, this, &WalletQmlModel::securityStateChanged);
     connect(m_security_model, &WalletSecurityModel::encryptFinished, this, &WalletQmlModel::encryptFinished);
@@ -483,7 +482,6 @@ WalletQmlModel::WalletQmlModel(std::shared_ptr<WalletSession> session, WalletPre
     connect(m_backup_model, &WalletBackupModel::errorChanged, this, [this] {
         if (!m_backup_model->error().isEmpty()) setSettingsError(m_backup_model->error());
     });
-    m_descriptors_model = new WalletDescriptorsModel(m_session, this);
     m_bump_transaction_model = new BumpTransactionModel(m_session, this);
     m_bump_transaction_model->setSecurityStateChangedFn([this]() { refreshSecurityState(); });
     m_coins_list_model = new CoinsListModel(this);
@@ -555,6 +553,8 @@ WalletQmlModel::~WalletQmlModel()
     m_transaction_activity_model = nullptr;
     delete m_address_list_model;
     m_address_list_model = nullptr;
+    delete m_descriptors_model;
+    m_descriptors_model = nullptr;
     delete m_coins_list_model;
     m_coins_list_model = nullptr;
     delete m_send_recipients;
@@ -571,6 +571,25 @@ TransactionActivityModel* WalletQmlModel::transactionActivityModel()
     // Instantiate when the activity screen first asks for it.
     if (!m_transaction_activity_model) m_transaction_activity_model = new TransactionActivityModel(this);
     return m_transaction_activity_model;
+}
+
+AddressListModel* WalletQmlModel::addressListModel()
+{
+    // Instantiate when the Addresses view first asks for it.
+    if (!m_address_list_model) {
+        m_address_list_model = new AddressListModel(this);
+        m_address_list_model->setDisplayUnit(m_display_unit);
+    }
+    return m_address_list_model;
+}
+
+WalletDescriptorsModel* WalletQmlModel::descriptors()
+{
+    // Instantiate when wallet settings first asks for descriptor availability.
+    if (!m_descriptors_model) {
+        m_descriptors_model = new WalletDescriptorsModel(m_session, this);
+    }
+    return m_descriptors_model;
 }
 
 void WalletQmlModel::setNodeSession(NodeSession* node_session)
@@ -1163,7 +1182,7 @@ bool WalletQmlModel::setCurrentPaymentRequestAddress(QString address)
     // request. Refuse it here too: the Receive page would otherwise
     // replace it with a fresh address without telling the user.
     const QString canonical{QString::fromStdString(EncodeDestination(destination))};
-    if (m_address_list_model && m_address_list_model->entryForAddress(canonical).value(QStringLiteral("isUsed")).toBool()) {
+    if (m_history && m_history->paid(canonical)) {
         return false;
     }
 

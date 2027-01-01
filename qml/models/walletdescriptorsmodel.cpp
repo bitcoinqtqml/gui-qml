@@ -612,7 +612,7 @@ WalletDescriptorsModel::WalletDescriptorsModel(std::shared_ptr<WalletSession> se
                 this, &WalletDescriptorsModel::refresh);
         // A payment to a previous key can advance next_index so it counts as used.
         connect(m_session.get(), &WalletSession::transactionChanged,
-                this, &WalletDescriptorsModel::refresh);
+                this, &WalletDescriptorsModel::onTransactionChanged);
         refresh();
     }
 }
@@ -645,12 +645,20 @@ void WalletDescriptorsModel::stop()
     m_session.reset();
 }
 
+void WalletDescriptorsModel::onTransactionChanged()
+{
+    if (!m_initialized || m_has_unused_inactive) {
+        refresh();
+    }
+}
+
 void WalletDescriptorsModel::refresh()
 {
     if (m_stopping || !m_session || !m_refresh_task) return;
 
     struct ExportsSnapshot {
         bool changed{false};
+        bool has_unused_inactive{false};
         std::vector<WalletDescriptorExport> active;
         std::vector<WalletDescriptorExport> inactive;
     };
@@ -669,6 +677,8 @@ void WalletDescriptorsModel::refresh()
             return out;
         }
         auto state = SnapshotDescriptorState(*raw_wallet);
+        out.has_unused_inactive = std::any_of(
+            state.begin(), state.end(), [](const auto& entry) { return !entry.second; });
         if (strand_state->initialized && state == strand_state->descriptor_state) {
             return out;
         }
@@ -679,7 +689,10 @@ void WalletDescriptorsModel::refresh()
         out.inactive = BuildInactiveExports(*raw_wallet);
         return out;
     }, [this](ExportsSnapshot out) {
-        if (m_stopping || !out.changed) return;
+        if (m_stopping) return;
+        m_initialized = true;
+        m_has_unused_inactive = out.has_unused_inactive;
+        if (!out.changed) return;
         std::vector<WalletDescriptorExportItem*> changed_items;
         changed_items.reserve(static_cast<size_t>(m_active_items.size()));
         for (auto it = m_active_items.cbegin(); it != m_active_items.cend(); ++it) {

@@ -1098,6 +1098,8 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void committedSendDisablesRetryBeforePublishingIdle();
     void clearSentDraftClearsSelectedCoinsAndManualMode();
     void createSendAllTransactionRejectsAbandonedConflictedAndImmatureCoins();
+    void addressListAndDescriptorsAreLazyUntilAccessed();
+    void getAddressLabelOnStrandDoesNotFallbackToGetAddresses();
     void transactionChangedEmitsBalanceChanged();
     void desktopNotificationUsesNetImpactAndDisplayUnit();
     void desktopNotificationSkipsRescansAndStaleEvents();
@@ -3922,6 +3924,7 @@ void WalletQmlModelTests::setCurrentPaymentRequestAddressUsesAddressListLabel()
             wallet::AddressPurpose::RECEIVE,
             "invoice 1024");
         w.get_address_result = true;
+        w.get_address_label = "invoice 1024";
     });
     QVERIFY(model);
 
@@ -11818,6 +11821,96 @@ void WalletQmlModelTests::createSendAllTransactionRejectsAbandonedConflictedAndI
         QVERIFY(!res.has_value());
         QCOMPARE(util::ErrorString(res).original, std::string("A selected input is no longer available."));
     }
+}
+
+void WalletQmlModelTests::addressListAndDescriptorsAreLazyUntilAccessed()
+{
+    class CountingAddressWallet final : public FakePasswordWallet
+    {
+    public:
+        std::atomic_int get_addresses_calls{0};
+        std::atomic_int raw_wallet_calls{0};
+        std::vector<interfaces::WalletAddress> getAddresses() override
+        {
+            get_addresses_calls.fetch_add(1, std::memory_order_relaxed);
+            return FakePasswordWallet::getAddresses();
+        }
+        wallet::CWallet* wallet() override
+        {
+            raw_wallet_calls.fetch_add(1, std::memory_order_relaxed);
+            return FakePasswordWallet::wallet();
+        }
+    };
+
+    const CTxDestination destination{DecodeDestination(VALID_MAINNET_ADDRESS.toStdString())};
+    CMutableTransaction tx;
+    tx.vout.emplace_back(200'000, GetScriptForDestination(destination));
+    const interfaces::WalletTx payment{MakeIncomingPayment(tx, {true})};
+
+    auto backend = std::make_unique<CountingAddressWallet>();
+    auto* wallet = backend.get();
+    wallet->wallet_addresses.emplace_back(destination, true, wallet::AddressPurpose::RECEIVE, "paid");
+    wallet->get_address_result = true;
+    wallet->setWalletTxsFn([payment] { return std::set<interfaces::WalletTx>{payment}; });
+    auto test_session = std::make_unique<TestWalletSession>(std::move(backend));
+    WalletPreferences preferences{test_session->session->walletName(), test_session->preferences, nullptr};
+    std::unique_ptr<WalletQmlModel, DrainWalletModel> wmodel{
+        new WalletQmlModel(test_session->session, std::move(preferences))};
+    QVERIFY(WaitForWalletModelReady(*wmodel));
+
+    // Neither AddressListModel nor WalletDescriptorsModel should be created or scan on open.
+    // WalletHistory itself reads labels once via wallet.getAddresses() during initial load.
+    QCOMPARE(wmodel->findChild<AddressListModel*>(), nullptr);
+    QCOMPARE(wmodel->findChild<WalletDescriptorsModel*>(), nullptr);
+    const int baseline_get_addresses = wallet->get_addresses_calls.load();
+    const int baseline_raw_wallet = wallet->raw_wallet_calls.load();
+    QCOMPARE(baseline_get_addresses, 1);
+
+    // Paid-address refusal still works via WalletHistory before AddressListModel is created.
+    QVERIFY(!wmodel->setCurrentPaymentRequestAddress(VALID_MAINNET_ADDRESS));
+    QCOMPARE(wmodel->findChild<AddressListModel*>(), nullptr);
+    QCOMPARE(wallet->get_addresses_calls.load(), baseline_get_addresses);
+
+    // Accessing addressListModel() lazily constructs and refreshes it.
+    QVERIFY(wmodel->addressListModel() != nullptr);
+    QTRY_VERIFY(wallet->get_addresses_calls.load() > baseline_get_addresses);
+    QTRY_COMPARE(wmodel->addressListModel()->entryForAddress(VALID_MAINNET_ADDRESS).value(QStringLiteral("isUsed")).toBool(), true);
+
+    // Accessing descriptors() lazily constructs and refreshes it.
+    QVERIFY(wmodel->descriptors() != nullptr);
+    QTRY_VERIFY(wallet->raw_wallet_calls.load() > baseline_raw_wallet);
+}
+
+void WalletQmlModelTests::getAddressLabelOnStrandDoesNotFallbackToGetAddresses()
+{
+    class LabelLookupWallet final : public FakePasswordWallet
+    {
+    public:
+        int get_addresses_calls{0};
+        std::vector<interfaces::WalletAddress> getAddresses() override
+        {
+            ++get_addresses_calls;
+            return wallet_addresses;
+        }
+    };
+
+    LabelLookupWallet wallet;
+    const CTxDestination dest{DecodeDestination(VALID_MAINNET_ADDRESS.toStdString())};
+    wallet.wallet_addresses.emplace_back(dest, true, wallet::AddressPurpose::RECEIVE, "fallback-only");
+    wallet.get_address_result = true;
+    wallet.get_address_label.clear();
+
+    QCOMPARE(GetAddressLabelOnStrand(wallet, VALID_MAINNET_ADDRESS), QString{});
+    QCOMPARE(wallet.get_addresses_calls, 0);
+
+    wallet.get_address_result = false;
+    QCOMPARE(GetAddressLabelOnStrand(wallet, VALID_MAINNET_ADDRESS), QString{});
+    QCOMPARE(wallet.get_addresses_calls, 0);
+
+    wallet.get_address_result = true;
+    wallet.get_address_label = "direct";
+    QCOMPARE(GetAddressLabelOnStrand(wallet, VALID_MAINNET_ADDRESS), QStringLiteral("direct"));
+    QCOMPARE(wallet.get_addresses_calls, 0);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

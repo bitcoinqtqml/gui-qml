@@ -208,6 +208,7 @@ private:
 
     friend class WalletDescriptorExportItem;
 
+    void onTransactionChanged();
     void refreshImportData();
     const WalletDescriptorExport* findActiveExport(const QString& address_type) const;
 
@@ -216,6 +217,8 @@ private:
     std::unique_ptr<execution::AsyncTask> m_import_task;
     std::shared_ptr<StrandState> m_strand_state{std::make_shared<StrandState>()};
     bool m_stopping{false};
+    bool m_initialized{false};
+    bool m_has_unused_inactive{false};
     WalletDescriptorExportListModel m_active_exports;
     WalletDescriptorExportListModel m_inactive_exports;
     QHash<QString, WalletDescriptorExportItem*> m_active_items;

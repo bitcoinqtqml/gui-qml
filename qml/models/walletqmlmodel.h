@@ -158,12 +158,12 @@ public:
     Q_INVOKABLE bool usePaymentRequestAsTemplate(const QString& request_id);
 
     TransactionActivityModel* transactionActivityModel();
-    AddressListModel* addressListModel() const { return m_address_list_model; }
+    AddressListModel* addressListModel();
     BumpTransactionModel* bumpModel() const { return m_bump_transaction_model; }
     WalletPayment* payment() const { return m_payment; }
     WalletSecurityModel* security() const { return m_security_model; }
     WalletBackupModel* backup() const { return m_backup_model; }
-    WalletDescriptorsModel* descriptors() const { return m_descriptors_model; }
+    WalletDescriptorsModel* descriptors();
     CoinsListModel* coinsListModel() const { return m_coins_list_model; }
     SendRecipientsListModel* sendRecipientList() const { return m_send_recipients; }
     SignVerifyMessageModel* signVerifyMessageModel() const { return m_sign_verify_message_model; }
