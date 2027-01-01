@@ -17,6 +17,7 @@ Page {
     property string transactionId: ""
     onWalletChanged: paymentRequestModal.cancelForWalletChange()
     property int outputIndex: -1
+    property real bottomFeedbackInset: 0
     property bool detailsExpanded: false
     onTxidChanged: detailsExpanded = false
     readonly property bool liveModelUpdates: root.visible && (root.StackView.view === null
@@ -142,6 +143,7 @@ Page {
         id: scroll
         objectName: "transactionDetailScroll"
         anchors.fill: parent
+        anchors.bottomMargin: root.bottomFeedbackInset
         clip: true
         contentWidth: availableWidth
         contentHeight: content.height + 64

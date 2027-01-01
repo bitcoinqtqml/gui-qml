@@ -15,6 +15,8 @@ PageStack {
     readonly property TransactionActivityModel activityModel: wallet ? wallet.transactionActivityModel : null
     readonly property TransactionDetail currentDetail: stackView.currentItem as TransactionDetail
     property bool transitioningDetail: false
+    readonly property real rebroadcastFeedbackInset: rebroadcastFeedback.hasFeedback
+        ? rebroadcastFeedback.implicitHeight + 24 : 0
 
     signal repeatPaymentRequestRequested(WalletQmlModel requestWallet, string requestId)
 
@@ -27,7 +29,9 @@ PageStack {
 
     Component {
         id: transactionDetailComponent
-        TransactionDetail {}
+        TransactionDetail {
+            bottomFeedbackInset: stackView.rebroadcastFeedbackInset
+        }
     }
 
     function openPaymentRequest(requestId) {
@@ -157,7 +161,7 @@ PageStack {
         z: 10
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 24
+        anchors.bottomMargin: 12
         width: Math.min(480, parent.width - 32)
         wallet: stackView.wallet
         active: stackView.visible
@@ -166,6 +170,7 @@ PageStack {
 
     initialItem: ActivityListPage {
         wallet: stackView.wallet
+        bottomFeedbackInset: stackView.rebroadcastFeedbackInset
         onTransactionRequested: function(txid) { stackView.openTransaction(txid) }
         onPaymentRequestRequested: function(requestId) {
             paymentRequestModal.openRequest(requestId)

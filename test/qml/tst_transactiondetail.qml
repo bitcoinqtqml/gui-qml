@@ -476,4 +476,35 @@ TestCase {
         mouseClick(findChild(page, "activityDetailsBackButton"))
         compare(backSpy.count, 1)
     }
+
+    function test_rebroadcast_toast_reserves_bottom_inset_above_detail_scroll() {
+        const snapshot = transaction({
+            txid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            depth: 0,
+            canBump: true,
+            amount: "-0.05001410 BTC"
+        })
+        testTransactionActivityModel.setRows([snapshot])
+        const activity = createTemporaryObject(activityComponent, this, {
+            width: 1180,
+            height: 800
+        })
+        verify(activity !== null)
+        activity.openTransaction(snapshot.txid)
+        tryVerify(function() {
+            return activity.currentDetail !== null && activity.currentDetail.txid === snapshot.txid
+        })
+        const scroll = findChild(activity.currentDetail, "transactionDetailScroll")
+        const toast = findChild(activity, "activityRebroadcastToast")
+        verify(scroll !== null && toast !== null)
+        try {
+            testWalletModel.completeRebroadcast(snapshot.txid)
+            tryVerify(function() { return toast.visible && toast.height > 0 && activity.currentDetail.bottomFeedbackInset > 0 })
+            const scrollBottom = scroll.mapToItem(activity, 0, scroll.height).y
+            const toastTop = toast.mapToItem(activity, 0, 0).y
+            verify(scrollBottom <= toastTop + 1, "scrollBottom=" + scrollBottom + " toastTop=" + toastTop)
+        } finally {
+            testWalletModel.clearRebroadcastFeedback()
+        }
+    }
 }

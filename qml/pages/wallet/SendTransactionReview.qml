@@ -545,8 +545,19 @@ Page {
                 onSendRequested: root.requestSend()
             }
 
+            ToastBanner {
+                objectName: "sendTransactionSavedBanner"
+                shown: root.saveStatus.length > 0
+                Layout.fillWidth: true
+                tone: root.saveError ? ToastBanner.Error : ToastBanner.Success
+                text: root.saveStatus
+                dismissAfter: 3
+                onDismissed: root.saveStatus = ""
+            }
+
             Flow {
                 id: actionButtons
+                objectName: "sendTransactionReviewActionButtons"
                 Layout.fillWidth: true
                 spacing: 12
                 readonly property real buttonWidth: width < SizeClass.stackColumnsMax || root.visibleActionCount <= 1
@@ -583,15 +594,6 @@ Page {
             }
 
             ToastBanner {
-                shown: root.saveStatus.length > 0
-                Layout.fillWidth: true
-                tone: root.saveError ? ToastBanner.Error : ToastBanner.Success
-                text: root.saveStatus
-                dismissAfter: 3
-                onDismissed: root.saveStatus = ""
-            }
-
-            ToastBanner {
                 objectName: "sendTransactionErrorBanner"
                 shown: text.length > 0
                 Layout.fillWidth: true
@@ -614,20 +616,31 @@ Page {
         content: ColumnLayout {
             Layout.fillWidth: true
             spacing: Theme.space.m
-            ScrollView {
-                id: scriptInspectScroll
+            Rectangle {
+                id: scriptInspectFrame
+                objectName: "sendTransactionReviewScriptFrame"
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(220, Math.max(48, scriptInspectText.contentHeight))
-                clip: true
-                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-                SelectableText {
-                    id: scriptInspectText
-                    objectName: "sendTransactionReviewScriptText"
-                    width: scriptInspectScroll.availableWidth
-                    text: scriptInspectPopup.scriptHex
-                    wrapMode: TextEdit.WrapAnywhere
-                    textStyle: Theme.text.monoCaption
-                    Accessible.name: qsTr("Output script")
+                Layout.leftMargin: Theme.space.ml
+                Layout.rightMargin: Theme.space.ml
+                Layout.preferredHeight: Math.min(220, Math.max(48, scriptInspectText.contentHeight)) + Theme.space.ml * 2
+                color: Theme.color.surface2
+                radius: Theme.radius.s
+
+                ScrollView {
+                    id: scriptInspectScroll
+                    anchors.fill: parent
+                    anchors.margins: Theme.space.ml
+                    clip: true
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    SelectableText {
+                        id: scriptInspectText
+                        objectName: "sendTransactionReviewScriptText"
+                        width: scriptInspectScroll.availableWidth
+                        text: scriptInspectPopup.scriptHex
+                        wrapMode: TextEdit.WrapAnywhere
+                        textStyle: Theme.text.monoCaption
+                        Accessible.name: qsTr("Output script")
+                    }
                 }
             }
             CopyButton {
