@@ -524,4 +524,36 @@ TestCase {
         view.destroy()
         wait(0)
     }
+
+    function test_time_column_and_filter_menu_scale_with_text_size() {
+        const previousScale = Theme.textScale
+        try {
+            Theme.textScale = 1.0
+            testDebugLogModel.resetForTest(2, false)
+            const view = createView()
+            const list = findChild(view, "debugLogListView")
+            const header = findChild(view, "debugLogTitlesHeader")
+            const filterMenu = findChild(view, "debugLogFilterMenu")
+            verify(header !== null)
+            verify(filterMenu !== null)
+            tryVerify(function() { return list.itemAtIndex(0) !== null })
+            const row = list.itemAtIndex(0)
+            const baseTimeWidth = row.timeColumnWidth
+            const baseHeaderTimeWidth = header.timeColumnWidth
+            const baseMenuWidth = filterMenu.minMenuWidth
+
+            Theme.textScale = 1.3
+            tryVerify(function() {
+                return row.timeColumnWidth > baseTimeWidth
+                    && header.timeColumnWidth > baseHeaderTimeWidth
+                    && row.timeColumnWidth === header.timeColumnWidth
+                    && filterMenu.minMenuWidth >= baseMenuWidth
+            })
+            const timeText = findChild(row, "debugLogItemRow_0Time")
+            verify(timeText !== null)
+            tryVerify(function() { return !timeText.truncated && timeText.width >= timeText.implicitWidth })
+        } finally {
+            Theme.textScale = previousScale
+        }
+    }
 }

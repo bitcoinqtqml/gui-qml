@@ -12,8 +12,20 @@ Control {
     id: root
 
     property int typeColumnWidth: 48
-    property int timeColumnWidth: Math.max(80, Math.ceil(timeMetrics.advanceWidth("00:00:00")) + Theme.space.m)
-    property FontMetrics timeMetrics: FontMetrics { font: Theme.text.monoCaption.font }
+    property int timeColumnWidth: {
+        // Read font properties so advanceWidth() re-evaluates when text scale changes.
+        const pixelSize = timeMetrics.font.pixelSize
+        const family = timeMetrics.font.family
+        const weight = timeMetrics.font.weight
+        const measured = (pixelSize > 0 && family.length >= 0 && weight >= 0)
+            ? Math.ceil(timeMetrics.advanceWidth("00:00:00")) : 0
+        return Math.max(80, measured + Theme.space.l)
+    }
+    property FontMetrics timeMetrics: FontMetrics {
+        font.family: Theme.text.monoCaption.family
+        font.pixelSize: Theme.text.monoCaption.pixelSize
+        font.weight: Theme.text.monoCaption.weight
+    }
     property int cornerRadius: Theme.radius.card
 
     implicitHeight: 44
