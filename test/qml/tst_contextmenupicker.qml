@@ -11,6 +11,7 @@ TestCase {
 
     name: "ContextMenuPicker"
     when: windowShown
+    visible: true
     width: 400
     height: 400
 
@@ -204,5 +205,39 @@ TestCase {
 
         compare(picker.itemAtIndex(0).implicitHeight, picker.subtitleRowHeight)
         compare(picker.itemAtIndex(1).implicitHeight, picker.rowHeight)
+    }
+
+    function test_wrapped_subtitle_and_large_text_expand_row_without_overlap() {
+        const previousScale = Theme.textScale
+        try {
+            Theme.textScale = 1.3
+            const host_layout = createTemporaryObject(subtitlePickerComponent, host, { width: 240 })
+            verify(host_layout !== null)
+            const picker = host_layout.picker
+            picker.model = [
+                {
+                    text: "Showcase",
+                    value: 1,
+                    subtitle: "A larger block clock for public display on a tablet or other large screen."
+                },
+                {
+                    text: "Compact",
+                    value: 2,
+                    subtitle: "For personal use."
+                }
+            ]
+            tryVerify(function() {
+                const first = picker.itemAtIndex(0)
+                const second = picker.itemAtIndex(1)
+                return first !== null
+                    && second !== null
+                    && first.rowText === "Showcase"
+                    && first.height > picker.subtitleRowHeight
+                    && second.y >= first.y + first.height
+                    && picker.implicitHeight === first.height + second.height
+            })
+        } finally {
+            Theme.textScale = previousScale
+        }
     }
 }
