@@ -38,7 +38,15 @@ void WriteCsvValue(QTextStream& stream, QString value)
 QString GuardedCsvText(QString value)
 {
     static const QString dangerous_leads{QStringLiteral("=+-@\t\r\n")};
-    if (!value.isEmpty() && dangerous_leads.contains(value.at(0))) {
+    static const QString formula_leads{QStringLiteral("=+-@")};
+    if (value.isEmpty()) return value;
+    if (dangerous_leads.contains(value.at(0))) {
+        value.prepend(QLatin1Char('\''));
+        return value;
+    }
+    qsizetype i{0};
+    while (i < value.size() && value.at(i).isSpace()) ++i;
+    if (i < value.size() && formula_leads.contains(value.at(i))) {
         value.prepend(QLatin1Char('\''));
     }
     return value;

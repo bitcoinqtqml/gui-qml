@@ -25,6 +25,7 @@ struct BitcoinUriParseResult
 class BitcoinUri
 {
 public:
+    static constexpr qsizetype MAX_URI_LENGTH{65536};
     static BitcoinUriParseResult Parse(const QString& uri_text);
 };
 
