@@ -425,7 +425,7 @@ Page {
                         required property string sent
                         required property string received
                         width: listView.width
-                        height: 112
+                        height: Math.max(112, contentItem.implicitHeight + topPadding + bottomPadding)
                         leftPadding: 12; rightPadding: 12; topPadding: 12; bottomPadding: 12
                         hoverEnabled: AppMode.isDesktop
                         focusPolicy: Qt.StrongFocus

@@ -862,4 +862,80 @@ TestCase {
         compare(banListModel.refreshCalls, 0)
         verifyUnbanActionError(page)
     }
+
+    Component {
+        id: peerDetailsTableComponent
+
+        PeerDetailsTable {
+            width: 340
+            rows: [
+                { label: "Session ID", value: "091cacbb5204d70b41a5a1645bd924bf4afcabac057dbed629664dda499f9789", mono: true },
+                { label: "Permissions", value: "Default", mono: false },
+                { label: "Version", value: "70017", mono: true },
+                { label: "User agent", value: "/Satoshi:32.99.0/", mono: true },
+                { label: "Services", value: "NETWORK · WITNESS · NETWORK_LIMITED · P2P_V2", mono: false }
+            ]
+        }
+    }
+
+    function test_peer_details_table_rows_do_not_overlap_at_large_text() {
+        const previousScale = Theme.textScale
+        try {
+            Theme.textScale = 1.3
+            const table = createTemporaryObject(peerDetailsTableComponent, testWindow.contentItem)
+            verify(table !== null)
+            tryVerify(function() {
+                let prevBottom = -1
+                for (let i = 0; i < 5; ++i) {
+                    const key = findChild(table, "peerDetailKey_" + i)
+                    const val = findChild(table, "peerDetailValue_" + i)
+                    if (key === null || val === null) return false
+                    const keyRect = key.mapToItem(table, 0, 0, key.width, key.height)
+                    const valRect = val.mapToItem(table, 0, 0, val.width, val.height)
+                    if (keyRect.y < prevBottom - 0.5) return false
+                    if (valRect.y < keyRect.y + keyRect.height - 0.5) return false
+                    prevBottom = valRect.y + valRect.height
+                }
+                return true
+            })
+            let prevBottom = -1
+            for (let i = 0; i < 5; ++i) {
+                const key = findChild(table, "peerDetailKey_" + i)
+                const val = findChild(table, "peerDetailValue_" + i)
+                verify(key !== null && val !== null)
+                const keyRect = key.mapToItem(table, 0, 0, key.width, key.height)
+                const valRect = val.mapToItem(table, 0, 0, val.width, val.height)
+                verify(keyRect.y >= prevBottom - 0.5, "Row " + i + " key overlaps previous row")
+                verify(valRect.y >= keyRect.y + keyRect.height - 0.5, "Row " + i + " value overlaps key")
+                prevBottom = valRect.y + valRect.height
+            }
+        } finally {
+            Theme.textScale = previousScale
+        }
+    }
+
+    function test_peer_list_card_contains_traffic_row_at_large_text() {
+        const previousScale = Theme.textScale
+        try {
+            Theme.textScale = 1.3
+            peerListModelProxy.setPeerCountForTest(2)
+            const page = createPeersPage()
+            page.width = 360
+            verify(waitForItemPolished(page))
+            const listView = findChild(page, "peerListView")
+            verify(listView !== null)
+            let row = null
+            tryVerify(function() {
+                row = listView.itemAtIndex(0)
+                return row !== null && row.height > 0
+            })
+            const received = findChild(row, row.objectName + "Received")
+            verify(received !== null)
+            const bottom = received.mapToItem(row, 0, received.height).y
+            verify(bottom <= row.height - row.bottomPadding + 0.5,
+                   "Traffic row overflows peer card: bottom=" + bottom + " height=" + row.height)
+        } finally {
+            Theme.textScale = previousScale
+        }
+    }
 }
