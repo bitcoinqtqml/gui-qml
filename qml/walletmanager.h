@@ -260,12 +260,12 @@ private:
         std::unique_ptr<interfaces::Wallet> wallet,
         std::function<void(WalletManager&, LoadedWallet, bool ready)> on_gui_complete);
     using WalletSetupFn = std::function<QString(interfaces::Wallet& wallet)>;
-    bool createWalletAsync(const QString& name,
-                           SecureString passphrase,
-                           uint64_t wallet_creation_flags,
-                           WalletLoadAction load_action,
-                           bool report_create_error,
-                           WalletSetupFn setup_wallet = {});
+    bool submitWalletCreation(const QString& name,
+                              SecureString passphrase,
+                              uint64_t wallet_creation_flags,
+                              WalletLoadAction load_action,
+                              bool report_create_error,
+                              WalletSetupFn setup_wallet = {});
     void finishWatchOnlyCreate(const QString& wallet_name,
                                const std::string& path,
                                const std::shared_ptr<RescanControl>& import_control,

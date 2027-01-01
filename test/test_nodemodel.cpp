@@ -2154,7 +2154,7 @@ void NodeModelTests::initEmitsRequestedInitialize()
     const auto drain = qScopeGuard([&] { DrainNodeModel(model); });
 
     QSignalSpy spy{&model, &NodeModel::requestedInitialize};
-    model.startNodeInitializionThread();
+    model.requestInitialization();
     QCOMPARE(spy.count(), 1);
 }
 
@@ -2167,8 +2167,8 @@ void NodeModelTests::initGuardBlocksSecondEmission()
     const auto drain = qScopeGuard([&] { DrainNodeModel(model); });
 
     QSignalSpy spy{&model, &NodeModel::requestedInitialize};
-    model.startNodeInitializionThread();
-    model.startNodeInitializionThread();
+    model.requestInitialization();
+    model.requestInitialization();
     QCOMPARE(spy.count(), 1);
 }
 

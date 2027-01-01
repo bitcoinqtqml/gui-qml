@@ -5303,7 +5303,7 @@ public:
         Q_EMIT mempoolInfoPollingActiveChanged(active);
     }
 
-    Q_INVOKABLE void startNodeInitializionThread() {}
+    Q_INVOKABLE void requestInitialization() {}
     Q_INVOKABLE void requestShutdown()
     {
         Q_EMIT requestedShutdown();

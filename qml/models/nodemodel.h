@@ -134,7 +134,7 @@ public:
     Q_INVOKABLE float getTotalBytesSent() const { return static_cast<float>(m_cached_bytes_sent); }
     Q_INVOKABLE void refreshMempoolInfo();
 
-    Q_INVOKABLE void startNodeInitializionThread();
+    Q_INVOKABLE void requestInitialization();
     Q_INVOKABLE void requestShutdown();
 
     Q_INVOKABLE bool validateProxyAddress(QString addr_port);

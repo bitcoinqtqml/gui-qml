@@ -94,7 +94,7 @@ struct ProtectedWalletPaths {
 };
 
 namespace {
-void DrainLoadStateOnWorker(NodeSession& node_session, std::shared_ptr<WalletLoadState> state, std::function<void()> on_done)
+void DrainWalletLoadState(NodeSession& node_session, std::shared_ptr<WalletLoadState> state, std::function<void()> on_done)
 {
     {
         std::lock_guard lock{state->mutex};
@@ -892,7 +892,7 @@ void WalletManager::beginShutdown()
     // strand so an in-flight migration rollback blocked in WaitForDeleteWallet
     // unblocks.
     if (!m_session.pool().post([node_session = &m_session, state = m_load_state, target = m_drain_target] {
-            DrainLoadStateOnWorker(*node_session, state, [target] {
+            DrainWalletLoadState(*node_session, state, [target] {
                 guithread::PostToGui([target] {
                     if (auto* self = target->load(std::memory_order_acquire)) {
                         self->m_notifications_drained = true;
@@ -906,7 +906,7 @@ void WalletManager::beginShutdown()
     // Sweep 2: after wallet lifecycle strand drains, catch any handler or
     // session created by an already-running initialize() or wallet command.
     m_session.closeWalletLifecycle([node_session = &m_session, state = m_load_state, target = m_drain_target] {
-        DrainLoadStateOnWorker(*node_session, state, [target] {
+        DrainWalletLoadState(*node_session, state, [target] {
             guithread::PostToGui([target] {
                 if (auto* self = target->load(std::memory_order_acquire)) {
                     self->m_manager_drained = true;
@@ -1302,12 +1302,12 @@ WalletQmlModel* WalletManager::addOrSelectWalletModel(LoadedWallet loaded, bool 
     return wallet_model;
 }
 
-bool WalletManager::createWalletAsync(const QString& name,
-                                      SecureString passphrase,
-                                      uint64_t wallet_creation_flags,
-                                      WalletLoadAction load_action,
-                                      bool report_create_error,
-                                      WalletSetupFn setup_wallet)
+bool WalletManager::submitWalletCreation(const QString& name,
+                                         SecureString passphrase,
+                                         uint64_t wallet_creation_flags,
+                                         WalletLoadAction load_action,
+                                         bool report_create_error,
+                                         WalletSetupFn setup_wallet)
 {
     if (m_shutting_down) {
         QmlUtil::ClearSecureString(passphrase);
@@ -1427,11 +1427,11 @@ bool WalletManager::createSingleSigWallet(const QString &name, const QString &pa
     }
 
     SecureString secure_passphrase{QmlUtil::SecureStringFromQString(passphrase)};
-    return createWalletAsync(name.trimmed(),
-                             std::move(secure_passphrase),
-                             wallet::WALLET_FLAG_DESCRIPTORS,
-                             WalletLoadAction::Create,
-                             /*report_create_error=*/true);
+    return submitWalletCreation(name.trimmed(),
+                                std::move(secure_passphrase),
+                                wallet::WALLET_FLAG_DESCRIPTORS,
+                                WalletLoadAction::Create,
+                                /*report_create_error=*/true);
 }
 
 void WalletManager::setExternalSignerModel(ExternalSignerModel* model)
@@ -1486,11 +1486,11 @@ bool WalletManager::createExternalSignerWallet(const QString& name)
     constexpr uint64_t flags = wallet::WALLET_FLAG_DESCRIPTORS |
         wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS |
         wallet::WALLET_FLAG_EXTERNAL_SIGNER;
-    return createWalletAsync(wallet_name,
-                             SecureString{},
-                             flags,
-                             WalletLoadAction::Load,
-                             /*report_create_error=*/false);
+    return submitWalletCreation(wallet_name,
+                                SecureString{},
+                                flags,
+                                WalletLoadAction::Load,
+                                /*report_create_error=*/false);
 }
 
 bool WalletManager::createWatchOnlyWallet(const QString& name, const QString& import_text, qint64 birth_time,

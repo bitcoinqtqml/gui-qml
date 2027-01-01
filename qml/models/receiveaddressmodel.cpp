@@ -758,11 +758,11 @@ bool ReceiveAddressModel::dispatchRequest(PendingRequest request)
         },
         [guard, run](EnsureResult out) mutable {
             if (!guard) return;
-            guard->handleWorkerDone(run, std::move(out));
+            guard->applyEnsureResult(run, std::move(out));
         },
         [guard, run](std::exception_ptr) {
             if (!guard) return;
-            guard->handleWorkerFailure(run);
+            guard->handleEnsureFailure(run);
         });
 
     if (!started) {
@@ -778,7 +778,7 @@ bool ReceiveAddressModel::dispatchRequest(PendingRequest request)
     return started;
 }
 
-void ReceiveAddressModel::handleWorkerDone(ActiveRun run, EnsureResult out)
+void ReceiveAddressModel::applyEnsureResult(ActiveRun run, EnsureResult out)
 {
     m_task_running = false;
     m_active_run.reset();
@@ -886,7 +886,7 @@ void ReceiveAddressModel::handleWorkerDone(ActiveRun run, EnsureResult out)
                 run.next, run.explicit_address_type, run.persist_preferred_type, out.unlock_error);
 }
 
-void ReceiveAddressModel::handleWorkerFailure(ActiveRun run)
+void ReceiveAddressModel::handleEnsureFailure(ActiveRun run)
 {
     m_task_running = false;
     m_active_run.reset();
