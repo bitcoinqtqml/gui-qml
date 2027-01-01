@@ -180,6 +180,7 @@ private Q_SLOTS:
     void runtimeBlockingDialogsAreQueued();
     void runtimeNonBlockingDialogsAreQueued();
     void onlyPassiveRuntimeMessagesGoToDesktop();
+    void passiveMessagesDoNotWaitForOpenDialog();
     void initializeFailureShowsStartupWarningsWithoutMakingThemCurrentWarnings();
     void initializeFailureUsesNodeErrorMessages();
     void runawayExceptionSetsFatalStartupError();
@@ -1680,6 +1681,65 @@ void NodeModelTests::onlyPassiveRuntimeMessagesGoToDesktop()
     QVERIFY(model.runtimeDialogVisible());
     QCOMPARE(model.runtimeDialogMessage(), QStringLiteral("Fallback"));
     model.answerRuntimeDialog(CClientUIInterface::BTN_OK);
+}
+
+void NodeModelTests::passiveMessagesDoNotWaitForOpenDialog()
+{
+    MockNode node;
+    MempoolState mempool;
+    interfaces::Node::MessageBoxFn message_box;
+    ConfigureNodeModelDefaults(node);
+    ConfigureMempoolGetters(node, mempool);
+    node.handle_message_box_fn = [&](interfaces::Node::MessageBoxFn fn) {
+        message_box = std::move(fn);
+        return MakeNoopHandler();
+    };
+
+    TestNodeSession ts{node};
+    NodeModel model{ts.session};
+    const auto drain = qScopeGuard([&] { DrainNodeModel(model); });
+    WaitForInitialMempoolRefresh(mempool);
+    QVERIFY(message_box);
+
+    QStringList notifications;
+    model.setRuntimeNotificationHandler([&](const QString& title, const QString& message, unsigned int) {
+        notifications << title << message;
+        return true;
+    });
+
+    // Startup warnings must be recorded immediately while a startup modal error
+    // dialog is open, and showStartupWarnings() must deliver them to desktop
+    // notifications without waiting for that dialog to be answered.
+    message_box(bilingual_str{"Startup fatal", "Startup fatal"}, CClientUIInterface::MSG_ERROR);
+    QVERIFY(model.runtimeDialogVisible());
+    QCOMPARE(model.runtimeDialogMessage(), QStringLiteral("Startup fatal"));
+    message_box(bilingual_str{"Startup warn", "Startup warn"}, CClientUIInterface::ICON_WARNING);
+    model.initializeResult(true, {});
+    QCOMPARE(notifications, QStringList({QStringLiteral("Warning"), QStringLiteral("Startup warn")}));
+    QVERIFY(model.runtimeDialogVisible());
+    QCOMPARE(model.runtimeDialogMessage(), QStringLiteral("Startup fatal"));
+    notifications.clear();
+    model.answerRuntimeDialog(CClientUIInterface::BTN_OK);
+    QVERIFY(!model.runtimeDialogVisible());
+
+    // After startup, passive notifications must reach the desktop notification
+    // handler right away even while a modal dialog is open, while another
+    // dialog still queues behind the active one.
+    message_box(bilingual_str{"First modal", "First modal"}, CClientUIInterface::MSG_ERROR);
+    QVERIFY(model.runtimeDialogVisible());
+    QCOMPARE(model.runtimeDialogMessage(), QStringLiteral("First modal"));
+
+    message_box(bilingual_str{"Second modal", "Second modal"}, CClientUIInterface::MSG_ERROR);
+    message_box(bilingual_str{"Background warn", "Background warn"}, CClientUIInterface::ICON_WARNING);
+    QCOMPARE(notifications, QStringList({QStringLiteral("Warning"), QStringLiteral("Background warn")}));
+    QCOMPARE(model.runtimeDialogMessage(), QStringLiteral("First modal"));
+
+    model.answerRuntimeDialog(CClientUIInterface::BTN_OK);
+    QVERIFY(model.runtimeDialogVisible());
+    QCOMPARE(model.runtimeDialogMessage(), QStringLiteral("Second modal"));
+
+    model.answerRuntimeDialog(CClientUIInterface::BTN_OK);
+    QVERIFY(!model.runtimeDialogVisible());
 }
 
 void NodeModelTests::runtimeNonBlockingDialogsAreQueued()

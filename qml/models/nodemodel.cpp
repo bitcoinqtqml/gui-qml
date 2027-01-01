@@ -797,15 +797,20 @@ void NodeModel::RuntimeDialogQueue::close()
 {
     std::shared_ptr<RuntimeDialogRequest> current;
     std::deque<std::shared_ptr<RuntimeDialogRequest>> pending;
+    std::deque<std::shared_ptr<RuntimeDialogRequest>> waiting;
     {
         std::lock_guard lock{mutex};
         closed = true;
         receiver = nullptr;
         current = std::move(active);
         pending = std::move(queued);
+        waiting = std::move(waiting_dialogs);
     }
     if (current) current->resolve(false);
     for (auto& request : pending) {
+        request->resolve(false);
+    }
+    for (auto& request : waiting) {
         request->resolve(false);
     }
 }
@@ -887,13 +892,25 @@ void NodeModel::presentNextRuntimeDialog()
     }
     for (;;) {
         std::shared_ptr<RuntimeDialogRequest> request;
+        bool promoted_waiting{false};
         {
             std::lock_guard lock{m_runtime_dialogs->mutex};
-            if (m_runtime_dialogs->closed || m_runtime_dialogs->active || m_runtime_dialogs->queued.empty()) {
+            if (m_runtime_dialogs->closed) return;
+            if (!m_runtime_dialogs->queued.empty()) {
+                request = std::move(m_runtime_dialogs->queued.front());
+                m_runtime_dialogs->queued.pop_front();
+            } else if (!m_runtime_dialogs->active && !m_runtime_dialogs->waiting_dialogs.empty()) {
+                request = std::move(m_runtime_dialogs->waiting_dialogs.front());
+                m_runtime_dialogs->waiting_dialogs.pop_front();
+                m_runtime_dialogs->active = request;
+                promoted_waiting = true;
+            } else {
                 return;
             }
-            request = std::move(m_runtime_dialogs->queued.front());
-            m_runtime_dialogs->queued.pop_front();
+        }
+        if (promoted_waiting) {
+            showRuntimeDialogRequest(request);
+            continue;
         }
         if (!m_runtime_dialogs_enabled && !request->question) {
             if (request->style & CClientUIInterface::ICON_WARNING) {
@@ -922,16 +939,23 @@ void NodeModel::presentNextRuntimeDialog()
             m_startup_failure_dialog_shown = true;
         }
 
+        bool show_now{false};
         {
             std::lock_guard lock{m_runtime_dialogs->mutex};
             if (m_runtime_dialogs->closed) {
                 request->resolve(false);
                 return;
             }
-            m_runtime_dialogs->active = request;
+            if (!m_runtime_dialogs->active && m_runtime_dialogs->waiting_dialogs.empty()) {
+                m_runtime_dialogs->active = request;
+                show_now = true;
+            } else {
+                m_runtime_dialogs->waiting_dialogs.push_back(std::move(request));
+            }
         }
-        showRuntimeDialogRequest(request);
-        return;
+        if (show_now) {
+            showRuntimeDialogRequest(request);
+        }
     }
 }
 

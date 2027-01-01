@@ -172,6 +172,7 @@ public:
         NodeModel* receiver{nullptr};
         std::shared_ptr<RuntimeDialogRequest> active;
         std::deque<std::shared_ptr<RuntimeDialogRequest>> queued;
+        std::deque<std::shared_ptr<RuntimeDialogRequest>> waiting_dialogs;
 
         bool enqueueFromWorker(const std::shared_ptr<RuntimeDialogRequest>& request,
                                std::future<bool>* future);
