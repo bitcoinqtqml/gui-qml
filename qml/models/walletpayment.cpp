@@ -6,10 +6,10 @@
 
 #include <qml/bitcoinunits.h>
 #include <qml/guithread.h>
-#include <qml/models/psbtqmlmodel.h>
 #include <qml/models/transactionflow.h>
 #include <qml/models/walletunlock.h>
 #include <qml/nodesession.h>
+#include <qml/psbtutil.h>
 #include <qml/util.h>
 #include <qml/walletsession.h>
 #include <qml/walletspend.h>
@@ -361,7 +361,7 @@ std::optional<PaymentDraft> BuildEditablePsbtDraftOnStrand(
             || in.sighash_type.has_value()
             || !in.unknown.empty()
             || !in.m_proprietary.empty()
-            || PsbtQmlModel::IsMultisigPsbtInput(analysis_psbt, i)) {
+            || psbt::IsMultisigPsbtInput(analysis_psbt, i)) {
             return std::nullopt;
         }
     }
@@ -460,7 +460,6 @@ WalletPayment::WalletPayment(std::shared_ptr<WalletSession> session, NodeSession
     : QObject(parent)
     , m_session(std::move(session))
     , m_node_session(node_session)
-    , m_imported_psbt_model(new PsbtQmlModel(m_session, m_node_session, this))
 {
     if (!m_session) return;
     const auto task = [this] {
@@ -504,13 +503,11 @@ void WalletPayment::stop()
     if (m_external_signer_task) m_external_signer_task->stop();
     if (m_send_task) m_send_task->stop();
     if (m_psbt_save_task) m_psbt_save_task->stop();
-    m_imported_psbt_model->detachWallet();
 }
 
 void WalletPayment::setNodeSession(NodeSession* node_session)
 {
     m_node_session = node_session;
-    m_imported_psbt_model->setNodeSession(node_session);
 }
 
 void WalletPayment::setDisplayUnit(int unit)
@@ -551,6 +548,30 @@ void WalletPayment::setTransactionStatus(const QString& error, bool needs_unlock
         m_transaction_needs_unlock = needs_unlock;
         Q_EMIT transactionNeedsUnlockChanged();
     }
+}
+
+void WalletPayment::clearImportedPsbtStatus()
+{
+    if (m_imported_psbt_error.isEmpty() && m_imported_psbt_matched_txid.isEmpty()) return;
+    m_imported_psbt_error.clear();
+    m_imported_psbt_matched_txid.clear();
+    Q_EMIT importedPsbtStatusChanged();
+}
+
+void WalletPayment::setImportedPsbtError(const QString& error)
+{
+    if (m_imported_psbt_error == error && m_imported_psbt_matched_txid.isEmpty()) return;
+    m_imported_psbt_error = error;
+    m_imported_psbt_matched_txid.clear();
+    Q_EMIT importedPsbtStatusChanged();
+}
+
+void WalletPayment::setImportedPsbtMatchedTxid(const QString& txid)
+{
+    if (m_imported_psbt_matched_txid == txid && m_imported_psbt_error.isEmpty()) return;
+    m_imported_psbt_error.clear();
+    m_imported_psbt_matched_txid = txid;
+    Q_EMIT importedPsbtStatusChanged();
 }
 
 void WalletPayment::clearTransactionStatus()
@@ -871,7 +892,7 @@ bool WalletPayment::approveExternalSignerTransaction()
             const auto draft_err = wallet.fillPSBT({.sign = false, .bip32_derivs = true},
                 /*n_signed=*/nullptr, psbtx, complete);
             if (draft_err) {
-                out.error = PsbtQmlModel::PsbtErrorText(*draft_err);
+                out.error = psbt::PsbtErrorText(*draft_err);
                 out.signer_not_found = *draft_err == common::PSBTError::EXTERNAL_SIGNER_NOT_FOUND;
                 return out;
             }
@@ -889,7 +910,7 @@ bool WalletPayment::approveExternalSignerTransaction()
                         out.error = tr("External signer failed to sign. Try again.");
                         break;
                     default:
-                        out.error = PsbtQmlModel::PsbtErrorText(*sign_err);
+                        out.error = psbt::PsbtErrorText(*sign_err);
                         break;
                     }
                     return out;
@@ -898,7 +919,7 @@ bool WalletPayment::approveExternalSignerTransaction()
 
             CMutableTransaction signed_tx;
             FinalizePSBT(psbtx);
-            auto verification = PsbtQmlModel::VerificationCopy(wallet, psbtx);
+            auto verification = psbt::VerificationCopy(wallet, psbtx);
             if (!FinalizeAndExtractPSBT(verification, signed_tx)) {
                 out.outcome = ApprovalResult::Outcome::Partial;
                 out.psbt = std::make_unique<PartiallySignedTransaction>(std::move(psbtx));
@@ -1255,7 +1276,7 @@ bool WalletPayment::sendTransactionInternal(std::optional<SecureString> passphra
             if (has_psbt && psbt_shared) {
                 PartiallySignedTransaction psbt{*psbt_shared};
                 CMutableTransaction mutable_tx;
-                auto finalized_psbt = PsbtQmlModel::VerificationCopy(wallet, psbt);
+                auto finalized_psbt = psbt::VerificationCopy(wallet, psbt);
                 const bool complete{FinalizeAndExtractPSBT(finalized_psbt, mutable_tx)};
 
                 if (!complete) {
@@ -1291,12 +1312,12 @@ bool WalletPayment::sendTransactionInternal(std::optional<SecureString> passphra
                     }, relock};
 
                     size_t signed_inputs{0};
-                    const auto fill_error = PsbtQmlModel::SignWithWallet(wallet, psbt, signed_inputs);
+                    const auto fill_error = psbt::SignWithWallet(wallet, psbt, signed_inputs);
                     if (fill_error) {
-                        out.error = PsbtQmlModel::PsbtErrorText(*fill_error);
+                        out.error = psbt::PsbtErrorText(*fill_error);
                         return out;
                     }
-                    finalized_psbt = PsbtQmlModel::VerificationCopy(wallet, std::move(psbt));
+                    finalized_psbt = psbt::VerificationCopy(wallet, std::move(psbt));
                     if (!FinalizeAndExtractPSBT(finalized_psbt, mutable_tx)) {
                         out.error = tr("Only PSBTs this wallet can fully sign are supported right now.");
                         return out;
@@ -1405,18 +1426,14 @@ void WalletPayment::finishUncommittedSendFailure(bool submitted_send_draft, cons
 bool WalletPayment::importPsbtFromFile(const QString& path)
 {
     auto fail_sync = [this](const QString& error) {
-        if (m_imported_psbt_model && !error.isEmpty()) {
-            m_imported_psbt_model->setError(error);
+        if (!error.isEmpty()) {
+            setImportedPsbtError(error);
         }
         Q_EMIT psbtImportFinished(PsbtImportResult::PsbtUnsupported);
         return false;
     };
 
     clearTransactionStatus();
-    if (!m_imported_psbt_model) {
-        Q_EMIT psbtImportFinished(PsbtImportResult::PsbtUnsupported);
-        return false;
-    }
     if (m_session && !available()) {
         return fail_sync(tr("This wallet is closing."));
     }
@@ -1452,7 +1469,7 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
 
             CMutableTransaction empty_tx;
             PartiallySignedTransaction psbt{empty_tx, /*version=*/0};
-            const QString load_err{PsbtQmlModel::LoadPsbtFromFile(path, psbt)};
+            const QString load_err{psbt::LoadPsbtFromFile(path, psbt)};
             if (!load_err.isEmpty()) {
                 out.error = load_err;
                 return out;
@@ -1497,10 +1514,10 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
             const std::optional<common::PSBTError> fill_error{
                 wallet.fillPSBT({.sign = false, .bip32_derivs = false}, &could_sign, analysis_psbt, complete)};
             if (fill_error) {
-                out.error = PsbtQmlModel::PsbtErrorText(*fill_error);
+                out.error = psbt::PsbtErrorText(*fill_error);
                 return out;
             }
-            analysis_psbt = PsbtQmlModel::VerificationCopy(wallet, std::move(analysis_psbt));
+            analysis_psbt = psbt::VerificationCopy(wallet, std::move(analysis_psbt));
             complete = FinalizePSBT(analysis_psbt);
             if (complete) {
                 CMutableTransaction finalized_tx;
@@ -1524,7 +1541,7 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
             std::optional<std::pair<int, int>> multisig_sig_info;
             if (!complete) {
                 for (size_t i{0}; i < analysis_psbt.inputs.size(); ++i) {
-                    if (auto info{PsbtQmlModel::MultisigPsbtInputSigInfo(analysis_psbt, i)}) {
+                    if (auto info{psbt::MultisigPsbtInputSigInfo(analysis_psbt, i)}) {
                         multisig_sig_info = info;
                         break;
                     }
@@ -1666,14 +1683,14 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
         },
         [this](ImportResult out) {
             setTransactionOperation(TransactionOperation::Idle);
-            if (m_stopping || !m_imported_psbt_model) return;
+            if (m_stopping) return;
             if (out.status == PsbtImportResult::TransactionAlreadyKnown) {
-                m_imported_psbt_model->setMatchedTxid(out.matched_txid);
+                setImportedPsbtMatchedTxid(out.matched_txid);
                 Q_EMIT psbtImportFinished(PsbtImportResult::TransactionAlreadyKnown);
                 return;
             }
             if (out.status == PsbtImportResult::PsbtUnsupported || !out.analysis_tx || !out.psbt) {
-                m_imported_psbt_model->setError(out.error.isEmpty() ? tr("This PSBT is not supported yet.") : out.error);
+                setImportedPsbtError(out.error.isEmpty() ? tr("This PSBT is not supported yet.") : out.error);
                 Q_EMIT psbtImportFinished(PsbtImportResult::PsbtUnsupported);
                 return;
             }
@@ -1683,7 +1700,7 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
             if (!next_transaction->captureReviewedRecipients(out.recipients)
                 || !next_transaction->setWalletOwnedOutputs(std::move(out.wallet_owned_outputs))
                 || !next_transaction->setDataOutputs(std::move(out.data_outputs))) {
-                m_imported_psbt_model->setError(tr("Unable to match the imported transaction's recipients."));
+                setImportedPsbtError(tr("Unable to match the imported transaction's recipients."));
                 Q_EMIT psbtImportFinished(PsbtImportResult::PsbtUnsupported);
                 return;
             }
@@ -1701,14 +1718,14 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
             m_broadcast_tx = std::move(out.broadcast_tx);
             m_current_transaction_review_message = out.review_message;
             resetExternalSignerApprovalState();
-            m_imported_psbt_model->clear();
+            clearImportedPsbtStatus();
             Q_EMIT currentTransactionChanged();
             Q_EMIT psbtImportFinished(out.status);
         },
         [this](std::exception_ptr) {
             setTransactionOperation(TransactionOperation::Idle);
-            if (m_stopping || !m_imported_psbt_model) return;
-            m_imported_psbt_model->setError(tr("This PSBT is not supported yet."));
+            if (m_stopping) return;
+            setImportedPsbtError(tr("This PSBT is not supported yet."));
             Q_EMIT psbtImportFinished(PsbtImportResult::PsbtUnsupported);
         });
 
@@ -1758,7 +1775,7 @@ bool WalletPayment::saveCurrentTransactionAsPsbt(const QString& path)
                 if (psbt_copy) {
                     psbtx = *psbt_copy;
                     if (skip_fill) {
-                        return PsbtQmlModel::SavePsbtToFile(psbtx, path);
+                        return psbt::SavePsbtToFile(psbtx, path);
                     }
                 } else {
                     CMutableTransaction mtx{*current_tx};
@@ -1770,13 +1787,13 @@ bool WalletPayment::saveCurrentTransactionAsPsbt(const QString& path)
                 const auto err{wallet.fillPSBT({.sign = false, .bip32_derivs = true},
                                                /*n_signed=*/nullptr, psbtx, complete)};
                 if (err) {
-                    return PsbtQmlModel::PsbtErrorText(*err);
+                    return psbt::PsbtErrorText(*err);
                 }
             } catch (const std::runtime_error& err) {
                 return QString::fromStdString(err.what());
             }
 
-            return PsbtQmlModel::SavePsbtToFile(psbtx, path);
+            return psbt::SavePsbtToFile(psbtx, path);
         },
         [this, saved_draft = std::move(saved_draft)](QString error) {
             if (m_stopping) return;

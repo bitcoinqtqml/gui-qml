@@ -43,7 +43,6 @@
 #include <qml/models/peerdetailsmodel.h>
 #include <qml/models/peerlistmodel.h>
 #include <qml/models/peerlistsortproxy.h>
-#include <qml/models/psbtqmlmodel.h>
 #include <qml/models/receiveaddressmodel.h>
 #include <qml/models/receiverequesthistorymodel.h>
 #include <qml/models/rpcconsolemodel.h>
@@ -321,12 +320,6 @@ struct SendRecipientsListModelForeign {
 struct SignVerifyMessageModelForeign {
     Q_GADGET
     QML_FOREIGN(SignVerifyMessageModel)
-    QML_ANONYMOUS
-};
-
-struct PsbtQmlModelForeign {
-    Q_GADGET
-    QML_FOREIGN(PsbtQmlModel)
     QML_ANONYMOUS
 };
 

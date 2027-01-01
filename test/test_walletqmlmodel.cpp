@@ -20,7 +20,7 @@
 #include <qml/core_settings.h>
 #include <qml/models/activityfilterproxymodel.h>
 #include <qml/models/transactionactivitymodel.h>
-#include <qml/models/psbtqmlmodel.h>
+#include <qml/psbtutil.h>
 #include <qml/models/receiverequesthistorymodel.h>
 #include <qml/models/sendrecipient.h>
 #include <qml/models/sendrecipientslistmodel.h>
@@ -1010,7 +1010,7 @@ void CompleteReviewPsbt(PartiallySignedTransaction& psbt)
 QString WritePsbt(const PartiallySignedTransaction& psbt, const QTemporaryDir& temp_dir, const QString& name)
 {
     QString path{temp_dir.filePath(name)};
-    if (!PsbtQmlModel::SavePsbtToFile(psbt, path).isEmpty()) {
+    if (!psbt::SavePsbtToFile(psbt, path).isEmpty()) {
         return {};
     }
     return path;
@@ -4956,7 +4956,7 @@ void WalletQmlModelTests::importPsbtFromFile_opensOwnedUnsignedPsbtWithoutSignin
     const QString path{temp_dir.filePath(QStringLiteral("unsigned.psbt"))};
     QFile file{path};
     QVERIFY(file.open(QIODevice::WriteOnly));
-    const QByteArray raw{PsbtQmlModel::SerializePsbtRaw(psbt)};
+    const QByteArray raw{psbt::SerializePsbtRaw(psbt)};
     QCOMPARE(file.write(raw), raw.size());
     file.close();
 
@@ -5013,7 +5013,7 @@ void WalletQmlModelTests::importPsbtFromFile_opensForeignUnsignedPsbtForReviewOn
     const QString path{temp_dir.filePath(QStringLiteral("foreign-unsigned.psbt"))};
     QFile file{path};
     QVERIFY(file.open(QIODevice::WriteOnly));
-    const QByteArray raw{PsbtQmlModel::SerializePsbtRaw(psbt)};
+    const QByteArray raw{psbt::SerializePsbtRaw(psbt)};
     QCOMPARE(file.write(raw), raw.size());
     file.close();
 
@@ -5033,7 +5033,7 @@ void WalletQmlModelTests::importPsbtFromFile_opensForeignUnsignedPsbtForReviewOn
     QVERIFY(!model->payment()->currentTransactionCanSend());
     QVERIFY(!model->payment()->currentTransactionCanBroadcast());
     QCOMPARE(model->payment()->currentTransactionReviewMessage(), QString("This wallet does not have the keys to sign this transaction."));
-    QVERIFY(!model->payment()->importedPsbt()->loaded());
+    QVERIFY(model->payment()->importedPsbtError().isEmpty());
 
     QVERIFY(!SendTransactionAndWait(*model));
     QCOMPARE(wallet->commit_calls, 0);
@@ -5047,7 +5047,7 @@ void WalletQmlModelTests::saveReviewOnlyPsbt_preservesOriginalWithoutDerivationM
 
     PartiallySignedTransaction psbt{MakeReviewPsbt()};
     psbt.unknown[{0x50}] = {0x01};
-    const QByteArray original{PsbtQmlModel::SerializePsbtRaw(psbt)};
+    const QByteArray original{psbt::SerializePsbtRaw(psbt)};
     std::vector<bool> bip32_derivation_requests;
     wallet->fill_psbt_fn = [wallet, &bip32_derivation_requests](const common::PSBTFillOptions& options,
                                                                size_t* n_signed,
@@ -5170,7 +5170,7 @@ void WalletQmlModelTests::saveCurrentTransactionAsPsbt_preservesImportedMetadata
     psbt.unknown[{0x50}] = {0x01};
     psbt.inputs[0].unknown[{0x51}] = {0x02};
     psbt.outputs[0].unknown[{0x52}] = {0x03};
-    const QByteArray original{PsbtQmlModel::SerializePsbtRaw(psbt)};
+    const QByteArray original{psbt::SerializePsbtRaw(psbt)};
     const COutPoint owned_outpoint{FirstInputPrevout(psbt)};
     wallet->txin_is_mine_fn = [owned_outpoint](const CTxIn& txin) {
         return txin.prevout == owned_outpoint;
@@ -5428,7 +5428,7 @@ void WalletQmlModelTests::externalSignerApprovalKeepsIncompleteSignedPsbt()
 
     CMutableTransaction empty_tx;
     PartiallySignedTransaction saved{empty_tx, /*version=*/2};
-    QCOMPARE(PsbtQmlModel::LoadPsbtFromFile(saved_path, saved), QString{});
+    QCOMPARE(psbt::LoadPsbtFromFile(saved_path, saved), QString{});
     QVERIFY(saved.inputs[0].unknown.contains(signer_key));
     QCOMPARE(saved.inputs[0].unknown.at(signer_key), signer_value);
 }
@@ -5464,7 +5464,7 @@ void WalletQmlModelTests::importPsbtFromFile_broadcastsCompleteForeignMultisigPs
     PartiallySignedTransaction psbt{mtx, /*version=*/2};
     psbt.inputs[0].witness_utxo = CTxOut{2'000, GetScriptForDestination(WitnessV0ScriptHash(witness_script))};
     psbt.inputs[0].witness_script = witness_script;
-    QVERIFY(PsbtQmlModel::IsMultisigPsbtInput(psbt, 0));
+    QVERIFY(psbt::IsMultisigPsbtInput(psbt, 0));
 
     FillableSigningProvider provider;
     QVERIFY(provider.AddCScript(witness_script));
@@ -5480,7 +5480,7 @@ void WalletQmlModelTests::importPsbtFromFile_broadcastsCompleteForeignMultisigPs
     const QString path{temp_dir.filePath(QStringLiteral("complete-multisig.psbt"))};
     QFile file{path};
     QVERIFY(file.open(QIODevice::WriteOnly));
-    const QByteArray raw{PsbtQmlModel::SerializePsbtRaw(psbt)};
+    const QByteArray raw{psbt::SerializePsbtRaw(psbt)};
     QCOMPARE(file.write(raw), raw.size());
     file.close();
 
@@ -5565,12 +5565,12 @@ void WalletQmlModelTests::saveCompleteBroadcastableImportedPsbt_preservesOrigina
 
     CMutableTransaction empty_tx;
     PartiallySignedTransaction saved{empty_tx, /*version=*/2};
-    QCOMPARE(PsbtQmlModel::LoadPsbtFromFile(saved_path, saved), QString{});
+    QCOMPARE(psbt::LoadPsbtFromFile(saved_path, saved), QString{});
 
     QCOMPARE(saved.inputs[0].partial_sigs.size(), psbt.inputs[0].partial_sigs.size());
     QVERIFY(saved.inputs[0].witness_script == psbt.inputs[0].witness_script);
     QVERIFY(saved.inputs[0].final_script_witness.empty());
-    QCOMPARE(PsbtQmlModel::SerializePsbtRaw(saved), PsbtQmlModel::SerializePsbtRaw(psbt));
+    QCOMPARE(psbt::SerializePsbtRaw(saved), psbt::SerializePsbtRaw(psbt));
 }
 
 void WalletQmlModelTests::importPsbtFromFile_skipsZeroValueOpReturnOutputs()
@@ -5597,7 +5597,7 @@ void WalletQmlModelTests::importPsbtFromFile_skipsZeroValueOpReturnOutputs()
     PartiallySignedTransaction psbt{psbt_tx, /*version=*/2};
     psbt.inputs[0] = base_psbt.inputs[0];
     CompleteReviewPsbt(psbt);
-    const QByteArray original{PsbtQmlModel::SerializePsbtRaw(psbt)};
+    const QByteArray original{psbt::SerializePsbtRaw(psbt)};
 
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
@@ -5743,7 +5743,7 @@ void WalletQmlModelTests::importPsbtFromFile_returnsTransactionAlreadyKnownWhenT
     QVERIFY(!path.isEmpty());
 
     QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletPayment::PsbtImportResult::TransactionAlreadyKnown);
-    QCOMPARE(model->payment()->importedPsbt()->matchedTxid(), QString::fromStdString(psbt_txid.GetHex()));
+    QCOMPARE(model->payment()->importedPsbtMatchedTxid(), QString::fromStdString(psbt_txid.GetHex()));
 
     // The review flow must be skipped entirely.
     QVERIFY(wallet->fill_psbt_sign_args.empty());
@@ -6083,10 +6083,10 @@ void WalletQmlModelTests::importPsbtFromFile_rejectsStructurallyInvalidOutputAmo
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
     const QString path{temp_dir.filePath(QStringLiteral("invalid_amount.psbt"))};
-    QCOMPARE(PsbtQmlModel::SavePsbtToFile(psbt, path), QString{});
+    QCOMPARE(psbt::SavePsbtToFile(psbt, path), QString{});
 
     QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletPayment::PsbtImportResult::PsbtUnsupported);
-    QVERIFY(!model->payment()->importedPsbt()->error().isEmpty());
+    QVERIFY(!model->payment()->importedPsbtError().isEmpty());
 }
 
 void WalletQmlModelTests::importPsbtFromFile_finalizedLegacyWithoutParent()
@@ -6114,8 +6114,8 @@ void WalletQmlModelTests::importPsbtFromFile_finalizedLegacyWithoutParent()
     const QString saved_path = dir.filePath(QStringLiteral("saved.psbt"));
     QCOMPARE(SaveCurrentTransactionAsPsbtAndWait(*model, saved_path), QString{});
     auto saved = MakeReviewPsbt();
-    QCOMPARE(PsbtQmlModel::LoadPsbtFromFile(saved_path, saved), QString{});
-    QCOMPARE(PsbtQmlModel::SerializePsbtRaw(saved), PsbtQmlModel::SerializePsbtRaw(psbt));
+    QCOMPARE(psbt::LoadPsbtFromFile(saved_path, saved), QString{});
+    QCOMPARE(psbt::SerializePsbtRaw(saved), psbt::SerializePsbtRaw(psbt));
 
     [[maybe_unused]] auto verify_node = node.VerifyOnExit();
     node.broadcast_transaction_fn = [txid = expected.GetHash()](CTransactionRef tx, CAmount, CFeeRate, std::string&) {
@@ -6142,7 +6142,7 @@ void WalletQmlModelTests::importPsbtFromFile_blocksUnauthenticatedLegacyWitnessU
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
     const QString path{temp_dir.filePath(QStringLiteral("legacy_unauth.psbt"))};
-    QCOMPARE(PsbtQmlModel::SavePsbtToFile(psbt, path), QString{});
+    QCOMPARE(psbt::SavePsbtToFile(psbt, path), QString{});
 
     QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletPayment::PsbtImportResult::WalletCannotSign);
     QVERIFY(!model->payment()->currentTransactionCanBroadcast());
@@ -6172,7 +6172,7 @@ void WalletQmlModelTests::importPsbtFromFile_acceptsAllWalletOwnedOutputs()
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
     const QString path{temp_dir.filePath(QStringLiteral("self_send.psbt"))};
-    QCOMPARE(PsbtQmlModel::SavePsbtToFile(psbt, path), QString{});
+    QCOMPARE(psbt::SavePsbtToFile(psbt, path), QString{});
 
     QCOMPARE(ImportPsbtFromFileAndWait(*model, path), WalletPayment::PsbtImportResult::WalletCanSign);
     QVERIFY(model->payment()->currentTransactionCanSend());
@@ -6232,7 +6232,7 @@ void WalletQmlModelTests::importPsbtFromFile_reviewsNonStandardAndPositiveOpRetu
     QVERIFY(temp_dir.isValid());
 
     const auto check_round_trip = [&](const PartiallySignedTransaction& psbt, const QString& name) {
-        const QByteArray original{PsbtQmlModel::SerializePsbtRaw(psbt)};
+        const QByteArray original{psbt::SerializePsbtRaw(psbt)};
         const QString source_path{WritePsbt(psbt, temp_dir, name)};
         QVERIFY(!source_path.isEmpty());
         QCOMPARE(ImportPsbtFromFileAndWait(*model, source_path), WalletPayment::PsbtImportResult::WalletCannotSign);
@@ -8914,7 +8914,7 @@ void WalletQmlModelTests::transactionOperationTracksPrepareSendImportBroadcastAn
     const QString psbt_path{temp_dir.filePath(QStringLiteral("complete.psbt"))};
     QFile psbt_file{psbt_path};
     QVERIFY(psbt_file.open(QIODevice::WriteOnly));
-    const QByteArray raw_psbt{PsbtQmlModel::SerializePsbtRaw(psbt)};
+    const QByteArray raw_psbt{psbt::SerializePsbtRaw(psbt)};
     QCOMPARE(psbt_file.write(raw_psbt), raw_psbt.size());
     psbt_file.close();
 
@@ -9176,7 +9176,7 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
         out_path = temp_dir.filePath(name);
         QFile psbt_file{out_path};
         QVERIFY(psbt_file.open(QIODevice::WriteOnly));
-        const QByteArray raw_psbt{PsbtQmlModel::SerializePsbtRaw(psbt)};
+        const QByteArray raw_psbt{psbt::SerializePsbtRaw(psbt)};
         QCOMPARE(psbt_file.write(raw_psbt), raw_psbt.size());
         psbt_file.close();
     };
@@ -9277,7 +9277,7 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
         unsigned_psbt_path = temp_dir.filePath(QStringLiteral("unsigned.psbt"));
         QFile psbt_file{unsigned_psbt_path};
         QVERIFY(psbt_file.open(QIODevice::WriteOnly));
-        const QByteArray raw_psbt{PsbtQmlModel::SerializePsbtRaw(psbt)};
+        const QByteArray raw_psbt{psbt::SerializePsbtRaw(psbt)};
         QCOMPARE(psbt_file.write(raw_psbt), raw_psbt.size());
         psbt_file.close();
     }
@@ -9659,7 +9659,7 @@ void WalletQmlModelTests::psbtReviewOperationsLeaveSendDraftUntouched()
         QVERIFY(txdata.has_value());
         QVERIFY(SignPSBTInput(provider, psbt, 0, &*txdata, /*options=*/{}).has_value());
         QVERIFY(FinalizePSBT(psbt));
-        QCOMPARE(PsbtQmlModel::SavePsbtToFile(psbt, broadcast_psbt_path), QString{});
+        QCOMPARE(psbt::SavePsbtToFile(psbt, broadcast_psbt_path), QString{});
     }
 
     FillableSigningProvider sign_provider;
@@ -9675,7 +9675,7 @@ void WalletQmlModelTests::psbtReviewOperationsLeaveSendDraftUntouched()
         PartiallySignedTransaction psbt{mtx, /*version=*/2};
         psbt.inputs[0].witness_utxo = CTxOut{2'300, GetScriptForDestination(p2wpkh)};
         QVERIFY(sign_provider.AddKey(single_key));
-        QCOMPARE(PsbtQmlModel::SavePsbtToFile(psbt, signable_psbt_path), QString{});
+        QCOMPARE(psbt::SavePsbtToFile(psbt, signable_psbt_path), QString{});
     }
 
     // 1. Failed import.

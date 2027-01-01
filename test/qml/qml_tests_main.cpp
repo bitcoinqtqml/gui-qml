@@ -1549,15 +1549,6 @@ private:
     bool m_descending{true};
 };
 
-class MockImportedPsbt : public QObject
-{
-    Q_OBJECT
-
-public:
-    using QObject::QObject;
-    Q_INVOKABLE void clear() {}
-};
-
 class MockWalletBackupModel : public QObject
 {
     Q_OBJECT
@@ -2484,7 +2475,8 @@ public:
     Q_ENUM(ExternalSignerApprovalState)
 
 private:
-    Q_PROPERTY(QObject* importedPsbt READ importedPsbt CONSTANT)
+    Q_PROPERTY(QString importedPsbtError MEMBER m_imported_psbt_error NOTIFY importedPsbtStatusChanged)
+    Q_PROPERTY(QString importedPsbtMatchedTxid MEMBER m_imported_psbt_matched_txid NOTIFY importedPsbtStatusChanged)
     Q_PROPERTY(QObject* currentTransaction READ currentTransaction NOTIFY currentTransactionChanged)
     Q_PROPERTY(QVariantMap currentTransactionFlow MEMBER m_current_transaction_flow NOTIFY currentTransactionChanged)
     Q_PROPERTY(bool currentTransactionSweepsWallet MEMBER m_current_transaction_sweeps_wallet NOTIFY currentTransactionChanged)
@@ -2513,9 +2505,7 @@ private:
 public:
     explicit MockWalletPayment(QObject* parent = nullptr)
         : QObject(parent)
-        , m_imported_psbt(new MockImportedPsbt(this))
     {
-        QQmlEngine::setObjectOwnership(m_imported_psbt, QQmlEngine::CppOwnership);
         connect(this, &MockWalletPayment::psbtImportFinished, this, [this] {
             if (m_transaction_operation == TransactionOperation::ImportingPsbt) {
                 setTransactionOperation(TransactionOperation::Idle);
@@ -2523,7 +2513,13 @@ public:
         });
     }
 
-    QObject* importedPsbt() const { return m_imported_psbt; }
+    Q_INVOKABLE void clearImportedPsbtStatus()
+    {
+        if (m_imported_psbt_error.isEmpty() && m_imported_psbt_matched_txid.isEmpty()) return;
+        m_imported_psbt_error.clear();
+        m_imported_psbt_matched_txid.clear();
+        Q_EMIT importedPsbtStatusChanged();
+    }
     QObject* currentTransaction() const { return m_current_transaction; }
     void setCurrentTransaction(QObject* transaction) { m_current_transaction = transaction; }
     TransactionOperation transactionOperation() const { return m_transaction_operation; }
@@ -2745,6 +2741,7 @@ Q_SIGNALS:
     void externalSignerApprovalPartiallySucceeded();
     void externalSignerApprovalFailed(const QString& message, bool signerNotFound);
     void psbtImportFinished(int result);
+    void importedPsbtStatusChanged();
     void prepareTransactionFinished(bool success, bool needsUnlock, const QString& error);
     void sendTransactionFinished(bool success, const QString& txid, bool needsUnlock, const QString& error);
     void broadcastTransactionFinished(bool success, const QString& txid, const QString& error);
@@ -2766,7 +2763,8 @@ private:
         }
     }
 
-    MockImportedPsbt* m_imported_psbt{nullptr};
+    QString m_imported_psbt_error;
+    QString m_imported_psbt_matched_txid;
     QObject* m_current_transaction{nullptr};
     QVariantMap m_current_transaction_flow;
     bool m_current_transaction_sweeps_wallet{false};

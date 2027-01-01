@@ -28,7 +28,6 @@ NODE_ALLOWED = {
     "qml/models/networktraffictower.cpp",
     "qml/models/nodemodel.cpp",
     "qml/models/peerlistmodel.cpp",
-    "qml/models/psbtqmlmodel.cpp",
     "qml/models/rpccommandexecutor.h",
     "qml/models/rpccommandexecutor.cpp",
     "qml/models/rpcconsolemodel.cpp",
@@ -69,9 +68,9 @@ WALLET_ALLOWED = {
     "qml/models/addresslistmodel.cpp",
     "qml/models/bumptransactionmodel.cpp",
     "qml/models/coinslistmodel.cpp",
-    # Static wallet-strand helper declarations invoked inside WalletSession::run callbacks.
-    "qml/models/psbtqmlmodel.h",
-    "qml/models/psbtqmlmodel.cpp",
+    # Wallet-strand PSBT helpers invoked inside WalletSession::run callbacks.
+    "qml/psbtutil.h",
+    "qml/psbtutil.cpp",
     "qml/models/receiveaddressmodel.cpp",
     "qml/models/signverifymessagemodel.cpp",
     "qml/models/transactionactivitymodel.h",

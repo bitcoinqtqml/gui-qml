@@ -4,7 +4,7 @@
 
 #include <test/integration/runner/test_cases.h>
 #include <test/integration/fixture/test_wallet.h>
-#include <qml/models/psbtqmlmodel.h>
+#include <qml/psbtutil.h>
 
 #include <QFile>
 #include <QFileInfo>
@@ -105,7 +105,7 @@ private Q_SLOTS:
         QVERIFY(wallet->payment()->currentTransactionIsImportedPsbt());
         QVERIFY(wallet->payment()->currentTransactionCanSend());
         QVERIFY(!wallet->payment()->currentTransactionCanBroadcast());
-        QVERIFY(wallet->payment()->importedPsbt()->error().isEmpty());
+        QVERIFY(wallet->payment()->importedPsbtError().isEmpty());
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), 0U);
     }
 
