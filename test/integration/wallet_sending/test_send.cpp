@@ -16,6 +16,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 
+#include <future>
 #include <optional>
 #include <vector>
 
@@ -420,6 +421,77 @@ private Q_SLOTS:
         const COutPoint other{*Txid::FromHex(locked.find_value("txid").get_str()), locked.find_value("vout").getInt<uint32_t>()};
         QVERIFY(coins->toggleCoinSelectionById(QString::fromStdString(other.hash.GetHex()) + ":" + QString::number(other.n)));
         QCOMPARE(prepared_inputs(), std::vector<COutPoint>{other});
+    }
+
+    void paymentPreparedAfterLeavingStaysClosed_data()
+    {
+        QTest::addColumn<QString>("action");
+        QTest::addColumn<bool>("back_early");
+        for (const QString& action : QStringList{"review", "password", "import"}) {
+            QTest::newRow(qPrintable(action)) << action << false;
+            QTest::newRow(qPrintable(action + "-back-early")) << action << true;
+        }
+    }
+
+    void paymentPreparedAfterLeavingStaysClosed()
+    {
+        QFETCH(QString, action);
+        QFETCH(bool, back_early);
+        auto* other = qmltest::CreateWallet(m_app, "late_review_other");
+        QVERIFY(other);
+        const auto address = qmltest::NewAddress(m_app, other->name());
+        auto* wallet = qmltest::CreateWallet(m_app, "late_review_payer");
+        QVERIFY(wallet);
+        QVERIFY(qmltest::FundWallet(m_app, *wallet));
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath("payment.psbt");
+        if (action == "password") {
+            QVERIFY(qmltest::EncryptWallet(*wallet, "secret"));
+        } else if (action == "import") {
+            const auto created = qmltest::Rpc(m_app, "walletcreatefundedpsbt",
+                qmltest::Json("[[],[{\"" + address.toStdString() + "\":1}],0,{\"fee_rate\":1}]"), wallet->name());
+            QFile file{path};
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QVERIFY(file.write(QByteArray::fromStdString(created.find_value("psbt").get_str())) > 0);
+        }
+        QVERIFY(qmltest::Click(m_app, "sendTabButton"));
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", address));
+        QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "1"));
+        QTRY_VERIFY(!wallet->feeEstimatePending() && wallet->estimatedFeeSatoshi() > 0);
+
+        // Keep the wallet busy until another one is shown.
+        std::optional<std::promise<void>> busy{std::in_place};
+        QVERIFY(wallet->walletSession()->post([done = busy->get_future().share()](interfaces::Wallet&) { done.wait(); }));
+        if (action == "import") {
+            QVERIFY(wallet->payment()->importPsbtFromFile(path));
+        } else {
+            QVERIFY(qmltest::Click(m_app, "sendReviewButton"));
+        }
+        QVERIFY(wallet->payment()->transactionOperationBusy());
+        auto* manager = qmltest::Model<WalletManager>(m_app, "walletManager");
+        QVERIFY(manager);
+        manager->setSelectedWallet(other->name());
+        QTRY_COMPARE(manager->selectedWallet(), other);
+        QTRY_VERIFY(!qmltest::FindVisible(m_app, "walletSendPage"));
+        // Coming back before the wallet is done doesn't bring the review back.
+        if (back_early) {
+            manager->setSelectedWallet(wallet->name());
+            QTRY_VERIFY(qmltest::FindVisible(m_app, "walletSendPage"));
+            QVERIFY(wallet->payment()->transactionOperationBusy());
+        }
+        busy.reset();
+        QTRY_VERIFY(!wallet->payment()->transactionOperationBusy());
+        QVERIFY(!qmltest::FindVisible(m_app, "sendTransactionReviewPage"));
+        QVERIFY(!qmltest::FindVisible(m_app, "reviewPassphraseField"));
+        QVERIFY(!wallet->payment()->currentTransaction());
+
+        // The form is kept and can be reviewed when the wallet is shown again.
+        manager->setSelectedWallet(wallet->name());
+        QTRY_VERIFY(qmltest::FindVisible(m_app, "walletSendPage"));
+        QCOMPARE(wallet->sendRecipientList()->currentRecipient()->amount()->satoshi(), COIN);
+        QVERIFY(qmltest::Click(m_app, "sendReviewButton"));
+        QVERIFY(qmltest::WaitForVisible(m_app, action == "password" ? "reviewPassphraseField" : "sendTransactionReviewPage"));
     }
 
     void maximumAndSweepReviewRespectOwnershipAndSelection_data()

@@ -2667,6 +2667,7 @@ public:
         return true;
     }
 
+    Q_INVOKABLE void dropPendingReview() {}
     Q_INVOKABLE void discardCurrentTransaction()
     {
         ++m_discard_current_transaction_calls;

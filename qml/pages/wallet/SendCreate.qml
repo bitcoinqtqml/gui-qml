@@ -289,6 +289,7 @@ PageStack {
             if (root.fileImport) root.fileImport.cancel()
             root.cancelImporter()
             reviewSweepAlert.invalidate()
+            if (root.wallet) root.wallet.payment.dropPendingReview()
             const stayedOnWallet = root.wallet !== null
                 && ApplicationModels.walletManager !== null
                 && ApplicationModels.walletManager.selectedWallet === root.wallet
