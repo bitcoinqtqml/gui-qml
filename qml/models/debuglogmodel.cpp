@@ -168,10 +168,10 @@ void DebugLogModel::loadMore()
 bool DebugLogModel::openLogFile()
 {
     const QString path_str = QString::fromStdString(m_log_path.utf8string());
-    // Avoid synchronous filesystem I/O on the GUI thread: rely on the
-    // background reader's m_log_available state. With file logging off, a
-    // stale file at the path must not be handed out either.
-    if (!m_log_to_file || !m_log_available) return false;
+    // Avoid synchronous filesystem I/O on the GUI thread: wait for at least
+    // one background read and rely on m_log_available. With file logging off,
+    // a stale file at the path must not be handed out either.
+    if (!m_log_to_file || !m_has_read_log || !m_log_available) return false;
     const bool ok = m_url_opener.openLocalPath(path_str);
     if (!ok) {
         m_external_open_error = tr("Could not open debug log file. "
@@ -210,13 +210,19 @@ void DebugLogModel::onReadCompleted(const ReadResult& result)
 {
     if (!m_active || m_stopping) return;
 
+    m_has_read_log = true;
     // Propagate open-error state from the background read.
     if (m_log_available != result.file_opened) {
         m_log_available = result.file_opened;
         Q_EMIT logAvailableChanged();
     }
     if (!result.file_opened) {
-        if (m_open_error != result.error_message) {
+        // If the log itself cannot be opened, drop any stale external-open
+        // error (such as "no associated application") so the reader's missing
+        // or unreadable log error is shown instead.
+        const bool cleared_external = !m_external_open_error.isEmpty();
+        if (cleared_external) m_external_open_error.clear();
+        if (cleared_external || m_open_error != result.error_message) {
             m_open_error = result.error_message;
             Q_EMIT openErrorChanged();
         }

@@ -165,9 +165,12 @@ private:
     //! clears on any successful read.
     QString m_external_open_error;
 
-    //! Whether the last background read could open the log. Starts false so
-    //! openLogFile() never triggers GUI-thread I/O before availability is known.
-    bool m_log_available{false};
+    //! Whether the last background read could open the log. Starts true so the
+    //! page does not flash a disabled state before the first read lands.
+    bool m_log_available{true};
+    //! True once at least one background read has completed, so openLogFile()
+    //! waits for reader-confirmed availability without GUI-thread I/O.
+    bool m_has_read_log{false};
 
     const UrlOpener& m_url_opener;
 
