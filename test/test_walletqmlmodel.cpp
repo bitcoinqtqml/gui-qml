@@ -3357,7 +3357,7 @@ void WalletQmlModelTests::transactionChangedEmitsBalanceChanged()
     wallet_ptr->get_balance_fn = [&] { return balance.load(); };
     CMutableTransaction tx;
     tx.vout.emplace_back(25 * COIN, GetScriptForDestination(PKHash{}));
-    const auto payment = MakeIncomingPayment(tx, {true});
+    auto payment = MakeIncomingPayment(tx, {true});
     wallet_ptr->get_wallet_tx_fn = [&](const Txid&) { return payment; };
     wallet_ptr->handle_transaction_changed_fn = [&](interfaces::Wallet::TransactionChangedFn fn) {
         std::lock_guard lock(tx_cb_mutex);
@@ -4837,7 +4837,7 @@ void WalletQmlModelTests::paymentSentOnASecondTryClearsItsForm()
     SetPasswordRecipient(*model, 1'000);
     QVERIFY(PrepareTransactionWithPassphraseAndWait(*model, "secret"));
     const CTransactionRef tx{model->payment()->currentTransaction()->getWtx()};
-    interfaces::WalletTx details;
+    interfaces::WalletTx details{};
     details.tx = tx;
     wallet->setTransactionDetails(details);
 
@@ -6842,7 +6842,7 @@ void WalletQmlModelTests::importPsbtFromFile_editEligibility()
     wallet->get_coins_fn = [owned_in, input_script, is_missing, is_spent](const std::vector<COutPoint>& outpoints) {
         std::vector<interfaces::WalletTxOut> res;
         for (const auto& op : outpoints) {
-            interfaces::WalletTxOut out;
+            interfaces::WalletTxOut out{};
             if (!is_missing && op == owned_in) {
                 out.txout = CTxOut{50'000, input_script};
                 out.depth_in_main_chain = 6;
@@ -9314,7 +9314,7 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     wallet->get_wallet_tx_details_fn = [&accepted_in_mempool](const Txid&, interfaces::WalletTxStatus& status, bool& in_mempool) {
         status.depth_in_main_chain = 0;
         in_mempool = accepted_in_mempool.load();
-        interfaces::WalletTx wtx;
+        interfaces::WalletTx wtx{};
         wtx.tx = MakeTransactionRef(CMutableTransaction{});
         return wtx;
     };
@@ -9420,7 +9420,7 @@ void WalletQmlModelTests::sendTransactionClearsMatchingDraftInModelWithoutUi()
     wallet->get_wallet_tx_details_fn = [](const Txid&, interfaces::WalletTxStatus& status, bool& in_mempool) {
         status.depth_in_main_chain = 0;
         in_mempool = true;
-        interfaces::WalletTx wtx;
+        interfaces::WalletTx wtx{};
         wtx.tx = MakeTransactionRef(CMutableTransaction{});
         return wtx;
     };
@@ -9765,7 +9765,7 @@ void WalletQmlModelTests::psbtReviewOperationsLeaveSendDraftUntouched()
     wallet->get_wallet_tx_details_fn = [](const Txid&, interfaces::WalletTxStatus& status, bool& in_mempool) {
         status.depth_in_main_chain = 0;
         in_mempool = true;
-        interfaces::WalletTx wtx;
+        interfaces::WalletTx wtx{};
         wtx.tx = MakeTransactionRef(CMutableTransaction{});
         return wtx;
     };
@@ -9846,7 +9846,7 @@ void WalletQmlModelTests::savedPsbtClearedWhenSentOrBroadcastUnlessDraftEdited()
     wallet->get_wallet_tx_details_fn = [](const Txid&, interfaces::WalletTxStatus& status, bool& in_mempool) {
         status.depth_in_main_chain = 0;
         in_mempool = true;
-        interfaces::WalletTx wtx;
+        interfaces::WalletTx wtx{};
         wtx.tx = MakeTransactionRef(CMutableTransaction{});
         return wtx;
     };
@@ -10520,7 +10520,7 @@ void WalletQmlModelTests::sendDraftFeeOverridesResetToWalletDefault()
     wallet->get_wallet_tx_details_fn = [&send_in_mempool](const Txid&, interfaces::WalletTxStatus& status, bool& in_mempool) {
         status.depth_in_main_chain = 0;
         in_mempool = send_in_mempool;
-        interfaces::WalletTx wtx;
+        interfaces::WalletTx wtx{};
         wtx.tx = MakeTransactionRef(CMutableTransaction{});
         return wtx;
     };

@@ -46,7 +46,7 @@ interfaces::WalletTx MakeWalletTx(
         address_is_mine.push_back(txout_is_mine[i]);
     }
 
-    interfaces::WalletTx wtx;
+    interfaces::WalletTx wtx{};
     wtx.tx = MakeTransactionRef(std::move(mtx));
     wtx.txin_is_mine = txin_is_mine;
     wtx.txout_is_mine = txout_is_mine;
