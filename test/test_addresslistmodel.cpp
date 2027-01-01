@@ -114,7 +114,7 @@ public:
 
 interfaces::WalletTx WalletTxFor(const std::vector<CTxDestination>& destinations, const std::vector<CAmount>& amounts, const std::vector<bool>& is_change)
 {
-    interfaces::WalletTx wallet_tx;
+    interfaces::WalletTx wallet_tx{};
     wallet_tx.tx = TransactionWithOutputs(destinations, amounts);
     wallet_tx.txin_is_mine = {false};
     wallet_tx.txout_address = destinations;
@@ -201,7 +201,7 @@ void AddressListModelTests::entryForAddressIncludesHiddenUsedAddress()
     QCOMPARE(entry.value(QStringLiteral("displayAmount")).toString(), QStringLiteral("₿ 0"));
 
     // Once paid, the address leaves the unused list but can still be looked up.
-    interfaces::WalletTxOut coin;
+    interfaces::WalletTxOut coin{};
     coin.txout = CTxOut{amount, GetScriptForDestination(dest)};
     wallet_ptr->m_txs.insert(payment);
     wallet_ptr->m_coins[dest].emplace_back(COutPoint{payment.tx->GetHash(), 0}, coin);
@@ -254,7 +254,7 @@ void AddressListModelTests::changeAddressesComeFromUnspentChangeOutputs()
     wallet->m_addresses = {
         {receive, true, wallet::AddressPurpose::RECEIVE, "receive"},
     };
-    interfaces::WalletTxOut change_out;
+    interfaces::WalletTxOut change_out{};
     change_out.txout = CTxOut{change_amount, GetScriptForDestination(change)};
     change_out.time = 0;
 
@@ -374,7 +374,7 @@ void AddressListModelTests::selectionReconcilesAcrossRefreshAndPaidHide()
     QCOMPARE(model->selectedLabel(), QStringLiteral("renamed externally"));
 
     // Receiving a payment hides the row while keeping selection pinned to the paid address.
-    interfaces::WalletTxOut coin;
+    interfaces::WalletTxOut coin{};
     coin.txout = CTxOut{amount, GetScriptForDestination(dest)};
     wallet_ptr->m_txs.insert(payment);
     wallet_ptr->m_coins[dest].emplace_back(COutPoint{payment.tx->GetHash(), 0}, coin);
