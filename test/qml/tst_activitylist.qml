@@ -2110,4 +2110,263 @@ TestCase {
             Theme.textScale = previousScale
         }
     }
+
+    function findVisibleTransaction(list, candidates) {
+        for (let i = 0; i < candidates.length; ++i) {
+            const txid = candidates[i]
+            const item = findChild(list, "activityItem_" + txid)
+            if (item !== null && item.visible && item.height > 0) {
+                const posY = item.mapToItem(list, 0, 0).y
+                if (posY >= 0 && posY + item.height <= list.height) {
+                    return { txid: txid, y: posY }
+                }
+            }
+        }
+        return null
+    }
+
+    function test_initial_model_population_stays_at_top_with_section_headers() {
+        const initialPage = createPage({ width: 1180, height: 420 })
+        const initialList = findChild(initialPage, "activityListView")
+        verify(initialList !== null)
+        tryVerify(function() {
+            return initialList.count >= 5 && initialList.atYBeginning
+                && Math.abs(initialList.contentY - initialList.originY) < 1
+        })
+        const topSection = findChild(initialList, "activitySectionTitle")
+        verify(topSection !== null)
+        verify(topSection.mapToItem(initialList, 0, 0).y >= 0)
+        initialPage.destroy()
+        wait(0)
+
+        testTransactionActivityModel.setRows([])
+        const page = createPage({ width: 1180, height: 420 })
+        const list = findChild(page, "activityListView")
+        verify(list !== null)
+        tryCompare(list, "count", 0)
+        tryCompare(list, "atYBeginning", true)
+
+        testTransactionActivityModel.setRows(rows())
+        tryVerify(function() { return list.count >= 5 })
+        settleActivityList(page)
+        tryVerify(function() {
+            return list.atYBeginning && Math.abs(list.contentY - list.originY) < 1
+        })
+
+        // Scrolling away from top keeps the same visible transaction in place across a same-data reset.
+        list.cacheBuffer = list.contentHeight
+        list.forceLayout()
+        verify(list.contentHeight > list.height)
+        const targetOffset = Math.min(120, Math.floor((list.contentHeight - list.height) / 2))
+        verify(targetOffset > 0)
+        list.contentY = list.originY + targetOffset
+        tryCompare(list, "atYBeginning", false)
+        settleActivityList(page)
+        const anchorBeforeReset = findVisibleTransaction(
+            list, ["receive", "single", "batch", "consolidation", "split", "mixed", "mined"])
+        verify(anchorBeforeReset !== null)
+
+        testTransactionActivityModel.setRows(rows())
+        tryVerify(function() { return list.count >= 5 })
+        wait(0)
+        settleActivityList(page)
+        tryCompare(list, "pendingScrollRestore", false)
+        compare(list.atYBeginning, false)
+        const anchorAfterReset = findChild(list, "activityItem_" + anchorBeforeReset.txid)
+        verify(anchorAfterReset !== null && anchorAfterReset.visible)
+        verify(Math.abs(anchorAfterReset.mapToItem(list, 0, 0).y - anchorBeforeReset.y) < 1)
+
+        // Switching grouping scrolls to the very top without clipping the first section header.
+        try {
+            chooseGrouping(page, "activityGroupDay")
+            settleActivityList(page)
+            tryVerify(function() {
+                return list.atYBeginning && Math.abs(list.contentY - list.originY) < 1
+            })
+            const groupedSection = findChild(list, "activitySectionTitle")
+            verify(groupedSection !== null)
+            verify(groupedSection.mapToItem(list, 0, 0).y >= 0)
+        } finally {
+            chooseGrouping(page, "activityGroupMonth")
+            settleActivityList(page)
+        }
+    }
+
+    function test_scrolled_down_row_insertion_keeps_visible_rows_stationary() {
+        const fixture = []
+        const candidateTxids = []
+        for (let i = 0; i < 16; ++i) {
+            const txid = "hist-" + i
+            candidateTxids.push(txid)
+            fixture.push(row({
+                activityId: "tx:" + txid,
+                txid: txid,
+                label: "Payment " + i,
+                timestamp: new Date(2026, 8, 14, 22, 59 - i).getTime() / 1000
+            }))
+        }
+        testTransactionActivityModel.setRows(fixture)
+        const page = createPage({ width: 1180, height: 420 })
+        const list = findChild(page, "activityListView")
+        verify(list !== null)
+        tryCompare(list, "pendingScrollRestore", false)
+        list.forceLayout()
+        verify(list.contentHeight > list.height + 500)
+
+        const targetOffset = 500
+        list.contentY = list.originY + targetOffset
+        tryCompare(list, "atYBeginning", false)
+        settleActivityList(page)
+
+        const anchor = findVisibleTransaction(list, candidateTxids)
+        verify(anchor !== null)
+
+        const countBefore = list.count
+        for (let i = 1; i <= 2; ++i) {
+            testTransactionActivityModel.prependRow(row({
+                activityId: "tx:incoming-" + i,
+                txid: "incoming-" + i,
+                label: "Incoming payment " + i,
+                amount: "+0.00100000 BTC",
+                netAmountSat: 100000,
+                activityType: TransactionActivityModel.Receive,
+                type: Transaction.RecvWithAddress,
+                status: Transaction.Unconfirmed,
+                depth: 0,
+                isPending: true,
+                timestamp: new Date(2026, 8, 15, 10, i).getTime() / 1000
+            }))
+            tryCompare(list, "count", countBefore + i)
+            wait(0)
+            settleActivityList(page)
+            compare(list.atYBeginning, false)
+            const anchorRow = findChild(list, "activityItem_" + anchor.txid)
+            verify(anchorRow !== null && anchorRow.visible)
+            verify(Math.abs(anchorRow.mapToItem(list, 0, 0).y - anchor.y) < 1)
+        }
+
+        // When scrolled to the top, inserting a new top row stays pinned at the top.
+        list.scrollToTop()
+        tryCompare(list, "atYBeginning", true)
+        settleActivityList(page)
+        testTransactionActivityModel.prependRow(row({
+            activityId: "tx:incoming-top",
+            txid: "incoming-top",
+            label: "Newest incoming payment",
+            amount: "+0.00200000 BTC",
+            netAmountSat: 200000,
+            activityType: TransactionActivityModel.Receive,
+            type: Transaction.RecvWithAddress,
+            status: Transaction.Unconfirmed,
+            depth: 0,
+            isPending: true,
+            timestamp: new Date(2026, 8, 15, 10, 3).getTime() / 1000
+        }))
+        tryCompare(list, "count", countBefore + 3)
+        wait(0)
+        settleActivityList(page)
+        tryVerify(function() {
+            return list.atYBeginning && Math.abs(list.contentY - list.originY) < 1
+        })
+        const topRow = findChild(list, "activityItem_incoming-top")
+        verify(topRow !== null && topRow.visible)
+        verify(topRow.mapToItem(list, 0, 0).y >= 0)
+    }
+
+    function test_model_updates_during_drag_and_flick_do_not_interrupt_gesture() {
+        const fixture = []
+        for (let i = 0; i < 20; ++i) {
+            fixture.push(row({
+                activityId: "tx:drag-" + i,
+                txid: "drag-" + i,
+                label: "Drag payment " + i,
+                timestamp: new Date(2026, 8, 14, 22, 59 - i).getTime() / 1000
+            }))
+        }
+        testTransactionActivityModel.setRows(fixture)
+        const page = createPage({ width: 1180, height: 420 })
+        const list = findChild(page, "activityListView")
+        verify(list !== null)
+        tryCompare(list, "pendingScrollRestore", false)
+        list.forceLayout()
+        verify(list.contentHeight > list.height + 500)
+
+        // Start a drag in the list's left margin so ActivityRow buttons do not grab the press.
+        const dragX = Math.max(4, Math.floor(page.currentItem.activitySideInset / 2))
+        const startY = Math.floor(list.height * 0.8)
+        mousePress(list, dragX, startY, Qt.LeftButton)
+        try {
+            for (let step = 1; step <= 6; ++step) {
+                mouseMove(list, dragX, startY - step * 35)
+            }
+            tryCompare(list, "dragging", true)
+            tryCompare(list, "atYBeginning", false)
+            const draggedOffset = list.contentY - list.originY
+            verify(draggedOffset > 40)
+
+            // A top insertion while dragging must not schedule a restore or interrupt the drag.
+            testTransactionActivityModel.prependRow(row({
+                activityId: "tx:drag-incoming",
+                txid: "drag-incoming",
+                label: "Incoming during drag",
+                amount: "+0.00100000 BTC",
+                netAmountSat: 100000,
+                activityType: TransactionActivityModel.Receive,
+                type: Transaction.RecvWithAddress,
+                status: Transaction.Unconfirmed,
+                depth: 0,
+                isPending: true,
+                timestamp: new Date(2026, 8, 15, 11, 0).getTime() / 1000
+            }))
+            compare(list.pendingScrollRestore, false)
+            wait(0)
+            compare(list.dragging, true)
+            compare(list.atYBeginning, false)
+            verify(list.contentY - list.originY >= draggedOffset - 1)
+
+            // A layout change during drag also skips automatic scroll restoration.
+            testTransactionActivityModel.emitLayoutChange()
+            compare(list.pendingScrollRestore, false)
+            compare(list.dragging, true)
+        } finally {
+            mouseRelease(list, dragX, startY - 210, Qt.LeftButton)
+        }
+        tryCompare(list, "moving", false)
+
+        // A top insertion right as a flick starts from the top must not write contentY or cancel the flick.
+        list.scrollToTop()
+        tryCompare(list, "atYBeginning", true)
+        list.flick(0, -1500)
+        tryCompare(list, "flicking", true)
+        testTransactionActivityModel.prependRow(row({
+            activityId: "tx:flick-incoming",
+            txid: "flick-incoming",
+            label: "Incoming during flick",
+            amount: "+0.00100000 BTC",
+            netAmountSat: 100000,
+            activityType: TransactionActivityModel.Receive,
+            type: Transaction.RecvWithAddress,
+            status: Transaction.Unconfirmed,
+            depth: 0,
+            isPending: true,
+            timestamp: new Date(2026, 8, 15, 11, 1).getTime() / 1000
+        }))
+        compare(list.pendingScrollRestore, false)
+        compare(list.flicking, true)
+        tryCompare(list, "moving", false)
+        verify(!list.atYBeginning)
+
+        // Starting a flick before a queued reset restore fires cancels the pending restore.
+        list.scrollToTop()
+        tryCompare(list, "atYBeginning", true)
+        testTransactionActivityModel.setRows(fixture)
+        compare(list.pendingScrollRestore, true)
+        list.flick(0, -1500)
+        tryCompare(list, "flicking", true)
+        compare(list.pendingScrollRestore, false)
+        wait(0)
+        verify(list.flicking || !list.atYBeginning)
+        tryCompare(list, "moving", false)
+        verify(!list.atYBeginning)
+    }
 }

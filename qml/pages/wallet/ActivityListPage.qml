@@ -43,6 +43,7 @@ Page {
         clearFilters()
         activityFilterProxy.searchText = ""
         searchField.text = ""
+        listView.scrollToTop()
     }
 
     function clearFilters() {
@@ -399,19 +400,121 @@ Page {
                 }
                 property bool savedAtTop: true
                 property real savedScrollOffset: 0
-                Connections {
-                    target: activityFilterProxy
-                    function onLayoutAboutToBeChanged() {
-                        listView.savedAtTop = listView.atYBeginning
-                        listView.savedScrollOffset = Math.max(0, listView.contentY - listView.originY)
+                property real lastOriginY: 0
+                property bool restoringScroll: false
+                property bool pendingScrollRestore: false
+                // Model resets and layout changes leave ListView contentHeight/originY
+                // stale until delegates polish, so deferred restoration runs on the
+                // next event-loop tick after layout settles.
+                Timer {
+                    id: scrollRestoreTimer
+                    interval: 0
+                    onTriggered: {
+                        if (listView.pendingScrollRestore) {
+                            listView.restoreScrollPosition(true)
+                        }
                     }
-                    function onLayoutChanged() {
+                }
+                function userScrolling() {
+                    return listView.dragging || listView.flicking || listView.moving
+                }
+                function saveScrollPosition() {
+                    listView.savedAtTop = listView.atYBeginning
+                    listView.savedScrollOffset = Math.max(0, listView.contentY - listView.originY)
+                }
+                function beginModelUpdate() {
+                    if (listView.userScrolling()) {
+                        scrollRestoreTimer.stop()
+                        listView.pendingScrollRestore = false
+                        return
+                    }
+                    if (!listView.pendingScrollRestore) {
+                        listView.saveScrollPosition()
+                    }
+                    listView.pendingScrollRestore = true
+                }
+                function restoreScrollPosition(clearPending) {
+                    if (listView.userScrolling()) {
+                        scrollRestoreTimer.stop()
+                        listView.pendingScrollRestore = false
+                        listView.saveScrollPosition()
+                        return
+                    }
+                    listView.restoringScroll = true
+                    try {
+                        if (!listView.savedAtTop && listView.count > 0 && listView.contentHeight <= 0
+                            && listView.width > 0 && listView.height > 0) {
+                            listView.forceLayout()
+                        }
                         const maxY = Math.max(listView.originY, listView.originY + listView.contentHeight - listView.height)
                         listView.contentY = listView.savedAtTop
                             ? listView.originY
                             : Math.max(listView.originY, Math.min(listView.originY + listView.savedScrollOffset, maxY))
+                    } finally {
+                        listView.restoringScroll = false
+                        if (clearPending) listView.pendingScrollRestore = false
                     }
                 }
+                function scrollToTop() {
+                    scrollRestoreTimer.stop()
+                    listView.pendingScrollRestore = false
+                    listView.savedAtTop = true
+                    listView.savedScrollOffset = 0
+                    listView.restoringScroll = true
+                    try {
+                        listView.positionViewAtBeginning()
+                        listView.contentY = listView.originY
+                        listView.lastOriginY = listView.originY
+                    } finally {
+                        listView.restoringScroll = false
+                    }
+                }
+                Connections {
+                    target: activityFilterProxy
+                    function onLayoutAboutToBeChanged() { listView.beginModelUpdate() }
+                    function onLayoutChanged() {
+                        if (listView.pendingScrollRestore) scrollRestoreTimer.restart()
+                    }
+                    // Ordinary insertions while scrolled down are handled by ListView;
+                    // only pin back to originY when the user was already at the top.
+                    function onRowsAboutToBeInserted() {
+                        if (listView.atYBeginning) listView.beginModelUpdate()
+                    }
+                    function onRowsInserted() {
+                        if (listView.pendingScrollRestore) scrollRestoreTimer.restart()
+                    }
+                    function onModelAboutToBeReset() { listView.beginModelUpdate() }
+                    function onModelReset() {
+                        if (listView.pendingScrollRestore) scrollRestoreTimer.restart()
+                    }
+                }
+                Component.onCompleted: {
+                    lastOriginY = originY
+                    if (savedAtTop) restoreScrollPosition(false)
+                }
+                // Initial population with section headers shifts originY negatively after
+                // completion without emitting modelReset/rowsInserted. Track lastOriginY so
+                // top pinning follows that shift only when contentY was still at the prior
+                // origin (or a model-update restore is pending), not when a scrollbar or
+                // contentY jump moves away from top before contentYChanged clears savedAtTop.
+                onOriginYChanged: {
+                    const wasAtPreviousOrigin = Math.abs(contentY - lastOriginY) < 1
+                    lastOriginY = originY
+                    if (savedAtTop && (wasAtPreviousOrigin || pendingScrollRestore) && !restoringScroll) {
+                        restoreScrollPosition(false)
+                    }
+                }
+                onContentYChanged: {
+                    if (!restoringScroll && !pendingScrollRestore) {
+                        saveScrollPosition()
+                    }
+                }
+                onMovementStarted: {
+                    scrollRestoreTimer.stop()
+                    pendingScrollRestore = false
+                    saveScrollPosition()
+                }
+                onMovementEnded: saveScrollPosition()
                 anchors.fill: parent
                 clip: true
                 model: activityFilterProxy
@@ -644,7 +747,7 @@ Page {
                 activitySettings.setValue("activityGrouping", value)
                 activitySettings.sync()
                 moreMenu.close()
-                listView.positionViewAtBeginning()
+                listView.scrollToTop()
             }
         }
         ContextMenuDivider {}
