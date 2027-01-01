@@ -23,6 +23,7 @@ private Q_SLOTS:
     void displayWithUnit_formatsAmountAndUnit();
     void localizedDisplayWithUnit_usesLocaleAndKeepsCanonicalDisplay();
     void decimalCommaParsesExactSatoshis();
+    void fromDisplay_satOverflowClampsInsteadOfZero();
     void flipUnit_changesLabelAndDisplaySignal();
 };
 
@@ -144,6 +145,14 @@ void BitcoinAmountTests::decimalCommaParsesExactSatoshis()
 
     amount.setUnit(BitcoinAmount::Unit::SAT);
     QCOMPARE(amount.parseDisplayToSatoshi(QStringLiteral("0,02")), qint64{-1});
+}
+
+void BitcoinAmountTests::fromDisplay_satOverflowClampsInsteadOfZero()
+{
+    BitcoinAmount amount;
+    amount.setUnit(BitcoinAmount::Unit::SAT);
+    amount.fromDisplay(QStringLiteral("99999999999999999999999"));
+    QCOMPARE(amount.satoshi(), std::numeric_limits<qint64>::max());
 }
 
 void BitcoinAmountTests::flipUnit_changesLabelAndDisplaySignal()

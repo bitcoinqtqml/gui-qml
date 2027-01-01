@@ -56,6 +56,7 @@ private Q_SLOTS:
 
     // Percent-decoding behaviour (QUrl::FullyDecoded — more correct than Bitcoin Core Qt)
     void parse_decodes_percent_encoded_label();
+    void parse_rejects_oversized_uri();
 };
 
 void BitcoinUriTests::initTestCase()
@@ -264,6 +265,19 @@ void BitcoinUriTests::parse_decodes_percent_encoded_label()
     QVERIFY(result.success);
     QCOMPARE(result.label,   QStringLiteral("?&test"));
     QCOMPARE(result.message, QStringLiteral("hello world"));
+}
+
+void BitcoinUriTests::parse_rejects_oversized_uri()
+{
+    const QString prefix = QStringLiteral("bitcoin:%1?message=").arg(TEST_ADDRESS);
+    const QString oversized = prefix + QString(BitcoinUri::MAX_URI_LENGTH - prefix.size() + 1, QLatin1Char('a'));
+    const BitcoinUriParseResult result = BitcoinUri::Parse(oversized);
+    QVERIFY(!result.success);
+    QVERIFY(result.error.contains(QStringLiteral("too long")));
+
+    const QString at_limit = prefix + QString(BitcoinUri::MAX_URI_LENGTH - prefix.size(), QLatin1Char('a'));
+    const BitcoinUriParseResult ok_result = BitcoinUri::Parse(at_limit);
+    QVERIFY(ok_result.success);
 }
 
 void BitcoinUriTests::file_import_only_delivers_latest_request()

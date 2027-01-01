@@ -243,7 +243,13 @@ void BitcoinAmount::fromDisplay(const QString& text)
     if (m_unit == Unit::SAT) {
         QString digitsOnly = text;
         digitsOnly.remove(QRegularExpression("[^0-9]"));
-        newSat = digitsOnly.trimmed().isEmpty() ? 0 : digitsOnly.toLongLong();
+        if (digitsOnly.isEmpty()) {
+            newSat = 0;
+        } else {
+            bool ok{false};
+            const qint64 parsed_sats = digitsOnly.toLongLong(&ok);
+            newSat = ok ? parsed_sats : std::numeric_limits<qint64>::max();
+        }
     } else {
         QString sanitized = sanitize(text);
         newSat = displayToSats(sanitized);

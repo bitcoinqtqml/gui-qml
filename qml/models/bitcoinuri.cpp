@@ -27,6 +27,9 @@ struct Tr {
 
 BitcoinUriParseResult BitcoinUri::Parse(const QString& uri_text)
 {
+    if (uri_text.size() > MAX_URI_LENGTH) {
+        return BuildError(Tr::tr("Payment request URI is too long."));
+    }
     const QString raw = uri_text.trimmed();
     if (raw.isEmpty()) {
         return BuildError(Tr::tr("Enter a Bitcoin payment URI."));

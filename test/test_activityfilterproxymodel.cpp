@@ -811,9 +811,13 @@ void ActivityFilterProxyModelTests::exportsCsvNeutralizesFormulaInjection()
     negative.net_amount_sat = -123'456'789;
     ActivityRow linefeed = MakeRow("\n=1+2", Transaction::RecvWithAddress, timestamp - 2,
                                    "txid-linefeed", "bc1qlinefeed");
+    ActivityRow spaced_formula = MakeRow("  =SUM(1,2)", Transaction::RecvWithAddress, timestamp - 3,
+                                         "txid-spaced-formula", " +1");
+    ActivityRow tab_formula = MakeRow("\t=cmd", Transaction::RecvWithAddress, timestamp - 4,
+                                      "txid-tab-formula", "  hello");
 
     TestActivityModel source;
-    source.setRows({hostile, negative, linefeed});
+    source.setRows({hostile, negative, linefeed, spaced_formula, tab_formula});
 
     ManualExecutor executor;
     ActivityFilterProxyModel proxy{executor};
@@ -838,8 +842,15 @@ void ActivityFilterProxyModelTests::exportsCsvNeutralizesFormulaInjection()
     QVERIFY(csv.contains("\"'@bc1qhostile\""));
     QVERIFY(csv.contains("\"'-2+3+cmd\""));
     QVERIFY(csv.contains("\"'\n=1+2\""));
+    QVERIFY(csv.contains("\"'  =SUM(1,2)\""));
+    QVERIFY(csv.contains("\"' +1\""));
+    QVERIFY(csv.contains("\"'\t=cmd\""));
+    QVERIFY(csv.contains("\"  hello\""));
     QVERIFY(!csv.contains("\"=HYPERLINK"));
     QVERIFY(!csv.contains("\"\n=1+2"));
+    QVERIFY(!csv.contains("\"  =SUM(1,2)"));
+    QVERIFY(!csv.contains("\" +1\""));
+    QVERIFY(!csv.contains("\"'  hello\""));
 
     // ...while the numeric amount column keeps its minus sign untouched.
     QVERIFY(csv.contains("\"-1.23456789\""));
