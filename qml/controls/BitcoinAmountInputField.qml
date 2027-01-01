@@ -32,10 +32,6 @@ ColumnLayout {
     signal pasteRequested()
     signal displayUnitChangeRequested(int unit)
 
-    function syncFromAmount(force) {
-        amountInput.syncFromAmount(force)
-    }
-
     function paymentUri(text) {
         const trimmedText = String(text).trim()
         return root.interceptPaste && trimmedText.toLowerCase().startsWith("bitcoin:")
@@ -114,16 +110,14 @@ ColumnLayout {
         TextField {
             id: amountInput
             property bool syncingFromAmount: false
+            property bool committingText: false
             property string lastAcceptedText: ""
 
             function amountDisplay() {
                 return root.amount ? root.amount.display : ""
             }
 
-            // Keep user draft text while focused, then pull from BitcoinAmount
-            // after format() so the field shows the clean canonical display.
-            function syncFromAmount(force) {
-                if (!force && activeFocus) return
+            function syncFromAmount() {
                 const display = amountDisplay()
                 if (text === display) {
                     lastAcceptedText = display
@@ -145,7 +139,11 @@ ColumnLayout {
             function commitAmountText() {
                 const value = Utils.normalizeDecimalInput(text, root.decimalPoint)
                 if (root.amount && root.amount.display !== value) {
+                    // Keep the text as typed. Any other change to the amount
+                    // replaces it, or leaving the field would undo that change.
+                    committingText = true
                     root.amount.display = value
+                    committingText = false
                 }
             }
 
@@ -153,7 +151,7 @@ ColumnLayout {
                 commitAmountText()
                 if (root.amount) {
                     root.amount.format()
-                    root.syncFromAmount(true)
+                    syncFromAmount()
                 }
                 root.editingFinished(text)
             }
@@ -168,10 +166,8 @@ ColumnLayout {
                     restoreLastAcceptedText()
                     return true
                 }
-                const previousDisplay = amountDisplay()
                 restoreLastAcceptedText()
                 root.pasteRequested()
-                if (amountDisplay() !== previousDisplay) root.syncFromAmount(true)
                 return true
             }
 
@@ -199,7 +195,7 @@ ColumnLayout {
             }
 
             text: ""
-            Component.onCompleted: root.syncFromAmount(true)
+            Component.onCompleted: syncFromAmount()
 
             onTextChanged: {
                 if (handlePaymentUriInput()) return
@@ -251,17 +247,17 @@ ColumnLayout {
             Connections {
                 target: root
                 function onAmountChanged() {
-                    root.syncFromAmount(true)
+                    amountInput.syncFromAmount()
                 }
             }
 
             Connections {
                 target: root.amount ? root.amount : null
                 function onDisplayChanged() {
-                    amountInput.syncFromAmount(false)
+                    if (!amountInput.committingText) amountInput.syncFromAmount()
                 }
                 function onUnitChanged() {
-                    root.syncFromAmount(true)
+                    amountInput.syncFromAmount()
                 }
             }
         }
