@@ -18,6 +18,7 @@ Page {
     property bool ready: false
     property real bottomFeedbackInset: 0
     readonly property bool hideAmounts: ApplicationModels.optionsModel ? ApplicationModels.optionsModel.amountsHidden : true
+    readonly property int displayUnit: ApplicationModels.optionsModel ? ApplicationModels.optionsModel.displayUnit : 0
     readonly property bool activitySourceEmpty: !wallet || wallet.transactionActivityModel.count === 0
     readonly property bool typeFilterActive: activityFilterProxy.typeFilters.length > 0
     readonly property bool dateFilterActive: activityFilterProxy.dateFilter !== ActivityFilterProxyModel.DateAll
@@ -549,6 +550,7 @@ Page {
                         BitcoinAmountDisplayLabel {
                             objectName: sectionHeader.isPending ? "activityPendingBalance" : ""
                             amountHidden: root.hideAmounts
+                            displayUnit: root.displayUnit
                             visible: sectionHeader.isPending && activityFilterProxy.pendingBalanceSat !== 0
                             text: visible ? activityFilterProxy.pendingBalance : ""
                             textStyle: Theme.text.amountDescription
@@ -572,6 +574,7 @@ Page {
                         pooled: activityDelegate.pooled
                         isCompact: activitySettings.activityDisplayDensity === "compact"
                         amountHidden: root.hideAmounts
+                        displayUnit: root.displayUnit
                         x: root.activitySideInset
                         width: root.activityContentWidth
                         activityId: activityDelegate.model.activityId
@@ -1029,6 +1032,7 @@ Page {
             BitcoinAmountDisplayLabel {
                 id: activityAmountRangeLabel
                 amountHidden: root.hideAmounts
+                animateUnitChanges: false
                 objectName: "activityAmountRangeLabel"
                 Layout.fillWidth: true
                 text: qsTr("%1 to %2").arg(lowerAmountFormatter.display).arg(upperAmountFormatter.displayWithUnit)

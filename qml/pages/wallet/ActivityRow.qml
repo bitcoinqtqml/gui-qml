@@ -35,6 +35,7 @@ Item {
     property bool isCompact: false
     property bool pooled: false
     property bool amountHidden: true
+    property int displayUnit: 0
     readonly property bool compact: width < 560
     readonly property int previewActionCount: actions ? actions.length : 0
     readonly property int totalActionCount: Math.max(actionCount, previewActionCount)
@@ -422,6 +423,7 @@ Item {
 
     component AmountText: BitcoinAmountDisplayLabel {
         amountHidden: root.amountHidden
+        displayUnit: root.displayUnit
         textStyle: Theme.text.amountDescription
         horizontalAlignment: Text.AlignRight
         wrap: false

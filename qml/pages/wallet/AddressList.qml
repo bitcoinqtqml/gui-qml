@@ -22,6 +22,7 @@ SettingsPage {
     property AddressListModel addressModel: wallet ? wallet.addressListModel : null
     property string errorText: ""
     readonly property bool hideAmounts: ApplicationModels.optionsModel ? ApplicationModels.optionsModel.amountsHidden : true
+    readonly property int displayUnit: ApplicationModels.optionsModel ? ApplicationModels.optionsModel.displayUnit : 0
 
     signal paymentRequestRequested(string requestId)
     signal receiveRequested
@@ -245,6 +246,7 @@ SettingsPage {
                 width: ListView.view.width
                 showDivider: index < addressList.count - 1
                 amountHidden: root.hideAmounts
+                displayUnit: root.displayUnit
                 onNoteDraftEdited: (address, label) => root.addressModel.setPendingNote(address, label)
                 onNoteDraftDiscarded: (address) => root.addressModel.clearPendingNote(address)
                 onEditLabelRequested: (address, label) => root.updateAddressLabel(address, label)

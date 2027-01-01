@@ -8,6 +8,7 @@ import QtTest 1.2
 import org.bitcoincore.qt 1.0
 import "../../qml/components"
 import "../../qml/controls"
+import "../../qml/pages/wallet"
 
 TestCase {
     id: testCase
@@ -23,6 +24,16 @@ TestCase {
             wallet: testWalletModel
             width: 820
             height: 620
+        }
+    }
+
+    Component {
+        id: walletCoinsPageComponent
+
+        WalletCoins {
+            wallet: testWalletModel
+            width: 900
+            height: 700
         }
     }
 
@@ -455,5 +466,12 @@ TestCase {
             optionsModel.settingsReady = originalReady
             optionsModel.hideAmounts = originalHide
         }
+    }
+
+    function test_wallet_coins_page_opens_without_error() {
+        const page = createTemporaryObject(walletCoinsPageComponent, testCase.Window.window.contentItem)
+        verify(page !== null)
+        const row = waitForRow(page, 0)
+        verify(row !== null)
     }
 }
