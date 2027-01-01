@@ -526,6 +526,11 @@ void WalletDescriptorsModelTests::descriptorExportsChangeWhenAPreviousKeyReceive
     QCOMPARE(changed.count(), 1);
     QVERIFY(model.canShow());
     QCOMPARE(model.inactiveExports()->count(), 1);
+
+    // Once every inactive descriptor is used, subsequent transactions do not rescan.
+    QCOMPARE(executor.pending(), size_t{0});
+    raw_wallet.NotifyTransactionChanged(Txid::FromUint256(uint256::ONE), CT_UPDATED);
+    QCOMPARE(executor.pending(), size_t{0});
 }
 
 void WalletDescriptorsModelTests::descriptorImportJsonListsEveryPublicDescriptor()

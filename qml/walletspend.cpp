@@ -35,13 +35,8 @@ QString GetAddressLabelOnStrand(interfaces::Wallet& wallet, const QString& addre
     const CTxDestination destination = DecodeDestination(address.toStdString());
     if (!IsValidDestination(destination)) return {};
     std::string label;
-    if (wallet.getAddress(destination, &label, nullptr) && !label.empty()) {
+    if (wallet.getAddress(destination, &label, nullptr)) {
         return QString::fromStdString(label);
-    }
-    for (const interfaces::WalletAddress& wallet_address : wallet.getAddresses()) {
-        if (wallet_address.dest == destination) {
-            return QString::fromStdString(wallet_address.name);
-        }
     }
     return {};
 }
