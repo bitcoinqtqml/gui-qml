@@ -20,10 +20,6 @@ SettingsPage {
     contentSpacing: 20
 
     property bool ownsDebugLogActivity: false
-    property bool followNewMessages: true
-    property bool followAppend: false
-    property int prependAnchorIndex: -1
-    property real prependAnchorOffset: 0
 
     function emptyMessage() {
         if (ApplicationModels.debugLogModel.filter.length > 0) return qsTr("No log messages match this search")
@@ -45,6 +41,7 @@ SettingsPage {
     }
 
     function scrollToTop() {
+        scrollTimer.cancel()
         logList.forceLayout()
         logList.positionViewAtBeginning()
         logList.contentY = logList.originY
@@ -52,32 +49,10 @@ SettingsPage {
     }
 
     function scrollToBottom() {
-        if (!root || !logList) return
+        scrollTimer.cancel()
         logList.forceLayout()
         logList.positionViewAtEnd()
         logList.returnToBounds()
-    }
-
-    function restorePrependAnchor() {
-        if (!root || !logList || root.prependAnchorIndex < 0) return
-        logList.forceLayout()
-        logList.positionViewAtIndex(root.prependAnchorIndex, ListView.Beginning)
-        logList.forceLayout()
-        const anchorItem = logList.itemAtIndex(root.prependAnchorIndex)
-        if (anchorItem) {
-            logList.contentY = anchorItem.y - root.prependAnchorOffset
-            logList.returnToBounds()
-        }
-        root.prependAnchorIndex = -1
-    }
-
-    function firstVisibleIndex() {
-        const firstY = logList.contentY
-        for (let offset = 0; offset <= 48; ++offset) {
-            const candidate = logList.indexAt(1, firstY + offset)
-            if (candidate >= 0) return candidate
-        }
-        return -1
     }
 
     PageHeading {
@@ -161,6 +136,7 @@ SettingsPage {
                     ]
                     onActivated: function(value) {
                         ApplicationModels.debugLogModel.warningsAndErrorsOnly = value === "warnings-and-errors"
+                        if (!logList.interacting) scrollTimer.followEnd()
                         messageFilterMenu.close()
                     }
                 }
@@ -248,6 +224,7 @@ SettingsPage {
         ListView {
             id: logList
             objectName: "debugLogListView"
+            readonly property bool interacting: moving || scrollBar.pressed
             Layout.fillWidth: true
             Layout.preferredHeight: Math.max(300, root.height - 298)
             clip: true
@@ -275,11 +252,13 @@ SettingsPage {
             headerPositioning: ListView.InlineHeader
 
             ScrollBar.vertical: ScrollBar {
+                id: scrollBar
+                onPressedChanged: if (pressed) scrollTimer.cancel()
                 policy: ScrollBar.AsNeeded
                 minimumSize: 0.05
             }
 
-            onAtYEndChanged: root.followNewMessages = atYEnd
+            onMovementStarted: scrollTimer.cancel()
 
             delegate: DebugLogItemRow {
                 required property var model
@@ -353,23 +332,50 @@ SettingsPage {
         id: searchDebounce
         interval: 150
         repeat: false
-        onTriggered: ApplicationModels.debugLogModel.filter = searchBar.text
+        onTriggered: {
+            if (ApplicationModels.debugLogModel.filter === searchBar.text) return
+            ApplicationModels.debugLogModel.filter = searchBar.text
+            if (!logList.interacting) scrollTimer.followEnd()
+        }
     }
 
-    // Wait for ListView delegate geometry to settle after inserts/resets and
-    // coalesce burst updates; child Timers die with the view on Qt 6.2.
+    // Insertions can still have stale delegate geometry in rowsInserted.
+    // Coalesce burst appends and let movement cancel any queued positioning.
     Timer {
-        id: scrollToBottomTimer
+        id: scrollTimer
         interval: 0
-        repeat: false
-        onTriggered: root.scrollToBottom()
-    }
+        property int anchorIndex: -1
+        property real anchorY: 0
 
-    Timer {
-        id: restorePrependAnchorTimer
-        interval: 0
-        repeat: false
-        onTriggered: root.restorePrependAnchor()
+        function followEnd() {
+            anchorIndex = -1
+            restart()
+        }
+
+        function cancel() {
+            stop()
+            anchorIndex = -1
+        }
+
+        onTriggered: {
+            const targetIndex = anchorIndex
+            anchorIndex = -1
+            if (logList.interacting || !logList.count) return
+            if (targetIndex < 0) {
+                root.scrollToBottom()
+            } else {
+                logList.forceLayout()
+                logList.positionViewAtIndex(targetIndex, ListView.Beginning)
+                logList.forceLayout()
+                const row = logList.itemAtIndex(targetIndex)
+                if (row) {
+                    const minY = logList.originY
+                    const maxY = Math.max(minY, logList.originY + logList.contentHeight - logList.height)
+                    logList.contentY = Math.max(minY, Math.min(row.y - anchorY, maxY))
+                    logList.returnToBounds()
+                }
+            }
+        }
     }
 
     Connections {
@@ -377,31 +383,28 @@ SettingsPage {
         target: ApplicationModels.debugLogModel
 
         function onRowsAboutToBeInserted(parent, first, last) {
-            root.followAppend = first === logList.count && logList.atYEnd
-            if (first === 0 && logList.count > 0) {
-                logList.forceLayout()
-                const anchorIndex = root.firstVisibleIndex()
-                const anchorItem = anchorIndex >= 0 ? logList.itemAtIndex(anchorIndex) : null
-                if (anchorItem) {
-                    root.prependAnchorIndex = anchorIndex + last - first + 1
-                    root.prependAnchorOffset = anchorItem.y - logList.contentY
+            if (logList.interacting) return
+            if (first === logList.count && (first === 0 || logList.atYEnd)) {
+                scrollTimer.followEnd()
+            } else if (first === 0) {
+                // ListView preserves history except when row zero is visible
+                // at the inline header. Keep that row in place across pagination.
+                const row = logList.itemAtIndex(0)
+                if (row && row.y + row.height > logList.contentY) {
+                    scrollTimer.anchorIndex = last + 1
+                    scrollTimer.anchorY = row.y - logList.contentY
+                    scrollTimer.restart()
                 }
             }
         }
 
-        function onRowsInserted(parent, first, last) {
-            if (root.prependAnchorIndex >= 0 && first === 0) {
-                if (restorePrependAnchorTimer) restorePrependAnchorTimer.restart()
-            } else if (root.followAppend) {
-                root.followAppend = false
-                if (scrollToBottomTimer) scrollToBottomTimer.restart()
-            }
+        function onRowsAboutToBeRemoved(parent, first, last) {
+            if (scrollTimer.anchorIndex >= 0) scrollTimer.cancel()
         }
 
-        function onModelReset() {
-            if (restorePrependAnchorTimer) restorePrependAnchorTimer.stop()
-            root.prependAnchorIndex = -1
-            if (logList && logList.count > 0 && scrollToBottomTimer) scrollToBottomTimer.restart()
+        function onModelAboutToBeReset() {
+            scrollTimer.cancel()
+            if (!logList.interacting && (logList.count === 0 || logList.atYEnd)) scrollTimer.followEnd()
         }
     }
 
@@ -409,7 +412,7 @@ SettingsPage {
         root.pageHeader.objectName = "debugLogSettingsHeader"
         root.contentLayout.objectName = "debugLogContentLayout"
         root.updateDebugLogActivity()
-        if (logList && logList.count > 0 && scrollToBottomTimer) scrollToBottomTimer.restart()
+        if (logList.count > 0) scrollTimer.followEnd()
     }
     onVisibleChanged: root.updateDebugLogActivity()
     Component.onDestruction: {
