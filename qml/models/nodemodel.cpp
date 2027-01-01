@@ -828,6 +828,9 @@ bool NodeModel::dispatchRuntimeDialog(
     request->blocking = !guithread::IsOnGuiThread() && (question || (style & CClientUIInterface::MODAL) != 0);
 
     if (guithread::IsOnGuiThread()) {
+        // interfaces::Node::handleQuestion requires a synchronous bool return
+        // from Core's callback. Wait on a nested loop until answerRuntimeDialog()
+        // resolves a GUI-thread question; remove if Core adds an async callback.
         QEventLoop loop;
         if (question) {
             request->on_gui_resolved = [&loop] { loop.quit(); };
