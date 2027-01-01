@@ -259,6 +259,56 @@ private Q_SLOTS:
         QCOMPARE(f.coins->balance(), 25 * COIN + 1000);
     }
 
+    void sameHeightReorgAcrossSeparateBatchesStillMaturesReplacement_data()
+    {
+        QTest::addColumn<bool>("replacement_first");
+        QTest::newRow("replacement_first") << true;
+        QTest::newRow("removal_first") << false;
+    }
+
+    void sameHeightReorgAcrossSeparateBatchesStillMaturesReplacement()
+    {
+        QFETCH(bool, replacement_first);
+        Fixture f;
+        f.wallet->add(1, 1000, 90);
+        const auto replaced = f.wallet->add(2, 50 * COIN, 5, /*coinbase=*/true);
+        f.open();
+        QCOMPARE(f.coins->balance(), CAmount{1000});
+
+        COutPoint replacement;
+        if (replacement_first) {
+            replacement = f.wallet->add(3, 25 * COIN, 5, /*coinbase=*/true);
+            f.announce(replacement);
+            f.wallet->entries.erase(replaced.hash);
+            f.announce(replaced);
+        } else {
+            f.wallet->entries.erase(replaced.hash);
+            f.announce(replaced);
+            replacement = f.wallet->add(3, 25 * COIN, 5, /*coinbase=*/true);
+            f.announce(replacement);
+        }
+        f.forget();
+
+        f.block(4);
+        QCOMPARE(f.wallet->coin_reads, 0);
+        f.block(1);
+        QCOMPARE(f.wallet->coin_reads, 1);
+        QVERIFY(!f.coins->find(replaced));
+        QVERIFY(f.coins->find(replacement));
+        QCOMPARE(f.coins->balance(), 25 * COIN + 1000);
+        QCOMPARE(f.coins->balance(), f.wallet->getBalance());
+
+        // Compare incremental state against a fresh read at the same tip.
+        WalletHistory fresh_history{f.session};
+        WalletCoins fresh_coins{f.session, fresh_history};
+        fresh_history.start();
+        fresh_coins.start();
+        f.settle();
+        QCOMPARE(f.coins->balance(), fresh_coins.balance());
+        QCOMPARE(f.coins->available(), fresh_coins.available());
+        QCOMPARE(f.coins->coins().size(), fresh_coins.coins().size());
+    }
+
     void rewardThatMaturedBeforeTheHistoryWasReadIsFound()
     {
         Fixture f;

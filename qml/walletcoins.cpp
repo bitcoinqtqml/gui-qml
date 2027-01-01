@@ -117,10 +117,16 @@ void WalletCoins::historyChanged(const WalletHistory::Change& change)
             if (is_reward(record)) m_maturity_heights.insert(record->height + COINBASE_MATURITY);
         }
     }
-    // A block has one reward, so no other one needs the height that goes. The
-    // block that replaces it can have the same height.
+    // A same-height reorg can deliver a replacement reward and the removal of
+    // the replaced reward in separate batches, so track one maturity entry per
+    // confirmed reward.
     for (const auto& update : change.updates) {
-        if (is_reward(update.before)) m_maturity_heights.erase(update.before->height + COINBASE_MATURITY);
+        if (is_reward(update.before)) {
+            if (const auto it = m_maturity_heights.find(update.before->height + COINBASE_MATURITY);
+                it != m_maturity_heights.end()) {
+                m_maturity_heights.erase(it);
+            }
+        }
     }
     for (const auto& update : change.updates) {
         if (is_reward(update.after)) m_maturity_heights.insert(update.after->height + COINBASE_MATURITY);
