@@ -1144,6 +1144,11 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void requestSaveLeavesUneditedAddressBookLabelAlone();
     void amountOnlyRequestEditPreservesAddressBookLabel();
     void editedAddressBookLabelSyncsRequestNote();
+    void requestEditSurvivesNoteSave_data();
+    void requestEditSurvivesNoteSave();
+    void secondRequestEditKeepsTheFirst();
+    void deletedRequestStaysDeletedAfterNoteSave();
+    void deletedRequestStaysDeletedAfterPayment();
     void requestSaveLeavesSiblingRequestNotesAlone();
     void labelSyncSkipsInMemoryUpdateWhenPersistFails();
     void editedAddressBookLabelUpdatesHeldRequestObjects();
@@ -3498,7 +3503,7 @@ void WalletQmlModelTests::paymentArrivalLocksRequestAndPreservesNote()
     QCOMPARE(model->detailPaymentRequest()->noteSelf(), QStringLiteral("Private receipt"));
     QCOMPARE(model->detailPaymentRequest()->address(), address);
     wallet->get_address_result = true;
-    QVERIFY(model->setAddressLabel(address, "Updated private receipt"));
+    QVERIFY(model->addressListModel()->setAddressLabel(address, "Updated private receipt"));
     QTRY_COMPARE(model->detailPaymentRequest()->noteSelf(), QStringLiteral("Updated private receipt"));
     QCOMPARE(model->detailPaymentRequest()->label(), QStringLiteral("Original"));
     QCOMPARE(model->detailPaymentRequest()->message(), QStringLiteral("Public message"));
@@ -4306,6 +4311,106 @@ void WalletQmlModelTests::amountOnlyRequestEditPreservesAddressBookLabel()
     QCOMPARE(wallet->last_set_address_book_label, std::string{"Renamed request"});
 }
 
+void WalletQmlModelTests::requestEditSurvivesNoteSave_data()
+{
+    QTest::addColumn<QString>("edited_note");
+    QTest::addColumn<QString>("saved_note");
+    QTest::newRow("note left alone") << QStringLiteral("Old note") << QStringLiteral("Address note");
+    QTest::newRow("note edited too") << QStringLiteral("Request note") << QStringLiteral("Request note");
+}
+
+// The request is edited while the note of its address is still being saved.
+void WalletQmlModelTests::requestEditSurvivesNoteSave()
+{
+    QFETCH(QString, edited_note);
+    QFETCH(QString, saved_note);
+    auto [wallet, model] = MakePasswordWalletModel();
+    QVERIFY(model);
+    wallet->get_address_result = true;
+    model->currentPaymentRequest()->amount()->setSatoshi(10000);
+    model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Old note"));
+    QVERIFY(CommitPaymentRequestAndWait(*model));
+    const QString id = model->currentPaymentRequest()->id();
+
+    QVERIFY(model->addressListModel()->setAddressLabel(model->currentPaymentRequest()->address(), QStringLiteral("Address note")));
+    QVERIFY(UpdatePaymentRequestAndWait(*model, id, 20000, QStringLiteral("Changed"), {}, edited_note));
+    QVERIFY(DrainWalletStrand(*model));
+
+    const auto stored = ReceiveRequestHistoryModel::DeserializeEntries(wallet->getAddressReceiveRequests());
+    QCOMPARE(stored.size(), size_t{1});
+    const auto listed = model->receiveRequests()->entryById(id);
+    QVERIFY(listed);
+    for (const auto& entry : {stored.front(), *listed}) {
+        QCOMPARE(entry.recipient.amount, CAmount{20000});
+        QCOMPARE(QString::fromStdString(entry.recipient.label), QStringLiteral("Changed"));
+        QCOMPARE(QString::fromStdString(entry.recipient.noteSelf), saved_note);
+    }
+}
+
+// The second edit starts from what was shown before the first one was saved.
+void WalletQmlModelTests::secondRequestEditKeepsTheFirst()
+{
+    auto [wallet, model] = MakePasswordWalletModel();
+    QVERIFY(model);
+    wallet->get_address_result = true;
+    model->currentPaymentRequest()->amount()->setSatoshi(10000);
+    QVERIFY(CommitPaymentRequestAndWait(*model));
+    const QString id = model->currentPaymentRequest()->id();
+
+    QVERIFY(model->updatePaymentRequest(id, 20000, {}, {}, {}));
+    QVERIFY(model->updatePaymentRequest(id, 10000, {}, QStringLiteral("Message"), {}));
+    QVERIFY(DrainWalletStrand(*model));
+
+    const auto stored = ReceiveRequestHistoryModel::DeserializeEntries(wallet->getAddressReceiveRequests());
+    QCOMPARE(stored.size(), size_t{1});
+    const auto listed = model->receiveRequests()->entryById(id);
+    QVERIFY(listed);
+    for (const auto& entry : {stored.front(), *listed}) {
+        QCOMPARE(entry.recipient.amount, CAmount{20000});
+        QCOMPARE(QString::fromStdString(entry.recipient.message), QStringLiteral("Message"));
+    }
+}
+
+void WalletQmlModelTests::deletedRequestStaysDeletedAfterNoteSave()
+{
+    auto [wallet, model] = MakePasswordWalletModel();
+    QVERIFY(model);
+    wallet->get_address_result = true;
+    QVERIFY(CommitPaymentRequestAndWait(*model));
+    const QString id = model->currentPaymentRequest()->id();
+
+    QVERIFY(model->addressListModel()->setAddressLabel(model->currentPaymentRequest()->address(), QStringLiteral("Address note")));
+    QVERIFY(RemoveReceiveRequestAndWait(*model, id));
+    QVERIFY(DrainWalletStrand(*model));
+    QVERIFY(wallet->getAddressReceiveRequests().empty());
+    QVERIFY(!model->receiveRequests()->entryById(id));
+}
+
+void WalletQmlModelTests::deletedRequestStaysDeletedAfterPayment()
+{
+    auto [wallet, model] = MakePasswordWalletModel();
+    QVERIFY(model);
+    QVERIFY(CommitPaymentRequestAndWait(*model));
+    const QString id = model->currentPaymentRequest()->id();
+
+    // Delete the request when its payment is known, but not saved yet.
+    QSignalSpy removed{model.get(), &WalletQmlModel::paymentRequestRemoved};
+    connect(model->receiveRequests(), &ReceiveRequestHistoryModel::entriesChanged, model.get(), [model = model.get(), id] {
+        QVERIFY(model->removeReceiveRequest(id));
+    }, Qt::SingleShotConnection);
+    CMutableTransaction incoming;
+    incoming.vout.emplace_back(1, GetScriptForDestination(model->currentPaymentRequest()->destination()));
+    const auto payment = MakeIncomingPayment(incoming, {true});
+    wallet->setWalletTxsFn([payment] { return std::set<interfaces::WalletTx>{payment}; });
+    wallet->setTransactionDetails(payment);
+    QTRY_VERIFY(wallet->hasTransactionChanged());
+    wallet->notifyTransactionChanged(payment.tx->GetHash(), CT_NEW);
+    QTRY_COMPARE(removed.count(), 1);
+    QVERIFY(DrainWalletStrand(*model));
+    QVERIFY(wallet->getAddressReceiveRequests().empty());
+    QVERIFY(!model->receiveRequests()->entryById(id));
+}
+
 void WalletQmlModelTests::editedAddressBookLabelSyncsRequestNote()
 {
     auto [wallet, model] = MakePasswordWalletModel();
@@ -4326,7 +4431,7 @@ void WalletQmlModelTests::editedAddressBookLabelSyncsRequestNote()
     // Editing the label on the Addresses page must propagate to the matching
     // request, so the request record and its Activity row do not diverge from
     // the address book (the reverse of editedRequestSyncsAddressBookLabel).
-    QVERIFY(model->setAddressLabel(address, QStringLiteral("New label")));
+    QVERIFY(model->addressListModel()->setAddressLabel(address, QStringLiteral("New label")));
     QVERIFY(DrainWalletStrand(*model));
 
     QTRY_COMPARE(activity->data(activity->index(0), TransactionActivityModel::PaymentRequestsRole).toList().first().toMap().value("noteSelf").toString(),
@@ -4395,7 +4500,7 @@ void WalletQmlModelTests::labelSyncSkipsInMemoryUpdateWhenPersistFails()
     const QString address = model->currentPaymentRequest()->address();
 
     wallet->set_address_receive_request_result = false;
-    QVERIFY(model->setAddressLabel(address, QStringLiteral("New label")));
+    QVERIFY(model->addressListModel()->setAddressLabel(address, QStringLiteral("New label")));
     QVERIFY(DrainWalletStrand(*model));
 
     const auto entry = model->receiveRequests()->entryById(request_id);
@@ -4424,7 +4529,7 @@ void WalletQmlModelTests::editedAddressBookLabelUpdatesHeldRequestObjects()
     // A held-open detail page or locked editor keeps reading these objects,
     // so an Addresses page label edit must refresh them too, not only the
     // stored request and its Activity row.
-    QVERIFY(model->setAddressLabel(address, QStringLiteral("New label")));
+    QVERIFY(model->addressListModel()->setAddressLabel(address, QStringLiteral("New label")));
     QTRY_COMPARE(model->detailPaymentRequest()->noteSelf(), QStringLiteral("New label"));
     QCOMPARE(model->currentPaymentRequest()->noteSelf(), QStringLiteral("New label"));
     QCOMPARE(model->detailPaymentRequest()->qrPayload(), public_uri);
@@ -4434,7 +4539,7 @@ void WalletQmlModelTests::editedAddressBookLabelUpdatesHeldRequestObjects()
     // the detail object still follows.
     model->currentPaymentRequest()->edit();
     model->currentPaymentRequest()->setNoteSelf(QStringLiteral("Unsaved draft"));
-    QVERIFY(model->setAddressLabel(address, QStringLiteral("Renamed again")));
+    QVERIFY(model->addressListModel()->setAddressLabel(address, QStringLiteral("Renamed again")));
     QTRY_COMPARE(model->detailPaymentRequest()->noteSelf(), QStringLiteral("Renamed again"));
     QCOMPARE(model->currentPaymentRequest()->noteSelf(), QStringLiteral("Unsaved draft"));
 }
