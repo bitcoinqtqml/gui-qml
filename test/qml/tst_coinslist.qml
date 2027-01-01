@@ -311,6 +311,12 @@ TestCase {
                 return label.naturalWidth > 0
                     && popup.width >= label.naturalWidth + Theme.space.ml * 2 + 2 * popup.menuPadding - 1
             })
+            label.text = "20,999,999.99999998 to 20,999,999.99999999 BTC"
+            coinsList.width = 280
+            tryVerify(function() {
+                return label.naturalWidth > popup.width && popup.width > 0
+                    && popup.width <= 280 - popup.leftMargin - popup.rightMargin
+            })
             popup.close()
         } finally {
             Theme.textScale = previousScale

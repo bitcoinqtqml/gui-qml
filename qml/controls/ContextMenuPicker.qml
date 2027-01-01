@@ -24,6 +24,8 @@ Item {
     property var currentValue
     property url selectionIconSource: "image://images/check"
     property int iconSize: 18
+    readonly property int selectionSize: 18
+    readonly property int rowChromeWidth: 10 + Theme.space.m + Theme.space.m + selectionSize
     property int rowHeight: Theme.size.control
     property int subtitleRowHeight: 52
     readonly property alias titleItem: _title
@@ -56,32 +58,15 @@ Item {
         const iconHeight = icon.toString() !== "" ? iconSize + 12 : 0
         return Math.max(subtitleHeight, iconHeight)
     }
-    property int _delegateRevision: 0
-
-    readonly property int rowsHeight: {
-        const rev = _delegateRevision
-        const count = Math.min(model.length, _repeater.count)
+    // Column only computes implicitHeight while visible, so provide a
+    // synchronous floor so closed ContextMenu popups size and stack siblings
+    // before their first polish pass.
+    readonly property int _minimumRowsHeight: {
         let total = 0
-        if (rev >= 0) {
-            for (let i = 0; i < model.length; ++i) {
-                const item = i < count ? _repeater.itemAt(i) : null
-                total += item ? Math.ceil(item.implicitHeight) : _rowHeight(model[i])
-            }
-        }
+        for (let i = 0; i < model.length; ++i) total += _rowHeight(model[i])
         return total
     }
-    function _rowOffset(index) {
-        const rev = _delegateRevision
-        const count = _repeater.count
-        let offset = 0
-        if (rev >= 0) {
-            for (let i = 0; i < index; ++i) {
-                const item = i < count ? _repeater.itemAt(i) : null
-                offset += item ? Math.ceil(item.implicitHeight) : _rowHeight(model[i])
-            }
-        }
-        return offset
-    }
+
     function _rowObjectName(item) {
         if (root.objectNameRole === "" || typeof item !== 'object' || item === null) return ""
         const v = item[root.objectNameRole]
@@ -119,17 +104,16 @@ Item {
         }
 
         // Keep repeated rows out of Quick Layouts; Qt 6.4 can read freed delegates.
-        Item {
+        Column {
             id: rowsContainer
             Layout.fillWidth: true
-            implicitWidth: 0
-            implicitHeight: root.rowsHeight
+            Layout.preferredWidth: 0
+            Layout.preferredHeight: Math.max(implicitHeight, root._minimumRowsHeight)
+            onVisibleChanged: if (visible) forceLayout()
 
             Repeater {
                 id: _repeater
                 model: root.model
-                onItemAdded: root._delegateRevision += 1
-                onItemRemoved: root._delegateRevision += 1
 
                 delegate: ContextMenuButton {
                     id: _row
@@ -145,15 +129,8 @@ Item {
                     highlightSelected: false
                     selected: root.multiSelect ? root.selectedValues.indexOf(rowValue) >= 0 : root.currentValue === rowValue
                     readonly property int _minHeight: root._rowHeight(rowData)
-                    readonly property bool _readyForWrap: root.visible
-                        && rowsContainer.width > 0
-                        && rowTitleText.width > 0
-                        && (_row.subtitle === "" || rowSubtitleText.width > 0)
-                    readonly property int _contentHeight: _readyForWrap
-                        ? Math.ceil(rowTitleText.contentHeight)
-                            + (_row.subtitle !== "" ? textColumn.spacing + Math.ceil(rowSubtitleText.contentHeight) : 0)
-                        : 0
-                    readonly property int _effectiveHeight: Math.max(_minHeight, _contentHeight + Theme.space.xs * 2)
+                    readonly property int _effectiveHeight: Math.max(_minHeight,
+                        Math.ceil(textColumn.implicitHeight) + Theme.space.xs * 2)
 
                     Accessible.name: rowText
                     Accessible.checkable: true
@@ -163,7 +140,6 @@ Item {
                     text: rowText
                     width: rowsContainer.width
                     height: _effectiveHeight
-                    y: root._rowOffset(index)
                     implicitHeight: _effectiveHeight
 
                     onTriggered: root.activated(_row.rowValue)
@@ -218,8 +194,8 @@ Item {
 
                         Item {
                             Layout.alignment: Qt.AlignVCenter
-                            Layout.preferredWidth: 18
-                            Layout.preferredHeight: 18
+                            Layout.preferredWidth: root.selectionSize
+                            Layout.preferredHeight: root.selectionSize
 
                             Icon {
                                 anchors.centerIn: parent
@@ -230,8 +206,8 @@ Item {
                             }
                         }
                     }
+                }
             }
         }
     }
-}
 }

@@ -1004,8 +1004,7 @@ Page {
         objectName: "activityAmountFilterPopup"
         parent: amountFilterButton
         y: amountFilterButton.height + 2
-        implicitWidth: Math.min(Math.max(320, root.width - 24),
-                                Math.max(320, Math.ceil(activityAmountRangeLabel.naturalWidth) + 24 + 2 * menuPadding))
+        implicitWidth: fittedWidth(root.width, activityAmountRangeLabel.naturalWidth + 2 * Theme.space.ml, 320)
         modal: true
         dim: false
 
@@ -1021,7 +1020,7 @@ Page {
 
         ColumnLayout {
             Layout.fillWidth: true
-            Layout.margins: 12
+            Layout.margins: Theme.space.ml
             spacing: 8
 
             BitcoinAmountDisplayLabel {

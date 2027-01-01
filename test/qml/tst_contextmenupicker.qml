@@ -194,7 +194,7 @@ TestCase {
         const picker = host_layout.picker
         waitForRows(picker, 2)
 
-        compare(picker.implicitHeight, 2 * picker.rowHeight)
+        tryCompare(picker, "implicitHeight", 2 * picker.rowHeight)
     }
 
     function test_row_height_depends_on_actual_subtitle_content() {
@@ -236,8 +236,80 @@ TestCase {
                     && second.y >= first.y + first.height
                     && picker.implicitHeight === first.height + second.height
             })
+            const tallHeight = picker.implicitHeight
+            host_layout.width = 480
+            Theme.textScale = 1.0
+            tryVerify(function() {
+                return picker.implicitHeight < tallHeight
+                    && picker.itemAtIndex(1).y === picker.itemAtIndex(0).height
+            })
+            picker.model = []
+            tryCompare(picker, "implicitHeight", 0)
+            picker.model = [{ text: "Replacement", value: 2 }]
+            tryCompare(picker, "implicitHeight", picker.rowHeight)
+            compare(picker.itemAtIndex(0).y, 0)
         } finally {
             Theme.textScale = previousScale
         }
+    }
+
+    Component {
+        id: stackedContextMenuComponent
+
+        ContextMenu {
+            id: stackedMenu
+            x: 20
+            y: 20
+            property string firstPicked: ""
+            property string secondPicked: ""
+
+            ContextMenuPicker {
+                objectName: "firstStackedPicker"
+                objectNameRole: "objectName"
+                model: [
+                    { text: "Month", value: "month", objectName: "stackedMonth" },
+                    { text: "Day", value: "day", objectName: "stackedDay" }
+                ]
+                onActivated: function(value) {
+                    stackedMenu.firstPicked = value
+                    stackedMenu.close()
+                }
+            }
+
+            ContextMenuDivider {}
+
+            ContextMenuPicker {
+                objectName: "secondStackedPicker"
+                objectNameRole: "objectName"
+                model: [
+                    { text: "Comfortable", value: "comfortable", objectName: "stackedComfortable" },
+                    { text: "Compact", value: "compact", objectName: "stackedCompact" }
+                ]
+                onActivated: function(value) {
+                    stackedMenu.secondPicked = value
+                    stackedMenu.close()
+                }
+            }
+        }
+    }
+
+    function test_picker_inside_context_menu_opens_sized_and_clickable() {
+        const menu = createTemporaryObject(stackedContextMenuComponent, host)
+        verify(menu !== null)
+        menu.open()
+        tryCompare(menu, "opened", true)
+        const day = findChild(menu.contentItem, "stackedDay")
+        verify(day !== null)
+        mouseClick(day)
+        compare(menu.firstPicked, "day")
+        tryCompare(menu, "visible", false)
+
+        menu.open()
+        tryCompare(menu, "opened", true)
+        const compact = findChild(menu.contentItem, "stackedCompact")
+        verify(compact !== null)
+        mouseClick(compact)
+        compare(menu.secondPicked, "compact")
+        tryCompare(menu, "visible", false)
     }
 }

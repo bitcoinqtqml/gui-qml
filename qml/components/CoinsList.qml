@@ -377,8 +377,7 @@ ColumnLayout {
     }
     ContextMenu {
         id: amountPopup; parent: Overlay.overlay; objectName: "coinBrowserAmountFilterPopup"
-        implicitWidth: Math.min(Math.max(320, root.width - 24),
-                                Math.max(320, Math.ceil(coinBrowserAmountRangeLabel.naturalWidth) + Theme.space.ml * 2 + 2 * menuPadding))
+        implicitWidth: fittedWidth(root.width, coinBrowserAmountRangeLabel.naturalWidth + 2 * Theme.space.ml, 320)
         onAboutToShow: {
             const low = root.coins && root.coins.availableMinAmount !== undefined ? root.coins.availableMinAmount : 0
             const high = root.coins && root.coins.availableMaxAmount !== undefined ? root.coins.availableMaxAmount : 0

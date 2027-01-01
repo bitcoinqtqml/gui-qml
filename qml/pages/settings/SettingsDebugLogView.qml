@@ -137,24 +137,15 @@ SettingsPage {
                 y: messageFilterButton.height + 2
                 modal: true
                 dim: false
-                minMenuWidth: {
-                    const pixelSize = filterMenuFontMetrics.font.pixelSize
-                    const family = filterMenuFontMetrics.font.family
-                    const weight = filterMenuFontMetrics.font.weight
-                    let widest = 0
-                    if (pixelSize > 0 && family.length >= 0 && weight >= 0) {
-                        const items = messageFilterPicker.model || []
-                        for (let i = 0; i < items.length; ++i) {
-                            widest = Math.max(widest, Math.ceil(filterMenuFontMetrics.advanceWidth(String(items[i].text))))
-                        }
-                    }
-                    return Math.max(240, widest + 72)
-                }
+                minMenuWidth: Math.max(240, Math.ceil(filterLabels.implicitWidth)
+                                       + messageFilterPicker.rowChromeWidth + 2 * menuPadding)
 
-                property FontMetrics filterMenuFontMetrics: FontMetrics {
-                    font.family: Theme.text.menuItem.family
-                    font.pixelSize: Theme.text.menuItem.pixelSize
-                    font.weight: Theme.text.menuItem.weight
+                // Unwrapped plain text measures the widest translated line.
+                property CoreText filterLabels: CoreText {
+                    visible: false
+                    textStyle: Theme.text.menuItem
+                    wrap: false
+                    text: messageFilterPicker.model.map(item => item.text).join("\n")
                 }
 
                 ContextMenuPicker {

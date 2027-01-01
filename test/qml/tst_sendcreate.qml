@@ -3383,6 +3383,20 @@ TestCase {
         const scriptPopup = findChild(popup.contentItem, "sendTransactionReviewScriptPopup")
         verify(savedBanner !== null && actions !== null && scriptPopup !== null)
         verify(savedBanner.y <= actions.y)
+        const review = findChild(popup.contentItem, "sendTransactionReviewPage")
+        verify(review !== null)
+        review.saveError = true
+        review.saveStatus = "Save failed"
+        compare(savedBanner.dismissAfter, 0)
+        compare(savedBanner.showsCloseButton, true)
+        const closeButton = findChild(savedBanner, "sendTransactionSavedBannerCloseButton")
+        verify(closeButton !== null)
+        tryCompare(closeButton, "visible", true)
+        mouseClick(closeButton)
+        compare(review.saveStatus, "")
+        review.saveError = false
+        compare(savedBanner.showsCloseButton, false)
+        compare(savedBanner.dismissAfter, 3)
 
         const scriptFrame = findChild(scriptPopup.contentItem, "sendTransactionReviewScriptFrame")
         const scriptText = findChild(scriptPopup.contentItem, "sendTransactionReviewScriptText")

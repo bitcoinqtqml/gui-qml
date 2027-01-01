@@ -551,7 +551,8 @@ Page {
                 Layout.fillWidth: true
                 tone: root.saveError ? ToastBanner.Error : ToastBanner.Success
                 text: root.saveStatus
-                dismissAfter: 3
+                showsCloseButton: root.saveError
+                dismissAfter: root.saveError ? 0 : 3
                 onDismissed: root.saveStatus = ""
             }
 

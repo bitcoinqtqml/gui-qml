@@ -255,23 +255,27 @@ DesignSystemSection {
                 spacing: 0
 
                 DebugLogTitlesHeader {
+                    id: debugLogSampleHeader
                     Layout.fillWidth: true
                 }
                 DebugLogItemRow {
                     objectName: "designSystemDebugLogItemRow"
                     Layout.fillWidth: true
+                    timeColumnWidth: debugLogSampleHeader.timeColumnWidth
                     timestamp: "10:13:02"
                     message: "UpdateTip: new best=00000000000000000002a7c4 height=870000"
                 }
                 DebugLogItemRow {
                     Layout.fillWidth: true
                     alternate: true
+                    timeColumnWidth: debugLogSampleHeader.timeColumnWidth
                     timestamp: "10:13:05"
                     message: "New outbound peer connected"
                 }
                 DebugLogItemRow {
                     Layout.fillWidth: true
                     isWarning: true
+                    timeColumnWidth: debugLogSampleHeader.timeColumnWidth
                     timestamp: "10:13:09"
                     message: "Low disk space"
                 }
@@ -279,6 +283,7 @@ DesignSystemSection {
                     Layout.fillWidth: true
                     alternate: true
                     isError: true
+                    timeColumnWidth: debugLogSampleHeader.timeColumnWidth
                     timestamp: "10:13:12"
                     message: "Failed to open block file"
                 }
