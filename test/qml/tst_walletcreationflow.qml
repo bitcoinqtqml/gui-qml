@@ -1140,4 +1140,121 @@ TestCase {
         compare(flow.importingWallet, false)
         compare(findChild(flow, "importWalletSuccessPage"), null)
     }
+
+    function test_repeatable_create_and_load_failure_signals_clear_pending_state() {
+        const flow = createFlow()
+        flow.creatingWallet = true
+        walletManager.walletCreateError = "Duplicate error"
+        walletManager.walletCreateFailed("Duplicate error")
+        compare(flow.creatingWallet, false)
+
+        flow.creatingWallet = true
+        walletManager.walletCreateFailed("Duplicate error")
+        compare(flow.creatingWallet, false)
+
+        flow.creatingWallet = true
+        walletManager.walletLoadFailed("Busy")
+        compare(flow.creatingWallet, false)
+
+        setSignerResponding("trezor_t")
+        flow.showExternalSignerForm(true)
+        tryVerify(function() { return findChild(flow, "externalSignerWalletFormPage") !== null })
+        const extForm = findChild(flow, "externalSignerWalletFormPage")
+        extForm.submitted = true
+        walletManager.walletLoadFailed("Same error")
+        compare(extForm.submitted, false)
+    }
+
+    function test_create_wallet_form_blocks_while_wallet_migration_busy() {
+        const flow = createFlow()
+        findChild(flow, "walletTypeRegular").clicked()
+        tryVerify(function() { return findChild(flow, "createWalletFormPage") !== null })
+        const form = findChild(flow, "createWalletFormPage")
+        findChild(form, "createWalletNameInput").text = "New Wallet"
+        findChild(form, "createWalletEncryptCheckBox").checked = false
+        findChild(form, "createWalletUnencryptedConfirmToggle").checked = true
+        compare(form.canCreate, true)
+
+        walletManager.walletMigrationInProgress = true
+        compare(walletManager.walletOperationInProgress, true)
+        compare(form.canCreate, false)
+        // Even if createRequested fires while busy, rejected admission must not stick creatingWallet.
+        form.createRequested("New Wallet", "", "", -1, "")
+        compare(flow.creatingWallet, false)
+        walletManager.walletMigrationInProgress = false
+        compare(form.canCreate, true)
+    }
+
+    function test_watch_only_create_rejected_while_busy_does_not_stick_creating() {
+        const flow = createFlow()
+        findChild(flow, "walletTypeViewOnly").clicked()
+        tryVerify(function() { return findChild(flow, "createWalletFormPage") !== null })
+        const form = findChild(flow, "createWalletFormPage")
+
+        walletManager.walletLoadInProgress = true
+        compare(walletManager.walletOperationInProgress, true)
+        form.createRequested("Watch", validXpub, "", 0, "bech32")
+        compare(flow.creatingWallet, false)
+        walletManager.walletLoadInProgress = false
+    }
+
+    function test_unchecking_encrypt_clears_and_hides_passphrase() {
+        const flow = createFlow()
+        findChild(flow, "walletTypeRegular").clicked()
+        tryVerify(function() { return findChild(flow, "createWalletFormPage") !== null })
+        const form = findChild(flow, "createWalletFormPage")
+        const passwordEntry = findChild(form, "createWalletPasswordEntry")
+        const confirmEntry = findChild(form, "createWalletConfirmPasswordEntry")
+        const encryptCheck = findChild(form, "createWalletEncryptCheckBox")
+        verify(passwordEntry !== null)
+        verify(confirmEntry !== null)
+        verify(encryptCheck !== null)
+
+        passwordEntry.text = "secret-passphrase"
+        passwordEntry.passwordVisible = true
+        confirmEntry.text = "secret-passphrase"
+        confirmEntry.passwordVisible = true
+
+        encryptCheck.checked = false
+
+        compare(passwordEntry.text, "")
+        compare(passwordEntry.passwordVisible, false)
+        compare(confirmEntry.text, "")
+        compare(confirmEntry.passwordVisible, false)
+    }
+
+    function test_wallet_create_error_clears_and_hides_passphrase() {
+        const flow = createFlow()
+        findChild(flow, "walletTypeRegular").clicked()
+        tryVerify(function() { return findChild(flow, "createWalletFormPage") !== null })
+        const form = findChild(flow, "createWalletFormPage")
+        const passwordEntry = findChild(form, "createWalletPasswordEntry")
+        const confirmEntry = findChild(form, "createWalletConfirmPasswordEntry")
+        verify(passwordEntry !== null)
+        verify(confirmEntry !== null)
+
+        passwordEntry.text = "secret-passphrase"
+        passwordEntry.passwordVisible = true
+        confirmEntry.text = "secret-passphrase"
+        confirmEntry.passwordVisible = true
+
+        // An unrelated error while not creating must leave form secrets untouched.
+        walletManager.walletCreateError = "Unrelated creation error."
+        walletManager.walletCreateFailed("Unrelated creation error.")
+        compare(passwordEntry.text, "secret-passphrase")
+        compare(passwordEntry.passwordVisible, true)
+        compare(confirmEntry.text, "secret-passphrase")
+        compare(confirmEntry.passwordVisible, true)
+
+        walletManager.walletCreateError = ""
+        flow.creatingWallet = true
+        walletManager.walletCreateError = "Wallet creation failed."
+        walletManager.walletCreateFailed("Wallet creation failed.")
+
+        compare(flow.creatingWallet, false)
+        compare(passwordEntry.text, "")
+        compare(passwordEntry.passwordVisible, false)
+        compare(confirmEntry.text, "")
+        compare(confirmEntry.passwordVisible, false)
+    }
 }

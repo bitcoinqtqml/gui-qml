@@ -511,6 +511,9 @@ private Q_SLOTS:
     void duplicateWalletLoadRetiresDuplicateOffGuiAndDrains();
     void lateNotificationAfterFailedWatchOnlyCreateNeverPublishes();
     void watchOnlyCreateCompletingDuringShutdownRetiresSessionBeforeDrain();
+    void createWhileBusyEmitsRepeatableFailureSignals();
+    void clearStatusDoesNotResetActiveInProgressFlags();
+    void migrationFailureSetsTypedPassphraseFlag();
 };
 
 void WalletManagerTests::initTestCase()
@@ -1864,12 +1867,14 @@ void WalletManagerTests::migrateWalletDuringImportIsRefused()
 
     QSignalSpy import_spy(&manager, &WalletManager::walletImportSucceeded);
     QSignalSpy migration_failed_spy(&manager, &WalletManager::walletMigrationFailed);
-    manager.importWallet(backup_path);
+    QVERIFY(manager.importWallet(backup_path));
     QVERIFY(restore_started.tryAcquire(1, 5000));
 
-    manager.migrateWallet("legacy_wallet", "");
-    QCOMPARE(migration_failed_spy.count(), 1);
-    QVERIFY(!manager.walletMigrationError().isEmpty());
+    // Busy rejection returns false without mutating active state or emitting
+    // a terminal failure signal.
+    QVERIFY(!manager.migrateWallet("legacy_wallet", ""));
+    QCOMPARE(migration_failed_spy.count(), 0);
+    QVERIFY(manager.walletMigrationError().isEmpty());
     QVERIFY(!manager.walletMigrationInProgress());
 
     allow_restore_return.release();
@@ -3707,6 +3712,166 @@ void WalletManagerTests::rescanControlCancelAndDelayedAbortDetach()
     QVERIFY(abort_finished.load(std::memory_order_acquire));
     QVERIFY(abort_finished_when_detach_returned.load(std::memory_order_acquire));
     QVERIFY(!saw_detach_done_in_abort.load(std::memory_order_acquire));
+}
+
+void WalletManagerTests::createWhileBusyEmitsRepeatableFailureSignals()
+{
+    FakeWallet::State imported_state;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    ConfigureExpectedManagerInitialization(node, loader);
+
+    QTemporaryDir backup_dir;
+    QVERIFY(backup_dir.isValid());
+    const QString backup_path = backup_dir.filePath("busy.dat");
+    QFile backup_file(backup_path);
+    QVERIFY(backup_file.open(QIODevice::WriteOnly));
+    backup_file.close();
+
+    QSemaphore restore_started;
+    QSemaphore allow_restore_return;
+    DrainingWalletManager manager(node);
+    manager.initialize();
+    const auto unblock_restore = qScopeGuard([&] {
+        if (allow_restore_return.available() == 0) allow_restore_return.release();
+    });
+    loader.restore_wallet_fn = [&] {
+        restore_started.release();
+        allow_restore_return.acquire();
+        return util::Result<std::unique_ptr<interfaces::Wallet>>{
+            std::make_unique<FakeWallet>("busy", &imported_state)};
+    };
+
+    QSignalSpy busy_spy(&manager, &WalletManager::walletOperationInProgressChanged);
+    QSignalSpy create_failed_spy(&manager, &WalletManager::walletCreateFailed);
+    QSignalSpy load_failed_spy(&manager, &WalletManager::walletLoadFailed);
+    QSignalSpy import_spy(&manager, &WalletManager::walletImportSucceeded);
+
+    QVERIFY(!manager.walletOperationInProgress());
+    QVERIFY(manager.importWallet(backup_path));
+    QVERIFY(restore_started.tryAcquire(1, 5000));
+    QVERIFY(manager.walletOperationInProgress());
+    QCOMPARE(busy_spy.count(), 1);
+
+    // Busy rejections return false synchronously without mutating active
+    // operation state or emitting terminal failure signals.
+    QVERIFY(!manager.createSingleSigWallet("first", ""));
+    QVERIFY(!manager.createSingleSigWallet("second", ""));
+    QCOMPARE(create_failed_spy.count(), 0);
+    QVERIFY(manager.walletCreateError().isEmpty());
+
+    QVERIFY(!manager.createWatchOnlyWallet("watch1", VALID_XPUB, 0, "bech32"));
+    QVERIFY(!manager.createWatchOnlyWallet("watch2", VALID_XPUB, 0, "bech32"));
+    QCOMPARE(load_failed_spy.count(), 0);
+    QVERIFY(manager.walletLoadError().isEmpty());
+
+    allow_restore_return.release();
+    QTRY_COMPARE_WITH_TIMEOUT(import_spy.count(), 1, 5000);
+    QVERIFY(!manager.walletOperationInProgress());
+    QCOMPARE(busy_spy.count(), 2);
+
+    // Repeated identical validation failures while idle still emit each time.
+    QVERIFY(!manager.createSingleSigWallet("", ""));
+    QVERIFY(!manager.createSingleSigWallet("", ""));
+    QCOMPARE(create_failed_spy.count(), 2);
+
+    // Retry after failures succeeds.
+    loader.create_wallet_fn = [&](const std::string& name, const SecureString&, uint64_t, std::vector<bilingual_str>&) {
+        return util::Result<std::unique_ptr<interfaces::Wallet>>{
+            std::make_unique<FakeWallet>(name, &imported_state)};
+    };
+    QSignalSpy create_succeeded_spy(&manager, &WalletManager::walletCreateSucceeded);
+    QVERIFY(manager.createSingleSigWallet("retry_ok", ""));
+    QTRY_COMPARE_WITH_TIMEOUT(create_succeeded_spy.count(), 1, 5000);
+    QVERIFY(!manager.walletOperationInProgress());
+    QVERIFY(manager.walletCreateError().isEmpty());
+}
+
+void WalletManagerTests::clearStatusDoesNotResetActiveInProgressFlags()
+{
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    loader.wallet_dir_entries = {{"legacy_wallet", "bdb"}};
+    ConfigureExpectedManagerInitialization(node, loader);
+
+    QSemaphore started;
+    QSemaphore release;
+    DrainingWalletManager manager(node);
+    manager.initialize();
+    const auto unblock = qScopeGuard([&] {
+        if (release.available() == 0) release.release();
+    });
+    loader.create_wallet_fn = [&](const std::string&, const SecureString&, uint64_t, std::vector<bilingual_str>&) {
+        started.release();
+        release.acquire();
+        return util::Result<std::unique_ptr<interfaces::Wallet>>{util::Error{Untranslated("boom")}};
+    };
+
+    QSignalSpy create_failed(&manager, &WalletManager::walletCreateFailed);
+    manager.createSingleSigWallet("slow_wallet", "");
+    QVERIFY(started.tryAcquire(1, 5000));
+    QVERIFY(manager.walletLoadInProgress());
+    manager.clearWalletLoadStatus();
+    QVERIFY(manager.walletLoadInProgress());
+    QVERIFY(manager.walletOperationInProgress());
+    release.release();
+    QTRY_COMPARE_WITH_TIMEOUT(create_failed.count(), 1, 5000);
+    QVERIFY(!manager.walletLoadInProgress());
+
+    QSemaphore migrate_started;
+    QSemaphore migrate_release;
+    const auto unblock_migrate = qScopeGuard([&] {
+        if (migrate_release.available() == 0) migrate_release.release();
+    });
+    loader.migrate_wallet_fn = [&](const std::string&, const SecureString&, bool) {
+        migrate_started.release();
+        migrate_release.acquire();
+        return util::Result<interfaces::WalletMigrationResult>{util::Error{Untranslated("failed")}};
+    };
+
+    QSignalSpy migrate_failed(&manager, &WalletManager::walletMigrationFailed);
+    manager.migrateWallet("legacy_wallet", "secret");
+    QVERIFY(migrate_started.tryAcquire(1, 5000));
+    QVERIFY(manager.walletMigrationInProgress());
+    manager.clearWalletMigrationStatus();
+    QVERIFY(manager.walletMigrationInProgress());
+    QVERIFY(manager.walletOperationInProgress());
+    migrate_release.release();
+    QTRY_COMPARE_WITH_TIMEOUT(migrate_failed.count(), 1, 5000);
+    QVERIFY(!manager.walletMigrationInProgress());
+}
+
+void WalletManagerTests::migrationFailureSetsTypedPassphraseFlag()
+{
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    loader.wallet_dir_entries = {{"legacy_wallet", "bdb"}};
+    ConfigureExpectedManagerInitialization(node, loader);
+
+    DrainingWalletManager manager(node);
+    manager.initialize();
+    QSignalSpy failed_spy(&manager, &WalletManager::walletMigrationFailed);
+
+    loader.migrate_wallet_fn = [](const std::string&, const SecureString&, bool) {
+        bilingual_str err;
+        err.original = "Error: The wallet passphrase entered was incorrect.";
+        err.translated = "Erreur: mot de passe incorrect.";
+        return util::Result<interfaces::WalletMigrationResult>{util::Error{err}};
+    };
+    manager.migrateWallet("legacy_wallet", "wrong");
+    QTRY_COMPARE_WITH_TIMEOUT(failed_spy.count(), 1, 5000);
+    QVERIFY(manager.walletMigrationNeedsPassphrase());
+
+    loader.migrate_wallet_fn = [](const std::string&, const SecureString&, bool) {
+        return util::Result<interfaces::WalletMigrationResult>{
+            util::Error{Untranslated("Error: Unable to make a backup of your wallet")}};
+    };
+    manager.migrateWallet("legacy_wallet", "secret");
+    QTRY_COMPARE_WITH_TIMEOUT(failed_spy.count(), 2, 5000);
+    QVERIFY(!manager.walletMigrationNeedsPassphrase());
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

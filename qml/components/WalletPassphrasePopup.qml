@@ -28,34 +28,18 @@ AlertPopup {
     initialFocusItem: passphraseField.field
     implicitWidth: Math.max(420, horizontalActionsWidth + 40)
 
-    function clearPassphraseField() {
-        passphraseField.passwordVisible = false
-        if (passphraseField.text.length > 0) {
-            passphraseField.text = Array(passphraseField.text.length + 1).join(" ")
-            passphraseField.text = ""
-        }
-    }
-
     function submitPassphrase() {
         const passphrase = passphraseField.text
-        clearPassphraseField()
+        passphraseField.clearSecret()
         root.submitted(passphrase)
     }
 
-    onAboutToShow: clearPassphraseField()
-    onAboutToHide: clearPassphraseField()
-    onClosed: clearPassphraseField()
+    onAboutToShow: passphraseField.clearSecret()
+    onAboutToHide: passphraseField.clearSecret()
+    onClosed: passphraseField.clearSecret()
 
     content: PasswordTextField {
         id: passphraseField
-        // The popup's JavaScript methods can already be gone during
-        // destruction on older Qt versions. Wipe the field itself.
-        Component.onDestruction: {
-            if (text.length > 0) {
-                text = Array(text.length + 1).join(" ")
-                text = ""
-            }
-        }
         Layout.fillWidth: true
         label: qsTr("Password")
         fieldObjectName: root.passphraseFieldObjectName

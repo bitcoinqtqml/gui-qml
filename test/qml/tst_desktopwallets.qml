@@ -325,6 +325,47 @@ TestCase {
         tryCompare(popup, "opened", false)
     }
 
+    function test_rejected_migration_shows_error_message() {
+        const page = createDesktopWallets()
+        const migrationPopup = findChild(page, "walletMigrationPopup")
+        const passphrasePopup = findChild(page, "walletMigrationPassphrasePopup")
+        verify(migrationPopup !== null && passphrasePopup !== null)
+
+        try {
+            walletManager.walletMigrationRequired("legacy-wallet")
+            tryCompare(migrationPopup, "opened", true)
+            const migrationConfirm = findChild(migrationPopup.contentItem, "walletMigrationConfirmButton")
+            const migrationError = findChild(migrationPopup.contentItem, "walletMigrationErrorText")
+            verify(migrationConfirm !== null && migrationError !== null)
+            walletManager.walletLoadInProgress = true
+            migrationConfirm.clicked()
+            compare(migrationPopup.opened, true)
+            verify(migrationError.text.indexOf("Another wallet operation is in progress") !== -1)
+
+            walletManager.walletMigrationPassphraseRequired("legacy-wallet")
+            tryCompare(passphrasePopup, "opened", true)
+            const passphraseField = findChild(passphrasePopup.contentItem, "walletMigrationPassphraseField")
+            const passphraseConfirm = findChild(passphrasePopup.contentItem, "walletMigrationPassphraseConfirmButton")
+            const passphraseError = findChild(passphrasePopup.contentItem, "walletMigrationPassphraseErrorText")
+            verify(passphraseField !== null && passphraseConfirm !== null && passphraseError !== null)
+            compare(passphraseError.text, "")
+            passphraseField.text = "wallet-secret"
+            passphraseConfirm.clicked()
+            compare(passphrasePopup.opened, true)
+            compare(passphraseField.text, "")
+            verify(passphraseError.text.indexOf("Another wallet operation is in progress") !== -1)
+
+            walletManager.walletLoadInProgress = false
+            passphraseField.text = "wallet-secret"
+            passphraseConfirm.clicked()
+            tryCompare(passphrasePopup, "opened", false)
+        } finally {
+            walletManager.walletLoadInProgress = false
+            migrationPopup.close()
+            passphrasePopup.close()
+        }
+    }
+
     function test_unavailable_selected_wallet_does_not_show_blank_badge() {
         const page = createDesktopWallets()
         const badge = findChild(page, "walletBadge")

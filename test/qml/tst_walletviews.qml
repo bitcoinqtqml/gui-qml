@@ -1705,4 +1705,38 @@ TestCase {
         tryCompare(testWalletModel.receiveAddress, "hasUsableAddress", true)
         verify(testWalletModel.receiveAddress.address !== "" && testWalletModel.receiveAddress.address !== savedAddress)
     }
+
+    function test_migration_popups_follow_typed_passphrase_and_busy_bindings() {
+        const page = createShell()
+        const requiredPopup = findChild(page, "walletMigrationPopup")
+        const passphrasePopup = findChild(page, "walletMigrationPassphrasePopup")
+        verify(requiredPopup !== null)
+        verify(passphrasePopup !== null)
+
+        page.pendingMigrationPath = "legacy_wallet"
+        walletManager.walletMigrationNeedsPassphrase = true
+        walletManager.walletMigrationError = "Localized error without keyword"
+        walletManager.walletMigrationFailed()
+        tryCompare(passphrasePopup, "opened", true)
+        compare(requiredPopup.visible, false)
+
+        // Busy binding must remain intact after failure handling.
+        walletManager.walletMigrationInProgress = true
+        compare(passphrasePopup.busy, true)
+        compare(requiredPopup.busy, true)
+        walletManager.walletMigrationInProgress = false
+        compare(passphrasePopup.busy, false)
+        compare(requiredPopup.busy, false)
+
+        // Non-passphrase failure returns to required popup without breaking binding.
+        walletManager.walletMigrationNeedsPassphrase = false
+        walletManager.walletMigrationError = "passphrase word in unrelated error"
+        walletManager.walletMigrationFailed()
+        tryCompare(requiredPopup, "opened", true)
+        compare(passphrasePopup.visible, false)
+        walletManager.walletMigrationInProgress = true
+        compare(requiredPopup.busy, true)
+        walletManager.walletMigrationInProgress = false
+        compare(requiredPopup.busy, false)
+    }
 }

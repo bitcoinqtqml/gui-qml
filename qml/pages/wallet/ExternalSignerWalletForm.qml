@@ -101,8 +101,8 @@ OnboardingView {
             root.submitted = false
             root.created(wallet)
         }
-        function onWalletLoadErrorChanged() {
-            if (root.submitted && ApplicationModels.walletManager.walletLoadError.length > 0)
+        function onWalletLoadFailed(error) {
+            if (root.submitted)
                 root.submitted = false
         }
     }

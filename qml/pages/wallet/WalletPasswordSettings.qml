@@ -29,16 +29,10 @@ SettingsPage {
     maximumContentWidth: 640
     contentSpacing: 24
 
-    function clearField(field) {
-        if (!field || field.text.length === 0) return
-        field.text = Array(field.text.length + 1).join(" ")
-        field.text = ""
-    }
-
     function clearPasswordFields() {
-        clearField(currentPassword)
-        clearField(newPassword)
-        clearField(confirmPassword)
+        if (currentPassword) currentPassword.clearSecret()
+        if (newPassword) newPassword.clearSecret()
+        if (confirmPassword) confirmPassword.clearSecret()
     }
 
     function clearResult() {
@@ -59,9 +53,7 @@ SettingsPage {
         } else {
             root.successText = ""
             root.errorText = root.wallet ? root.wallet.settingsError : ""
-            if (!root.updating) {
-                root.clearPasswordFields()
-            }
+            root.clearPasswordFields()
         }
     }
 
@@ -76,7 +68,6 @@ SettingsPage {
         root.focusInitialPasswordField()
     }
     StackView.onActivated: root.focusInitialPasswordField()
-    Component.onDestruction: root.clearPasswordFields()
     onVisibleChanged: {
         if (!visible) {
             root.clearPasswordFields()
@@ -84,8 +75,6 @@ SettingsPage {
             root.focusInitialPasswordField()
         }
     }
-
-    property bool awaitingSave: false
 
     Connections {
         target: root.wallet
@@ -96,14 +85,12 @@ SettingsPage {
         }
 
         function onEncryptFinished(success, error) {
-            if (!root.awaitingSave || root.updating) return
-            root.awaitingSave = false
+            if (root.updating) return
             root.handleSaveResult(success)
         }
 
         function onPassphraseChangeFinished(success, error) {
-            if (!root.awaitingSave || !root.updating) return
-            root.awaitingSave = false
+            if (!root.updating) return
             root.handleSaveResult(success)
         }
     }
@@ -198,6 +185,7 @@ SettingsPage {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: root.updating ? qsTr("Update password") : qsTr("Set password")
                 enabled: ApplicationModels.walletManager.initialized
+                    && !(root.wallet && root.wallet.security && root.wallet.security.busy)
                     && newPassword.text !== ""
                     && confirmPassword.text !== ""
                     && newPassword.text === confirmPassword.text
@@ -205,13 +193,12 @@ SettingsPage {
                         ? currentPassword.text !== ""
                         : acknowledgement.checked)
                 onClicked: {
+                    if (!root.wallet) return
                     root.clearResult()
-                    root.awaitingSave = true
                     const accepted = root.updating
                         ? root.wallet.changeWalletPassphrase(currentPassword.text, newPassword.text)
                         : root.wallet.encryptWallet(newPassword.text)
                     if (!accepted) {
-                        root.awaitingSave = false
                         root.handleSaveResult(false)
                     }
                 }
