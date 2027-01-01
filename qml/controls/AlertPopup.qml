@@ -21,7 +21,7 @@ DialogPopup {
     property string message: ""
     property string messageObjectName: "alertMessage"
     property int messageTextFormat: Text.PlainText
-    property int messageWrapMode: Text.WordWrap
+    property int messageWrapMode: Text.WrapAtWordBoundaryOrAnywhere
     property int messageAlignment: Text.AlignHCenter
     property int tone: AlertPopup.Default
     // Success shows a check on a filled badge; other tones tint the icon.

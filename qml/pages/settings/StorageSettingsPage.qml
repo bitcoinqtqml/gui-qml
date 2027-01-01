@@ -102,7 +102,7 @@ SettingsPage {
                 color: Theme.color.neutral7
                 textStyle: Theme.text.monoCaption
                 horizontalAlignment: Text.AlignLeft
-                wrap: true
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
             }
         }
     }
