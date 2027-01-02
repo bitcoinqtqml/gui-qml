@@ -1048,7 +1048,8 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
 
     BlockClockModel block_clock_model{block_clock_history};
 
-    DesktopWindowBehaviorModel desktop_window_behavior_model{network_store};
+    DesktopWindowBehaviorModel desktop_window_behavior_model{
+        network_store, QString::fromStdString(gArgs.GetChainTypeString())};
     QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted,
                      &desktop_window_behavior_model, &DesktopWindowBehaviorModel::beginShutdown);
     DesktopTrayIconController desktop_tray_icon_controller;

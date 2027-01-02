@@ -2,6 +2,9 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <QFile>
+#include <QScopeGuard>
+#include <QTemporaryDir>
 #include <QtTest/QtTest>
 
 #include <qml/models/desktopwindowbehaviormodel.h>
@@ -42,6 +45,7 @@ private Q_SLOTS:
     void settings_persistAcrossInstances();
     void notificationsRequireOptInAndPersist();
     void loadedFlagAndBeginShutdown();
+    void startOnLoginPersistsPlatformAutostartEntry();
 
 private: // NOLINT(readability-redundant-access-specifiers)
     // Use a unique org/app name so tests don't pollute the user's real settings.
@@ -297,6 +301,88 @@ void DesktopWindowBehaviorModelTests::loadedFlagAndBeginShutdown()
     model.setMinimizeOnClose(true);
     QVERIFY(model.showTrayIcon());
     QVERIFY(!model.minimizeOnClose());
+}
+
+void DesktopWindowBehaviorModelTests::startOnLoginPersistsPlatformAutostartEntry()
+{
+#if defined(Q_OS_WIN)
+    const QString test_chain = QStringLiteral("regtest-test-autostart");
+    const auto cleanup_registry = qScopeGuard([&] {
+        DesktopWindowBehaviorModel cleanup_model(/*desktop_platform=*/true, *m_preferences, test_chain);
+        cleanup_model.setStartOnLogin(false);
+        drainPreferences();
+        QCoreApplication::processEvents();
+    });
+    {
+        DesktopWindowBehaviorModel model(/*desktop_platform=*/true, *m_preferences, test_chain);
+        QVERIFY(model.startOnLoginSupported());
+        QTRY_VERIFY(model.loaded());
+        QVERIFY(!model.startOnLogin());
+
+        model.setStartOnLogin(true);
+        drainPreferences();
+        QCoreApplication::processEvents();
+        QVERIFY(model.startOnLogin());
+        QVERIFY(model.startOnLoginError().isEmpty());
+    }
+    {
+        DesktopWindowBehaviorModel model(/*desktop_platform=*/true, *m_preferences, test_chain);
+        QTRY_VERIFY(model.loaded());
+        QVERIFY(model.startOnLogin());
+
+        model.setStartOnLogin(false);
+        drainPreferences();
+        QCoreApplication::processEvents();
+        QVERIFY(!model.startOnLogin());
+        QVERIFY(model.startOnLoginError().isEmpty());
+    }
+#elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    QTemporaryDir temp_config;
+    QVERIFY(temp_config.isValid());
+    const bool had_xdg = qEnvironmentVariableIsSet("XDG_CONFIG_HOME");
+    const QByteArray orig_xdg = qgetenv("XDG_CONFIG_HOME");
+    const auto restore_env = qScopeGuard([&] {
+        if (had_xdg) qputenv("XDG_CONFIG_HOME", orig_xdg);
+        else qunsetenv("XDG_CONFIG_HOME");
+    });
+    qputenv("XDG_CONFIG_HOME", temp_config.path().toLocal8Bit());
+
+    const QString expected_file = temp_config.filePath(QStringLiteral("autostart/bitcoin-core-app-regtest.desktop"));
+    {
+        DesktopWindowBehaviorModel model(/*desktop_platform=*/true, *m_preferences, QStringLiteral("regtest"));
+        QVERIFY(model.startOnLoginSupported());
+        QTRY_VERIFY(model.loaded());
+        QVERIFY(!model.startOnLogin());
+
+        model.setStartOnLogin(true);
+        drainPreferences();
+        QCoreApplication::processEvents();
+        QVERIFY(model.startOnLogin());
+        QVERIFY(model.startOnLoginError().isEmpty());
+        QVERIFY(QFile::exists(expected_file));
+
+        QFile desktop(expected_file);
+        QVERIFY(desktop.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QString text = QString::fromUtf8(desktop.readAll());
+        QVERIFY(text.contains(QStringLiteral("Name=Bitcoin Core App (regtest)")));
+        QVERIFY(text.contains(QStringLiteral("-chain=regtest")));
+    }
+
+    // A second instance reads the persisted autostart entry and can disable it.
+    {
+        DesktopWindowBehaviorModel model(/*desktop_platform=*/true, *m_preferences, QStringLiteral("regtest"));
+        QTRY_VERIFY(model.loaded());
+        QVERIFY(model.startOnLogin());
+
+        model.setStartOnLogin(false);
+        drainPreferences();
+        QCoreApplication::processEvents();
+        QVERIFY(!model.startOnLogin());
+        QVERIFY(!QFile::exists(expected_file));
+    }
+#else
+    QSKIP("Linux XDG autostart test only applies on Linux desktop.");
+#endif
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

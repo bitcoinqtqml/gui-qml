@@ -6848,6 +6848,9 @@ class MockDesktopWindowBehaviorModel : public QObject
     Q_PROPERTY(bool showTrayIcon READ showTrayIcon WRITE setShowTrayIcon NOTIFY showTrayIconChanged)
     Q_PROPERTY(bool minimizeToTray READ minimizeToTray WRITE setMinimizeToTray NOTIFY minimizeToTrayChanged)
     Q_PROPERTY(bool minimizeOnClose READ minimizeOnClose WRITE setMinimizeOnClose NOTIFY minimizeOnCloseChanged)
+    Q_PROPERTY(bool startOnLoginSupported MEMBER m_start_on_login_supported NOTIFY startOnLoginSupportedChanged)
+    Q_PROPERTY(bool startOnLogin READ startOnLogin WRITE setStartOnLogin NOTIFY startOnLoginChanged)
+    Q_PROPERTY(QString startOnLoginError MEMBER m_start_on_login_error NOTIFY startOnLoginErrorChanged)
 
 public:
     bool desktopPlatform() const { return m_desktop_platform; }
@@ -6877,6 +6880,13 @@ public:
         Q_EMIT minimizeOnCloseChanged(minimize);
     }
 
+    bool startOnLogin() const { return m_start_on_login; }
+    void setStartOnLogin(bool enabled) {
+        if (!m_start_on_login_supported || m_start_on_login == enabled) return;
+        m_start_on_login = enabled;
+        Q_EMIT startOnLoginChanged(enabled);
+    }
+
     Q_INVOKABLE bool shouldHideToTrayOnMinimize() const {
         return m_desktop_platform && m_show_tray_icon && m_minimize_to_tray;
     }
@@ -6889,6 +6899,9 @@ Q_SIGNALS:
     void showTrayIconChanged(bool show);
     void minimizeToTrayChanged(bool minimize);
     void minimizeOnCloseChanged(bool minimize);
+    void startOnLoginSupportedChanged();
+    void startOnLoginChanged(bool enabled);
+    void startOnLoginErrorChanged();
 
 private:
     bool m_desktop_platform{true};
@@ -6896,6 +6909,9 @@ private:
     bool m_show_tray_icon{true};
     bool m_minimize_to_tray{false};
     bool m_minimize_on_close{false};
+    bool m_start_on_login_supported{true};
+    bool m_start_on_login{false};
+    QString m_start_on_login_error;
 };
 
 class MockDebugLogModel : public QAbstractListModel
