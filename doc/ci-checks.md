@@ -3,6 +3,12 @@
 The workflow in `.github/workflows/ci.yml` runs separate app lint, Core lint,
 clang-tidy and sanitizer jobs alongside the Qt 6.2, 6.4 and 6.10 build/test
 matrix. The Qt 6.10 build also runs [QML static analysis](qml-lint.md).
+Non-draft pull requests run app lint and the Ubuntu 26.04 / Qt 6.10 build by
+default (alongside Linux GUI functional tests); pushes to `qt6` or `staging`,
+nightly runs, manual dispatches and pull requests labeled `full-ci` run the
+full matrix including Core lint, clang-tidy, sanitizers and older Qt versions.
+All workflows cancel superseded runs via `concurrency` so rapid pushes jump
+forward to the latest commit.
 Native analysis and sanitizer jobs run in the matching Core Ubuntu container
 images, including Clang's selected C++ standard-library headers. The job checks
 that its image still matches the pinned Core configuration.

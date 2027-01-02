@@ -6,16 +6,37 @@ name: GUI Functional Tests
 
 on:
   pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+    paths-ignore:
+      - '**/*.md'
+      - 'doc/**'
+      - 'docs/**'
   push:
     branches:
-      - "**"
-    tags-ignore:
-      - "**"
+      - qt6
+      - staging
+    paths-ignore:
+      - '**/*.md'
+      - 'doc/**'
+      - 'docs/**'
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   qml-functional-tests:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     env:
       LEGACY_BITCOIND_VERSION: "28.0"
       QT_COMPAT_VERSION: "31.0"
