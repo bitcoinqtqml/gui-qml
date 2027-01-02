@@ -77,7 +77,7 @@ TestCase {
     readonly property var showcaseExemptions: {
         const reasons = {
             "singleton": ["Theme", "SizeClass"],
-            "not drawn by itself": ["AlertAction", "AppSettings", "MenuCommand", "AppFolderDialog",
+            "not drawn by itself": ["AlertAction", "MenuCommand", "AppFolderDialog",
                 "DesktopMenuActions", "DesktopNativeMenuBar"],
             "base type or part of a shown control": ["BitcoinAmountDigit", "BitcoinAmountDigitBase",
                 "BitcoinAmountDisplayLabelBase", "LabeledField", "FieldBorderRings", "SurfaceGradientBorder",

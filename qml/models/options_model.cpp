@@ -858,6 +858,12 @@ void OptionsQmlModel::emitPreferenceChanges(const NetworkPreferences& previous, 
         Q_EMIT moneyFontChoiceChanged();
         Q_EMIT moneyFontChanged();
     }
+    if (previous.activity_grouping != m_display.activity_grouping) {
+        Q_EMIT activityGroupingChanged();
+    }
+    if (previous.activity_display_density != m_display.activity_display_density) {
+        Q_EMIT activityDisplayDensityChanged();
+    }
 }
 
 void OptionsQmlModel::persistPreference(NetworkPreferences::Field field)
@@ -1000,6 +1006,24 @@ void OptionsQmlModel::setHideAmounts(bool hide)
     Q_EMIT hideAmountsChanged();
     Q_EMIT amountsHiddenChanged();
     persistPreference(NetworkPreferences::Field::HideAmounts);
+}
+
+void OptionsQmlModel::setActivityGrouping(const QString& grouping)
+{
+    const QString normalized = NetworkPreferences::NormalizeActivityGrouping(grouping);
+    if (!m_ready || m_stopping || m_validation_pending || normalized == m_display.activity_grouping) return;
+    m_display.activity_grouping = normalized;
+    Q_EMIT activityGroupingChanged();
+    persistPreference(NetworkPreferences::Field::ActivityGrouping);
+}
+
+void OptionsQmlModel::setActivityDisplayDensity(const QString& density)
+{
+    const QString normalized = NetworkPreferences::NormalizeActivityDisplayDensity(density);
+    if (!m_ready || m_stopping || m_validation_pending || normalized == m_display.activity_display_density) return;
+    m_display.activity_display_density = normalized;
+    Q_EMIT activityDisplayDensityChanged();
+    persistPreference(NetworkPreferences::Field::ActivityDisplayDensity);
 }
 
 QFont OptionsQmlModel::moneyFont() const

@@ -42,6 +42,7 @@ private Q_SLOTS:
     void settings_persistAcrossInstances();
     void notificationsRequireOptInAndPersist();
     void loadedFlagAndBeginShutdown();
+    void windowGeometry_persistsAndCoalescesAcrossInstances();
 
 private: // NOLINT(readability-redundant-access-specifiers)
     // Use a unique org/app name so tests don't pollute the user's real settings.
@@ -66,6 +67,10 @@ void DesktopWindowBehaviorModelTests::clearTestSettings()
     settings.remove("fDesktopNotifications");
     settings.remove("fMinimizeToTray");
     settings.remove("fMinimizeOnClose");
+    settings.remove("windowX");
+    settings.remove("windowY");
+    settings.remove("windowWidth");
+    settings.remove("windowHeight");
     settings.sync();
 }
 
@@ -297,6 +302,41 @@ void DesktopWindowBehaviorModelTests::loadedFlagAndBeginShutdown()
     model.setMinimizeOnClose(true);
     QVERIFY(model.showTrayIcon());
     QVERIFY(!model.minimizeOnClose());
+}
+
+void DesktopWindowBehaviorModelTests::windowGeometry_persistsAndCoalescesAcrossInstances()
+{
+    ManualExecutor executor;
+    PreferencesStore prefs{executor};
+    {
+        DesktopWindowBehaviorModel model(/*desktop_platform=*/true, prefs);
+        QCOMPARE(model.windowX(), 0.0);
+        QCOMPARE(model.windowY(), 0.0);
+        QCOMPARE(model.windowWidth(), 0.0);
+        QCOMPARE(model.windowHeight(), 0.0);
+
+        QSignalSpy spy{&model, &DesktopWindowBehaviorModel::windowGeometryChanged};
+        model.saveWindowGeometry(10.0, 20.0, 800.0, 600.0);
+        model.saveWindowGeometry(120.0, 130.0, 1200.0, 800.0);
+        model.saveWindowGeometry(120.0, 130.0, 1200.0, 800.0);
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(model.windowX(), 120.0);
+        QCOMPARE(model.windowY(), 130.0);
+        QCOMPARE(model.windowWidth(), 1200.0);
+        QCOMPARE(model.windowHeight(), 800.0);
+
+        executor.drainWithGui();
+
+        model.beginShutdown();
+        model.saveWindowGeometry(1.0, 2.0, 300.0, 400.0);
+        QCOMPARE(model.windowWidth(), 1200.0);
+    }
+
+    DesktopWindowBehaviorModel reloaded(/*desktop_platform=*/true, prefs);
+    QCOMPARE(reloaded.windowX(), 120.0);
+    QCOMPARE(reloaded.windowY(), 130.0);
+    QCOMPARE(reloaded.windowWidth(), 1200.0);
+    QCOMPARE(reloaded.windowHeight(), 800.0);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

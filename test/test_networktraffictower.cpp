@@ -4,6 +4,7 @@
 
 #include <QtTest/QtTest>
 
+#include <test/mocks/manualexecutor.h>
 #include <test/mocks/mocknode.h>
 #include <test/mocks/testdrain.h>
 #include <test/mocks/testsession.h>
@@ -13,7 +14,11 @@
 
 #include <atomic>
 
+#include <QFileInfo>
+#include <QScopeGuard>
+#include <QSettings>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QThread>
 
 namespace {
@@ -31,6 +36,7 @@ private Q_SLOTS:
     void activeControlsPublishingWithoutDiscardingBackgroundHistory();
     void filterWindowChangesPreserveTotalsAndHistory();
     void stopsSamplingWhenDestroyedWhileActive();
+    void trafficGraphScalePersistsViaPreferencesStore();
 };
 
 void NetworkTrafficTowerTests::samplesOnlyAfterInitializationAndNeverAfterShutdown()
@@ -209,6 +215,41 @@ void NetworkTrafficTowerTests::stopsSamplingWhenDestroyedWhileActive()
     const int calls_after_destruction{received_calls.load()};
     QTest::qWait(TEST_SAMPLE_INTERVAL_MS * 3);
     QCOMPARE(received_calls.load(), calls_after_destruction);
+}
+
+void NetworkTrafficTowerTests::trafficGraphScalePersistsViaPreferencesStore()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QSettings defaults;
+    const QString app_name = QFileInfo(dir.path()).fileName();
+    QSettings backing{defaults.format(), defaults.scope(), defaults.organizationName(), app_name};
+    const auto cleanup = qScopeGuard([&] { backing.clear(); });
+
+    MockNode node;
+    ManualExecutor executor;
+    NodeSession session{executor, node};
+    PreferencesStore store{executor, app_name, defaults.organizationName(), defaults.format(), defaults.scope()};
+
+    {
+        NetworkTrafficTower tower{session, TEST_SAMPLE_INTERVAL_MS, &store};
+        QCOMPARE(tower.trafficGraphScale(), 300);
+
+        QSignalSpy spy{&tower, &NetworkTrafficTower::trafficGraphScaleChanged};
+        tower.setTrafficGraphScale(3600);
+        tower.setTrafficGraphScale(3600);
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(tower.trafficGraphScale(), 3600);
+        executor.drain();
+
+        tower.beginShutdown();
+        tower.setTrafficGraphScale(7200);
+        QCOMPARE(tower.trafficGraphScale(), 3600);
+        QCOMPARE(executor.pending(), 0U);
+    }
+
+    NetworkTrafficTower reloaded{session, TEST_SAMPLE_INTERVAL_MS, &store};
+    QCOMPARE(reloaded.trafficGraphScale(), 3600);
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

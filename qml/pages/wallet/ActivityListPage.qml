@@ -33,11 +33,9 @@ Page {
 
     background: Rectangle { color: Theme.color.background }
     padding: 0
-    property string activeGrouping: "month"
-    Component.onCompleted: {
-        activeGrouping = String(activitySettings.value("activityGrouping", "month"))
-        ready = true
-    }
+    readonly property string activeGrouping: ApplicationModels.optionsModel ? ApplicationModels.optionsModel.activityGrouping : "month"
+    readonly property string activeDisplayDensity: ApplicationModels.optionsModel ? ApplicationModels.optionsModel.activityDisplayDensity : "comfortable"
+    Component.onCompleted: ready = true
     onWalletChanged: if (ready) {
         activityRowMenu.close()
         activityRequestMenu.close()
@@ -160,10 +158,6 @@ Page {
         id: upperAmountFormatter
         unit: ApplicationModels.optionsModel.displayUnit
         satoshi: Math.round(amountSlider.upperValue)
-    }
-    AppSettings {
-        id: activitySettings
-        property string activityDisplayDensity: "comfortable"
     }
     AppFileDialog {
         id: exportDialog
@@ -572,7 +566,7 @@ Page {
                         id: activityRow
                         visible: !activityDelegate.pooled
                         pooled: activityDelegate.pooled
-                        isCompact: activitySettings.activityDisplayDensity === "compact"
+                        isCompact: root.activeDisplayDensity === "compact"
                         amountHidden: root.hideAmounts
                         displayUnit: root.displayUnit
                         x: root.activitySideInset
@@ -749,9 +743,7 @@ Page {
                 { text: qsTr("Day"), value: "day", objectName: "activityGroupDay" }
             ]
             onActivated: function(value) {
-                root.activeGrouping = value
-                activitySettings.setValue("activityGrouping", value)
-                activitySettings.sync()
+                if (ApplicationModels.optionsModel) ApplicationModels.optionsModel.activityGrouping = value
                 moreMenu.close()
                 listView.scrollToTop()
             }
@@ -761,13 +753,13 @@ Page {
             title: qsTr("Display")
             objectName: "activityDisplayPicker"
             objectNameRole: "objectName"
-            currentValue: activitySettings.activityDisplayDensity
+            currentValue: root.activeDisplayDensity
             model: [
                 { text: qsTr("Comfortable"), value: "comfortable", objectName: "activityDisplayComfortable" },
                 { text: qsTr("Compact"), value: "compact", objectName: "activityDisplayCompact" }
             ]
             onActivated: function(value) {
-                activitySettings.activityDisplayDensity = value
+                if (ApplicationModels.optionsModel) ApplicationModels.optionsModel.activityDisplayDensity = value
                 moreMenu.close()
             }
         }

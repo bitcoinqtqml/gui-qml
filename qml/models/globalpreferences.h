@@ -19,8 +19,12 @@ class GlobalPreferences : public QObject
     Q_PROPERTY(QString paletteId READ paletteId WRITE setPaletteId NOTIFY paletteIdChanged)
     Q_PROPERTY(double textScale READ textScale WRITE setTextScale NOTIFY textScaleChanged)
     Q_PROPERTY(bool reduceMotion READ reduceMotion WRITE setReduceMotion NOTIFY reduceMotionChanged)
+    Q_PROPERTY(double blockclocksize READ blockclocksize WRITE setBlockclocksize NOTIFY blockclocksizeChanged)
+    Q_PROPERTY(bool dark READ dark WRITE setDark NOTIFY darkChanged)
 
 public:
+    static constexpr double DEFAULT_BLOCKCLOCK_SIZE{5.0 / 12.0};
+
     // Early startup errors and isolated QML tests use in-memory defaults.
     GlobalPreferences() = default;
     // Read initial appearance synchronously during startup before any QML
@@ -30,14 +34,20 @@ public:
     QString paletteId() const { return m_palette_id; }
     double textScale() const { return m_text_scale; }
     bool reduceMotion() const { return m_reduce_motion; }
+    double blockclocksize() const { return m_blockclocksize; }
+    bool dark() const { return m_dark; }
     void setPaletteId(const QString& id);
     void setTextScale(double scale);
     void setReduceMotion(bool reduce);
+    void setBlockclocksize(double size);
+    void setDark(bool dark);
 
 Q_SIGNALS:
     void paletteIdChanged();
     void textScaleChanged();
     void reduceMotionChanged();
+    void blockclocksizeChanged();
+    void darkChanged();
 
 private:
     void save(const QString& key, const QVariant& value);
@@ -46,6 +56,8 @@ private:
     QString m_palette_id;
     double m_text_scale{1.0};
     bool m_reduce_motion{false};
+    double m_blockclocksize{DEFAULT_BLOCKCLOCK_SIZE};
+    bool m_dark{true};
 };
 
 #endif // BITCOIN_QML_MODELS_GLOBALPREFERENCES_H

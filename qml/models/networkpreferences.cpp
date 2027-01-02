@@ -11,6 +11,10 @@
 namespace {
 constexpr const char* MONEY_FONT_EMBEDDED{"embedded"};
 constexpr const char* MONEY_FONT_BEST_SYSTEM{"best_system"};
+constexpr const char* ACTIVITY_GROUPING_MONTH{"month"};
+constexpr const char* ACTIVITY_GROUPING_DAY{"day"};
+constexpr const char* ACTIVITY_DENSITY_COMFORTABLE{"comfortable"};
+constexpr const char* ACTIVITY_DENSITY_COMPACT{"compact"};
 
 QString SaveGuiSetting(QSettings& settings, const QString& key, const QVariant& value)
 {
@@ -36,6 +40,16 @@ QString NetworkPreferences::NormalizeMoneyFont(const QString& choice)
     return choice == MONEY_FONT_BEST_SYSTEM ? QString{MONEY_FONT_BEST_SYSTEM} : QString{MONEY_FONT_EMBEDDED};
 }
 
+QString NetworkPreferences::NormalizeActivityGrouping(const QString& grouping)
+{
+    return grouping == ACTIVITY_GROUPING_DAY ? QString{ACTIVITY_GROUPING_DAY} : QString{ACTIVITY_GROUPING_MONTH};
+}
+
+QString NetworkPreferences::NormalizeActivityDisplayDensity(const QString& density)
+{
+    return density == ACTIVITY_DENSITY_COMPACT ? QString{ACTIVITY_DENSITY_COMPACT} : QString{ACTIVITY_DENSITY_COMFORTABLE};
+}
+
 bool NetworkPreferences::useSystemFont() const
 {
     return money_font == MONEY_FONT_BEST_SYSTEM;
@@ -49,6 +63,9 @@ NetworkPreferences NetworkPreferences::Read(QSettings& settings, const QString& 
     result.transaction_urls = settings.value(SettingsKeys::THIRD_PARTY_TRANSACTION_URLS).toString();
     result.money_font = NormalizeMoneyFont(settings.value(SettingsKeys::MONEY_FONT_CHOICE).toString());
     result.hide_amounts = settings.value(SettingsKeys::HIDE_AMOUNTS, false).toBool();
+    result.activity_grouping = NormalizeActivityGrouping(settings.value(SettingsKeys::ACTIVITY_GROUPING).toString());
+    result.activity_display_density = NormalizeActivityDisplayDensity(
+        settings.value(SettingsKeys::ACTIVITY_DISPLAY_DENSITY).toString());
     return result;
 }
 
@@ -59,6 +76,8 @@ QString NetworkPreferences::save(QSettings& settings, Field field) const
     case Field::TransactionUrls: return SaveGuiSetting(settings, SettingsKeys::THIRD_PARTY_TRANSACTION_URLS, transaction_urls);
     case Field::MoneyFont: return SaveGuiSetting(settings, SettingsKeys::MONEY_FONT_CHOICE, money_font);
     case Field::HideAmounts: return SaveGuiSetting(settings, SettingsKeys::HIDE_AMOUNTS, hide_amounts);
+    case Field::ActivityGrouping: return SaveGuiSetting(settings, SettingsKeys::ACTIVITY_GROUPING, activity_grouping);
+    case Field::ActivityDisplayDensity: return SaveGuiSetting(settings, SettingsKeys::ACTIVITY_DISPLAY_DENSITY, activity_display_density);
     }
     Q_UNREACHABLE();
 }

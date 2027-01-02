@@ -782,6 +782,44 @@ private Q_SLOTS:
         QVERIFY(model.proxyEnabled());
         QCOMPARE(model.proxyAddress(), QStringLiteral("10.0.0.7:9050"));
     }
+
+    void activityViewPreferencesPersistAndNormalize()
+    {
+        Fixture fixture;
+        ManualExecutor executor;
+        NodeSession session{executor, fixture.node};
+        PreferencesStore preferences{executor};
+
+        {
+            OptionsQmlModel model(session, preferences, fixture.args);
+            executor.drainWithGui();
+            QVERIFY(model.settingsReady());
+            QCOMPARE(model.activityGrouping(), QStringLiteral("month"));
+            QCOMPARE(model.activityDisplayDensity(), QStringLiteral("comfortable"));
+
+            QSignalSpy grouping_spy{&model, &OptionsQmlModel::activityGroupingChanged};
+            QSignalSpy density_spy{&model, &OptionsQmlModel::activityDisplayDensityChanged};
+            model.setActivityGrouping(QStringLiteral("invalid"));
+            model.setActivityDisplayDensity(QStringLiteral("invalid"));
+            QCOMPARE(grouping_spy.count(), 0);
+            QCOMPARE(density_spy.count(), 0);
+
+            model.setActivityGrouping(QStringLiteral("day"));
+            model.setActivityDisplayDensity(QStringLiteral("compact"));
+            executor.drainWithGui();
+            QCOMPARE(grouping_spy.count(), 1);
+            QCOMPARE(density_spy.count(), 1);
+            QCOMPARE(model.activityGrouping(), QStringLiteral("day"));
+            QCOMPARE(model.activityDisplayDensity(), QStringLiteral("compact"));
+            QVERIFY(model.settingsError().isEmpty());
+        }
+
+        OptionsQmlModel reloaded(session, preferences, fixture.args);
+        executor.drainWithGui();
+        QVERIFY(reloaded.settingsReady());
+        QCOMPARE(reloaded.activityGrouping(), QStringLiteral("day"));
+        QCOMPARE(reloaded.activityDisplayDensity(), QStringLiteral("compact"));
+    }
 };
 
 #ifdef BITCOINQML_NO_TEST_MAIN

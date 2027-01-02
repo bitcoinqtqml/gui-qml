@@ -10,7 +10,14 @@
 #include <qml/models/peerdetailsmodel.h>
 #include <qml/models/peerlistsortproxy.h>
 #include <qml/models/peerlistmodel.h>
+#include <qml/models/preferencesstore.h>
+#include <test/mocks/manualexecutor.h>
 #include <util/translation.h>
+
+#include <QFileInfo>
+#include <QScopeGuard>
+#include <QSettings>
+#include <QTemporaryDir>
 
 #include <algorithm>
 #include <atomic>
@@ -61,6 +68,7 @@ private Q_SLOTS:
     void displayedPeerIdSearchPreservesOrdinaryText_data();
     void displayedPeerIdSearchPreservesOrdinaryText();
     void networkFilterMatchesCjdnsAndLocalPeers();
+    void sortProxyPersistsAndNormalizesPreferences();
 };
 
 void PeerListModelTests::mapsRoleData()
@@ -440,6 +448,56 @@ void PeerListModelTests::networkFilterMatchesCjdnsAndLocalPeers()
 
     proxy.setNetworkFilters({});
     QCOMPARE(proxy.rowCount(), 3);
+}
+
+void PeerListModelTests::sortProxyPersistsAndNormalizesPreferences()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QSettings defaults;
+    const QString app_name = QFileInfo(dir.path()).fileName();
+    QSettings backing{defaults.format(), defaults.scope(), defaults.organizationName(), app_name};
+    const auto cleanup = qScopeGuard([&] { backing.clear(); });
+
+    ManualExecutor executor;
+    PreferencesStore store{executor, app_name, defaults.organizationName(), defaults.format(), defaults.scope()};
+
+    // Seed malformed/redundant values to verify C++ normalization on load.
+    backing.setValue("peerListSortBy", "bogus");
+    backing.setValue("peerListSortAscending", false);
+    backing.setValue("peerDirectionFilters", "inbound,outbound");
+    backing.setValue("peerConnectionTypeFilters", "full-relay,manual");
+    backing.setValue("peerNetworkFilters", "ipv4,garbage,onion,ipv4");
+    backing.setValue("peerTransportFilters", "v1,v2");
+    backing.sync();
+
+    {
+        PeerListSortProxy proxy{nullptr, &store};
+        QCOMPARE(proxy.sortBy(), QStringLiteral("nodeId"));
+        QCOMPARE(proxy.sortAscending(), false);
+        QCOMPARE(proxy.directionFilters(), QStringList{QStringLiteral("inbound")});
+        QCOMPARE(proxy.connectionTypeFilters(), (QStringList{QStringLiteral("full-relay"), QStringLiteral("manual")}));
+        QCOMPARE(proxy.networkFilters(), (QStringList{QStringLiteral("ipv4"), QStringLiteral("onion")}));
+        QVERIFY(proxy.transportFilters().isEmpty());
+
+        proxy.setSortBy(QStringLiteral("sent"));
+        proxy.setSortAscending(true);
+        proxy.setDirectionFilters({QStringLiteral("outbound")});
+        proxy.setConnectionTypeFilters({});
+        proxy.setTransportFilters({QStringLiteral("v2")});
+        executor.drain();
+
+        proxy.beginShutdown();
+        proxy.setSortBy(QStringLiteral("address"));
+        QCOMPARE(executor.pending(), 0U);
+    }
+
+    PeerListSortProxy reloaded{nullptr, &store};
+    QCOMPARE(reloaded.sortBy(), QStringLiteral("sent"));
+    QCOMPARE(reloaded.sortAscending(), true);
+    QCOMPARE(reloaded.directionFilters(), QStringList{QStringLiteral("outbound")});
+    QVERIFY(reloaded.connectionTypeFilters().isEmpty());
+    QCOMPARE(reloaded.transportFilters(), QStringList{QStringLiteral("v2")});
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

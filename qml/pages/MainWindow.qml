@@ -159,18 +159,16 @@ ApplicationWindow {
         walletCreationModal.open()
     }
 
-    AppSettings {
-        id: windowSettings
-        property real windowX
-        property real windowY
-        property real windowWidth
-        property real windowHeight
+    function persistWindowGeometry() {
+        if (visibility === Window.Windowed) {
+            ApplicationModels.desktopWindowBehaviorModel.saveWindowGeometry(x, y, width, height)
+        }
     }
 
-    onXChanged: if (visibility === Window.Windowed) windowSettings.windowX = x
-    onYChanged: if (visibility === Window.Windowed) windowSettings.windowY = y
-    onWidthChanged: if (visibility === Window.Windowed) windowSettings.windowWidth = width
-    onHeightChanged: if (visibility === Window.Windowed) windowSettings.windowHeight = height
+    onXChanged: persistWindowGeometry()
+    onYChanged: persistWindowGeometry()
+    onWidthChanged: persistWindowGeometry()
+    onHeightChanged: persistWindowGeometry()
 
 
     Behavior on color {
@@ -292,12 +290,7 @@ ApplicationWindow {
         // the size is set before the window is Windowed (the onCompleted self-
         // assign that breaks the size binding doesn't re-trigger them), so without
         // this the initial size is never saved (windowWidth/Height stay 0).
-        if (visibility === Window.Windowed) {
-            windowSettings.windowX = x
-            windowSettings.windowY = y
-            windowSettings.windowWidth = width
-            windowSettings.windowHeight = height
-        }
+        persistWindowGeometry()
 
         if (visibility === Window.Minimized &&
                 prev !== Window.Hidden &&
@@ -679,15 +672,17 @@ ApplicationWindow {
         // no resize of an already-laid-out scene (which crashes Qt 6.4 Quick
         // Layouts). Position is restored imperatively; moving a window does not
         // relayout its contents.
-        if (windowSettings.windowWidth > 0) {
-            width = windowSettings.windowWidth
+        const savedWidth = ApplicationModels.desktopWindowBehaviorModel.windowWidth
+        const savedHeight = ApplicationModels.desktopWindowBehaviorModel.windowHeight
+        if (savedWidth > 0) {
+            width = savedWidth
         }
-        if (windowSettings.windowHeight > 0) {
-            height = windowSettings.windowHeight
+        if (savedHeight > 0) {
+            height = savedHeight
         }
-        if (windowSettings.windowWidth > 0 && windowSettings.windowHeight > 0) {
-            x = windowSettings.windowX
-            y = windowSettings.windowY
+        if (savedWidth > 0 && savedHeight > 0) {
+            x = ApplicationModels.desktopWindowBehaviorModel.windowX
+            y = ApplicationModels.desktopWindowBehaviorModel.windowY
         }
         visible = true
         if (appWindow.desktopWalletMode) {

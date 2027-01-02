@@ -5,9 +5,42 @@
 #include <qml/models/peerlistsortproxy.h>
 #include <qml/models/peerdetailsmodel.h>
 #include <qml/models/peerlistmodel.h>
+#include <qml/models/preferencesstore.h>
 #include <util/check.h>
+#include <util/log.h>
 
 namespace {
+const QString KEY_SORT_BY = QStringLiteral("peerListSortBy");
+const QString KEY_SORT_ASCENDING = QStringLiteral("peerListSortAscending");
+const QString KEY_DIRECTION_FILTERS = QStringLiteral("peerDirectionFilters");
+const QString KEY_CONNECTION_TYPE_FILTERS = QStringLiteral("peerConnectionTypeFilters");
+const QString KEY_NETWORK_FILTERS = QStringLiteral("peerNetworkFilters");
+const QString KEY_TRANSPORT_FILTERS = QStringLiteral("peerTransportFilters");
+
+QString NormalizeSavedSortBy(const QString& value)
+{
+    static const QStringList VALID_SORTS{
+        QStringLiteral("nodeId"),
+        QStringLiteral("address"),
+        QStringLiteral("connectionType"),
+        QStringLiteral("subversion"),
+        QStringLiteral("sent"),
+        QStringLiteral("received"),
+    };
+    return VALID_SORTS.contains(value) ? value : QStringLiteral("nodeId");
+}
+
+QStringList DecodeSavedFilter(const QString& value, const QStringList& valid_options, bool single_selection = false)
+{
+    QStringList selected;
+    for (const QString& candidate : value.split(QLatin1Char(','))) {
+        if (selected.contains(candidate) || !valid_options.contains(candidate)) continue;
+        selected.append(candidate);
+        if (single_selection) return selected;
+    }
+    return selected.size() == valid_options.size() ? QStringList{} : selected;
+}
+
 QString DirectionKey(const CNodeStats& stats)
 {
     return stats.fInbound ? QStringLiteral("inbound") : QStringLiteral("outbound");
@@ -53,17 +86,84 @@ QString TransportKey(TransportProtocolType transport)
 }
 } // namespace
 
-PeerListSortProxy::PeerListSortProxy(QObject* parent)
-    : QSortFilterProxyModel(parent)
+PeerListSortProxy::PeerListSortProxy(QObject* parent, PreferencesStore* preferences)
+    : QSortFilterProxyModel(parent),
+      m_preferences(preferences)
 {
     m_sort_role = PeerListModel::NetNodeId;
     setSortRole(m_sort_role);
     setDynamicSortFilter(true);
+    loadPreferences();
 
     const auto notify_count = [this] { Q_EMIT countChanged(); };
     connect(this, &QAbstractItemModel::rowsInserted, this, notify_count);
     connect(this, &QAbstractItemModel::rowsRemoved, this, notify_count);
     connect(this, &QAbstractItemModel::modelReset, this, notify_count);
+}
+
+void PeerListSortProxy::beginShutdown()
+{
+    m_stopping = true;
+}
+
+void PeerListSortProxy::setSourceModel(QAbstractItemModel* source_model)
+{
+    QSortFilterProxyModel::setSourceModel(source_model);
+    m_sort_role = RoleNameToRole(m_sort_by);
+    setSortRole(m_sort_role);
+    sort(0, m_sort_ascending ? Qt::AscendingOrder : Qt::DescendingOrder);
+}
+
+void PeerListSortProxy::loadPreferences()
+{
+    if (!m_preferences) return;
+    static const QStringList DIRECTION_OPTIONS{QStringLiteral("inbound"), QStringLiteral("outbound")};
+    static const QStringList CONNECTION_TYPE_OPTIONS{
+        QStringLiteral("full-relay"), QStringLiteral("block-relay"), QStringLiteral("manual")};
+    static const QStringList NETWORK_OPTIONS{
+        QStringLiteral("ipv4"), QStringLiteral("ipv6"), QStringLiteral("onion"),
+        QStringLiteral("i2p"), QStringLiteral("cjdns"), QStringLiteral("unroutable")};
+    static const QStringList TRANSPORT_OPTIONS{QStringLiteral("v1"), QStringLiteral("v2")};
+
+    const QVariantMap initial = m_preferences->readInitialValues(
+        {}, {KEY_SORT_BY, KEY_SORT_ASCENDING, KEY_DIRECTION_FILTERS,
+             KEY_CONNECTION_TYPE_FILTERS, KEY_NETWORK_FILTERS, KEY_TRANSPORT_FILTERS});
+    if (initial.contains(KEY_SORT_BY)) {
+        m_sort_by = NormalizeSavedSortBy(initial.value(KEY_SORT_BY).toString());
+    }
+    if (initial.contains(KEY_SORT_ASCENDING)) {
+        m_sort_ascending = initial.value(KEY_SORT_ASCENDING).toBool();
+    }
+    if (initial.contains(KEY_DIRECTION_FILTERS)) {
+        m_direction_filters = DecodeSavedFilter(
+            initial.value(KEY_DIRECTION_FILTERS).toString(), DIRECTION_OPTIONS, /*single_selection=*/true);
+    }
+    if (initial.contains(KEY_CONNECTION_TYPE_FILTERS)) {
+        m_connection_type_filters = DecodeSavedFilter(
+            initial.value(KEY_CONNECTION_TYPE_FILTERS).toString(), CONNECTION_TYPE_OPTIONS);
+    }
+    if (initial.contains(KEY_NETWORK_FILTERS)) {
+        m_network_filters = DecodeSavedFilter(
+            initial.value(KEY_NETWORK_FILTERS).toString(), NETWORK_OPTIONS);
+    }
+    if (initial.contains(KEY_TRANSPORT_FILTERS)) {
+        m_transport_filters = DecodeSavedFilter(
+            initial.value(KEY_TRANSPORT_FILTERS).toString(), TRANSPORT_OPTIONS);
+    }
+}
+
+void PeerListSortProxy::persistSetting(const QString& key, const QVariant& value)
+{
+    if (!m_preferences || m_stopping) return;
+    if (!m_preferences->post([key, value](QSettings& settings) {
+            settings.setValue(key, value);
+            settings.sync();
+            if (settings.status() != QSettings::NoError) {
+                LogWarning("Failed to save peer list setting '%s'", key.toStdString());
+            }
+        })) {
+        LogWarning("Failed to schedule peer list setting persistence for '%s'", key.toStdString());
+    }
 }
 
 QHash<int, QByteArray> PeerListSortProxy::roleNames() const
@@ -130,6 +230,7 @@ void PeerListSortProxy::setSortBy(const QString & roleName)
     m_sort_role = RoleNameToRole(roleName);
     setSortRole(m_sort_role);
     sort(0, m_sort_ascending ? Qt::AscendingOrder : Qt::DescendingOrder);
+    persistSetting(KEY_SORT_BY, m_sort_by);
     Q_EMIT sortByChanged(roleName);
 }
 
@@ -138,6 +239,7 @@ void PeerListSortProxy::setSortAscending(bool ascending)
     if (m_sort_ascending == ascending) return;
     m_sort_ascending = ascending;
     sort(0, m_sort_ascending ? Qt::AscendingOrder : Qt::DescendingOrder);
+    persistSetting(KEY_SORT_ASCENDING, m_sort_ascending);
     Q_EMIT sortAscendingChanged(ascending);
 }
 
@@ -168,6 +270,7 @@ void PeerListSortProxy::setDirectionFilters(const QStringList& filters)
 #else
     invalidateFilter();
 #endif
+    persistSetting(KEY_DIRECTION_FILTERS, m_direction_filters.join(QLatin1Char(',')));
     Q_EMIT directionFiltersChanged(filters);
 }
 
@@ -183,6 +286,7 @@ void PeerListSortProxy::setConnectionTypeFilters(const QStringList& filters)
 #else
     invalidateFilter();
 #endif
+    persistSetting(KEY_CONNECTION_TYPE_FILTERS, m_connection_type_filters.join(QLatin1Char(',')));
     Q_EMIT connectionTypeFiltersChanged(filters);
 }
 
@@ -198,6 +302,7 @@ void PeerListSortProxy::setNetworkFilters(const QStringList& filters)
 #else
     invalidateFilter();
 #endif
+    persistSetting(KEY_NETWORK_FILTERS, m_network_filters.join(QLatin1Char(',')));
     Q_EMIT networkFiltersChanged(filters);
 }
 
@@ -213,6 +318,7 @@ void PeerListSortProxy::setTransportFilters(const QStringList& filters)
 #else
     invalidateFilter();
 #endif
+    persistSetting(KEY_TRANSPORT_FILTERS, m_transport_filters.join(QLatin1Char(',')));
     Q_EMIT transportFiltersChanged(filters);
 }
 

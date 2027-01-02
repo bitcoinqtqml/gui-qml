@@ -119,6 +119,11 @@ RAW_INTERFACE_M_MEMBER_RE = re.compile(
     re.MULTILINE,
 )
 FORBIDDEN_ACCESSORS_RE = re.compile(r"\b(?:transitionalWallet|unsafeNodeForStrand|unsafeWalletForCoreStrand)\b")
+QML_SETTINGS_RE = re.compile(
+    r"^\s*import\s+Qt\.labs\.settings\b"
+    r"|\b(?:AppSettings|Settings)\s*\{",
+    re.MULTILINE,
+)
 
 COMMENTS_OR_LITERALS_RE = re.compile(
     r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/'
@@ -145,9 +150,14 @@ def mask_literals_and_strip_comments(text: str) -> str:
 def main() -> int:
     errors: list[str] = []
     for path in sorted(QML_DIR.rglob("*")):
+        rel = path.relative_to(ROOT).as_posix()
+        if path.suffix == ".qml":
+            text = mask_literals_and_strip_comments(path.read_text(encoding="utf-8", errors="ignore"))
+            if QML_SETTINGS_RE.search(text):
+                errors.append(f"{rel}: direct QML Settings usage outside PreferencesStore")
+            continue
         if path.suffix not in {".h", ".cpp"}:
             continue
-        rel = path.relative_to(ROOT).as_posix()
         text = mask_literals_and_strip_comments(path.read_text(encoding="utf-8", errors="ignore"))
         if rel not in NODE_ALLOWED and NODE_MEMBER_RE.search(text):
             errors.append(f"{rel}: direct interfaces::Node/Chain reference outside allowed gateways")

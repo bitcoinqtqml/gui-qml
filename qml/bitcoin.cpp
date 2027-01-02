@@ -1036,7 +1036,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         }
     });
 
-    NetworkTrafficTower network_traffic_tower{node_session};
+    NetworkTrafficTower network_traffic_tower{node_session, 1000, &network_store};
     QObject::connect(&node_model, &NodeModel::chainStateReady,
                      &network_traffic_tower, &NetworkTrafficTower::startSampling);
     QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted,
@@ -1065,7 +1065,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     PeerListModel peer_model{node_session, nullptr, backend_ready};
     QObject::connect(&node_model, &NodeModel::chainStateReady,
                      &peer_model, &PeerListModel::backendInitialized);
-    PeerListSortProxy peer_model_sort_proxy{nullptr};
+    PeerListSortProxy peer_model_sort_proxy{nullptr, &network_store};
     peer_model_sort_proxy.setSourceModel(&peer_model);
 
     BanListModel ban_list_model{node_session, nullptr, backend_ready};
@@ -1075,6 +1075,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                      &ban_list_model, &BanListModel::backendInitialized);
 
     QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted, &peer_model, [&] {
+        peer_model_sort_proxy.beginShutdown();
         peer_model.beginShutdown();
         ban_list_model.beginShutdown();
         block_clock_model.stop();

@@ -12,15 +12,19 @@ class QSettings;
 // Chain-scoped GUI preferences. Read and save on the PreferencesStore
 // strand. A write changes only the field the user edited.
 struct NetworkPreferences {
-    enum class Field { DisplayUnit, TransactionUrls, MoneyFont, HideAmounts };
+    enum class Field { DisplayUnit, TransactionUrls, MoneyFont, HideAmounts, ActivityGrouping, ActivityDisplayDensity };
 
     int display_unit{0};
     QString transaction_urls;
     QString money_font;
     bool hide_amounts{false};
+    QString activity_grouping{QStringLiteral("month")};
+    QString activity_display_density{QStringLiteral("comfortable")};
 
     static int NormalizeDisplayUnit(int unit);
     static QString NormalizeMoneyFont(const QString& choice);
+    static QString NormalizeActivityGrouping(const QString& grouping);
+    static QString NormalizeActivityDisplayDensity(const QString& density);
     bool useSystemFont() const;
 
     static NetworkPreferences Read(QSettings& settings, const QString& chain);

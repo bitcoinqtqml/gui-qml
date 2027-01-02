@@ -107,7 +107,6 @@ else()
   set(BITCOIN_QML_COMPAT_DIR "qml/compat/qt62")
 endif()
 set(BITCOIN_QML_COMPAT_FILES
-  "${BITCOIN_QML_COMPAT_DIR}/AppSettings.qml"
   "${BITCOIN_QML_COMPAT_DIR}/BitcoinAmountDigit.qml"
 )
 list(APPEND BITCOIN_QML_FILES ${BITCOIN_QML_COMPAT_FILES})
@@ -256,12 +255,6 @@ unset(warn_flags)
 add_dependencies(bitcoinqml bitcoin-qt)
 
 qt6_import_qml_plugins(bitcoinqml)
-if(Qt6_VERSION VERSION_GREATER_EQUAL 6.5)
-  # The Qt 6.2 settings plugin duplicates QtCore's QQmlSettings symbols in static builds.
-  get_target_property(qml_libraries bitcoinqml INTERFACE_LINK_LIBRARIES)
-  list(REMOVE_ITEM qml_libraries Qt6::qmlsettingsplugin)
-  set_property(TARGET bitcoinqml PROPERTY INTERFACE_LINK_LIBRARIES "${qml_libraries}")
-endif()
 
 # Put it all together
 add_executable(bitcoin-core-app main.cpp)
