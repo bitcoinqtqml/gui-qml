@@ -131,7 +131,7 @@ Item {
     }
 
     Component.onCompleted: {
-        if (!ApplicationModels.walletManager.initialized) ApplicationModels.nodeModel.startNodeInitializionThread()
+        if (!ApplicationModels.walletManager.initialized) ApplicationModels.nodeModel.requestInitialization()
         if (root.importErrorEntry) root.push(importError, { "modalView": root.modalView }, StackView.Immediate)
     }
 

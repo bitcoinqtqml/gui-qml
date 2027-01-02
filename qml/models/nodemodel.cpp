@@ -588,7 +588,7 @@ void NodeModel::recordStartupWarningMessage(const QString& message)
     m_startup_warning_messages.push_back(warning);
 }
 
-void NodeModel::startNodeInitializionThread()
+void NodeModel::requestInitialization()
 {
     if (m_initialization_requested) {
         return;

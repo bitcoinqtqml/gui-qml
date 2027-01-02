@@ -75,7 +75,7 @@ bool CheckCommittedTxAccepted(interfaces::Wallet& wallet, const Txid& txid)
     return status.depth_in_main_chain > 0 || in_mempool;
 }
 
-void SaveSentRecipientLabelsOnStrand(interfaces::Wallet& wallet, const QMap<QString, QString>& recipient_labels)
+void SaveSentRecipientLabels(interfaces::Wallet& wallet, const QMap<QString, QString>& recipient_labels)
 {
     // Activity resolves outgoing notes through the address book, as the Qt
     // wallet does. Persist only user-provided notes after the transaction is
@@ -100,7 +100,7 @@ enum class WalletOutputKind {
     AmbiguousOwn,
 };
 
-WalletOutputKind ClassifyWalletOutputOnStrand(interfaces::Wallet& wallet, const CTxOut& output, bool spends_any_wallet_input)
+WalletOutputKind ClassifyWalletOutput(interfaces::Wallet& wallet, const CTxOut& output, bool spends_any_wallet_input)
 {
     if (!wallet.txoutIsMine(output)) {
         return WalletOutputKind::External;
@@ -189,7 +189,7 @@ NonAddressDescription DescribeNonAddressOutput(const CScript& script)
     return {WalletPayment::tr("Non-standard script"), summary, full_hex};
 }
 
-QVariantMap BuildRawTransactionFlowOnStrand(
+QVariantMap BuildRawTransactionFlow(
     interfaces::Wallet& wallet,
     const CTransactionRef& tx,
     const PartiallySignedTransaction* psbt,
@@ -231,7 +231,7 @@ QVariantMap BuildRawTransactionFlowOnStrand(
     for (QVariant& value : inputs) {
         QVariantMap entry = value.toMap();
         if (entry.value(QStringLiteral("ownership")).toString() == QStringLiteral("wallet")) {
-            const QString label = GetAddressLabelOnStrand(wallet, entry.value(QStringLiteral("address")).toString());
+            const QString label = GetAddressLabel(wallet, entry.value(QStringLiteral("address")).toString());
             if (!label.isEmpty()) entry.insert(QStringLiteral("label"), label);
         }
         value = entry;
@@ -254,7 +254,7 @@ QString FormatFeeRatePerKvB(CAmount fee_per_kvb)
     return QString::number(whole) + QLatin1Char('.') + frac_str;
 }
 
-bool AreSelectedInputsAvailableOnStrand(interfaces::Wallet& wallet, const std::vector<COutPoint>& outpoints)
+bool AreSelectedInputsAvailable(interfaces::Wallet& wallet, const std::vector<COutPoint>& outpoints)
 {
     if (outpoints.empty()) {
         return false;
@@ -292,7 +292,7 @@ bool AreSelectedInputsAvailableOnStrand(interfaces::Wallet& wallet, const std::v
     return true;
 }
 
-std::optional<PaymentDraft> BuildEditablePsbtDraftOnStrand(
+std::optional<PaymentDraft> BuildEditablePsbtDraft(
     interfaces::Wallet& wallet,
     const PartiallySignedTransaction& psbt,
     const PartiallySignedTransaction& analysis_psbt,
@@ -379,7 +379,7 @@ std::optional<PaymentDraft> BuildEditablePsbtDraftOnStrand(
         }
     }
     std::vector<COutPoint> selected_coins(required_inputs.begin(), required_inputs.end());
-    if (!AreSelectedInputsAvailableOnStrand(wallet, selected_coins)) {
+    if (!AreSelectedInputsAvailable(wallet, selected_coins)) {
         return std::nullopt;
     }
 
@@ -394,7 +394,7 @@ std::optional<PaymentDraft> BuildEditablePsbtDraftOnStrand(
         if (!ExtractDestination(output.scriptPubKey, destination)) {
             return std::nullopt;
         }
-        const WalletOutputKind kind = ClassifyWalletOutputOnStrand(wallet, output, /*spends_any_wallet_input=*/true);
+        const WalletOutputKind kind = ClassifyWalletOutput(wallet, output, /*spends_any_wallet_input=*/true);
         if (kind == WalletOutputKind::AmbiguousOwn) {
             return std::nullopt;
         }
@@ -411,7 +411,7 @@ std::optional<PaymentDraft> BuildEditablePsbtDraftOnStrand(
         const QString address = QString::fromStdString(EncodeDestination(destination));
         draft.recipients.push_back({
             .address = address,
-            .label = GetAddressLabelOnStrand(wallet, address),
+            .label = GetAddressLabel(wallet, address),
             .amount = output.nValue,
             .payment_request = false,
         });
@@ -712,7 +712,7 @@ bool WalletPayment::prepare(const Request& request, std::optional<SecureString> 
             out.sweeps_wallet = !result->change_pos && TransactionSweepsAvailableFunds(wallet, *result->tx, effective_coin_control);
             out.can_send = sign || wallet.hasExternalSigner();
             const auto change_indices = FindChangeOutputIndices(wallet, *result->tx, reviewed_addresses);
-            out.raw_flow = BuildRawTransactionFlowOnStrand(wallet, result->tx, /*psbt=*/nullptr, change_indices);
+            out.raw_flow = BuildRawTransactionFlow(wallet, result->tx, /*psbt=*/nullptr, change_indices);
             relock_guard.relock();
             return out;
         },
@@ -1046,7 +1046,7 @@ bool WalletPayment::requestEdit()
     setTransactionOperation(TransactionOperation::EditingPsbt);
     const bool accepted = m_session->run(*m_send_task,
         [selected_coins = draft.selected_coins](interfaces::Wallet& wallet) {
-            return AreSelectedInputsAvailableOnStrand(wallet, selected_coins);
+            return AreSelectedInputsAvailable(wallet, selected_coins);
         },
         [this, origin_tx, draft](bool inputs_available) {
             setTransactionOperation(TransactionOperation::Idle);
@@ -1264,7 +1264,7 @@ bool WalletPayment::sendTransactionInternal(std::optional<SecureString> passphra
                 out.committed = true;
                 out.signed_tx = tx;
                 try {
-                    SaveSentRecipientLabelsOnStrand(wallet, recipient_labels);
+                    SaveSentRecipientLabels(wallet, recipient_labels);
                 } catch (const std::exception& err) {
                     LogWarning("Failed to save sent recipient labels after transaction commit: %s", err.what());
                 } catch (...) {
@@ -1649,8 +1649,8 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
                 }
                 const QString address{QString::fromStdString(EncodeDestination(destination))};
                 WalletQmlModelTransaction::ReviewedRecipient rec{
-                    address, GetAddressLabelOnStrand(wallet, address), output.nValue, /*payment_request=*/false, {}, i};
-                const WalletOutputKind kind = ClassifyWalletOutputOnStrand(wallet, output, spends_any_wallet_input);
+                    address, GetAddressLabel(wallet, address), output.nValue, /*payment_request=*/false, {}, i};
+                const WalletOutputKind kind = ClassifyWalletOutput(wallet, output, spends_any_wallet_input);
                 if (kind == WalletOutputKind::OwnChange) {
                     change_recipients.push_back(std::move(rec));
                     change_indices.insert(i);
@@ -1688,8 +1688,8 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
             out.can_send = can_send;
             if (!can_broadcast) out.broadcast_tx.reset();
             out.review_message = review_message;
-            out.raw_flow = BuildRawTransactionFlowOnStrand(wallet, out.analysis_tx, out.psbt.get(), change_indices);
-            out.editable_draft = BuildEditablePsbtDraftOnStrand(
+            out.raw_flow = BuildRawTransactionFlow(wallet, out.analysis_tx, out.psbt.get(), change_indices);
+            out.editable_draft = BuildEditablePsbtDraft(
                 wallet, *out.psbt, analysis_psbt, *unsigned_tx, *out.analysis_tx,
                 complete, multisig_sig_info.has_value(), spends_only_wallet_inputs,
                 effective_fee, analysis, min_relay_fee_per_kvb);

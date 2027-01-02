@@ -160,8 +160,8 @@ private:
     bool needsAutomaticReservation() const;
     void armPreferencesCallback();
     void resumeWaiting();
-    void handleWorkerDone(ActiveRun run, EnsureResult out);
-    void handleWorkerFailure(ActiveRun run);
+    void applyEnsureResult(ActiveRun run, EnsureResult out);
+    void handleEnsureFailure(ActiveRun run);
     bool failRequest(bool from_passphrase, bool suppress_unlock_prompt,
                      bool next, const QString& address_type, bool persist_preferred_type,
                      const QString& error_override = {});

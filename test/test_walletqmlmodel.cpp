@@ -1099,7 +1099,7 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void clearSentDraftClearsSelectedCoinsAndManualMode();
     void createSendAllTransactionRejectsAbandonedConflictedAndImmatureCoins();
     void addressListAndDescriptorsAreLazyUntilAccessed();
-    void getAddressLabelOnStrandDoesNotFallbackToGetAddresses();
+    void getAddressLabelDoesNotFallbackToGetAddresses();
     void transactionChangedEmitsBalanceChanged();
     void desktopNotificationUsesNetImpactAndDisplayUnit();
     void desktopNotificationSkipsRescansAndStaleEvents();
@@ -1217,7 +1217,7 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void importPsbtFromFile_editEligibility();
     void editCurrentPsbtReplacesDraftAtomicallyAndAllowsOrdinarySend();
     void editCurrentPsbtBlockedAndInvalidatedByExternalSigning();
-    void editCurrentPsbtRevalidatesInputsOnStrandAndPreservesDraftOnFailure();
+    void editCurrentPsbtRevalidatesInputsAndPreservesDraftOnFailure();
     void sendDraftFeeOverridesResetToWalletDefault();
     void hasSendDraftTracksAllDraftFields();
     void customFeeRateAcceptsLeadingDotAndRejectsOverflow();
@@ -7407,7 +7407,7 @@ void WalletQmlModelTests::editCurrentPsbtBlockedAndInvalidatedByExternalSigning(
     QVERIFY(!model.editCurrentPsbt());
 }
 
-void WalletQmlModelTests::editCurrentPsbtRevalidatesInputsOnStrandAndPreservesDraftOnFailure()
+void WalletQmlModelTests::editCurrentPsbtRevalidatesInputsAndPreservesDraftOnFailure()
 {
     ChainSelectionGuard chain_guard{ChainType::REGTEST};
     node::NodeContext node_context;
@@ -11902,7 +11902,7 @@ void WalletQmlModelTests::addressListAndDescriptorsAreLazyUntilAccessed()
     QTRY_VERIFY(wallet->raw_wallet_calls.load() > baseline_raw_wallet);
 }
 
-void WalletQmlModelTests::getAddressLabelOnStrandDoesNotFallbackToGetAddresses()
+void WalletQmlModelTests::getAddressLabelDoesNotFallbackToGetAddresses()
 {
     class LabelLookupWallet final : public FakePasswordWallet
     {
@@ -11921,16 +11921,16 @@ void WalletQmlModelTests::getAddressLabelOnStrandDoesNotFallbackToGetAddresses()
     wallet.get_address_result = true;
     wallet.get_address_label.clear();
 
-    QCOMPARE(GetAddressLabelOnStrand(wallet, VALID_MAINNET_ADDRESS), QString{});
+    QCOMPARE(GetAddressLabel(wallet, VALID_MAINNET_ADDRESS), QString{});
     QCOMPARE(wallet.get_addresses_calls, 0);
 
     wallet.get_address_result = false;
-    QCOMPARE(GetAddressLabelOnStrand(wallet, VALID_MAINNET_ADDRESS), QString{});
+    QCOMPARE(GetAddressLabel(wallet, VALID_MAINNET_ADDRESS), QString{});
     QCOMPARE(wallet.get_addresses_calls, 0);
 
     wallet.get_address_result = true;
     wallet.get_address_label = "direct";
-    QCOMPARE(GetAddressLabelOnStrand(wallet, VALID_MAINNET_ADDRESS), QStringLiteral("direct"));
+    QCOMPARE(GetAddressLabel(wallet, VALID_MAINNET_ADDRESS), QStringLiteral("direct"));
     QCOMPARE(wallet.get_addresses_calls, 0);
 }
 

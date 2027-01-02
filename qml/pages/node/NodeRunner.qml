@@ -55,7 +55,7 @@ Page {
         }
     }
 
-    Component.onCompleted: ApplicationModels.nodeModel.startNodeInitializionThread();
+    Component.onCompleted: ApplicationModels.nodeModel.requestInitialization();
 
     BlockClock {
         parentWidth: parent.width - 40

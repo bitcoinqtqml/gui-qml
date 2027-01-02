@@ -691,7 +691,7 @@ ApplicationWindow {
         }
         visible = true
         if (appWindow.desktopWalletMode) {
-            ApplicationModels.nodeModel.startNodeInitializionThread()
+            ApplicationModels.nodeModel.requestInitialization()
         }
     }
 

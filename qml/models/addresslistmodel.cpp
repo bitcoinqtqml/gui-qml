@@ -289,7 +289,7 @@ bool AddressListModel::setAddressLabel(const QString& address, const QString& la
             return;
         }
         // In the same step, so that a later edit of the request comes after both.
-        auto requests = WalletQmlModel::saveRequestNotesOnStrand(wallet, address, label);
+        auto requests = WalletQmlModel::saveRequestNotes(wallet, address, label);
         guithread::PostToGui([guard, wallet_guard, address, label, request_id, requests = std::move(requests)] {
             if (wallet_guard) wallet_guard->applySavedRequestNotes(requests);
             if (!guard || guard->m_stopped) return;

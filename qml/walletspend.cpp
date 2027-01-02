@@ -29,7 +29,7 @@ QString LocalizedString(const bilingual_str& value)
     return QString::fromStdString(value.translated.empty() ? value.original : value.translated);
 }
 
-QString GetAddressLabelOnStrand(interfaces::Wallet& wallet, const QString& address)
+QString GetAddressLabel(interfaces::Wallet& wallet, const QString& address)
 {
     if (address.isEmpty()) return {};
     const CTxDestination destination = DecodeDestination(address.toStdString());
