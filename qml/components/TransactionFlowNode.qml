@@ -18,6 +18,9 @@ Rectangle {
     property bool interactive: true
     property bool selected: false
     property bool amountHidden: false
+    property bool canEditNote: false
+    readonly property bool editableExternalOutput: root.canEditNote && root.interactive && !root.input
+        && root.entry.ownership === "external" && !!root.entry.address
     readonly property bool compact: width < 340
     readonly property var requests: entry.paymentRequests || []
     readonly property bool hasData: entry.kind === "data" && entry.dataType === "OP_RETURN"
@@ -34,6 +37,7 @@ Rectangle {
         : input ? qsTr("External input") : qsTr("Recipient"))
     readonly property string amountText: entry.amountKnown ? nodeAmount.localizedDisplayWithUnit : qsTr("Unknown amount")
     signal paymentRequestRequested(string requestId)
+    signal editNoteRequested(string address, string currentLabel)
 
     BitcoinAmount {
         id: nodeAmount
@@ -114,6 +118,16 @@ Rectangle {
             rightPadding: 0
             topPadding: 0
             bottomPadding: 0
+        }
+        LinkButton {
+            objectName: "transactionFlowEditNote_" + root.entry.id
+            visible: root.editableExternalOutput
+            Layout.alignment: Qt.AlignLeft
+            //: Link button on an outgoing recipient card in transaction details to edit an existing private note.
+            text: root.entry.label ? qsTr("Edit note")
+                //: Link button on an outgoing recipient card in transaction details to add a private note.
+                : qsTr("Add note")
+            onClicked: root.editNoteRequested(root.entry.address || "", root.entry.label || "")
         }
         CoreText {
             visible: !root.entry.address && !root.hasData

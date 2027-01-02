@@ -2366,6 +2366,55 @@ void WalletQmlModel::rebroadcastTransaction(const QString& txid)
         finishRebroadcastTransaction(canonical_txid, tr("Could not schedule the rebroadcast job in the background."));
     }
 }
+bool WalletQmlModel::updateAddressLabel(const QString& address, const QString& label)
+{
+    const QString trimmed_address = address.trimmed();
+    if (!available()) {
+        Q_EMIT addressLabelUpdated(trimmed_address, false, tr("The wallet is not available."));
+        return false;
+    }
+    const CTxDestination destination{DecodeDestination(trimmed_address.toStdString())};
+    if (!IsValidDestination(destination)) {
+        Q_EMIT addressLabelUpdated(trimmed_address, false, tr("Invalid Bitcoin address."));
+        return false;
+    }
+
+    const QString cleaned_label = label.trimmed();
+    const QPointer<WalletQmlModel> guard{this};
+    const bool queued = m_session->post([guard, trimmed_address, destination, cleaned_label](interfaces::Wallet& wallet) {
+        bool ok{false};
+        QString error;
+        try {
+            const bool exists = wallet.getAddress(destination, nullptr, nullptr);
+            ok = wallet.setAddressBook(
+                destination,
+                cleaned_label.toStdString(),
+                exists ? std::nullopt : std::optional{wallet::AddressPurpose::SEND});
+            if (!ok) {
+                error = tr("Could not save note for this address.");
+            }
+        } catch (const std::exception& e) {
+            error = QString::fromUtf8(e.what());
+            if (error.isEmpty()) error = tr("Could not save note for this address.");
+        } catch (...) {
+            error = tr("Could not save note for this address.");
+        }
+        guithread::PostToGui([guard, trimmed_address, ok, error = std::move(error)]() {
+            if (!guard || guard->m_stopping || guard->m_unload_requested->load()) return;
+            if (ok && guard->m_history) {
+                guard->m_history->labelsChanged();
+            }
+            Q_EMIT guard->addressLabelUpdated(trimmed_address, ok, error);
+        });
+    });
+
+    if (!queued) {
+        Q_EMIT addressLabelUpdated(trimmed_address, false, tr("Could not schedule saving the address note."));
+        return false;
+    }
+    return true;
+}
+
 void WalletQmlModel::selectCoin(const COutPoint& output)
 {
     const bool was_selected{m_coin_control.IsSelected(output)};

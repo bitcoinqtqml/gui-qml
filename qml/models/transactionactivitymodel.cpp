@@ -741,6 +741,72 @@ QString TransactionActivityModel::rawTransaction(const QString& txid) const
     return record ? QString::fromStdString(EncodeHexTx(*record->transaction)) : QString{};
 }
 
+QString TransactionActivityModel::transactionAmount(const QString& txid) const
+{
+    const auto record = m_history->find(txid);
+    if (!record) return {};
+    const CAmount impact = record->activity.walletImpact();
+    return formatAmount(impact, impact > 0);
+}
+
+QString TransactionActivityModel::transactionSummary(const QString& txid, bool hide_amounts) const
+{
+    const auto record = m_history->find(txid);
+    if (!record) return {};
+    const auto& tx = record->activity;
+    const int tip = m_history->tip();
+    const int depth = record->depth(tip);
+
+    QString type_label;
+    switch (tx.type) {
+    case TransactionActivity::Type::Send: type_label = tr("Sent"); break;
+    case TransactionActivity::Type::Receive: type_label = tr("Received"); break;
+    case TransactionActivity::Type::Multiple: type_label = tr("Multiple actions"); break;
+    case TransactionActivity::Type::Consolidation: type_label = tr("Consolidation"); break;
+    case TransactionActivity::Type::Split: type_label = tr("Split"); break;
+    case TransactionActivity::Type::InternalTransfer: type_label = tr("Sent to yourself"); break;
+    case TransactionActivity::Type::Mined: type_label = tr("Mining reward"); break;
+    case TransactionActivity::Type::Other: type_label = tr("Transaction"); break;
+    }
+
+    QString status_label;
+    if (record->replaced()) {
+        status_label = tr("Replaced");
+    } else if (record->abandoned) {
+        status_label = tr("Abandoned");
+    } else if (record->place == HistoryRecord::Place::Conflicted) {
+        status_label = tr("Conflicted");
+    } else if (record->place == HistoryRecord::Place::Unconfirmed) {
+        status_label = record->in_mempool ? tr("Unconfirmed") : tr("Not accepted");
+    } else {
+        status_label = depth == 1 ? tr("1 confirmation") : tr("%1 confirmations").arg(depth);
+    }
+
+    QStringList lines;
+    lines << tr("Status: %1").arg(status_label);
+    lines << tr("Date: %1").arg(QDateTime::fromSecsSinceEpoch(tx.timestamp).toString(Qt::ISODate));
+    lines << tr("Type: %1").arg(type_label);
+    if (!hide_amounts) {
+        const CAmount impact = tx.walletImpact();
+        lines << tr("Amount: %1").arg(formatAmount(impact, impact > 0));
+        if (tx.fee.has_value()) {
+            lines << tr("Fee: %1").arg(formatAmount(*tx.fee, false));
+        }
+    }
+    if (tx.actions.size() == 1) {
+        const auto& action = tx.actions.front();
+        if (!action.address.isEmpty()) {
+            lines << tr("Address: %1").arg(action.address);
+            const QString label = m_history->label(action.address);
+            if (!label.isEmpty()) {
+                lines << tr("Note: %1").arg(label);
+            }
+        }
+    }
+    lines << tr("Transaction ID: %1").arg(tx.txid);
+    return lines.join(QLatin1Char('\n'));
+}
+
 bool TransactionActivityModel::hasTransaction(const QString& txid) const
 {
     return m_history->byId().contains(txid);
