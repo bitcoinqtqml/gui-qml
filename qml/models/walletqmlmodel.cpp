@@ -2025,6 +2025,7 @@ void WalletQmlModel::clearFeeEstimates()
 PaymentDraft WalletQmlModel::currentDraft() const
 {
     PaymentDraft draft{PaymentDraft::Of(*m_send_recipients, m_maximum_recipient)};
+    draft.input_mode = manualInputs() ? PaymentDraft::InputMode::Manual : PaymentDraft::InputMode::Automatic;
     draft.selected_coins = m_coin_control.ListSelected();
     draft.custom_fee_enabled = m_custom_fee_enabled;
     if (m_custom_fee_enabled) {
@@ -2427,6 +2428,7 @@ void WalletQmlModel::updateManualInputs(bool manual)
 {
     if (manual == manualInputs()) return;
     m_coin_control.m_allow_other_inputs = !manual;
+    invalidateReviewedDraft();
     Q_EMIT manualInputsChanged();
     Q_EMIT sendAmountExhaustsBalanceChanged();
     scheduleFeeEstimates();

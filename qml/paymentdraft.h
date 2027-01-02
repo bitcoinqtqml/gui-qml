@@ -31,6 +31,9 @@ struct PaymentDraft {
     //! The recipient that gets what is left, or -1. Its amount is 0 here: it
     //! follows the fee, so it is known only once the wallet has answered.
     int maximum_index{-1};
+    //! Manual can mean no inputs yet. Only Automatic may choose others.
+    enum class InputMode { Automatic, Manual };
+    InputMode input_mode{InputMode::Automatic};
     std::vector<COutPoint> selected_coins{};
     //! Whether a custom fee rate is active; otherwise confirmation target applies.
     bool custom_fee_enabled{false};

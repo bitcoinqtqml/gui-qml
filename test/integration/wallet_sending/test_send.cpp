@@ -121,6 +121,72 @@ public:
     explicit SendIntegrationTests(BitcoinQmlApplication& app) : m_app{app} {}
 
 private Q_SLOTS:
+    void changingInputModeWhilePreparing_data()
+    {
+        QTest::addColumn<bool>("change");
+        QTest::newRow("unchanged") << false;
+        QTest::newRow("manual") << true;
+    }
+
+    void changingInputModeWhilePreparing()
+    {
+        QFETCH(bool, change);
+        auto* other = qmltest::CreateWallet(m_app, "mode_payee");
+        QVERIFY(other);
+        const auto address = qmltest::NewAddress(m_app, other->name());
+        auto* wallet = qmltest::CreateWallet(m_app, "mode_payer");
+        QVERIFY(wallet);
+        QVERIFY(qmltest::FundWallet(m_app, *wallet));
+        QVERIFY(qmltest::Click(m_app, "sendTabButton"));
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", address));
+        QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "1"));
+        auto* form = wallet;
+        QTRY_VERIFY(!form->feeEstimatePending() && form->estimatedFeeSatoshi() > 0);
+        QVERIFY(!form->manualInputs());
+        QVERIFY(form->listSelectedCoins().empty());
+        QSignalSpy finished{wallet->payment(), &WalletPayment::prepareTransactionFinished};
+        std::optional<std::promise<void>> busy{std::in_place};
+        QVERIFY(wallet->walletSession()->post([done = busy->get_future().share()](interfaces::Wallet&) { done.wait(); }));
+        QVERIFY(qmltest::Click(m_app, "sendReviewButton"));
+        QVERIFY(wallet->payment()->transactionOperationBusy());
+        if (change) QVERIFY(qmltest::Click(m_app, "sendCoinControlPickerOption_1"));
+        QCOMPARE(form->manualInputs(), change);
+        QVERIFY(form->listSelectedCoins().empty());
+        QVERIFY(wallet->payment()->transactionOperationBusy());
+        busy.reset();
+        QTRY_COMPARE(finished.count(), 1);
+        QTRY_VERIFY(!wallet->payment()->transactionOperationBusy());
+        const bool success = finished.at(0).at(0).toBool();
+        if (success) QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
+        const bool review_visible = qmltest::FindVisible(m_app, "sendTransactionReviewPage") != nullptr;
+        const bool can_send = wallet->payment()->currentTransactionCanSend();
+        const auto* send = qmltest::FindVisible(m_app, "sendTransactionReviewSendButton");
+        const bool send_enabled = send && send->property("enabled").toBool();
+        const auto mempool = qmltest::Rpc(m_app, "getrawmempool").size();
+        qInfo() << "manual" << form->manualInputs() << "prepared" << success << "review visible" << review_visible
+                << "can send" << can_send << "Send enabled" << send_enabled << "mempool count" << mempool;
+        QCOMPARE(mempool, size_t{0});
+        QCOMPARE(success, !change);
+        QCOMPARE(review_visible, !change);
+        QCOMPARE(can_send, !change);
+        QCOMPARE(send_enabled, !change);
+        QCOMPARE(wallet->payment()->currentTransaction() != nullptr, !change);
+        if (change) {
+            QVERIFY(form->manualInputs());
+            QVERIFY(form->listSelectedCoins().empty());
+            QCOMPARE(form->sendRecipientList()->currentRecipient()->amount()->satoshi(), COIN);
+            const auto* review_button = qmltest::FindVisible(m_app, "sendReviewButton");
+            QVERIFY(review_button);
+            QVERIFY(!review_button->property("enabled").toBool());
+            QVERIFY(qmltest::Click(m_app, "sendCoinControlPickerOption_0"));
+            QTRY_VERIFY(!form->feeEstimatePending() && form->estimatedFeeSatoshi() > 0);
+            QVERIFY(qmltest::Click(m_app, "sendReviewButton"));
+            QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
+            QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), size_t{0});
+        }
+    }
+
+
     void customFeesRespectRelayMinimum_data()
     {
         QTest::addColumn<QString>("rate");
