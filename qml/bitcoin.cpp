@@ -71,6 +71,7 @@
 #include <qml/models/core_settings_model.h>
 #include <qml/models/debuglogmodel.h>
 #include <qml/models/externalsignermodel.h>
+#include <qml/models/macosappnap.h>
 #include <qml/models/networktraffictower.h>
 #include <qml/models/networkstatusmodel.h>
 #include <qml/models/nodemodel.h>
@@ -959,6 +960,7 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     NodeSession node_session{thread_pool, *node};
     PreferencesStore network_store{thread_pool};
 
+    QmlAppNapController app_nap_controller;
     constexpr bool backend_ready{false};
     NodeModel node_model{node_session, backend_ready};
     node_model.addStartupWarnings(startup_warnings);
@@ -1042,6 +1044,21 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted,
                      &network_traffic_tower, &NetworkTrafficTower::beginShutdown);
     NetworkStatusModel network_status_model;
+    const auto sync_app_nap = [&app_nap_controller, &node_model] {
+        app_nap_controller.updateSyncState(
+            node_model.initialSyncComplete(),
+            node_model.blockSyncActive(),
+            node_model.headerSyncActive(),
+            node_model.pause());
+    };
+    QObject::connect(&node_model, &NodeModel::initialSyncCompleteChanged, &node_model, sync_app_nap);
+    QObject::connect(&node_model, &NodeModel::blockSyncActiveChanged, &node_model, sync_app_nap);
+    QObject::connect(&node_model, &NodeModel::headerSyncChanged, &node_model, sync_app_nap);
+    QObject::connect(&node_model, &NodeModel::pauseChanged, &node_model, sync_app_nap);
+    QObject::connect(&shutdown_coordinator, &QmlShutdownCoordinator::shutdownStarted, &node_model, [&app_nap_controller] {
+        app_nap_controller.beginShutdown();
+    });
+    sync_app_nap();
 #ifdef __ANDROID__
     AndroidNotifier android_notifier{node_model};
 #endif
