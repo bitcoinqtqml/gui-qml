@@ -34,6 +34,10 @@ OnboardingView {
         objectName: "importWalletInfoSection"
         surfaceLevel: 1
         rowSpacing: 0
+        footerText: ApplicationModels.walletManager.lastImportedWalletBackupPath.length > 0
+            //: Footer note shown on the import completion page when legacy migration saved a legacy backup copy on disk.
+            ? qsTr("Migration saved a legacy backup copy at the path above. Keep it safe or delete it once you have verified your migrated wallet.")
+            : ""
 
         ValueRow {
             Layout.fillWidth: true
@@ -49,6 +53,16 @@ OnboardingView {
             valueObjectName: "importWalletSuccessKeyScheme"
             value: ApplicationModels.walletManager.lastImportedWalletKeyScheme.length > 0
                 ? ApplicationModels.walletManager.lastImportedWalletKeyScheme : qsTr("Unknown")
+            valueWrap: true
+            showDivider: ApplicationModels.walletManager.lastImportedWalletBackupPath.length > 0
+        }
+        ValueRow {
+            Layout.fillWidth: true
+            visible: ApplicationModels.walletManager.lastImportedWalletBackupPath.length > 0
+            //: Label for the legacy backup copy left on disk after migrating an imported legacy wallet backup.
+            title: qsTr("Legacy backup copy")
+            valueObjectName: "importWalletSuccessBackupPath"
+            value: ApplicationModels.walletManager.lastImportedWalletBackupPath
             valueWrap: true
             showDivider: false
         }

@@ -9,8 +9,10 @@
 #include <chainparams.h>
 #include <common/args.h>
 #include <common/settings.h>
+#include <interfaces/chain.h>
 #include <interfaces/handler.h>
 #include <interfaces/wallet.h>
+#include <node/context.h>
 #include <outputtype.h>
 #include <qml/walletmanager.h>
 #include <scheduler.h>
@@ -18,6 +20,7 @@
 #include <test/mocks/manualexecutor.h>
 #include <test/mocks/mocknode.h>
 #include <test/mocks/testsession.h>
+#include <util/chaintype.h>
 #include <util/fs.h>
 #include <util/translation.h>
 #include <wallet/context.h>
@@ -121,6 +124,8 @@ public:
         };
     std::function<util::Result<std::unique_ptr<interfaces::Wallet>>()>
         restore_wallet_fn = [] { return util::Error{Untranslated("Unexpected restoreWallet call")}; };
+    std::function<util::Result<std::unique_ptr<interfaces::Wallet>>(const fs::path&, const std::string&, std::vector<bilingual_str>&, bool)>
+        restore_wallet_with_args_fn;
     std::function<bool(const std::string&)> is_encrypted_fn = [](const std::string&) {
         return false;
     };
@@ -153,8 +158,11 @@ public:
         return load_wallet_fn(name, warnings);
     }
     std::string getWalletDir() override { return wallet_dir; }
-    util::Result<std::unique_ptr<interfaces::Wallet>> restoreWallet(const fs::path&, const std::string&, std::vector<bilingual_str>&, bool) override
+    util::Result<std::unique_ptr<interfaces::Wallet>> restoreWallet(const fs::path& backup, const std::string& name, std::vector<bilingual_str>& warnings, bool load_after_restore) override
     {
+        if (restore_wallet_with_args_fn) {
+            return restore_wallet_with_args_fn(backup, name, warnings, load_after_restore);
+        }
         return restore_wallet_fn();
     }
     util::Result<interfaces::WalletMigrationResult> migrateWallet(const std::string& name, const SecureString& passphrase, bool load_wallet) override
@@ -514,6 +522,10 @@ private Q_SLOTS:
     void createWhileBusyEmitsRepeatableFailureSignals();
     void clearStatusDoesNotResetActiveInProgressFlags();
     void migrationFailureSetsTypedPassphraseFlag();
+    void legacyImportFailureEnablesRestoreAndMigrate();
+    void restoreAndMigrateEncryptedBackupRequestsPassphraseAndCleansUpOnFailure();
+    void restoreAndMigrateCleansUpPartialRestoreWithoutTouchingExistingWallet();
+    void walletImportCanMigrateIgnoresMigrationSubstringInPath();
 };
 
 void WalletManagerTests::initTestCase()
@@ -3872,6 +3884,299 @@ void WalletManagerTests::migrationFailureSetsTypedPassphraseFlag()
     manager.migrateWallet("legacy_wallet", "secret");
     QTRY_COMPARE_WITH_TIMEOUT(failed_spy.count(), 2, 5000);
     QVERIFY(!manager.walletMigrationNeedsPassphrase());
+}
+
+void WalletManagerTests::legacyImportFailureEnablesRestoreAndMigrate()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    const QString backup_path = temp_dir.filePath("legacy_backup.bak");
+    {
+        QFile f(backup_path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("bdb-stub");
+    }
+
+    ArgsManager args;
+    args.AddArg("-datadir", "", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    args.AddArg("-settings", "", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    args.AddArg("-wallet", "", ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
+    args.ForceSetArg("-datadir", temp_dir.path().toStdString());
+    args.SelectConfigNetwork(ChainTypeToString(ChainType::MAIN));
+    node::NodeContext node_context;
+    node_context.args = &args;
+    auto chain = interfaces::MakeChain(node_context);
+    wallet::WalletContext wallet_context;
+    wallet_context.args = &args;
+    wallet_context.chain = chain.get();
+
+    FakeWallet::State state;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    loader.wallet_dir = temp_dir.filePath("wallets").toStdString();
+    loader.wallet_context = &wallet_context;
+    QDir().mkpath(QString::fromStdString(loader.wallet_dir));
+    ConfigureExpectedManagerInitialization(node, loader);
+
+    const QString expected_legacy_bak = QString::fromStdString(loader.wallet_dir) + "/legacy_backup_1700000000.legacy.bak";
+    bool saw_load_after_restore_true{false};
+    bool saw_load_after_restore_false{false};
+    loader.restore_wallet_with_args_fn = [&](const fs::path&, const std::string& name, std::vector<bilingual_str>&, bool load_after_restore) {
+        if (load_after_restore) {
+            saw_load_after_restore_true = true;
+            return util::Result<std::unique_ptr<interfaces::Wallet>>{
+                util::Error{Untranslated(
+                    "Wallet file verification failed. Failed to open database path '/tmp/wallets/legacy_backup'. "
+                    "The wallet appears to be a Legacy wallet, please use the wallet migration tool (migratewallet RPC or the GUI option).")}};
+        }
+        saw_load_after_restore_false = true;
+        const QString restored_dir = QString::fromStdString(loader.wallet_dir) + "/" + QString::fromStdString(name);
+        QDir().mkpath(restored_dir);
+        QFile restored_file(restored_dir + "/wallet.dat");
+        if (restored_file.open(QIODevice::WriteOnly)) restored_file.write("bdb-stub");
+        return util::Result<std::unique_ptr<interfaces::Wallet>>{std::unique_ptr<interfaces::Wallet>{}};
+    };
+    loader.is_encrypted_fn = [](const std::string&) { return false; };
+    loader.migrate_wallet_fn = [&](const std::string& name, const SecureString& pass, bool load_wallet) {
+        Q_UNUSED(pass);
+        if (!load_wallet) {
+            return util::Result<interfaces::WalletMigrationResult>{util::Error{Untranslated("expected load_wallet=true")}};
+        }
+        QFile bak_file(expected_legacy_bak);
+        if (bak_file.open(QIODevice::WriteOnly)) bak_file.write("bdb-backup");
+        interfaces::WalletMigrationResult res;
+        res.wallet = std::make_unique<FakeWallet>(name, &state);
+        res.backup_path = fs::PathFromString(expected_legacy_bak.toStdString());
+        return util::Result<interfaces::WalletMigrationResult>{std::move(res)};
+    };
+
+    DrainingWalletManager manager(node);
+    manager.initialize();
+    QSignalSpy import_failed(&manager, &WalletManager::walletImportFailed);
+    QSignalSpy import_succeeded(&manager, &WalletManager::walletImportSucceeded);
+
+    QVERIFY(manager.importWallet(backup_path));
+    QTRY_COMPARE_WITH_TIMEOUT(import_failed.count(), 1, 5000);
+    QVERIFY(saw_load_after_restore_true);
+    QVERIFY(manager.walletImportCanMigrate());
+    QCOMPARE(manager.walletImportErrorBackupPath(), backup_path);
+
+    QVERIFY(manager.restoreAndMigrateWallet());
+    QTRY_COMPARE_WITH_TIMEOUT(import_succeeded.count(), 1, 5000);
+    QVERIFY(saw_load_after_restore_false);
+    QVERIFY(!manager.walletImportCanMigrate());
+    QVERIFY(manager.walletImportErrorBackupPath().isEmpty());
+    QCOMPARE(manager.lastImportedWalletName(), QStringLiteral("legacy_backup"));
+    QCOMPARE(manager.lastImportedWalletBackupPath(), expected_legacy_bak);
+    QVERIFY(manager.selectedWallet() != nullptr);
+    QCOMPARE(manager.selectedWallet()->name(), QStringLiteral("legacy_backup"));
+
+    // Migrated wallet must be registered in settings.json so it reloads on the next start.
+    const common::SettingsValue startup_wallets = chain->getRwSetting("wallet");
+    QVERIFY(startup_wallets.isArray());
+    QCOMPARE(startup_wallets.size(), size_t{1});
+    QCOMPARE(QString::fromStdString(startup_wallets[0].get_str()), QStringLiteral("legacy_backup"));
+    QVERIFY(QFileInfo::exists(temp_dir.filePath("settings.json")));
+}
+
+void WalletManagerTests::restoreAndMigrateEncryptedBackupRequestsPassphraseAndCleansUpOnFailure()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    const QString backup_path = temp_dir.filePath("enc_legacy.bak");
+    {
+        QFile f(backup_path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("bdb-enc");
+    }
+
+    FakeWallet::State state;
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    loader.wallet_dir = temp_dir.filePath("wallets").toStdString();
+    QDir().mkpath(QString::fromStdString(loader.wallet_dir));
+    ConfigureExpectedManagerInitialization(node, loader);
+
+    // Pre-existing legacy backups must never be deleted by failed migration cleanup.
+    const QString preexisting_legacy_bak = QString::fromStdString(loader.wallet_dir) + "/enc_legacy_1000000000.legacy.bak";
+    {
+        QFile f(preexisting_legacy_bak);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("preexisting-backup");
+    }
+
+    const QString restored_dir = QString::fromStdString(loader.wallet_dir) + "/enc_legacy";
+    const QString failed_attempt_bak = QString::fromStdString(loader.wallet_dir) + "/enc_legacy_2000000001.legacy.bak";
+    const QString success_attempt_bak = QString::fromStdString(loader.wallet_dir) + "/enc_legacy_2000000002.legacy.bak";
+    loader.restore_wallet_with_args_fn = [&](const fs::path&, const std::string& name, std::vector<bilingual_str>&, bool load_after_restore) {
+        if (load_after_restore) {
+            return util::Result<std::unique_ptr<interfaces::Wallet>>{
+                util::Error{Untranslated(
+                    "Failed to open database path '/tmp/wallets/enc_legacy'. "
+                    "The wallet appears to be a Legacy wallet, please use the wallet migration tool (migratewallet RPC or the GUI option).")}};
+        }
+        const QString dir = QString::fromStdString(loader.wallet_dir) + "/" + QString::fromStdString(name);
+        QDir().mkpath(dir);
+        QFile restored_file(dir + "/wallet.dat");
+        if (restored_file.open(QIODevice::WriteOnly)) restored_file.write("bdb-enc");
+        return util::Result<std::unique_ptr<interfaces::Wallet>>{std::unique_ptr<interfaces::Wallet>{}};
+    };
+    loader.is_encrypted_fn = [](const std::string&) { return true; };
+    loader.migrate_wallet_fn = [&](const std::string& name, const SecureString& pass, bool) {
+        // Core writes <name>_<timestamp>.legacy.bak before checking the passphrase.
+        if (std::string(pass.begin(), pass.end()) != "right-pass") {
+            QFile bak_file(failed_attempt_bak);
+            if (bak_file.open(QIODevice::WriteOnly)) bak_file.write("failed-attempt-bak");
+            bilingual_str err;
+            err.original = "Error: The wallet passphrase entered was incorrect.";
+            err.translated = err.original;
+            return util::Result<interfaces::WalletMigrationResult>{util::Error{err}};
+        }
+        QFile bak_file(success_attempt_bak);
+        if (bak_file.open(QIODevice::WriteOnly)) bak_file.write("success-attempt-bak");
+        interfaces::WalletMigrationResult res;
+        res.wallet = std::make_unique<FakeWallet>(name, &state);
+        res.backup_path = fs::PathFromString(success_attempt_bak.toStdString());
+        return util::Result<interfaces::WalletMigrationResult>{std::move(res)};
+    };
+
+    DrainingWalletManager manager(node);
+    manager.initialize();
+    QSignalSpy pass_req(&manager, &WalletManager::walletImportMigrationPassphraseRequired);
+    QSignalSpy mig_failed(&manager, &WalletManager::walletImportMigrationFailed);
+    QSignalSpy import_succeeded(&manager, &WalletManager::walletImportSucceeded);
+
+    QVERIFY(manager.restoreAndMigrateWallet(backup_path, ""));
+    QTRY_COMPARE_WITH_TIMEOUT(pass_req.count(), 1, 5000);
+    QVERIFY(manager.walletMigrationNeedsPassphrase());
+    QVERIFY(!QDir(restored_dir).exists());
+    QVERIFY(QFileInfo::exists(preexisting_legacy_bak));
+
+    QVERIFY(manager.restoreAndMigrateWallet(backup_path, "wrong-pass"));
+    QTRY_COMPARE_WITH_TIMEOUT(mig_failed.count(), 1, 5000);
+    QVERIFY(manager.walletMigrationNeedsPassphrase());
+    QVERIFY(!QDir(restored_dir).exists());
+    QVERIFY(!QFileInfo::exists(failed_attempt_bak));
+    QVERIFY(QFileInfo::exists(preexisting_legacy_bak));
+
+    QVERIFY(manager.restoreAndMigrateWallet(backup_path, "right-pass"));
+    QTRY_COMPARE_WITH_TIMEOUT(import_succeeded.count(), 1, 5000);
+    QVERIFY(QDir(restored_dir).exists());
+    QVERIFY(QFileInfo::exists(success_attempt_bak));
+    QVERIFY(QFileInfo::exists(preexisting_legacy_bak));
+    QCOMPARE(manager.lastImportedWalletName(), QStringLiteral("enc_legacy"));
+    QCOMPARE(manager.lastImportedWalletBackupPath(), success_attempt_bak);
+}
+
+void WalletManagerTests::restoreAndMigrateCleansUpPartialRestoreWithoutTouchingExistingWallet()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    const QString partial_backup = temp_dir.filePath("partial_legacy.bak");
+    const QString clash_backup = temp_dir.filePath("existing_legacy.bak");
+    for (const QString& path : {partial_backup, clash_backup}) {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("bdb-data");
+    }
+
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    loader.wallet_dir = temp_dir.filePath("wallets").toStdString();
+    QDir().mkpath(QString::fromStdString(loader.wallet_dir));
+    ConfigureExpectedManagerInitialization(node, loader);
+
+    const QString partial_dir = QString::fromStdString(loader.wallet_dir) + "/partial_legacy";
+    const QString existing_dir = QString::fromStdString(loader.wallet_dir) + "/existing_legacy";
+    const QString existing_dat = existing_dir + "/wallet.dat";
+    QVERIFY(QDir().mkpath(existing_dir));
+    {
+        QFile f(existing_dat);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("existing-wallet-data");
+    }
+
+    loader.restore_wallet_with_args_fn = [&](const fs::path&, const std::string& name, std::vector<bilingual_str>&, bool load_after_restore) {
+        Q_UNUSED(load_after_restore);
+        if (name == "partial_legacy") {
+            // Simulate mid-copy failure (e.g., disk full) leaving a partial wallet.dat.
+            QDir().mkpath(partial_dir);
+            QFile partial_file(partial_dir + "/wallet.dat");
+            if (partial_file.open(QIODevice::WriteOnly)) partial_file.write("truncated");
+            return util::Result<std::unique_ptr<interfaces::Wallet>>{
+                util::Error{Untranslated("Unexpected exception: No space left on device")}};
+        }
+        return util::Result<std::unique_ptr<interfaces::Wallet>>{
+            util::Error{Untranslated("Failed to restore wallet. Database file exists in '" + existing_dat.toStdString() + "'.")}};
+    };
+
+    DrainingWalletManager manager(node);
+    manager.initialize();
+    QSignalSpy mig_failed(&manager, &WalletManager::walletImportMigrationFailed);
+
+    // Newly created partial directory and wallet.dat must be cleaned up on !restored failure.
+    QVERIFY(manager.restoreAndMigrateWallet(partial_backup, ""));
+    QTRY_COMPARE_WITH_TIMEOUT(mig_failed.count(), 1, 5000);
+    QVERIFY(!QFileInfo::exists(partial_dir + "/wallet.dat"));
+    QVERIFY(!QDir(partial_dir).exists());
+
+    // Pre-existing wallet must NEVER be deleted on a name-clash !restored failure.
+    QVERIFY(manager.restoreAndMigrateWallet(clash_backup, ""));
+    QTRY_COMPARE_WITH_TIMEOUT(mig_failed.count(), 2, 5000);
+    QVERIFY(QFileInfo::exists(existing_dat));
+    QFile verify_existing(existing_dat);
+    QVERIFY(verify_existing.open(QIODevice::ReadOnly));
+    QCOMPARE(verify_existing.readAll(), QByteArray("existing-wallet-data"));
+}
+
+void WalletManagerTests::walletImportCanMigrateIgnoresMigrationSubstringInPath()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+    const QString clash_backup = temp_dir.filePath("pre-migration.bak");
+    const QString legacy_backup = temp_dir.filePath("real_legacy.bak");
+    for (const QString& path : {clash_backup, legacy_backup}) {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("wallet-bytes");
+    }
+
+    StrictMockNode node;
+    [[maybe_unused]] auto verify_node = node.VerifyOnExit();
+    FakeWalletLoader loader;
+    loader.wallet_dir = temp_dir.filePath("wallets").toStdString();
+    QDir().mkpath(QString::fromStdString(loader.wallet_dir));
+    ConfigureExpectedManagerInitialization(node, loader);
+
+    loader.restore_wallet_with_args_fn = [&](const fs::path&, const std::string& name, std::vector<bilingual_str>&, bool) {
+        if (name == "pre-migration") {
+            return util::Result<std::unique_ptr<interfaces::Wallet>>{
+                util::Error{Untranslated("Failed to restore wallet. Database file exists in '/tmp/wallets/pre-migration/wallet.dat'.")}};
+        }
+        return util::Result<std::unique_ptr<interfaces::Wallet>>{
+            util::Error{Untranslated(
+                "Wallet file verification failed. Failed to open database path '/tmp/wallets/real_legacy'. "
+                "The wallet appears to be a Legacy wallet, please use the wallet migration tool (migratewallet RPC or the GUI option).")}};
+    };
+
+    DrainingWalletManager manager(node);
+    manager.initialize();
+    QSignalSpy import_failed(&manager, &WalletManager::walletImportFailed);
+
+    // "migrat" inside the wallet path/name must not falsely trigger the migration prompt.
+    QVERIFY(manager.importWallet(clash_backup));
+    QTRY_COMPARE_WITH_TIMEOUT(import_failed.count(), 1, 5000);
+    QVERIFY(!manager.walletImportCanMigrate());
+    QCOMPARE(manager.walletImportErrorTitle(), QStringLiteral("A wallet with this name already exists"));
+
+    // Core's actual legacy-wallet error must enable in-app migration.
+    QVERIFY(manager.importWallet(legacy_backup));
+    QTRY_COMPARE_WITH_TIMEOUT(import_failed.count(), 2, 5000);
+    QVERIFY(manager.walletImportCanMigrate());
+    QCOMPARE(manager.walletImportErrorTitle(), QStringLiteral("This wallet needs to be migrated"));
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

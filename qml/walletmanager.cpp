@@ -36,11 +36,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -140,6 +143,7 @@ WalletQmlModel::KeyScheme KeySchemeForSession(const WalletSession::Pending& sess
 struct WalletCommandResult {
     bool handoff_started{false};
     QString error;
+    QString original_error;
     QString warnings;
     QString resolved_target;
     bool migration_required{false};
@@ -179,6 +183,32 @@ bool IsBackupLikeFile(const QFileInfo& file_info)
 bool ErrorContains(const QString& error, const QString& needle)
 {
     return error.contains(needle, Qt::CaseInsensitive);
+}
+
+bool IsLegacyWalletImportError(const QString& error)
+{
+    // Match Bitcoin Core's legacy/BDB wallet errors (walletdb.cpp and wallet.cpp)
+    // rather than a bare "migrat" substring that could appear in a file or wallet name.
+    return ErrorContains(error, QStringLiteral("the wallet appears to be a legacy wallet"))
+        || ErrorContains(error, QStringLiteral("wallet is a legacy wallet"))
+        || ErrorContains(error, QStringLiteral("wallet migration tool"))
+        || ErrorContains(error, QStringLiteral("(migratewallet rpc"));
+}
+
+bool IsLegacyMigrationBackupFilename(std::string_view filename, std::string_view prefix)
+{
+    constexpr std::string_view suffix{".legacy.bak"};
+    if (prefix.empty() || filename.size() <= prefix.size() + 1 + suffix.size()) {
+        return false;
+    }
+    if (!filename.starts_with(prefix) || filename[prefix.size()] != '_' || !filename.ends_with(suffix)) {
+        return false;
+    }
+    const std::string_view timestamp = filename.substr(
+        prefix.size() + 1, filename.size() - prefix.size() - 1 - suffix.size());
+    return std::all_of(timestamp.begin(), timestamp.end(), [](unsigned char ch) {
+        return std::isdigit(ch) != 0;
+    });
 }
 
 QString InferWalletLoadTarget(interfaces::WalletLoader& loader, const QString& normalized_path)
@@ -1985,6 +2015,22 @@ bool WalletManager::migrateWallet(const QString& path, const QString& passphrase
     return m_wallet_migration_in_progress;
 }
 
+bool WalletManager::restoreAndMigrateWallet(const QString& path, const QString& passphrase)
+{
+    if (m_shutting_down || walletOperationInProgress()) {
+        return false;
+    }
+    if (!m_initialized) {
+        setWalletMigrationNeedsPassphrase(false);
+        setWalletMigrationError(tr("Wallets are still loading. Try again in a moment."));
+        Q_EMIT walletImportMigrationFailed();
+        return false;
+    }
+    const QString target_path = path.trimmed().isEmpty() ? m_wallet_import_error_backup_path : normalizeWalletPath(path);
+    startRestoreAndMigrateWallet(target_path, QmlUtil::SecureStringFromQString(passphrase));
+    return m_wallet_migration_in_progress;
+}
+
 void WalletManager::clearWalletMigrationStatus()
 {
     setWalletMigrationError(QString());
@@ -2079,17 +2125,18 @@ QString WalletManager::walletImportErrorTitle() const
     if (error.isEmpty()) {
         return {};
     }
+    const QString match_error = m_wallet_import_error_original.isEmpty() ? error : m_wallet_import_error_original;
 
-    if (ErrorContains(error, "legacy wallet") || ErrorContains(error, "migrat")) {
+    if (IsLegacyWalletImportError(match_error)) {
         return tr("This wallet needs to be migrated");
     }
-    if (ErrorContains(error, "does not exist")) {
+    if (ErrorContains(match_error, "does not exist")) {
         return tr("We couldn't find that file");
     }
-    if (ErrorContains(error, "already exists")) {
+    if (ErrorContains(match_error, "already exists") || ErrorContains(match_error, "database file exists")) {
         return tr("A wallet with this name already exists");
     }
-    if (ErrorContains(error, "verification failed") || ErrorContains(error, "not supported")) {
+    if (ErrorContains(match_error, "verification failed") || ErrorContains(match_error, "not supported")) {
         return tr("This wallet type is not supported");
     }
     return tr("This wallet couldn't be imported");
@@ -2101,17 +2148,18 @@ QString WalletManager::walletImportErrorDescription() const
     if (error.isEmpty()) {
         return {};
     }
+    const QString match_error = m_wallet_import_error_original.isEmpty() ? error : m_wallet_import_error_original;
 
-    if (ErrorContains(error, "legacy wallet") || ErrorContains(error, "migrat")) {
+    if (IsLegacyWalletImportError(match_error)) {
         return tr("The selected backup appears to come from a legacy wallet format. It needs to be migrated before it can be used here.");
     }
-    if (ErrorContains(error, "does not exist")) {
+    if (ErrorContains(match_error, "does not exist")) {
         return tr("The selected file is no longer available at that location. Choose the backup file again and retry.");
     }
-    if (ErrorContains(error, "already exists")) {
+    if (ErrorContains(match_error, "already exists") || ErrorContains(match_error, "database file exists")) {
         return tr("Importing this backup would create a wallet that already exists in your wallet directory. Remove or rename the existing wallet first, then try again.");
     }
-    if (ErrorContains(error, "verification failed") || ErrorContains(error, "not supported")) {
+    if (ErrorContains(match_error, "verification failed") || ErrorContains(match_error, "not supported")) {
         return tr("The file looks like a wallet backup, but this application could not verify or open it in a supported format.");
     }
     return tr("The selected file could not be restored as a wallet. Check that it is a valid wallet backup, then try another file.");
@@ -2123,11 +2171,23 @@ QString WalletManager::walletImportErrorHelpText() const
     if (error.isEmpty()) {
         return {};
     }
+    const QString match_error = m_wallet_import_error_original.isEmpty() ? error : m_wallet_import_error_original;
 
-    if (ErrorContains(error, "legacy wallet") || ErrorContains(error, "migrat")) {
+    if (walletImportCanMigrate()) {
+        //: Help text shown when a selected wallet backup uses the legacy format and can be restored and migrated in-app.
+        return tr("Migrating restores a copy of this backup into your wallet directory and updates it to the descriptor format. Your original backup file is not modified.");
+    }
+    if (IsLegacyWalletImportError(match_error)) {
         return tr("If this is a legacy wallet backup, migrate it with the wallet migration tool before importing it here.");
     }
     return error;
+}
+
+bool WalletManager::walletImportCanMigrate() const
+{
+    const QString error = m_wallet_import_error.trimmed();
+    const QString match_error = m_wallet_import_error_original.isEmpty() ? error : m_wallet_import_error_original;
+    return !m_wallet_import_error_backup_path.isEmpty() && IsLegacyWalletImportError(match_error);
 }
 
 QString WalletManager::inferRestoreWalletName(const QString& normalized_path) const
@@ -2209,7 +2269,9 @@ void WalletManager::startWalletImport(const QString& path)
                         restore_wallet_name.toStdString(), warnings, true);
                     out.warnings = JoinWarnings(warnings);
                     if (!wallet) {
-                        out.error = QString::fromStdString(util::ErrorString(wallet).translated);
+                        const bilingual_str error = util::ErrorString(wallet);
+                        out.error = QString::fromStdString(error.translated.empty() ? error.original : error.translated);
+                        out.original_error = QString::fromStdString(error.original);
                         out.shutdown_requested = node.shutdownRequested();
                     } else {
                         const QString warnings_copy = out.warnings;
@@ -2239,10 +2301,10 @@ void WalletManager::startWalletImport(const QString& path)
                     }
                     return;
                 }
-                guithread::PostToGui([target, inflight, out = std::move(out)]() mutable {
+                guithread::PostToGui([target, inflight, normalized_path, out = std::move(out)]() mutable {
                     auto* self = target->load(std::memory_order_acquire);
                     if (self) {
-                        self->finishWalletImport({}, out.error, out.warnings, {}, out.shutdown_requested);
+                        self->finishWalletImport({}, out.error, out.warnings, {}, out.shutdown_requested, normalized_path, out.original_error);
                     }
                     inflight->fetch_sub(1, std::memory_order_acq_rel);
                     if (self) self->checkShutdownFinished();
@@ -2284,7 +2346,9 @@ void WalletManager::finishWalletImport(LoadedWallet loaded,
                                        const QString& error,
                                        const QString& warnings,
                                        const QString& imported_key_scheme,
-                                       bool shutdown_requested)
+                                       bool shutdown_requested,
+                                       const QString& backup_path,
+                                       const QString& original_error)
 {
     if (m_shutting_down) {
         setImportingWalletName(QString());
@@ -2295,10 +2359,11 @@ void WalletManager::finishWalletImport(LoadedWallet loaded,
     }
     setWalletLoadWarnings(warnings);
     if (!loaded.session) {
-        failWalletImport(error.isEmpty() ? tr("Wallet import failed.") : error, shutdown_requested);
+        failWalletImport(error.isEmpty() ? tr("Wallet import failed.") : error, shutdown_requested, backup_path, original_error);
         checkShutdownFinished();
         return;
     }
+    clearWalletImportError();
     setLastImportedWalletInfo(loaded.session.walletName(), imported_key_scheme);
     WalletQmlModel* wallet_model = addOrSelectWalletModel(std::move(loaded), /*select=*/m_selected_wallet == m_empty_wallet);
     // Core announces the wallet before restoreWallet() returns, so only
@@ -2780,6 +2845,208 @@ void WalletManager::startWalletMigration(const QString& path, SecureString passp
     }
 }
 
+void WalletManager::startRestoreAndMigrateWallet(const QString& path, SecureString passphrase)
+{
+    if (m_shutting_down) {
+        QmlUtil::ClearSecureString(passphrase);
+        return;
+    }
+    clearWalletLoadStatus();
+    clearWalletMigrationStatus();
+    clearLastImportedWalletInfo();
+
+    const QString normalized_path = normalizeWalletPath(path);
+    if (normalized_path.isEmpty()) {
+        QmlUtil::ClearSecureString(passphrase);
+        setWalletMigrationNeedsPassphrase(false);
+        setWalletMigrationError(tr("Choose a wallet backup file."));
+        Q_EMIT walletImportMigrationFailed();
+        return;
+    }
+    const QString restore_wallet_name = inferRestoreWalletName(normalized_path);
+    if (restore_wallet_name.isEmpty()) {
+        QmlUtil::ClearSecureString(passphrase);
+        setWalletMigrationNeedsPassphrase(false);
+        setWalletMigrationError(tr("Choose a wallet backup file."));
+        Q_EMIT walletImportMigrationFailed();
+        return;
+    }
+
+    setWalletMigrationInProgress(true);
+
+    const auto target = m_drain_target;
+    const auto load_state = m_load_state;
+    if (!m_session.run(m_command_task, [node_session = &m_session,
+                             preferences = &m_preferences, target, load_state, normalized_path, restore_wallet_name,
+                             passphrase = std::move(passphrase)](interfaces::Node& node) mutable {
+        WalletCommandResult out;
+        std::error_code backup_ec;
+        if (!fs::exists(fs::status(fs::PathFromString(normalized_path.toStdString()), backup_ec))) {
+            QmlUtil::ClearSecureString(passphrase);
+            //: Error shown when the selected legacy wallet backup file no longer exists on disk.
+            out.error = tr("The selected wallet path does not exist.");
+            return out;
+        }
+        const std::string wallet_name = restore_wallet_name.toStdString();
+        const std::string wallet_dir_str = node.walletLoader().getWalletDir();
+        const bool can_cleanup_disk = !wallet_dir_str.empty();
+        const fs::path wallet_dir = can_cleanup_disk ? fs::PathFromString(wallet_dir_str) : fs::path{};
+        const fs::path wallet_path = can_cleanup_disk
+            ? (wallet_dir / fs::PathFromString(wallet_name))
+            : fs::path{};
+        std::error_code path_ec;
+        const fs::file_status path_status = can_cleanup_disk
+            ? fs::symlink_status(wallet_path, path_ec)
+            : fs::file_status{fs::file_type::none};
+        const bool path_existed = path_status.type() != fs::file_type::not_found;
+        std::error_code wallet_file_ec;
+        const fs::file_status wallet_file_status = can_cleanup_disk
+            ? fs::symlink_status(wallet_path / "wallet.dat", wallet_file_ec)
+            : fs::file_status{fs::file_type::none};
+        const bool wallet_file_existed = wallet_file_status.type() != fs::file_type::not_found;
+        auto cleanup_restored = [&] {
+            if (!can_cleanup_disk) return;
+            std::error_code remove_ec;
+            if (!path_existed || (!wallet_file_existed && fs::is_directory(path_status))) {
+                fs::remove(wallet_path / "wallet.dat", remove_ec);
+            }
+            if (!path_existed) {
+                for (const auto& entry : fs::directory_iterator(wallet_path, remove_ec)) {
+                    if (remove_ec) break;
+                    std::error_code entry_ec;
+                    const auto status = fs::symlink_status(entry.path(), entry_ec);
+                    if (!entry_ec && !fs::is_directory(status)) {
+                        fs::remove(entry.path(), entry_ec);
+                    }
+                }
+                remove_ec.clear();
+                fs::remove(wallet_path, remove_ec);
+            }
+        };
+
+        std::vector<bilingual_str> warnings;
+        auto restored = node.walletLoader().restoreWallet(
+            fs::PathFromString(normalized_path.toStdString()), wallet_name, warnings, /*load_after_restore=*/false);
+        out.warnings = JoinWarnings(warnings);
+        if (!restored) {
+            cleanup_restored();
+            QmlUtil::ClearSecureString(passphrase);
+            const bilingual_str error = util::ErrorString(restored);
+            out.error = QString::fromStdString(error.translated.empty() ? error.original : error.translated);
+            if (out.error.isEmpty()) out.error = tr("Wallet restore failed.");
+            return out;
+        }
+        if (passphrase.empty() && node.walletLoader().isEncrypted(wallet_name)) {
+            cleanup_restored();
+            out.passphrase_required = true;
+            out.resolved_target = normalized_path;
+            return out;
+        }
+
+        std::string backup_prefix;
+        std::set<std::string> pre_existing_legacy_backups;
+        if (can_cleanup_disk) {
+            std::error_code prefix_ec;
+            const fs::path canonical_wallet_path = fs::weakly_canonical(wallet_path, prefix_ec);
+            backup_prefix = fs::PathToString((prefix_ec ? wallet_path : canonical_wallet_path).filename());
+            std::error_code iter_ec;
+            for (const auto& entry : fs::directory_iterator(wallet_dir, iter_ec)) {
+                if (iter_ec) break;
+                const std::string filename = fs::PathToString(entry.path().filename());
+                if (IsLegacyMigrationBackupFilename(filename, backup_prefix)) {
+                    pre_existing_legacy_backups.insert(filename);
+                }
+            }
+        }
+        auto cleanup_new_legacy_backups = [&] {
+            if (!can_cleanup_disk || backup_prefix.empty()) return;
+            std::error_code iter_ec;
+            for (const auto& entry : fs::directory_iterator(wallet_dir, iter_ec)) {
+                if (iter_ec) break;
+                const std::string filename = fs::PathToString(entry.path().filename());
+                if (!IsLegacyMigrationBackupFilename(filename, backup_prefix)
+                    || pre_existing_legacy_backups.contains(filename)) {
+                    continue;
+                }
+                std::error_code entry_ec;
+                const auto status = fs::symlink_status(entry.path(), entry_ec);
+                if (!entry_ec && !fs::is_directory(status)) {
+                    fs::remove(entry.path(), entry_ec);
+                }
+            }
+        };
+
+        auto result = node.walletLoader().migrateWallet(wallet_name, passphrase, /*load_wallet=*/true);
+        QmlUtil::ClearSecureString(passphrase);
+        if (!result) {
+            cleanup_restored();
+            cleanup_new_legacy_backups();
+            const bilingual_str error = util::ErrorString(result);
+            out.needs_passphrase = ErrorContains(QString::fromStdString(error.original), QStringLiteral("passphrase"));
+            out.error = QString::fromStdString(error.translated.empty() ? error.original : error.translated);
+            if (out.error.isEmpty()) out.error = tr("Wallet update failed.");
+        } else if (result->wallet) {
+            const std::string migrated_name = result->wallet->getWalletName();
+            const QString migration_backup_path = QString::fromStdString(fs::PathToString(result->backup_path));
+            if (wallet::WalletContext* context = node.walletLoader().context(); context && context->chain) {
+                // restoreWallet(..., load_after_restore=false) skips persisting the
+                // startup wallet list, and migrateWallet loads with load_on_start=nullopt.
+                wallet::UpdateWalletSetting(*context->chain, migrated_name, /*load_on_startup=*/true, warnings);
+                out.warnings = JoinWarnings(warnings);
+            }
+            const QString warnings_copy = out.warnings;
+            out.handoff_started = startCommandWalletHandoff(
+                node_session, preferences, load_state, target, std::move(result->wallet),
+                [warnings_copy, migration_backup_path](WalletManager& self, LoadedWallet loaded, bool ready) {
+                    self.setWalletMigrationInProgress(false);
+                    self.setWalletLoadWarnings(warnings_copy);
+                    if (!ready || !loaded.session) {
+                        self.setWalletMigrationNeedsPassphrase(false);
+                        self.setWalletMigrationError(tr("Wallet update failed."));
+                        Q_EMIT self.walletImportMigrationFailed();
+                        return;
+                    }
+                    const QString key_scheme = WalletQmlModel::keySchemeDisplayText(KeySchemeForSession(loaded.session));
+                    self.setLastImportedWalletInfo(loaded.session.walletName(), key_scheme, migration_backup_path);
+                    self.clearWalletImportError();
+                    self.clearWalletMigrationStatus();
+                    WalletQmlModel* wallet_model = self.addOrSelectWalletModel(std::move(loaded), /*select=*/true);
+                    Q_EMIT self.walletImportSucceeded(wallet_model);
+                });
+            if (!out.handoff_started) {
+                out.error = tr("Wallet update failed.");
+            }
+        } else {
+            out.error = tr("Wallet update failed.");
+        }
+        return out;
+    }, [this](WalletCommandResult out) {
+        if (out.handoff_started) return;
+        setWalletMigrationInProgress(false);
+        setWalletLoadWarnings(out.warnings);
+        if (out.passphrase_required) {
+            setWalletMigrationNeedsPassphrase(true);
+            Q_EMIT walletImportMigrationPassphraseRequired(out.resolved_target);
+            return;
+        }
+        setWalletMigrationNeedsPassphrase(out.needs_passphrase);
+        setWalletMigrationError(out.error.isEmpty() ? tr("Wallet update failed.") : out.error);
+        Q_EMIT walletImportMigrationFailed();
+    }, [this](std::exception_ptr) {
+        setWalletMigrationInProgress(false);
+        setWalletMigrationNeedsPassphrase(false);
+        setWalletMigrationError(tr("Wallet update failed."));
+        Q_EMIT walletImportMigrationFailed();
+    })) {
+        setWalletMigrationInProgress(false);
+        if (!m_shutting_down) {
+            setWalletMigrationNeedsPassphrase(false);
+            setWalletMigrationError(tr("Wallet update failed."));
+            Q_EMIT walletImportMigrationFailed();
+        }
+    }
+}
+
 void WalletManager::setWalletCreateError(const QString& error)
 {
     if (m_wallet_create_error != error) {
@@ -2832,7 +3099,10 @@ void WalletManager::setWalletLoadError(const QString& error)
     }
 }
 
-void WalletManager::failWalletImport(const QString& error, bool shutdown_requested)
+void WalletManager::failWalletImport(const QString& error,
+                                     bool shutdown_requested,
+                                     const QString& backup_path,
+                                     const QString& original_error)
 {
     // Shutdown aborts the rescan. Reporting that would reopen the import
     // modal over the shutdown screen.
@@ -2840,17 +3110,28 @@ void WalletManager::failWalletImport(const QString& error, bool shutdown_request
         setImportingWalletName(QString());
         return;
     }
-    setWalletImportError(error);
+    setWalletImportError(error, backup_path, original_error);
     setImportingWalletName(QString());
     Q_EMIT walletImportFailed();
 }
 
-void WalletManager::setWalletImportError(const QString& error)
+void WalletManager::setWalletImportError(const QString& error,
+                                         const QString& backup_path,
+                                         const QString& original_error)
 {
-    if (m_wallet_import_error != error) {
+    if (m_wallet_import_error != error
+        || m_wallet_import_error_backup_path != backup_path
+        || m_wallet_import_error_original != original_error) {
         m_wallet_import_error = error;
+        m_wallet_import_error_backup_path = backup_path;
+        m_wallet_import_error_original = original_error;
         Q_EMIT walletImportErrorChanged();
     }
+}
+
+void WalletManager::clearWalletImportError()
+{
+    setWalletImportError(QString(), QString(), QString());
 }
 
 void WalletManager::setWalletLoadWarnings(const QString& warnings)
@@ -2889,21 +3170,25 @@ void WalletManager::setWalletMigrationNeedsPassphrase(bool needs_passphrase)
     }
 }
 
-void WalletManager::setLastImportedWalletInfo(const QString& wallet_name, const QString& key_scheme)
+void WalletManager::setLastImportedWalletInfo(const QString& wallet_name,
+                                              const QString& key_scheme,
+                                              const QString& backup_path)
 {
     if (m_last_imported_wallet_name == wallet_name &&
-        m_last_imported_wallet_key_scheme == key_scheme) {
+        m_last_imported_wallet_key_scheme == key_scheme &&
+        m_last_imported_wallet_backup_path == backup_path) {
         return;
     }
 
     m_last_imported_wallet_name = wallet_name;
     m_last_imported_wallet_key_scheme = key_scheme;
+    m_last_imported_wallet_backup_path = backup_path;
     Q_EMIT lastImportedWalletInfoChanged();
 }
 
 void WalletManager::clearLastImportedWalletInfo()
 {
-    setLastImportedWalletInfo(QString(), QString());
+    setLastImportedWalletInfo(QString(), QString(), QString());
 }
 
 void WalletManager::setWalletLocationOpenError(const QString& error)

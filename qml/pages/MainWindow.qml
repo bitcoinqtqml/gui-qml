@@ -53,6 +53,9 @@ ApplicationWindow {
     readonly property WalletView activeWalletView: activeDesktopShell ? activeDesktopShell.activeView : null
     readonly property var menuEditTarget: appWindow.editTarget(appWindow.activeFocusItem)
     readonly property var menuWalletManager: appWindow.desktopWalletMode ? ApplicationModels.walletManager : null
+    readonly property bool walletImportOrMigrationInProgress: !!appWindow.menuWalletManager
+        && (appWindow.menuWalletManager.walletImportInProgress
+            || appWindow.menuWalletManager.walletMigrationInProgress)
     readonly property bool menuNavigationEnabled: main.depth === 1
         && !postOnboardingWalletRoute.pending
         && !postOnboardingWalletRoute.pendingWalletCreation
@@ -138,8 +141,7 @@ ApplicationWindow {
     function requestQuit() {
         // requestShutdown() exits after a fatal error.
         if (appWindow.shutdownInProgress && !ApplicationModels.nodeModel.fatalException) return
-        if (!ApplicationModels.nodeModel.fatalException && appWindow.menuWalletManager
-                && appWindow.menuWalletManager.walletImportInProgress) {
+        if (!ApplicationModels.nodeModel.fatalException && appWindow.walletImportOrMigrationInProgress) {
             // The tray and the platform can ask to quit while the window is hidden.
             if (!appWindow.visible) ApplicationModels.desktopTrayIconController.showMainWindow()
             if (appWindow.visibility === Window.Minimized) appWindow.showNormal()
@@ -152,8 +154,7 @@ ApplicationWindow {
     }
 
     function openWalletCreation() {
-        if (!appWindow.menuNavigationEnabled
-                || (appWindow.menuWalletManager && appWindow.menuWalletManager.walletImportInProgress)) {
+        if (!appWindow.menuNavigationEnabled || appWindow.walletImportOrMigrationInProgress) {
             return
         }
         walletCreationModal.open()
@@ -556,7 +557,10 @@ ApplicationWindow {
         function onWalletImportInProgressChanged() {
             const name = appWindow.menuWalletManager.importingWalletName
             if (name.length > 0) appWindow.lastImportingWalletName = name
-            if (!appWindow.menuWalletManager.walletImportInProgress) quitDuringImportPopup.close()
+            if (!appWindow.walletImportOrMigrationInProgress) quitDuringImportPopup.close()
+        }
+        function onWalletMigrationInProgressChanged() {
+            if (!appWindow.walletImportOrMigrationInProgress) quitDuringImportPopup.close()
         }
         function onWalletImportFailed() {
             walletImportToast.clear()
@@ -586,24 +590,36 @@ ApplicationWindow {
         id: quitDuringImportPopup
         objectName: "quitDuringImportPopup"
         parent: Overlay.overlay
-        //: Title of the confirmation shown when quitting while a wallet file is being imported.
-        title: qsTr("Quit while importing?")
-        message: appWindow.menuWalletManager
-            //: Message of the confirmation shown when quitting while a wallet file is being imported.
-            //: %1 is the name of the wallet being imported.
-            //: Quitting cancels the import, so the wallet file has to be imported again later.
-            ? qsTr("\"%1\" is still being imported. Quitting stops the import, and the wallet will not be available until it is imported again.")
-                .arg(appWindow.menuWalletManager.importingWalletName)
-            : ""
+        readonly property bool migrating: !!appWindow.menuWalletManager
+            && appWindow.menuWalletManager.walletMigrationInProgress
+            && !appWindow.menuWalletManager.walletImportInProgress
+        title: quitDuringImportPopup.migrating
+            //: Title of the confirmation shown when quitting while a legacy wallet is being migrated.
+            ? qsTr("Quit while migrating?")
+            //: Title of the confirmation shown when quitting while a wallet file is being imported.
+            : qsTr("Quit while importing?")
+        message: quitDuringImportPopup.migrating
+            //: Message of the confirmation shown when quitting while a legacy wallet is being migrated.
+            ? qsTr("A wallet migration is still in progress. Quitting now may leave the migration incomplete.")
+            : (appWindow.menuWalletManager
+                //: Message of the confirmation shown when quitting while a wallet file is being imported.
+                //: %1 is the name of the wallet being imported.
+                //: Quitting cancels the import, so the wallet file has to be imported again later.
+                ? qsTr("\"%1\" is still being imported. Quitting stops the import, and the wallet will not be available until it is imported again.")
+                    .arg(appWindow.menuWalletManager.importingWalletName)
+                : "")
         messageObjectName: "quitDuringImportMessage"
         AlertAction {
-            //: Button in the quit confirmation that keeps the app running so the wallet import can finish.
-            text: qsTr("Keep importing")
+            text: quitDuringImportPopup.migrating
+                //: Button in the quit confirmation that keeps the app running so the wallet migration can finish.
+                ? qsTr("Keep migrating")
+                //: Button in the quit confirmation that keeps the app running so the wallet import can finish.
+                : qsTr("Keep importing")
             role: AlertAction.Cancel
             buttonObjectName: "quitDuringImportCancelButton"
         }
         AlertAction {
-            //: Button in the quit confirmation that quits the app and cancels the wallet import.
+            //: Button in the quit confirmation that quits the app and cancels the wallet import or migration.
             text: qsTr("Quit")
             role: AlertAction.Destructive
             buttonObjectName: "quitDuringImportConfirmButton"

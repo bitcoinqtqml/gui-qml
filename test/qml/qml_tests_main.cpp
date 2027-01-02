@@ -4139,12 +4139,19 @@ class MockWalletManager : public QObject
     Q_PROPERTY(QString walletImportErrorTitle READ walletImportErrorTitle NOTIFY walletImportErrorChanged)
     Q_PROPERTY(QString walletImportErrorDescription READ walletImportErrorDescription NOTIFY walletImportErrorChanged)
     Q_PROPERTY(QString walletImportErrorHelpText READ walletImportErrorHelpText NOTIFY walletImportErrorChanged)
+    Q_PROPERTY(bool walletImportCanMigrate MEMBER m_wallet_import_can_migrate NOTIFY walletImportErrorChanged)
+    Q_PROPERTY(QString walletImportErrorBackupPath MEMBER m_wallet_import_error_backup_path NOTIFY walletImportErrorChanged)
+    Q_PROPERTY(int restoreAndMigrateWalletCalls MEMBER m_restore_and_migrate_wallet_calls)
+    Q_PROPERTY(QString lastRestoreAndMigratePath MEMBER m_last_restore_and_migrate_path)
+    Q_PROPERTY(QString lastRestoreAndMigratePassphrase MEMBER m_last_restore_and_migrate_passphrase)
+    Q_PROPERTY(bool holdRestoreAndMigrate MEMBER m_hold_restore_and_migrate)
     Q_PROPERTY(QString walletCreateError MEMBER m_wallet_create_error NOTIFY walletCreateErrorChanged)
     Q_PROPERTY(bool walletMigrationInProgress MEMBER m_wallet_migration_in_progress NOTIFY walletMigrationInProgressChanged)
     Q_PROPERTY(QString walletMigrationError MEMBER m_wallet_migration_error NOTIFY walletMigrationErrorChanged)
     Q_PROPERTY(bool walletMigrationNeedsPassphrase MEMBER m_wallet_migration_needs_passphrase NOTIFY walletMigrationNeedsPassphraseChanged)
     Q_PROPERTY(QString lastImportedWalletName MEMBER m_last_imported_wallet_name NOTIFY lastImportedWalletInfoChanged)
     Q_PROPERTY(QString lastImportedWalletKeyScheme MEMBER m_last_imported_wallet_key_scheme NOTIFY lastImportedWalletInfoChanged)
+    Q_PROPERTY(QString lastImportedWalletBackupPath MEMBER m_last_imported_wallet_backup_path NOTIFY lastImportedWalletInfoChanged)
     Q_PROPERTY(QString lastSelectedWalletName READ lastSelectedWalletName NOTIFY lastSelectedWalletNameChanged)
     Q_PROPERTY(QString lastClosedWalletName READ lastClosedWalletName NOTIFY lastClosedWalletNameChanged)
     Q_PROPERTY(int closeWalletCalls READ closeWalletCalls NOTIFY closeWalletCallsChanged)
@@ -4206,6 +4213,12 @@ public:
     double m_last_watch_only_birth_time{-1};
     QString m_last_watch_only_address_type;
     QString m_wallet_import_error;
+    bool m_wallet_import_can_migrate{false};
+    QString m_wallet_import_error_backup_path;
+    int m_restore_and_migrate_wallet_calls{0};
+    QString m_last_restore_and_migrate_path;
+    QString m_last_restore_and_migrate_passphrase;
+    bool m_hold_restore_and_migrate{false};
     QString m_wallet_load_warnings;
     QString m_wallet_create_error;
     bool m_wallet_migration_in_progress{false};
@@ -4213,6 +4226,7 @@ public:
     bool m_wallet_migration_needs_passphrase{false};
     QString m_last_imported_wallet_name;
     QString m_last_imported_wallet_key_scheme;
+    QString m_last_imported_wallet_backup_path;
     QObject* m_selected_wallet{nullptr};
     QList<QObject*> m_open_wallets;
     MockOpenWalletsModel* m_open_wallets_model{nullptr};
@@ -4324,6 +4338,21 @@ public:
         Q_EMIT walletMigrationSucceeded();
         return true;
     }
+    Q_INVOKABLE bool restoreAndMigrateWallet(const QString& path = QString(), const QString& passphrase = QString())
+    {
+        if (walletOperationInProgress()) return false;
+        clearWalletMigrationStatus();
+        ++m_restore_and_migrate_wallet_calls;
+        m_last_restore_and_migrate_path = path.isEmpty() ? m_wallet_import_error_backup_path : path;
+        m_last_restore_and_migrate_passphrase = passphrase;
+        if (m_hold_restore_and_migrate) {
+            m_wallet_migration_in_progress = true;
+            Q_EMIT walletMigrationInProgressChanged();
+            return true;
+        }
+        Q_EMIT walletImportSucceeded(reportedWallet());
+        return true;
+    }
     Q_INVOKABLE void setOpenWallets(const QList<QObject*>& wallets)
     {
         if (m_open_wallets == wallets) return;
@@ -4392,7 +4421,13 @@ public:
         m_wallet_load_in_progress = false;
         Q_EMIT walletLoadInProgressChanged();
         m_wallet_import_error.clear();
+        m_wallet_import_can_migrate = false;
+        m_wallet_import_error_backup_path.clear();
         Q_EMIT walletImportErrorChanged();
+        m_restore_and_migrate_wallet_calls = 0;
+        m_last_restore_and_migrate_path.clear();
+        m_last_restore_and_migrate_passphrase.clear();
+        m_hold_restore_and_migrate = false;
         clearWalletCreateStatus();
         clearWalletMigrationStatus();
         m_wallet_migration_in_progress = false;
@@ -4404,6 +4439,7 @@ public:
         Q_EMIT walletImportInProgressChanged();
         m_last_imported_wallet_name.clear();
         m_last_imported_wallet_key_scheme.clear();
+        m_last_imported_wallet_backup_path.clear();
         m_retry_history_recovery_calls = 0;
         m_import_progress = -1;
         m_import_history_start = -1;
@@ -4519,6 +4555,8 @@ Q_SIGNALS:
     void walletMigrationRequired(const QString& wallet_name);
     void walletMigrationPassphraseRequired(const QString& wallet_name);
     void walletMigrationFailed();
+    void walletImportMigrationPassphraseRequired(const QString& path);
+    void walletImportMigrationFailed();
     void walletLocationOpenErrorChanged();
     void openWalletLocationCallsChanged();
     void importProgressChanged();
