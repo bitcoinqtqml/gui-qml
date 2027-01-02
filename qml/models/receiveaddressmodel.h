@@ -40,6 +40,14 @@ public:
     };
     Q_ENUM(Status)
 
+    enum class DeviceVerificationStatus {
+        DeviceVerificationIdle = 0,
+        DeviceVerificationVerifying,
+        DeviceVerificationVerified,
+        DeviceVerificationFailed,
+    };
+    Q_ENUM(DeviceVerificationStatus)
+
 private:
     Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
     Q_PROPERTY(ReceiveAddressModel::Status status READ status NOTIFY stateChanged)
@@ -52,6 +60,11 @@ private:
     Q_PROPERTY(bool needsUnlock READ needsUnlock NOTIFY stateChanged)
     Q_PROPERTY(QString error READ error NOTIFY stateChanged)
     Q_PROPERTY(QString unlockError READ unlockError NOTIFY stateChanged)
+    Q_PROPERTY(bool canVerifyOnDevice READ canVerifyOnDevice CONSTANT)
+    Q_PROPERTY(ReceiveAddressModel::DeviceVerificationStatus deviceVerificationStatus READ deviceVerificationStatus NOTIFY deviceVerificationChanged)
+    Q_PROPERTY(QString deviceVerificationAddress READ deviceVerificationAddress NOTIFY deviceVerificationChanged)
+    Q_PROPERTY(QString deviceVerificationError READ deviceVerificationError NOTIFY deviceVerificationChanged)
+    Q_PROPERTY(bool verifyingOnDevice READ verifyingOnDevice NOTIFY deviceVerificationChanged)
 
 public:
     explicit ReceiveAddressModel(std::shared_ptr<WalletSession> session,
@@ -76,6 +89,11 @@ public:
     bool needsUnlock() const { return m_status == Status::NeedsUnlock || m_status == Status::Unlocking; }
     QString error() const { return m_error; }
     QString unlockError() const { return m_unlock_error; }
+    bool canVerifyOnDevice() const { return m_session && m_session->hasExternalSigner(); }
+    DeviceVerificationStatus deviceVerificationStatus() const { return m_device_verification_status; }
+    QString deviceVerificationAddress() const { return m_device_verification_address; }
+    QString deviceVerificationError() const { return m_device_verification_error; }
+    bool verifyingOnDevice() const { return m_device_verification_in_flight; }
 
     Q_INVOKABLE bool nextAddress(const QString& address_type = {});
     Q_INVOKABLE bool selectAddressType(const QString& address_type);
@@ -84,6 +102,8 @@ public:
     Q_INVOKABLE bool retry();
     Q_INVOKABLE bool unlock(const QString& passphrase);
     Q_INVOKABLE void cancelUnlock();
+    Q_INVOKABLE bool verifyAddressOnDevice(const QString& address);
+    Q_INVOKABLE void clearDeviceVerification();
 
     void setSupportedAddressTypes(std::vector<OutputType> types);
     const std::vector<OutputType>& supportedAddressTypes() const { return m_supported_types; }
@@ -107,6 +127,7 @@ Q_SIGNALS:
     void activeChanged();
     void addressChanged();
     void stateChanged();
+    void deviceVerificationChanged();
     void availableAddressTypesChanged();
     void finished(bool success, bool needsUnlock, const QString& error);
 
@@ -166,6 +187,8 @@ private:
                      bool next, const QString& address_type, bool persist_preferred_type,
                      const QString& error_override = {});
     void setState(Status status, const QString& error, const QString& unlock_error);
+    void setDeviceVerificationState(bool in_flight, DeviceVerificationStatus status,
+                                    const QString& address, const QString& error);
     void clearPendingRequests();
     void invalidateReservation(Status status);
     void resetReservedAddress();
@@ -180,6 +203,7 @@ private:
     QPointer<PaymentRequest> m_draft_request;
     std::function<void()> m_on_security_changed;
     std::unique_ptr<execution::AsyncTask> m_reservation_task;
+    std::unique_ptr<execution::AsyncTask> m_device_verification_task;
     std::vector<OutputType> m_supported_types;
 
     std::optional<PendingRequest> m_waiting; // for the preferences or the history
@@ -199,6 +223,11 @@ private:
     Status m_status{Status::Idle};
     QString m_error;
     QString m_unlock_error;
+    quint64 m_device_verification_epoch{0};
+    bool m_device_verification_in_flight{false};
+    DeviceVerificationStatus m_device_verification_status{DeviceVerificationStatus::DeviceVerificationIdle};
+    QString m_device_verification_address;
+    QString m_device_verification_error;
 };
 
 #endif // BITCOIN_QML_MODELS_RECEIVEADDRESSMODEL_H

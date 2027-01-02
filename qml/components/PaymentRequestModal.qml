@@ -41,6 +41,9 @@ DialogPopup {
     }
 
     function cancelForWalletChange() {
+        if (openedWallet && openedWallet.receiveAddress) {
+            openedWallet.receiveAddress.clearDeviceVerification()
+        }
         pendingOutcome = PaymentRequestModal.Outcome.WalletChanged
         pendingRequestId = ""
         card.pendingUpdateId = ""

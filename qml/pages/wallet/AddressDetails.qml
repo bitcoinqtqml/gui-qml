@@ -4,6 +4,7 @@
 
 import QtQuick 2.15
 import QtQuick.Layouts 1.15
+import org.bitcoincore.qt 1.0
 
 import "../../controls"
 
@@ -22,10 +23,27 @@ ColumnLayout {
     property bool hasPaymentRequest: false
     property bool canEditLabel: category !== "change"
     property string noteErrorText: ""
+    property bool canVerifyOnDevice: false
+    property bool verifyingOnDevice: false
+    property int deviceVerificationStatus: ReceiveAddressModel.DeviceVerificationIdle
+    property string deviceVerificationAddress: ""
+    property string deviceVerificationError: ""
+
+    readonly property bool verifyMatchesAddress: root.address !== "" && root.deviceVerificationAddress === root.address
+    readonly property bool verifyingThisAddress: verifyMatchesAddress
+        && root.deviceVerificationStatus === ReceiveAddressModel.DeviceVerificationVerifying
+    readonly property bool verifiedThisAddress: verifyMatchesAddress
+        && root.deviceVerificationStatus === ReceiveAddressModel.DeviceVerificationVerified
+    readonly property bool verifyFailedThisAddress: verifyMatchesAddress
+        && root.deviceVerificationStatus === ReceiveAddressModel.DeviceVerificationFailed
+    readonly property bool verifyingOtherOrDismissed: root.verifyingOnDevice && !root.verifyingThisAddress
+    readonly property bool hasDeviceVerificationStatus: root.verifyingOnDevice
+        || root.verifiedThisAddress || root.verifyFailedThisAddress
 
     signal closeRequested
     signal createPaymentRequestRequested
     signal editLabelRequested(string address, string label)
+    signal verifyOnDeviceRequested(string address)
 
     function resetNoteEditor() {
         noteRow.text = root.label
@@ -127,10 +145,64 @@ ColumnLayout {
         }
     }
 
+    NeutralButton {
+        objectName: "addressDetailsVerifyDeviceButton"
+        buttonSize: NeutralButton.Large
+        Layout.fillWidth: true
+        Layout.topMargin: 24
+        visible: root.canVerifyOnDevice && root.address !== ""
+        enabled: !root.verifyingOnDevice
+        text: root.verifyingOnDevice
+            //: Shown on the button while waiting for an external signing device to display an address.
+            ? qsTr("Checking device…")
+            : (root.verifiedThisAddress
+                //: Allows re-verifying the address on an external signing device.
+                ? qsTr("Verify again on device")
+                //: Prompts an external signing device to display the address on its screen.
+                : qsTr("Verify on device"))
+        onClicked: root.verifyOnDeviceRequested(root.address)
+    }
+
+    CoreText {
+        objectName: "addressDetailsVerifyDeviceStatus"
+        Layout.fillWidth: true
+        Layout.topMargin: Theme.space.s
+        visible: root.canVerifyOnDevice && root.address !== "" && root.hasDeviceVerificationStatus
+        text: root.verifyingThisAddress
+            //: Instruction shown while the external signing device is displaying the address.
+            ? qsTr("Confirm this address on your signing device. The wallet, sync, and quitting wait until the device responds.")
+            : (root.verifyingOtherOrDismissed
+                //: Status shown when an earlier signing device check is still waiting for a response.
+                ? qsTr("Waiting for your signing device to respond. The wallet, sync, and quitting wait until the device responds.")
+                : (root.verifiedThisAddress
+                    //: Confirmation shown after the external signing device echoed the matching address.
+                    ? qsTr("Address verified on signing device.")
+                    : root.deviceVerificationError))
+        textStyle: Theme.text.caption
+        color: root.verifyingOnDevice ? Theme.color.neutral7
+            : (root.verifiedThisAddress ? Theme.color.successText
+                : (root.verifyFailedThisAddress ? Theme.color.dangerText : Theme.color.neutral7))
+        horizontalAlignment: Text.AlignHCenter
+        wrap: true
+    }
+
+    CoreText {
+        objectName: "addressDetailsVerifyDeviceHint"
+        Layout.fillWidth: true
+        Layout.topMargin: Theme.space.s
+        visible: root.canVerifyOnDevice && root.address !== "" && !root.hasDeviceVerificationStatus
+        //: Helper note below the verify-on-device button warning that wallet operations, sync, and quitting wait until the device responds.
+        text: qsTr("The wallet, sync, and quitting wait until your signing device responds.")
+        textStyle: Theme.text.caption
+        color: Theme.color.neutral6
+        horizontalAlignment: Text.AlignHCenter
+        wrap: true
+    }
+
     PrimaryButton {
         objectName: "addressDetailsCreatePaymentRequestButton"
         Layout.fillWidth: true
-        Layout.topMargin: 24
+        Layout.topMargin: root.canVerifyOnDevice && root.address !== "" ? Theme.space.m : 24
         text: root.hasPaymentRequest
             //: Opens the payment request already saved for this address
             ? qsTr("View payment request")

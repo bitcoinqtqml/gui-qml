@@ -2095,4 +2095,157 @@ TestCase {
         compare(testWalletModel.receiveAddress.address, usable)
         compare(testWalletModel.ensureReceivingAddressCalls, callsAfterError)
     }
+
+    function test_paymentRequestCard_verifyOnDevice_external_signer_only() {
+        const origExt = testWalletModel.hasExternalSigner
+        try {
+            testWalletModel.hasExternalSigner = false
+            testPaymentRequest.id = "req-verify-1"
+            testPaymentRequest.address = "bcrt1qm90ugl4d48jv8n6e5t9ln6t9zlpm5th68x4f8g"
+            testPaymentRequest.paymentReceived = false
+
+            const card = createTemporaryObject(Qt.createComponent("../../qml/components/PaymentRequestCard.qml"), this, {
+                width: 560,
+                modalView: true,
+                wallet: testWalletModel,
+                request: testPaymentRequest
+            })
+            verify(card !== null)
+            const container = findChild(card, "requestPaymentVerifyDeviceContainer")
+            const button = findChild(card, "requestPaymentVerifyDeviceButton")
+            const status = findChild(card, "requestPaymentVerifyDeviceStatus")
+            const hint = findChild(card, "requestPaymentVerifyDeviceHint")
+            verify(container !== null && button !== null && status !== null && hint !== null)
+            compare(container.visible, false)
+
+            testWalletModel.hasExternalSigner = true
+            compare(container.visible, true)
+            compare(button.enabled, true)
+            compare(status.visible, false)
+            compare(hint.visible, true)
+            verify(hint.text.indexOf("wallet") >= 0)
+            verify(hint.text.indexOf("sync") >= 0)
+            verify(hint.text.indexOf("quitting") >= 0)
+
+            testWalletModel.receiveAddress.verifyAddressDeferred = true
+            button.clicked()
+            compare(testWalletModel.receiveAddress.verifyAddressCalls, 1)
+            compare(testWalletModel.receiveAddress.lastVerifiedAddress, testPaymentRequest.address)
+            compare(button.enabled, false)
+            compare(status.visible, true)
+            compare(hint.visible, false)
+            verify(status.text.indexOf("Confirm this address") >= 0)
+            verify(status.text.indexOf("wallet") >= 0)
+            verify(status.text.indexOf("sync") >= 0)
+            verify(status.text.indexOf("quitting") >= 0)
+
+            testWalletModel.receiveAddress.finishDeferredDeviceVerification(true)
+            compare(button.enabled, true)
+            compare(status.visible, true)
+            compare(hint.visible, false)
+            verify(status.text.indexOf("verified") >= 0)
+
+            // Hiding the card clears stale verification results so reopening starts fresh.
+            card.visible = false
+            compare(testWalletModel.receiveAddress.deviceVerificationStatus, ReceiveAddressModel.DeviceVerificationIdle)
+            card.visible = true
+            compare(status.visible, false)
+            compare(hint.visible, true)
+
+            testWalletModel.receiveAddress.verifyAddressDeferred = false
+            testWalletModel.receiveAddress.verifyAddressSucceeds = false
+            testWalletModel.receiveAddress.verifyAddressFailureError = "Signer returned error: mismatch"
+            button.clicked()
+            compare(status.visible, true)
+            compare(status.text, "Signer returned error: mismatch")
+
+            // Changing the displayed request address clears the previous error.
+            testPaymentRequest.address = "bcrt1qotherreceiveaddress00000000000000000000"
+            compare(testWalletModel.receiveAddress.deviceVerificationStatus, ReceiveAddressModel.DeviceVerificationIdle)
+            compare(status.visible, false)
+            compare(hint.visible, true)
+
+            // Paid requests hide the verify-on-device button and clear stale verification state.
+            button.clicked()
+            compare(status.visible, true)
+            testPaymentRequest.paymentReceived = true
+            compare(container.visible, false)
+            compare(testWalletModel.receiveAddress.deviceVerificationStatus, ReceiveAddressModel.DeviceVerificationIdle)
+        } finally {
+            testWalletModel.hasExternalSigner = origExt
+            testPaymentRequest.clear()
+        }
+    }
+
+    function test_paymentRequestModal_verifyOnDevice_clears_on_close_and_inflight_dismiss() {
+        const origExt = testWalletModel.hasExternalSigner
+        try {
+            testWalletModel.hasExternalSigner = true
+            const page = createPage()
+            const card = createRequest(page)
+            const requestId = card.request.id
+            verify(requestId !== "")
+
+            const button = findChild(card, "requestPaymentVerifyDeviceButton")
+            const status = findChild(card, "requestPaymentVerifyDeviceStatus")
+            const hint = findChild(card, "requestPaymentVerifyDeviceHint")
+            verify(button !== null && status !== null && hint !== null)
+            compare(button.enabled, true)
+            compare(status.visible, false)
+            compare(hint.visible, true)
+
+            // Completed result clears when the payment request modal closes.
+            button.clicked()
+            compare(status.visible, true)
+            compare(status.text, "Address verified on signing device.")
+
+            page.requestModal.close()
+            tryCompare(page.requestModal, "visible", false)
+            compare(testWalletModel.receiveAddress.deviceVerificationStatus, ReceiveAddressModel.DeviceVerificationIdle)
+
+            verify(page.requestModal.openRequest(requestId))
+            tryCompare(page.requestModal, "opened", true)
+            compare(status.visible, false)
+            compare(hint.visible, true)
+
+            // Closing the modal during an in-flight verification suppresses late errors
+            // while keeping the button disabled until the device responds.
+            testWalletModel.receiveAddress.verifyAddressDeferred = true
+            button.clicked()
+            compare(testWalletModel.receiveAddress.verifyingOnDevice, true)
+            compare(button.enabled, false)
+            compare(status.visible, true)
+
+            page.requestModal.close()
+            tryCompare(page.requestModal, "visible", false)
+            compare(testWalletModel.receiveAddress.deviceVerificationStatus, ReceiveAddressModel.DeviceVerificationIdle)
+            compare(testWalletModel.receiveAddress.verifyingOnDevice, true)
+
+            verify(page.requestModal.openRequest(requestId))
+            tryCompare(page.requestModal, "opened", true)
+            compare(button.enabled, false)
+            compare(status.visible, true)
+            verify(status.text.indexOf("Waiting for your signing device") >= 0)
+
+            const callsBeforeLateFinish = testWalletModel.receiveAddress.verifyAddressCalls
+            button.clicked()
+            compare(testWalletModel.receiveAddress.verifyAddressCalls, callsBeforeLateFinish)
+
+            testWalletModel.receiveAddress.finishDeferredDeviceVerification(false, "Device cancelled")
+            compare(testWalletModel.receiveAddress.verifyingOnDevice, false)
+            compare(testWalletModel.receiveAddress.deviceVerificationStatus, ReceiveAddressModel.DeviceVerificationIdle)
+            compare(testWalletModel.receiveAddress.deviceVerificationError, "")
+            compare(button.enabled, true)
+            compare(status.visible, false)
+            compare(hint.visible, true)
+
+            // A fresh verification works cleanly afterwards.
+            testWalletModel.receiveAddress.verifyAddressDeferred = false
+            button.clicked()
+            compare(status.visible, true)
+            compare(status.text, "Address verified on signing device.")
+        } finally {
+            testWalletModel.hasExternalSigner = origExt
+        }
+    }
 }

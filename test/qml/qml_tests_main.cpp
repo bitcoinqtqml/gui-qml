@@ -2192,6 +2192,14 @@ public:
     };
     Q_ENUM(Status)
 
+    enum class DeviceVerificationStatus {
+        DeviceVerificationIdle = 0,
+        DeviceVerificationVerifying,
+        DeviceVerificationVerified,
+        DeviceVerificationFailed,
+    };
+    Q_ENUM(DeviceVerificationStatus)
+
 private:
     Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
     Q_PROPERTY(MockReceiveAddressModel::Status status READ status NOTIFY stateChanged)
@@ -2204,6 +2212,16 @@ private:
     Q_PROPERTY(bool needsUnlock READ needsUnlock NOTIFY stateChanged)
     Q_PROPERTY(QString error READ error NOTIFY stateChanged)
     Q_PROPERTY(QString unlockError READ unlockError NOTIFY stateChanged)
+    Q_PROPERTY(bool canVerifyOnDevice MEMBER m_can_verify_on_device NOTIFY deviceVerificationChanged)
+    Q_PROPERTY(MockReceiveAddressModel::DeviceVerificationStatus deviceVerificationStatus READ deviceVerificationStatus NOTIFY deviceVerificationChanged)
+    Q_PROPERTY(QString deviceVerificationAddress READ deviceVerificationAddress NOTIFY deviceVerificationChanged)
+    Q_PROPERTY(QString deviceVerificationError READ deviceVerificationError NOTIFY deviceVerificationChanged)
+    Q_PROPERTY(bool verifyingOnDevice READ verifyingOnDevice NOTIFY deviceVerificationChanged)
+    Q_PROPERTY(QString lastVerifiedAddress MEMBER m_last_verified_address NOTIFY deviceVerificationChanged)
+    Q_PROPERTY(int verifyAddressCalls MEMBER m_verify_address_calls NOTIFY deviceVerificationChanged)
+    Q_PROPERTY(bool verifyAddressDeferred MEMBER m_verify_address_deferred NOTIFY deviceVerificationChanged)
+    Q_PROPERTY(bool verifyAddressSucceeds MEMBER m_verify_address_succeeds NOTIFY deviceVerificationChanged)
+    Q_PROPERTY(QString verifyAddressFailureError MEMBER m_verify_address_failure_error NOTIFY deviceVerificationChanged)
 
 public:
     explicit MockReceiveAddressModel(MockPaymentRequest* receiving_address, QObject* parent = nullptr)
@@ -2248,6 +2266,10 @@ public:
     bool needsUnlock() const { return m_status == Status::NeedsUnlock || m_status == Status::Unlocking; }
     QString error() const { return m_error; }
     QString unlockError() const { return m_unlock_error; }
+    DeviceVerificationStatus deviceVerificationStatus() const { return m_device_verification_status; }
+    QString deviceVerificationAddress() const { return m_device_verification_address; }
+    QString deviceVerificationError() const { return m_device_verification_error; }
+    bool verifyingOnDevice() const { return m_device_verification_in_flight; }
 
     void setDraftRequest(MockPaymentRequest* draft)
     {
@@ -2315,6 +2337,79 @@ public:
         m_retry_type.clear();
         m_retry_persist_type = false;
         setState(Status::Idle, {}, {});
+        m_can_verify_on_device = false;
+        m_last_verified_address.clear();
+        m_verify_address_calls = 0;
+        m_verify_address_deferred = false;
+        m_verify_address_succeeds = true;
+        m_verify_address_failure_error.clear();
+        m_device_verification_epoch = 0;
+        m_deferred_device_verification_epoch = 0;
+        m_deferred_device_verification_address.clear();
+        setDeviceVerificationState(/*in_flight=*/false, DeviceVerificationStatus::DeviceVerificationIdle, {}, {});
+    }
+
+    void setDeviceVerificationState(bool in_flight, DeviceVerificationStatus status,
+                                    const QString& address, const QString& error)
+    {
+        if (m_device_verification_in_flight == in_flight
+            && m_device_verification_status == status
+            && m_device_verification_address == address
+            && m_device_verification_error == error) {
+            return;
+        }
+        m_device_verification_in_flight = in_flight;
+        m_device_verification_status = status;
+        m_device_verification_address = address;
+        m_device_verification_error = error;
+        Q_EMIT deviceVerificationChanged();
+    }
+
+    Q_INVOKABLE bool verifyAddressOnDevice(const QString& address)
+    {
+        if (verifyingOnDevice()) return false;
+        const QString trimmed = address.trimmed();
+        m_last_verified_address = trimmed;
+        ++m_verify_address_calls;
+        const quint64 req_epoch = ++m_device_verification_epoch;
+        if (m_verify_address_deferred) {
+            m_deferred_device_verification_epoch = req_epoch;
+            m_deferred_device_verification_address = trimmed;
+            setDeviceVerificationState(/*in_flight=*/true, DeviceVerificationStatus::DeviceVerificationVerifying, trimmed, {});
+            return true;
+        }
+        if (m_verify_address_succeeds) {
+            setDeviceVerificationState(/*in_flight=*/false, DeviceVerificationStatus::DeviceVerificationVerified, trimmed, {});
+        } else {
+            const QString err = m_verify_address_failure_error.isEmpty()
+                ? QStringLiteral("Signer returned error: mismatch")
+                : m_verify_address_failure_error;
+            setDeviceVerificationState(/*in_flight=*/false, DeviceVerificationStatus::DeviceVerificationFailed, trimmed, err);
+        }
+        return true;
+    }
+
+    Q_INVOKABLE void finishDeferredDeviceVerification(bool success, const QString& error = {})
+    {
+        if (!m_device_verification_in_flight) return;
+        const QString addr = m_deferred_device_verification_address;
+        m_deferred_device_verification_address.clear();
+        if (m_deferred_device_verification_epoch != m_device_verification_epoch) {
+            setDeviceVerificationState(/*in_flight=*/false, DeviceVerificationStatus::DeviceVerificationIdle, {}, {});
+            return;
+        }
+        if (success) {
+            setDeviceVerificationState(/*in_flight=*/false, DeviceVerificationStatus::DeviceVerificationVerified, addr, {});
+        } else {
+            setDeviceVerificationState(/*in_flight=*/false, DeviceVerificationStatus::DeviceVerificationFailed, addr,
+                                       error.isEmpty() ? QStringLiteral("Signer failed") : error);
+        }
+    }
+
+    Q_INVOKABLE void clearDeviceVerification()
+    {
+        ++m_device_verification_epoch;
+        setDeviceVerificationState(m_device_verification_in_flight, DeviceVerificationStatus::DeviceVerificationIdle, {}, {});
     }
 
     void evaluate()
@@ -2414,6 +2509,7 @@ Q_SIGNALS:
     void activeChanged();
     void addressChanged();
     void stateChanged();
+    void deviceVerificationChanged();
     void finished(bool success, bool needsUnlock, const QString& error);
 
 private:
@@ -2435,6 +2531,19 @@ private:
     Status m_status{Status::Idle};
     QString m_error;
     QString m_unlock_error;
+    bool m_can_verify_on_device{false};
+    quint64 m_device_verification_epoch{0};
+    quint64 m_deferred_device_verification_epoch{0};
+    QString m_deferred_device_verification_address;
+    bool m_device_verification_in_flight{false};
+    DeviceVerificationStatus m_device_verification_status{DeviceVerificationStatus::DeviceVerificationIdle};
+    QString m_device_verification_address;
+    QString m_device_verification_error;
+    QString m_last_verified_address;
+    int m_verify_address_calls{0};
+    bool m_verify_address_deferred{false};
+    bool m_verify_address_succeeds{true};
+    QString m_verify_address_failure_error;
 };
 
 struct MockPreparedDraft {
