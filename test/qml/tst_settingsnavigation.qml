@@ -1776,4 +1776,37 @@ TestCase {
             testWalletModel.resetWalletSettingsTestState()
         }
     }
+
+    function test_walletSettingsShowsLiveEncryptionAndLockAction() {
+        const origEncrypted = testWalletModel.isEncrypted
+        const origLocked = testWalletModel.isLocked
+        testWalletModel.resetWalletSettingsTestState()
+        const stack = createTemporaryObject(walletSettingsStackComponent, settingsWindow.contentItem)
+        verify(stack !== null)
+        try {
+            const statusRow = findChild(stack, "walletEncryptionStatusRow")
+            const lockRow = findChild(stack, "walletLockRow")
+            verify(statusRow !== null && lockRow !== null)
+
+            testWalletModel.isEncrypted = false
+            testWalletModel.isLocked = false
+            compare(statusRow.visible, true)
+            compare(statusRow.value, "Not encrypted")
+            compare(lockRow.visible, false)
+
+            testWalletModel.isEncrypted = true
+            testWalletModel.isLocked = false
+            compare(statusRow.value, "Encrypted · Unlocked")
+            compare(lockRow.visible, true)
+
+            lockRow.clicked()
+            compare(testWalletModel.isLocked, true)
+            compare(statusRow.value, "Encrypted · Locked")
+            compare(lockRow.visible, false)
+        } finally {
+            testWalletModel.isEncrypted = origEncrypted
+            testWalletModel.isLocked = origLocked
+            testWalletModel.resetWalletSettingsTestState()
+        }
+    }
 }

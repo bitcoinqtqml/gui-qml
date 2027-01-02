@@ -428,4 +428,36 @@ TestCase {
             testWalletModel.available = true
         }
     }
+
+    function test_walletBadge_shows_live_lock_status_for_encrypted_wallet() {
+        const origEncrypted = testWalletModel.isEncrypted
+        const origLocked = testWalletModel.isLocked
+        const page = createDesktopWallets()
+        const badge = findChild(page, "walletBadge")
+        const lockIcon = findChild(badge, "walletBadgeLockIcon")
+        const unlockedLabel = findChild(badge, "walletBadgeUnlockedLabel")
+        verify(badge !== null && lockIcon !== null && unlockedLabel !== null)
+        try {
+            testWalletModel.isEncrypted = false
+            testWalletModel.isLocked = false
+            compare(lockIcon.visible, false)
+            compare(unlockedLabel.visible, false)
+
+            testWalletModel.isEncrypted = true
+            testWalletModel.isLocked = true
+            compare(lockIcon.visible, true)
+            compare(unlockedLabel.visible, false)
+            compare(lockIcon.source.toString(), "qrc:/icons/lock.fill.svg")
+            compare(lockIcon.Accessible.name, "Wallet encrypted and locked")
+
+            testWalletModel.isLocked = false
+            compare(lockIcon.visible, true)
+            compare(unlockedLabel.visible, true)
+            compare(lockIcon.source.toString(), "qrc:/icons/lock.fill.svg")
+            compare(lockIcon.Accessible.name, "Wallet encrypted and unlocked")
+        } finally {
+            testWalletModel.isEncrypted = origEncrypted
+            testWalletModel.isLocked = origLocked
+        }
+    }
 }

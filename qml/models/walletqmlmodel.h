@@ -211,6 +211,7 @@ public:
     Q_INVOKABLE bool setCurrentPaymentRequestAddress(QString address);
     Q_INVOKABLE bool encryptWallet(const QString& passphrase);
     Q_INVOKABLE bool changeWalletPassphrase(const QString& old_passphrase, const QString& new_passphrase);
+    Q_INVOKABLE bool lockWallet();
     Q_INVOKABLE bool backupWallet(const QString& path);
     Q_INVOKABLE void clearSettingsError();
     Q_INVOKABLE void setDefaultReceiveAddressType(const QString& address_type);
@@ -299,6 +300,7 @@ Q_SIGNALS:
     void securityStateChanged();
     void encryptFinished(bool success, const QString& error);
     void passphraseChangeFinished(bool success, const QString& error);
+    void lockFinished(bool success, const QString& error);
     void availableChanged();
     void manualInputsChanged();
     void walletUnloaded();

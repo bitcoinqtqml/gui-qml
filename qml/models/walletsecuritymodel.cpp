@@ -160,6 +160,59 @@ bool WalletSecurityModel::changeWalletPassphrase(const QString& old_passphrase, 
     return accepted;
 }
 
+bool WalletSecurityModel::lockWallet()
+{
+    if (busy()) return false;
+    clearError();
+    if (!m_session || !m_command_task) {
+        const QString err = tr("No wallet is selected.");
+        setError(err);
+        Q_EMIT lockFinished(false, err);
+        return false;
+    }
+    if (m_session->privateKeysDisabled()) {
+        //: Error shown if locking is attempted on a watch-only or external-signer wallet without local private keys.
+        const QString err = tr("This wallet does not have private keys to lock.");
+        setError(err);
+        Q_EMIT lockFinished(false, err);
+        return false;
+    }
+
+    struct Result {
+        bool ok{false};
+        bool encrypted{false};
+        bool locked{false};
+        QString error;
+    };
+    return m_session->run(*m_command_task, [](interfaces::Wallet& wallet) -> Result {
+        Result out;
+        out.encrypted = wallet.isCrypted();
+        if (!out.encrypted) {
+            out.locked = wallet.isLocked();
+            //: Error shown if locking is attempted on an unencrypted wallet.
+            out.error = tr("This wallet is not encrypted.");
+            return out;
+        }
+        out.ok = wallet.lock();
+        out.encrypted = wallet.isCrypted();
+        out.locked = wallet.isLocked();
+        if (!out.ok) {
+            //: Error shown when locking an encrypted wallet fails.
+            out.error = tr("Could not lock this wallet.");
+        }
+        return out;
+    }, [this](Result out) {
+        applyState(out.encrypted, out.locked);
+        setError(out.error);
+        Q_EMIT lockFinished(out.ok, out.error);
+    }, [this](std::exception_ptr) {
+        //: Error shown when locking an encrypted wallet throws an unexpected error.
+        const QString err = tr("Could not lock this wallet.");
+        setError(err);
+        Q_EMIT lockFinished(false, err);
+    });
+}
+
 void WalletSecurityModel::clearError()
 {
     setError({});
