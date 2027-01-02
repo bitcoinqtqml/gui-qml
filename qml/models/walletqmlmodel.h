@@ -136,6 +136,10 @@ private:
     Q_PROPERTY(int historyRecoveryProgress READ historyRecoveryProgress NOTIFY historyRecoveryChanged)
     //! Until the rescan ends, an address it hasn't reached may have been used.
     Q_PROPERTY(bool newAddressesPaused READ newAddressesPaused NOTIFY historyRecoveryChanged)
+    Q_PROPERTY(bool rescanning READ rescanning NOTIFY rescanStateChanged)
+    Q_PROPERTY(int rescanProgress READ rescanProgress NOTIFY rescanStateChanged)
+    Q_PROPERTY(QString rescanTitle READ rescanTitle NOTIFY rescanStateChanged)
+    Q_PROPERTY(bool rescanCancelling READ rescanCancelling NOTIFY rescanStateChanged)
 
 public:
     explicit WalletQmlModel(std::shared_ptr<WalletSession> session, WalletPreferences preferences = {}, QObject* parent = nullptr);
@@ -216,6 +220,7 @@ public:
     Q_INVOKABLE void setDefaultReceiveAddressType(const QString& address_type);
     Q_INVOKABLE QString receiveAddressTypeLabel(const QString& address_type) const;
     Q_INVOKABLE void rebroadcastTransaction(const QString& txid);
+    Q_INVOKABLE void cancelRescan();
     Q_INVOKABLE void dismissRebroadcastFeedback();
     Q_INVOKABLE void clearRebroadcastFeedback();
     QStringList pendingRebroadcastTxids() const;
@@ -271,6 +276,10 @@ public:
     QString historyRecovery() const { return m_history_recovery; }
     int historyRecoveryProgress() const { return m_history_recovery_progress; }
     bool newAddressesPaused() const;
+    bool rescanning() const { return m_rescanning; }
+    int rescanProgress() const { return m_rescan_progress; }
+    QString rescanTitle() const { return m_rescan_title; }
+    bool rescanCancelling() const { return m_rescan_cancelling; }
     void setHistoryRecovery(const QString& state, int progress = -1);
     void setNodeSession(NodeSession* node_session);
     void setTransactionNotifications(std::optional<int> display_unit, bool include_wallet);
@@ -306,6 +315,7 @@ Q_SIGNALS:
     void addressListChanged();
     void availableReceiveAddressTypesChanged();
     void historyRecoveryChanged();
+    void rescanStateChanged();
     // Forwarded on the GUI thread; models must not read wallet state from the
     // Core callback while it holds the wallet lock.
     void transactionChanged(const QString& txid, int change);
@@ -419,6 +429,10 @@ private:
     QString m_display_name;
     QString m_history_recovery;
     int m_history_recovery_progress{-1};
+    bool m_rescanning{false};
+    int m_rescan_progress{0};
+    QString m_rescan_title;
+    bool m_rescan_cancelling{false};
     // Core callbacks can precede both GUI dispatch and wallet-strand completion.
     // Invalidate queued notifications whenever the presentation policy changes.
     quint64 m_notification_generation{0};
