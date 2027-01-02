@@ -2424,4 +2424,53 @@ TestCase {
             optionsModel.hideAmounts = original
         }
     }
+
+    function test_wallet_rescan_banner_shows_progress_cancel_and_suppresses_during_history_recovery() {
+        const origRecovery = testWalletModel.historyRecovery
+        try {
+            testWalletModel.historyRecovery = ""
+            testWalletModel.rescanning = false
+            testWalletModel.rescanProgress = 0
+            testWalletModel.rescanTitle = ""
+            testWalletModel.rescanCancelling = false
+            testWalletModel.cancelRescanCalls = 0
+
+            const page = createPage()
+            const banner = findChild(page, "walletRescanBanner")
+            const title = findChild(page, "walletRescanTitle")
+            const message = findChild(page, "walletRescanMessage")
+            const cancelBtn = findChild(page, "walletRescanBannerPrimaryButton")
+            verify(banner !== null && title !== null && message !== null && cancelBtn !== null)
+            compare(banner.visible, false)
+
+            testWalletModel.rescanTitle = "Rescanning..."
+            testWalletModel.rescanProgress = 42
+            testWalletModel.rescanning = true
+            compare(banner.visible, true)
+            compare(title.text, "Rescanning...")
+            verify(message.text.indexOf("42%") >= 0)
+            compare(cancelBtn.enabled, true)
+
+            cancelBtn.clicked()
+            compare(testWalletModel.cancelRescanCalls, 1)
+            compare(testWalletModel.rescanCancelling, true)
+            compare(cancelBtn.enabled, false)
+
+            // Suppressed when history recovery banner is already active.
+            testWalletModel.historyRecovery = "running"
+            compare(banner.visible, false)
+            testWalletModel.historyRecovery = ""
+            compare(banner.visible, true)
+
+            testWalletModel.rescanning = false
+            compare(banner.visible, false)
+        } finally {
+            testWalletModel.historyRecovery = origRecovery
+            testWalletModel.rescanning = false
+            testWalletModel.rescanProgress = 0
+            testWalletModel.rescanTitle = ""
+            testWalletModel.rescanCancelling = false
+            testWalletModel.cancelRescanCalls = 0
+        }
+    }
 }

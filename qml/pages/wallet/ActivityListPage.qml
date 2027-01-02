@@ -245,6 +245,7 @@ Page {
         }
 
         HistoryRecoveryBanner {
+            id: activityHistoryRecoveryBanner
             objectName: "activityHistoryRecoveryBanner"
             wallet: root.wallet
             Layout.fillWidth: true
@@ -253,6 +254,37 @@ Page {
             Layout.bottomMargin: 20
             titleObjectName: "activityHistoryRecoveryTitle"
             messageObjectName: "activityHistoryRecoveryMessage"
+        }
+
+        InfoBanner {
+            id: walletRescanBanner
+            objectName: "walletRescanBanner"
+            visible: root.wallet !== null && root.wallet.rescanning === true && !activityHistoryRecoveryBanner.visible
+            Layout.fillWidth: true
+            Layout.leftMargin: root.activitySideInset
+            Layout.rightMargin: root.activitySideInset
+            Layout.bottomMargin: 20
+            contentMargin: Theme.space.l
+            bannerLayout: SizeClass.isCompact(width) ? InfoBanner.Layout.Vertical : InfoBanner.Layout.Horizontal
+            titleObjectName: "walletRescanTitle"
+            messageObjectName: "walletRescanMessage"
+            title: root.wallet && root.wallet.rescanTitle.length > 0
+                ? root.wallet.rescanTitle
+                //: Fallback heading for the banner shown while a wallet blockchain rescan is in progress.
+                : qsTr("Rescanning wallet…")
+            message: root.wallet && root.wallet.rescanCancelling
+                //: Status message shown in the Activity rescan banner while cancelling an active wallet rescan.
+                ? qsTr("Cancelling wallet rescan…")
+                //: Progress message shown in the Activity rescan banner during a wallet blockchain rescan.
+                : qsTr("Scanning the blockchain for wallet transactions. %1% done.").arg(root.wallet ? root.wallet.rescanProgress : 0)
+            primaryButtonText: root.wallet && root.wallet.rescanCancelling
+                //: Button label shown in the Activity rescan banner while cancellation is in progress.
+                ? qsTr("Cancelling…")
+                //: Button label in the Activity rescan banner that cancels an active wallet rescan.
+                : qsTr("Cancel")
+            primaryButtonEnabled: root.wallet !== null && !root.wallet.rescanCancelling
+            primaryButtonOutlined: true
+            onPrimaryClicked: if (root.wallet) root.wallet.cancelRescan()
         }
 
         RowLayout {

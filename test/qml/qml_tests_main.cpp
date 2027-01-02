@@ -2891,6 +2891,11 @@ private:
     Q_PROPERTY(QString lastRebroadcastTxid MEMBER m_last_rebroadcast_txid NOTIFY lastRebroadcastTxidChanged)
     Q_PROPERTY(int rebroadcastTransactionCalls MEMBER m_rebroadcast_transaction_calls NOTIFY rebroadcastTransactionCallsChanged)
     Q_PROPERTY(QStringList pendingRebroadcastTxids READ pendingRebroadcastTxids NOTIFY pendingRebroadcastTxidsChanged)
+    Q_PROPERTY(bool rescanning MEMBER m_rescanning NOTIFY rescanStateChanged)
+    Q_PROPERTY(int rescanProgress MEMBER m_rescan_progress NOTIFY rescanStateChanged)
+    Q_PROPERTY(QString rescanTitle MEMBER m_rescan_title NOTIFY rescanStateChanged)
+    Q_PROPERTY(bool rescanCancelling MEMBER m_rescan_cancelling NOTIFY rescanStateChanged)
+    Q_PROPERTY(int cancelRescanCalls MEMBER m_cancel_rescan_calls NOTIFY rescanStateChanged)
     Q_PROPERTY(bool hasRebroadcastFeedback READ hasRebroadcastFeedback NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(QString rebroadcastFeedbackTxid READ rebroadcastFeedbackTxid NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(QString rebroadcastFeedbackError READ rebroadcastFeedbackError NOTIFY rebroadcastFeedbackChanged)
@@ -3562,6 +3567,11 @@ public:
     };
     bool m_defer_rebroadcast{false};
     QStringList m_pending_rebroadcast_txids;
+    bool m_rescanning{false};
+    int m_rescan_progress{0};
+    QString m_rescan_title;
+    bool m_rescan_cancelling{false};
+    int m_cancel_rescan_calls{0};
     QQueue<MockRebroadcastNotice> m_rebroadcast_feedback;
     QStringList pendingRebroadcastTxids() const { return m_pending_rebroadcast_txids; }
     bool hasRebroadcastFeedback() const { return !m_rebroadcast_feedback.isEmpty(); }
@@ -3643,6 +3653,14 @@ public:
         }
     }
 
+    Q_INVOKABLE void cancelRescan()
+    {
+        if (!m_rescanning || m_rescan_cancelling) return;
+        ++m_cancel_rescan_calls;
+        m_rescan_cancelling = true;
+        Q_EMIT rescanStateChanged();
+    }
+
 Q_SIGNALS:
     void availableChanged();
     void nameChanged();
@@ -3685,6 +3703,7 @@ Q_SIGNALS:
     void lastRebroadcastTxidChanged();
     void rebroadcastTransactionCallsChanged();
     void pendingRebroadcastTxidsChanged();
+    void rescanStateChanged();
     void rebroadcastFeedbackChanged();
     void rebroadcastFeedbackPresented();
     void transactionRebroadcastFinished(const QString& txid, const QString& error);

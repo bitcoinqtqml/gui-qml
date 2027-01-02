@@ -409,17 +409,30 @@ private Q_SLOTS:
 
         QSignalSpy status_spy{session.get(), &WalletSession::statusChanged};
         QSignalSpy tx_spy{session.get(), &WalletSession::transactionChanged};
+        QSignalSpy progress_spy{session.get(), &WalletSession::rescanProgressChanged};
         wallet_ptr->status_fn();
         wallet_ptr->progress_fn("Rescan", 10);
+        wallet_ptr->progress_fn("Rescan", 10); // duplicate percent throttled
         wallet_ptr->tx_fn(Txid{}, CT_NEW);
         wallet_ptr->progress_fn("Rescan", 100);
         wallet_ptr->tx_fn(Txid{}, CT_NEW);
 
         QTRY_COMPARE_WITH_TIMEOUT(status_spy.count(), 1, 5000);
         QTRY_COMPARE_WITH_TIMEOUT(tx_spy.count(), 2, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(progress_spy.count(), 2, 5000);
+        QCOMPARE(progress_spy.at(0).at(0).toString(), QStringLiteral("Rescan"));
+        QCOMPARE(progress_spy.at(0).at(1).toInt(), 10);
+        QCOMPARE(progress_spy.at(0).at(2).toBool(), true);
+        QCOMPARE(progress_spy.at(1).at(1).toInt(), 100);
+        QCOMPARE(progress_spy.at(1).at(2).toBool(), false);
         QCOMPARE(tx_spy.at(0).at(2).toBool(), true);
         QCOMPARE(tx_spy.at(1).at(2).toBool(), false);
         QVERIFY(tx_spy.at(1).at(3).toULongLong() > tx_spy.at(0).at(3).toULongLong());
+
+        // abortRescan() is safe both while open and after closing.
+        session->abortRescan();
+        session->close();
+        session->abortRescan();
 
         session.reset();
         pool.stopAndJoin();

@@ -137,6 +137,9 @@ public:
     // wallet strand, emit closed() and invoke on_closed on the GUI thread.
     void close(bool remove_wallet = false, std::function<void()> on_closed = {});
 
+    //! Request cancellation of any active wallet rescan (thread-safe).
+    void abortRescan();
+
     bool ownsExecutor(const execution::Executor& executor) const noexcept;
     bool isClosing() const noexcept;
     bool isUnloaded() const noexcept;
@@ -171,6 +174,7 @@ Q_SIGNALS:
     void statusChanged();
     void addressBookChanged();
     void canGetAddressesChanged();
+    void rescanProgressChanged(const QString& title, int progress, bool active);
     void transactionChanged(const Txid& txid, ChangeType change, bool during_scan, quint64 event_seq);
     void unloaded();
     void closed();
@@ -228,6 +232,7 @@ private:
         CFeeRate dust_relay_fee{DUST_RELAY_TX_FEE};
 
         std::atomic_bool scanning{false};
+        std::atomic<int> last_reported_progress{-1};
         std::atomic<uint64_t> next_tx_event_seq{0};
         std::atomic<int> pending_tx_events{0};
         std::atomic_bool notifications_subscribed{false};
@@ -235,6 +240,7 @@ private:
         mutable std::mutex lifecycle_mutex;
         std::atomic_bool closing_flag{false};
         bool closing{false};
+        int active_aborts{0};
         bool remove_wallet_on_close{false};
         bool release_scheduled{false};
         bool background_active{false};

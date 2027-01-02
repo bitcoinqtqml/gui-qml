@@ -665,6 +665,13 @@ void WalletQmlModel::beginShutdown(bool remove_wallet)
     m_preferences.beginShutdown();
     clearPendingRebroadcasts();
     clearRebroadcastFeedback();
+    if (m_rescanning || m_rescan_cancelling || m_rescan_progress != 0 || !m_rescan_title.isEmpty()) {
+        m_rescanning = false;
+        m_rescan_progress = 0;
+        m_rescan_title.clear();
+        m_rescan_cancelling = false;
+        Q_EMIT rescanStateChanged();
+    }
     if (m_payment) m_payment->stop();
     if (was_available) Q_EMIT availableChanged();
     m_history->stop();
@@ -2366,6 +2373,14 @@ void WalletQmlModel::rebroadcastTransaction(const QString& txid)
         finishRebroadcastTransaction(canonical_txid, tr("Could not schedule the rebroadcast job in the background."));
     }
 }
+void WalletQmlModel::cancelRescan()
+{
+    if (!m_session || !m_rescanning || m_rescan_cancelling) return;
+    m_rescan_cancelling = true;
+    Q_EMIT rescanStateChanged();
+    m_session->abortRescan();
+}
+
 void WalletQmlModel::selectCoin(const COutPoint& output)
 {
     const bool was_selected{m_coin_control.IsSelected(output)};
@@ -2568,6 +2583,21 @@ void WalletQmlModel::subscribeToWalletSignals()
     });
     connect(m_session.get(), &WalletSession::addressBookChanged, this, [this] {
         if (!m_stopping) Q_EMIT addressListChanged();
+    });
+    connect(m_session.get(), &WalletSession::rescanProgressChanged, this, [this](const QString& title, int progress, bool active) {
+        if (m_stopping) return;
+        const int next_progress = active ? progress : 0;
+        const QString next_title = active ? title : QString{};
+        const bool next_cancelling = active ? m_rescan_cancelling : false;
+        if (m_rescanning == active && m_rescan_progress == next_progress
+            && m_rescan_title == next_title && m_rescan_cancelling == next_cancelling) {
+            return;
+        }
+        m_rescanning = active;
+        m_rescan_progress = next_progress;
+        m_rescan_title = next_title;
+        m_rescan_cancelling = next_cancelling;
+        Q_EMIT rescanStateChanged();
     });
     const QPointer<WalletQmlModel> guard{this};
     connect(m_session.get(), &WalletSession::canGetAddressesChanged, this, [this, guard] {

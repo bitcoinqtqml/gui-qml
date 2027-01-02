@@ -196,10 +196,27 @@ void WalletSession::State::subscribeHandlersOnStrand()
         }
         // Sample rescan state at the callback before queued GUI delivery can
         // observe the end of the scan.
-        if (auto h = wallet.handleShowProgress([weak](const std::string&, int progress) {
-                if (auto state = weak.lock()) {
-                    state->scanning.store(progress < 100, std::memory_order_release);
+        if (auto h = wallet.handleShowProgress([weak](const std::string& title, int progress) {
+                auto state = weak.lock();
+                if (!state) return;
+                const int clamped = std::clamp(progress, 0, 100);
+                const bool active = clamped < 100;
+                state->scanning.store(active, std::memory_order_release);
+                const int next_token = active ? clamped : -1;
+                if (state->last_reported_progress.exchange(next_token, std::memory_order_acq_rel) == next_token) {
+                    return;
                 }
+                const QString qtitle = QString::fromStdString(title);
+                guithread::PostToGui([state, qtitle, clamped, active] {
+                    WalletSession* target{nullptr};
+                    {
+                        std::lock_guard lock{state->receiver_mutex};
+                        target = state->receiver;
+                    }
+                    if (target && !state->closing_flag.load(std::memory_order_acquire)) {
+                        Q_EMIT target->rescanProgressChanged(qtitle, clamped, active);
+                    }
+                });
             })) {
             self->m_handlers.push_back(std::move(h));
         }
@@ -331,7 +348,7 @@ bool WalletSession::State::runBackground(std::function<void(interfaces::Wallet&)
             std::lock_guard lock{self->lifecycle_mutex};
             self->background_active = false;
             self->background_cancel = {};
-            if (self->closing && !self->release_scheduled && !self->background_cancel_active) {
+            if (self->closing && !self->release_scheduled && !self->background_cancel_active && self->active_aborts == 0) {
                 self->release_scheduled = true;
                 schedule_release = true;
                 remove_wallet = self->remove_wallet_on_close;
@@ -383,7 +400,7 @@ void WalletSession::State::closeInternal(bool remove_wallet,
         if (cancel_bg) {
             background_cancel_active = true;
         }
-        if (!background_active && !background_cancel_active && !release_scheduled) {
+        if (!background_active && !background_cancel_active && active_aborts == 0 && !release_scheduled) {
             release_scheduled = true;
             schedule_release = true;
         }
@@ -401,7 +418,7 @@ void WalletSession::State::closeInternal(bool remove_wallet,
                 {
                     std::lock_guard lock{self->lifecycle_mutex};
                     self->background_cancel_active = false;
-                    if (self->closing && !self->release_scheduled && !self->background_active) {
+                    if (self->closing && !self->release_scheduled && !self->background_active && self->active_aborts == 0) {
                         self->release_scheduled = true;
                         release_after_cancel = true;
                         remove_after_cancel = self->remove_wallet_on_close;
@@ -617,6 +634,44 @@ bool WalletSession::runBackground(
 void WalletSession::close(bool remove_wallet, std::function<void()> on_closed)
 {
     m_state->closeInternal(remove_wallet, {}, std::move(on_closed));
+}
+
+void WalletSession::abortRescan()
+{
+    if (!m_state) return;
+    {
+        std::lock_guard lock{m_state->lifecycle_mutex};
+        if (m_state->closing || m_state->release_scheduled || !m_state->m_wallet) return;
+        ++m_state->active_aborts;
+    }
+    auto self = m_state;
+    auto run_abort = [self] {
+        const auto finish_abort = qScopeGuard([&self] {
+            bool release_after_abort{false};
+            bool remove_after_abort{false};
+            {
+                std::lock_guard lock{self->lifecycle_mutex};
+                --self->active_aborts;
+                if (self->closing && !self->release_scheduled && !self->background_active
+                    && !self->background_cancel_active && self->active_aborts == 0) {
+                    self->release_scheduled = true;
+                    release_after_abort = true;
+                    remove_after_abort = self->remove_wallet_on_close;
+                }
+            }
+            if (release_after_abort) {
+                self->scheduleReleaseAndCloseStrand(remove_after_abort);
+            }
+        });
+        if (self->m_wallet) {
+            self->m_wallet->abortRescan();
+        }
+    };
+    // Dispatch off the GUI thread and off the serialized wallet strand so
+    // IPC abort calls never block the UI or wait behind the active scan.
+    if (!m_state->pool.post(run_abort)) {
+        run_abort();
+    }
 }
 
 bool WalletSession::ownsExecutor(const execution::Executor& executor) const noexcept

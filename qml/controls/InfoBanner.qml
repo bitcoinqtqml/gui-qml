@@ -20,6 +20,7 @@ Rectangle {
     property string messageObjectName: ""
     property string primaryButtonText: ""
     property bool primaryButtonOutlined: false
+    property bool primaryButtonEnabled: true
     property string dismissButtonText: ""
     property bool showsCloseButton: false
     property int bannerLayout: InfoBanner.Layout.Horizontal
@@ -192,6 +193,7 @@ Rectangle {
         PrimaryButton {
             objectName: root.objectName !== "" ? root.objectName + "PrimaryButton" : ""
             text: root.primaryButtonText
+            enabled: root.primaryButtonEnabled
             leftPadding: root.bannerLayout === InfoBanner.Layout.Vertical ? 30 : 20
             rightPadding: leftPadding
             onClicked: root.primaryClicked()
@@ -204,6 +206,7 @@ Rectangle {
             objectName: root.objectName !== "" ? root.objectName + "PrimaryButton" : ""
             buttonSize: NeutralButton.Large
             text: root.primaryButtonText
+            enabled: root.primaryButtonEnabled
             onClicked: root.primaryClicked()
         }
     }
