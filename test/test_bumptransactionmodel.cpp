@@ -339,6 +339,74 @@ private Q_SLOTS:
         h.model.reset();
         QCOMPARE(h.model.state(), BumpTransactionModel::Idle);
     }
+
+    void watchOnlyWalletPreparesAndSavesBumpPsbt()
+    {
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString psbt_path = temp_dir.filePath("bump.psbt");
+
+        struct WatchOnlyBumpWallet final : public MockWallet {
+            bool private_keys_disabled{true};
+            bool external_signer{false};
+            std::function<std::optional<common::PSBTError>(const common::PSBTFillOptions&, size_t*, PartiallySignedTransaction&, bool&)> fill_fn;
+            bool privateKeysDisabled() override { return private_keys_disabled; }
+            bool hasExternalSigner() override { return external_signer; }
+            std::optional<common::PSBTError> fillPSBT(const common::PSBTFillOptions& opts, size_t* n_signed,
+                                                      PartiallySignedTransaction& psbtx, bool& complete) override
+            {
+                return fill_fn ? fill_fn(opts, n_signed, psbtx, complete) : std::nullopt;
+            }
+        };
+
+        auto wallet = std::make_unique<WatchOnlyBumpWallet>();
+        wallet->transaction_can_be_bumped_fn = [](const Txid&) { return true; };
+        wallet->create_bump_transaction_fn = [](const Txid&, const wallet::CCoinControl&, std::vector<bilingual_str>&,
+                                                CAmount& old_fee, CAmount& new_fee, CMutableTransaction& mtx) {
+            old_fee = 500;
+            new_fee = 1200;
+            mtx.version = 2;
+            mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{1}), 0});
+            mtx.vout.emplace_back(10000, CScript{} << OP_TRUE);
+            return true;
+        };
+        bool fill_called{false};
+        wallet->fill_fn = [&](const common::PSBTFillOptions& opts, size_t*, PartiallySignedTransaction&, bool& complete) {
+            fill_called = true;
+            Q_ASSERT(!opts.sign);
+            Q_ASSERT(opts.bip32_derivs);
+            complete = false;
+            return std::nullopt;
+        };
+
+        ManualBumpHarness h(std::move(wallet));
+        h.model.prepareFeeBump(TEST_TXID, 1);
+        h.executor.drainWithGui();
+
+        QCOMPARE(h.model.state(), BumpTransactionModel::NeedsConfirmation);
+        QVERIFY(fill_called);
+        QVERIFY(h.model.psbtMode());
+        QVERIFY(!h.model.canSignWithExternalSigner());
+        QVERIFY(!h.model.psbtBase64().isEmpty());
+
+        QSignalSpy save_spy(&h.model, &BumpTransactionModel::psbtSaveFinished);
+        QVERIFY(h.model.saveBumpPsbt(psbt_path));
+        h.executor.drainWithGui();
+        QCOMPARE(save_spy.count(), 1);
+        QCOMPARE(save_spy.at(0).at(0).toString(), QString{});
+
+        QFile saved(psbt_path);
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        const QByteArray bytes = saved.readAll();
+        QVERIFY(bytes.startsWith(QByteArrayLiteral("psbt\xff")));
+        QCOMPARE(QString::fromLatin1(bytes.toBase64()), h.model.psbtBase64());
+
+        // Direct confirm on a watch-only wallet fails cleanly with guidance.
+        QVERIFY(h.model.confirmFeeBump());
+        h.executor.drainWithGui();
+        QCOMPARE(h.model.state(), BumpTransactionModel::Failed);
+        QVERIFY(h.model.errorText().contains(QStringLiteral("PSBT")));
+    }
 };
 
 #ifdef BITCOINQML_NO_TEST_MAIN

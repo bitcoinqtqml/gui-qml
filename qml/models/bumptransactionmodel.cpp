@@ -8,6 +8,7 @@
 #include <qml/bitcoinamount.h>
 #include <qml/bitcoinunits.h>
 #include <qml/models/walletunlock.h>
+#include <qml/psbtutil.h>
 #include <qml/util.h>
 #include <wallet/coincontrol.h>
 
@@ -27,6 +28,8 @@ BumpTransactionModel::BumpTransactionModel(std::shared_ptr<WalletSession> sessio
     if (m_session) {
         m_task = std::make_unique<execution::AsyncTask>(
             m_session->strand(), execution::TaskPolicy::RejectIfBusy);
+        m_psbt_save_task = std::make_unique<execution::AsyncTask>(
+            m_session->strand(), execution::TaskPolicy::RejectIfBusy);
     }
 }
 
@@ -38,6 +41,8 @@ BumpTransactionModel::~BumpTransactionModel()
 void BumpTransactionModel::detachWallet()
 {
     if (m_task) m_task->stop();
+    if (m_psbt_save_task) m_psbt_save_task->stop();
+    setSavingPsbt(false);
     m_session.reset();
 }
 
@@ -107,6 +112,14 @@ void BumpTransactionModel::setUnlockRequired(const QString& error)
     Q_EMIT resultChanged();
 }
 
+void BumpTransactionModel::setSavingPsbt(bool saving)
+{
+    if (m_saving_psbt != saving) {
+        m_saving_psbt = saving;
+        Q_EMIT savingPsbtChanged();
+    }
+}
+
 void BumpTransactionModel::setSecurityStateChangedFn(std::function<void()> fn)
 {
     m_security_state_changed_fn = std::move(fn);
@@ -139,6 +152,10 @@ void BumpTransactionModel::prepareFeeBump(const QString& txid, unsigned int targ
         CAmount old_fee{0};
         CAmount new_fee{0};
         CMutableTransaction mtx;
+        bool psbt_mode{false};
+        bool can_sign_external{false};
+        std::optional<PartiallySignedTransaction> psbt;
+        QString psbt_base64;
     };
 
     const Txid original_txid = Txid::FromUint256(*parsed);
@@ -155,6 +172,25 @@ void BumpTransactionModel::prepareFeeBump(const QString& txid, unsigned int targ
                 : QString::fromStdString(errors[0].translated);
             return out;
         }
+        out.psbt_mode = wallet.privateKeysDisabled();
+        out.can_sign_external = out.psbt_mode && wallet.hasExternalSigner();
+        if (out.psbt_mode) {
+            CMutableTransaction unsigned_mtx{out.mtx};
+            for (CTxIn& txin : unsigned_mtx.vin) {
+                txin.scriptSig.clear();
+                txin.scriptWitness = CScriptWitness{};
+            }
+            PartiallySignedTransaction psbtx{unsigned_mtx, /*version=*/0};
+            bool complete{false};
+            const auto err = wallet.fillPSBT({.sign = false, .bip32_derivs = true},
+                                             /*n_signed=*/nullptr, psbtx, complete);
+            if (err) {
+                out.error = psbt::PsbtErrorText(*err);
+                return out;
+            }
+            out.psbt_base64 = QString::fromLatin1(psbt::SerializePsbtRaw(psbtx).toBase64());
+            out.psbt = std::move(psbtx);
+        }
         out.ok = true;
         return out;
     }, [this](PrepareResult out) {
@@ -166,6 +202,10 @@ void BumpTransactionModel::prepareFeeBump(const QString& txid, unsigned int targ
         m_old_fee = out.old_fee;
         m_new_fee = out.new_fee;
         m_bump_mtx = std::move(out.mtx);
+        m_psbt_mode = out.psbt_mode;
+        m_can_sign_external = out.can_sign_external;
+        m_bump_psbt = std::move(out.psbt);
+        m_psbt_base64 = std::move(out.psbt_base64);
         setState(NeedsConfirmation);
         Q_EMIT resultChanged();
     }, [this](std::exception_ptr) {
@@ -247,7 +287,32 @@ bool BumpTransactionModel::confirmFeeBumpInternal(std::optional<SecureString> pa
             return out;
         }
 
-        if (!wallet.signBumpTransaction(mtx)) {
+        if (wallet.privateKeysDisabled()) {
+            if (!wallet.hasExternalSigner()) {
+                relock_guard.relock();
+                out.error = tr("Watch-only wallets cannot sign directly. Save or copy the PSBT to sign offline.");
+                return out;
+            }
+            CMutableTransaction unsigned_mtx{mtx};
+            for (CTxIn& txin : unsigned_mtx.vin) {
+                txin.scriptSig.clear();
+                txin.scriptWitness = CScriptWitness{};
+            }
+            PartiallySignedTransaction psbtx{unsigned_mtx, /*version=*/0};
+            bool complete{false};
+            const auto err = wallet.fillPSBT({.sign = true, .bip32_derivs = true},
+                                             /*n_signed=*/nullptr, psbtx, complete);
+            if (err) {
+                relock_guard.relock();
+                out.error = psbt::PsbtErrorText(*err);
+                return out;
+            }
+            if (!complete || !FinalizeAndExtractPSBT(psbtx, mtx)) {
+                relock_guard.relock();
+                out.error = tr("External signer did not return a fully signed transaction.");
+                return out;
+            }
+        } else if (!wallet.signBumpTransaction(mtx)) {
             relock_guard.relock();
             out.error = tr("Failed to sign transaction.");
             return out;
@@ -297,21 +362,80 @@ bool BumpTransactionModel::confirmFeeBumpInternal(std::optional<SecureString> pa
     return true;
 }
 
+bool BumpTransactionModel::saveBumpPsbt(const QString& path)
+{
+    if (!m_session || !m_psbt_save_task || m_state != NeedsConfirmation || m_saving_psbt) {
+        return false;
+    }
+    if (path.trimmed().isEmpty()) {
+        Q_EMIT psbtSaveFinished(tr("Choose a file location to save the PSBT."));
+        return false;
+    }
+
+    setSavingPsbt(true);
+    std::optional<PartiallySignedTransaction> psbt_copy = m_bump_psbt;
+    CMutableTransaction mtx_copy = m_bump_mtx;
+
+    const bool accepted = m_session->run(
+        *m_psbt_save_task,
+        [path, psbt_copy = std::move(psbt_copy), mtx_copy = std::move(mtx_copy)](interfaces::Wallet& wallet) mutable -> QString {
+            try {
+                if (psbt_copy) {
+                    return psbt::SavePsbtToFile(*psbt_copy, path);
+                }
+                for (CTxIn& txin : mtx_copy.vin) {
+                    txin.scriptSig.clear();
+                    txin.scriptWitness = CScriptWitness{};
+                }
+                PartiallySignedTransaction psbtx{mtx_copy, /*version=*/0};
+                bool complete{false};
+                const auto err = wallet.fillPSBT({.sign = false, .bip32_derivs = true},
+                                                 /*n_signed=*/nullptr, psbtx, complete);
+                if (err) {
+                    return psbt::PsbtErrorText(*err);
+                }
+                return psbt::SavePsbtToFile(psbtx, path);
+            } catch (const std::exception& e) {
+                return QString::fromUtf8(e.what());
+            }
+        },
+        [this](QString error) {
+            setSavingPsbt(false);
+            Q_EMIT psbtSaveFinished(error);
+        },
+        [this](std::exception_ptr) {
+            setSavingPsbt(false);
+            Q_EMIT psbtSaveFinished(tr("Failed to save PSBT."));
+        });
+
+    if (!accepted) {
+        setSavingPsbt(false);
+        return false;
+    }
+    return true;
+}
+
 void BumpTransactionModel::reset()
 {
     if (m_state == Committing) {
         return;
     }
     if (m_task) m_task->cancel();
+    if (m_psbt_save_task) m_psbt_save_task->cancel();
     m_state = Idle;
     m_action_type = SpeedUp;
     m_old_fee = 0;
     m_new_fee = 0;
     m_bump_mtx = CMutableTransaction{};
+    m_bump_psbt.reset();
+    m_psbt_base64.clear();
     m_original_txid = Txid{};
     m_new_txid.clear();
     m_error.clear();
     m_needs_unlock = false;
+    m_psbt_mode = false;
+    m_can_sign_external = false;
+    setSavingPsbt(false);
 
     Q_EMIT stateChanged();
     Q_EMIT actionTypeChanged();

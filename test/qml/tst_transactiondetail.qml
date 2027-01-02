@@ -555,4 +555,45 @@ TestCase {
             testWalletModel.clearRebroadcastFeedback()
         }
     }
+    function test_speed_up_overlay_watch_only_psbt_export() {
+        const previousMotionMode = Theme.motion.mode
+        Theme.motion.mode = "off"
+        try {
+            const page = createDetail()
+            findChild(page, "speedUpBanner").primaryClicked()
+            const overlay = findChild(page, "speedUpOverlay")
+            tryCompare(overlay, "opened", true)
+
+            testBumpModel.psbtMode = true
+            testBumpModel.canSignWithExternalSigner = false
+            testBumpModel.psbtBase64 = "cHNidP8BAHECAAAA"
+            testBumpModel.saveBumpPsbtCalls = 0
+            testBumpModel.lastSavedPsbtPath = ""
+            testBumpModel.savePsbtError = ""
+
+            const saveBtn = findChild(overlay, "speedUpSavePsbtButton")
+            const copyBtn = findChild(overlay, "speedUpCopyPsbtButton")
+            const updateBtn = findChild(overlay, "updateTransactionButton")
+            const statusText = findChild(overlay, "speedUpPsbtStatusText")
+            const dialog = findChild(overlay, "speedUpSavePsbtDialog")
+            verify(saveBtn !== null && copyBtn !== null && updateBtn !== null && statusText !== null && dialog !== null)
+            compare(saveBtn.visible, true)
+            compare(copyBtn.visible, true)
+            compare(updateBtn.visible, false)
+
+            saveBtn.clicked()
+            compare(dialog.openCalls, 1)
+            dialog.selectAndAccept("/tmp/bump-test.psbt")
+            compare(testBumpModel.saveBumpPsbtCalls, 1)
+            compare(testBumpModel.lastSavedPsbtPath, "/tmp/bump-test.psbt")
+            compare(statusText.visible, true)
+            verify(statusText.text.indexOf("PSBT saved") >= 0)
+
+            copyBtn.clicked()
+            compare(Clipboard.text(), "cHNidP8BAHECAAAA")
+            verify(statusText.text.indexOf("copied") >= 0)
+        } finally {
+            Theme.motion.mode = previousMotionMode
+        }
+    }
 }
