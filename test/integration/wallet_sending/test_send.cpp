@@ -427,6 +427,36 @@ private Q_SLOTS:
         QCOMPARE(wallet->sendRecipientList()->totalAmountSatoshi(), COIN);
     }
 
+    void feeChangeKeepsTheMaximumWhileItsFieldHasFocus()
+    {
+        const auto setup = prepareSweep(true);
+        QVERIFY(setup);
+        auto* wallet = setup->wallet;
+        auto* recipient = wallet->sendRecipientList()->currentRecipient();
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", setup->address));
+        QVERIFY(qmltest::Click(m_app, "sendUseMaximumButton"));
+        QTRY_VERIFY(wallet->estimatedFeeSatoshi() > 0 && !wallet->feeEstimatePending());
+        QCOMPARE(wallet->maximumRecipient(), recipient);
+        const auto original_fee = wallet->estimatedFeeSatoshi();
+        const auto available = recipient->amount()->satoshi() + original_fee;
+
+        QVERIFY(qmltest::Click(m_app, "sendAmountInput"));
+        auto* input = qmltest::FindVisible(m_app, "sendAmountInput");
+        QVERIFY(input);
+        QTRY_VERIFY(input->property("activeFocus").toBool());
+        // Set on the model, because using the fee controls would take the focus.
+        wallet->setCustomFeeRate(QStringLiteral("2"));
+        QTRY_COMPARE(wallet->estimatedFeeSatoshi(), 2 * original_fee);
+        QTRY_COMPARE(recipient->amount()->satoshi(), available - 2 * original_fee);
+        QVERIFY(input->property("activeFocus").toBool());
+
+        // Leaving the field writes its text back to the amount.
+        QVERIFY(qmltest::Click(m_app, "sendNoteInput"));
+        QTRY_VERIFY(!input->property("activeFocus").toBool());
+        QCOMPARE(wallet->maximumRecipient(), recipient);
+        QCOMPARE(recipient->amount()->satoshi(), available - 2 * original_fee);
+    }
+
     void losingChosenCoinsNeverSpendsOthers_data()
     {
         QTest::addColumn<bool>("maximum");
