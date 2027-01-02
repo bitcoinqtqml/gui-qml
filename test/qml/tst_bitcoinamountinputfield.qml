@@ -83,6 +83,15 @@ TestCase {
         compare(field.amount.satoshi, 50000000)
     }
 
+    function test_amount_set_elsewhere_replaces_text_while_focused() {
+        const field = typeAmount(".", ["1", "."], true)
+        compare(field.field.text, "1.")
+        field.amount.satoshi = 50000000
+        compare(field.field.text, "0.50000000")
+        field.field.focus = false
+        compare(field.amount.satoshi, 50000000)
+    }
+
     function test_unit_toggle_emits_signal_without_mutating_options() {
         const previousUnit = ApplicationModels.optionsModel.displayUnit
         const field = createTemporaryObject(fieldComponent, testWindow.contentItem, {

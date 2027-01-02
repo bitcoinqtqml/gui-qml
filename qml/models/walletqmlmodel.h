@@ -316,6 +316,7 @@ Q_SIGNALS:
     void transactionRebroadcastFinished(const QString& txid, const QString& error);
 
 private:
+    void watchNodeForNewBlocks();
     void initializeBackend();
     void coinsChanged();
     void updateMaximumRemainder();

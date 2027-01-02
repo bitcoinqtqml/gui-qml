@@ -10993,8 +10993,8 @@ void WalletQmlModelTests::retryUnavailableFeeEstimatesOnNewBlock_coalescesWhileP
         return util::Result<CTransactionRef>{MakeTransactionRef(CMutableTransaction{})};
     };
 
-    WalletQmlModel model{WalletSession::Create(executor, std::move(backend))};
-    model.setNodeSession(&node_session);
+    // As WalletManager builds a loaded wallet: the node comes with the session.
+    WalletQmlModel model{WalletSession::Create(executor, std::move(backend), &node_session)};
     node_session.startNodeNotifications();
     const auto shutdown_model = qScopeGuard([&] {
         model.beginShutdown();

@@ -147,6 +147,37 @@ private Q_SLOTS:
         QCOMPARE(recipient->amount()->satoshi(), 1'000'000);
     }
 
+    void requestFillsTheAmountWhileItsFieldHasFocus_data()
+    {
+        QTest::addColumn<bool>("cleared");
+        QTest::newRow("first-form") << false;
+        QTest::newRow("after-clearing-the-form") << true;
+    }
+
+    void requestFillsTheAmountWhileItsFieldHasFocus()
+    {
+        QFETCH(bool, cleared);
+        if (cleared) m_wallet->sendRecipientList()->clear();
+        QVERIFY(qmltest::Click(m_app, "sendAmountInput"));
+        auto* input = qmltest::FindVisible(m_app, "sendAmountInput");
+        QVERIFY(input);
+        QTRY_VERIFY(input->property("activeFocus").toBool());
+
+        auto* page = qmltest::FindVisible(m_app, "walletSendPage");
+        QVERIFY(page);
+        const QString uri = "bitcoin:" + m_address + "?amount=0.5";
+        QVERIFY(QMetaObject::invokeMethod(page, "applyPaymentRequestFromText",
+            Q_ARG(QVariant, uri), Q_ARG(QVariant, QStringLiteral("drag and drop"))));
+        auto* recipient = m_wallet->sendRecipientList()->currentRecipient();
+        QTRY_COMPARE(recipient->address()->address(), m_address);
+        QCOMPARE(input->property("text").toString(), QStringLiteral("0.50000000"));
+
+        // Leaving the field writes its text back to the amount.
+        QVERIFY(qmltest::Click(m_app, "sendNoteInput"));
+        QTRY_VERIFY(!input->property("activeFocus").toBool());
+        QCOMPARE(recipient->amount()->satoshi(), 50'000'000);
+    }
+
     void localFilesAndFileUrlsReachTheSendModel_data()
     {
         QTest::addColumn<bool>("file_url");

@@ -882,7 +882,6 @@ PageStack {
             }
             const note = paymentRequestNote(result)
             if (note.length > 0) root.recipient.label = note
-            if (amountInput) amountInput.syncFromAmount(true)
             // Lower the guard only after all writes are done. Field-change
             // Connections must not fire checkClipboard() before the Fill
             // handler has had a chance to set m_filledUri.
@@ -1083,13 +1082,6 @@ PageStack {
         }
 
         property int expandedRecipient: 0
-        readonly property var currentEditor: {
-            const row = recipientRepeater.itemAt(expandedRecipient) as SendRecipientCard
-            return row ? row.editorItem : null
-        }
-        readonly property var addressField: currentEditor ? currentEditor.addressField : null
-        readonly property var label: currentEditor ? currentEditor.noteField : null
-        readonly property var amountInput: currentEditor ? currentEditor.amountField : null
 
         ScrollView {
             id: sendScroll

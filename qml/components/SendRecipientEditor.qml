@@ -105,7 +105,7 @@ ColumnLayout {
         actionObjectName: "sendUseMaximumButton"
         supportingText: !root.sendingMaximum ? "" : root.manualInputs
             ? qsTr("Sending maximum from selected coins") : qsTr("Sending maximum available")
-        onActionRequested: { root.wallet.useMaximum(); amountField.syncFromAmount(true) }
+        onActionRequested: root.wallet.useMaximum()
         BitcoinAmountInputField {
             id: amountField
             objectName: "sendAmountField"
