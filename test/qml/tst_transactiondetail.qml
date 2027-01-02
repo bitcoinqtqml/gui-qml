@@ -596,4 +596,45 @@ TestCase {
             Theme.motion.mode = previousMotionMode
         }
     }
+
+    function test_speed_up_overlay_external_signer_actions() {
+        const previousMotionMode = Theme.motion.mode
+        Theme.motion.mode = "off"
+        try {
+            const page = createDetail()
+            findChild(page, "speedUpBanner").primaryClicked()
+            const overlay = findChild(page, "speedUpOverlay")
+            tryCompare(overlay, "opened", true)
+
+            testBumpModel.psbtMode = true
+            testBumpModel.canSignWithExternalSigner = true
+            testBumpModel.psbtBase64 = "cHNidP8BAHECAAAA"
+            testBumpModel.saveBumpPsbtCalls = 0
+            testBumpModel.lastSavedPsbtPath = ""
+            testBumpModel.savePsbtError = ""
+
+            const savePrimaryBtn = findChild(overlay, "speedUpSavePsbtButton")
+            const saveSecondaryBtn = findChild(overlay, "speedUpSavePsbtSecondaryButton")
+            const copyBtn = findChild(overlay, "speedUpCopyPsbtButton")
+            const updateBtn = findChild(overlay, "updateTransactionButton")
+            const dialog = findChild(overlay, "speedUpSavePsbtDialog")
+            verify(savePrimaryBtn !== null && saveSecondaryBtn !== null && copyBtn !== null && updateBtn !== null && dialog !== null)
+            compare(savePrimaryBtn.visible, false)
+            compare(saveSecondaryBtn.visible, true)
+            compare(copyBtn.visible, true)
+            compare(updateBtn.visible, true)
+
+            saveSecondaryBtn.clicked()
+            compare(dialog.openCalls, 1)
+            dialog.selectAndAccept("/tmp/external-bump-test.psbt")
+            compare(testBumpModel.saveBumpPsbtCalls, 1)
+            compare(testBumpModel.lastSavedPsbtPath, "/tmp/external-bump-test.psbt")
+
+            updateBtn.clicked()
+            tryCompare(overlay, "opened", false)
+            compare(overlay.newTxid, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        } finally {
+            Theme.motion.mode = previousMotionMode
+        }
+    }
 }

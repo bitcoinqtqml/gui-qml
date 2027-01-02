@@ -470,6 +470,84 @@ def prepare_signed_mock_psbt(harness, external_wallet_name, destination_address)
     return rpc_call(harness.gui_rpc_port, "decoderawtransaction", [mock_tx])["txid"]
 
 
+def prepare_bumped_mock_psbt(harness, original_txid):
+    rpc_call(harness.gui_rpc_port, "loadwallet", ["mock"])
+    try:
+        wait_until(
+            lambda: rpc_call(harness.gui_rpc_port, "gettransaction", [original_txid], wallet="mock")["txid"] == original_txid,
+            timeout=20,
+            description="mock wallet to observe original transaction",
+        )
+        bumped = rpc_call(
+            harness.gui_rpc_port,
+            "psbtbumpfee",
+            [original_txid],
+            wallet="mock",
+        )
+        processed = rpc_call(
+            harness.gui_rpc_port,
+            "walletprocesspsbt",
+            [bumped["psbt"], True, "ALL", True, True],
+            wallet="mock",
+        )
+        mock_tx = processed["hex"]
+        assert rpc_call(harness.gui_rpc_port, "testmempoolaccept", [[mock_tx]])[0]["allowed"] is True
+        mock_psbt_path = os.path.join(harness.tmpdir, "mock_psbt")
+        with open(mock_psbt_path, "w", encoding="utf8") as mock_psbt_file:
+            mock_psbt_file.write(processed["psbt"])
+        return rpc_call(harness.gui_rpc_port, "decoderawtransaction", [mock_tx])["txid"]
+    finally:
+        rpc_call(harness.gui_rpc_port, "unloadwallet", ["mock"])
+
+
+def bump_fee_with_external_signer(harness, checkpoints, wallet_name, original_txid):
+    gui = harness.driver
+    expected_bumped_txid = prepare_bumped_mock_psbt(harness, original_txid)
+
+    gui.wait_for_property("sendResultViewTransactionButton", "visible", True, timeout_ms=10000)
+    gui.click("sendResultViewTransactionButton")
+    gui.wait_for_page("activityDetailsPage", timeout_ms=10000)
+    gui.wait_for_property("activityDetailsPage", "detailsLoading", False, timeout_ms=30000)
+    assert gui.get_property("activityDetailsPage", "txid") == original_txid
+    gui.wait_for_property("speedUpBannerPrimaryButton", "visible", True, timeout_ms=10000)
+    gui.click("speedUpBannerPrimaryButton")
+    gui.wait_for_property("speedUpOverlay", "opened", True, timeout_ms=10000)
+    gui.wait_for_property("updateTransactionButton", "enabled", True, timeout_ms=30000)
+
+    assert gui.get_property("updateTransactionButton", "visible") is True
+    assert gui.get_property("speedUpCopyPsbtButton", "visible") is True
+    assert gui.get_property("speedUpSavePsbtSecondaryButton", "visible") is True
+    assert gui.get_property("speedUpSavePsbtButton", "visible") is False
+
+    gui.click("speedUpCopyPsbtButton")
+    gui.wait_for_property(
+        "speedUpPsbtStatusText",
+        "text",
+        "Fee-bump PSBT copied to clipboard.",
+        timeout_ms=10000,
+    )
+    checkpoints.checkpoint("external signer speed up overlay ready", gui)
+
+    gui.click("updateTransactionButton")
+    gui.wait_for_property("speedUpOverlay", "opened", False, timeout_ms=30000)
+
+    wait_until(
+        lambda: expected_bumped_txid in rpc_call(harness.gui_rpc_port, "getrawmempool")
+        and original_txid not in rpc_call(harness.gui_rpc_port, "getrawmempool"),
+        timeout=30,
+        description="external signer fee-bump replacement broadcast",
+    )
+    original_info = rpc_call(harness.gui_rpc_port, "gettransaction", [original_txid], wallet=wallet_name)
+    bumped_info = rpc_call(harness.gui_rpc_port, "gettransaction", [expected_bumped_txid], wallet=wallet_name)
+    assert original_info["replaced_by_txid"] == expected_bumped_txid, (
+        f"Expected replaced_by_txid={expected_bumped_txid}, got {original_info.get('replaced_by_txid')!r}"
+    )
+    assert bumped_info["replaces_txid"] == original_txid, (
+        f"Expected replaces_txid={original_txid}, got {bumped_info.get('replaces_txid')!r}"
+    )
+    checkpoints.checkpoint("external signer fee bump broadcast", gui)
+
+
 def set_multiple_recipients(gui, enabled):
     if enabled:
         if not gui.object_exists("sendRecipientCard_1"):
@@ -655,6 +733,8 @@ def run_test(args):
             description="signed transaction broadcast",
         )
         checkpoints.checkpoint("signed transaction broadcast", harness.driver)
+
+        bump_fee_with_external_signer(harness, checkpoints, wallet_name, expected_txid)
 
         print(f"[{case_name}] completed")
         print("External signer GUI flow passed.")

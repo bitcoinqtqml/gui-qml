@@ -175,6 +175,9 @@ void BumpTransactionModel::prepareFeeBump(const QString& txid, unsigned int targ
         out.psbt_mode = wallet.privateKeysDisabled();
         out.can_sign_external = out.psbt_mode && wallet.hasExternalSigner();
         if (out.psbt_mode) {
+            // Exporting an unsigned fee-bump PSBT to sign offline and broadcast later
+            // via PSBT import does not invoke commitBumpTransaction(), so Core records
+            // the conflict without setting replaced_by_txid/replaces_txid metadata.
             CMutableTransaction unsigned_mtx{out.mtx};
             for (CTxIn& txin : unsigned_mtx.vin) {
                 txin.scriptSig.clear();
@@ -287,32 +290,13 @@ bool BumpTransactionModel::confirmFeeBumpInternal(std::optional<SecureString> pa
             return out;
         }
 
-        if (wallet.privateKeysDisabled()) {
-            if (!wallet.hasExternalSigner()) {
-                relock_guard.relock();
-                out.error = tr("Watch-only wallets cannot sign directly. Save or copy the PSBT to sign offline.");
-                return out;
-            }
-            CMutableTransaction unsigned_mtx{mtx};
-            for (CTxIn& txin : unsigned_mtx.vin) {
-                txin.scriptSig.clear();
-                txin.scriptWitness = CScriptWitness{};
-            }
-            PartiallySignedTransaction psbtx{unsigned_mtx, /*version=*/0};
-            bool complete{false};
-            const auto err = wallet.fillPSBT({.sign = true, .bip32_derivs = true},
-                                             /*n_signed=*/nullptr, psbtx, complete);
-            if (err) {
-                relock_guard.relock();
-                out.error = psbt::PsbtErrorText(*err);
-                return out;
-            }
-            if (!complete || !FinalizeAndExtractPSBT(psbtx, mtx)) {
-                relock_guard.relock();
-                out.error = tr("External signer did not return a fully signed transaction.");
-                return out;
-            }
-        } else if (!wallet.signBumpTransaction(mtx)) {
+        if (wallet.privateKeysDisabled() && !wallet.hasExternalSigner()) {
+            relock_guard.relock();
+            out.error = tr("Watch-only wallets cannot sign directly. Save or copy the PSBT to sign offline.");
+            return out;
+        }
+
+        if (!wallet.signBumpTransaction(mtx)) {
             relock_guard.relock();
             out.error = tr("Failed to sign transaction.");
             return out;

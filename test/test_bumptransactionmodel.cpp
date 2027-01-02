@@ -407,6 +407,117 @@ private Q_SLOTS:
         QCOMPARE(h.model.state(), BumpTransactionModel::Failed);
         QVERIFY(h.model.errorText().contains(QStringLiteral("PSBT")));
     }
+
+    void externalSignerWalletPreparesPsbtAndConfirmsViaSignBumpTransaction()
+    {
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString psbt_path = temp_dir.filePath("external-bump.psbt");
+
+        struct ExternalSignerBumpWallet final : public MockWallet {
+            std::function<std::optional<common::PSBTError>(const common::PSBTFillOptions&, size_t*, PartiallySignedTransaction&, bool&)> fill_fn;
+            bool privateKeysDisabled() override { return true; }
+            bool hasExternalSigner() override { return true; }
+            std::optional<common::PSBTError> fillPSBT(const common::PSBTFillOptions& opts, size_t* n_signed,
+                                                      PartiallySignedTransaction& psbtx, bool& complete) override
+            {
+                return fill_fn ? fill_fn(opts, n_signed, psbtx, complete) : std::nullopt;
+            }
+        };
+
+        auto wallet = std::make_unique<ExternalSignerBumpWallet>();
+        wallet->transaction_can_be_bumped_fn = [](const Txid&) { return true; };
+        wallet->create_bump_transaction_fn = [](const Txid&, const wallet::CCoinControl&, std::vector<bilingual_str>&,
+                                                CAmount& old_fee, CAmount& new_fee, CMutableTransaction& mtx) {
+            old_fee = 500;
+            new_fee = 1200;
+            mtx.version = 2;
+            mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{1}), 0});
+            mtx.vout.emplace_back(10000, CScript{} << OP_TRUE);
+            return true;
+        };
+        int unsigned_fill_calls{0};
+        int sign_fill_calls{0};
+        wallet->fill_fn = [&](const common::PSBTFillOptions& opts, size_t*, PartiallySignedTransaction&, bool& complete) -> std::optional<common::PSBTError> {
+            if (opts.sign) {
+                // Core's ExternalSignerScriptPubKeyMan::FillPSBT expects BIP32
+                // derivation paths to already be populated before signing;
+                // confirmFeeBump must delegate to wallet.signBumpTransaction().
+                ++sign_fill_calls;
+                return common::PSBTError::EXTERNAL_SIGNER_FAILED;
+            }
+            Q_ASSERT(opts.bip32_derivs);
+            ++unsigned_fill_calls;
+            complete = false;
+            return std::nullopt;
+        };
+        const auto bumped_hex = QStringLiteral("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd");
+        wallet->sign_bump_transaction_fn = [](CMutableTransaction&) { return true; };
+        wallet->commit_bump_transaction_fn = [bumped_hex](const Txid&, CMutableTransaction&&, std::vector<bilingual_str>&, Txid& bumped_txid) {
+            bumped_txid = Txid::FromUint256(*uint256::FromHex(bumped_hex.toStdString()));
+            return true;
+        };
+
+        ManualBumpHarness h(std::move(wallet));
+        h.model.prepareFeeBump(TEST_TXID, 1);
+        h.executor.drainWithGui();
+
+        QCOMPARE(h.model.state(), BumpTransactionModel::NeedsConfirmation);
+        QCOMPARE(unsigned_fill_calls, 1);
+        QCOMPARE(sign_fill_calls, 0);
+        QVERIFY(h.model.psbtMode());
+        QVERIFY(h.model.canSignWithExternalSigner());
+        QVERIFY(!h.model.psbtBase64().isEmpty());
+
+        // PSBT export remains available for external-signer wallets.
+        QSignalSpy save_spy(&h.model, &BumpTransactionModel::psbtSaveFinished);
+        QVERIFY(h.model.saveBumpPsbt(psbt_path));
+        h.executor.drainWithGui();
+        QCOMPARE(save_spy.count(), 1);
+        QCOMPARE(save_spy.at(0).at(0).toString(), QString{});
+
+        // Direct confirmation uses signBumpTransaction() instead of calling fillPSBT({.sign = true}).
+        QVERIFY(h.model.confirmFeeBump());
+        h.executor.drainWithGui();
+        QCOMPARE(h.model.state(), BumpTransactionModel::Succeeded);
+        QCOMPARE(sign_fill_calls, 0);
+        QCOMPARE(h.wallet->calls.signBumpTransaction.load(), 1);
+        QCOMPARE(h.wallet->calls.commitBumpTransaction.load(), 1);
+        QCOMPARE(h.model.newTxid(), bumped_hex);
+    }
+
+    void externalSignerWalletSignFailureDoesNotCommit()
+    {
+        struct ExternalSignerBumpWallet final : public MockWallet {
+            bool privateKeysDisabled() override { return true; }
+            bool hasExternalSigner() override { return true; }
+        };
+
+        auto wallet = std::make_unique<ExternalSignerBumpWallet>();
+        wallet->transaction_can_be_bumped_fn = [](const Txid&) { return true; };
+        wallet->create_bump_transaction_fn = [](const Txid&, const wallet::CCoinControl&, std::vector<bilingual_str>&,
+                                                CAmount& old_fee, CAmount& new_fee, CMutableTransaction& mtx) {
+            old_fee = 500;
+            new_fee = 1200;
+            mtx.version = 2;
+            mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{1}), 0});
+            mtx.vout.emplace_back(10000, CScript{} << OP_TRUE);
+            return true;
+        };
+        wallet->sign_bump_transaction_fn = [](CMutableTransaction&) { return false; };
+
+        ManualBumpHarness h(std::move(wallet));
+        h.model.prepareFeeBump(TEST_TXID, 1);
+        h.executor.drainWithGui();
+        QCOMPARE(h.model.state(), BumpTransactionModel::NeedsConfirmation);
+
+        QVERIFY(h.model.confirmFeeBump());
+        h.executor.drainWithGui();
+        QCOMPARE(h.model.state(), BumpTransactionModel::Failed);
+        QCOMPARE(h.wallet->calls.signBumpTransaction.load(), 1);
+        QCOMPARE(h.wallet->calls.commitBumpTransaction.load(), 0);
+        QVERIFY(!h.model.errorText().isEmpty());
+    }
 };
 
 #ifdef BITCOINQML_NO_TEST_MAIN
