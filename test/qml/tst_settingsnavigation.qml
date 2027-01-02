@@ -1776,4 +1776,44 @@ TestCase {
             testWalletModel.resetWalletSettingsTestState()
         }
     }
+
+    function test_windowBehaviorStartOnLoginRowAndError() {
+        const view = createTemporaryObject(settingsViewComponent, settingsWindow.contentItem)
+        verify(view !== null)
+        view.selectSection("window-behavior", true)
+        tryCompare(view.pageContainer, "depth", 1)
+
+        const behavior = ApplicationModels.desktopWindowBehaviorModel
+        const origSupported = behavior.startOnLoginSupported
+        const origStartOnLogin = behavior.startOnLogin
+        const origError = behavior.startOnLoginError
+        try {
+            const row = findChild(view, "startOnLoginRow")
+            const toggle = findChild(view, "startOnLoginSwitch")
+            const errorText = findChild(view, "startOnLoginErrorText")
+            verify(row !== null && toggle !== null && errorText !== null)
+
+            behavior.startOnLoginSupported = false
+            behavior.startOnLogin = false
+            behavior.startOnLoginError = ""
+            compare(row.visible, false)
+            compare(errorText.visible, false)
+
+            behavior.startOnLoginSupported = true
+            compare(row.visible, true)
+            compare(toggle.checked, false)
+
+            toggle.toggle()
+            toggle.toggled()
+            compare(behavior.startOnLogin, true)
+
+            behavior.startOnLoginError = "Could not write autostart entry."
+            compare(errorText.visible, true)
+            compare(errorText.text, "Could not write autostart entry.")
+        } finally {
+            behavior.startOnLoginSupported = origSupported
+            behavior.startOnLogin = origStartOnLogin
+            behavior.startOnLoginError = origError
+        }
+    }
 }

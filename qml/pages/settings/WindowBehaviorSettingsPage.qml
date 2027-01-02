@@ -49,10 +49,35 @@ SettingsPage {
             title: qsTr("Minimize on close")
             description: qsTr("Keep the node running when the window is closed.")
             enabled: root.windowBehaviorModel.desktopPlatform
-            showDivider: false
+            showDivider: root.windowBehaviorModel.startOnLoginSupported
             switchObjectName: "minimizeOnCloseSwitch"
             checked: root.windowBehaviorModel.minimizeOnClose
             onToggled: root.windowBehaviorModel.minimizeOnClose = checked
+        }
+
+        SwitchRow {
+            objectName: "startOnLoginRow"
+            visible: root.windowBehaviorModel.startOnLoginSupported
+            Layout.fillWidth: true
+            //: Window behavior toggle that launches Bitcoin Core App automatically at OS login.
+            title: qsTr("Start at system login")
+            //: Description explaining the Start at system login toggle in Window behavior settings.
+            description: qsTr("Automatically launch Bitcoin Core App when you sign in.")
+            enabled: root.windowBehaviorModel.desktopPlatform && root.windowBehaviorModel.startOnLoginSupported
+            showDivider: false
+            switchObjectName: "startOnLoginSwitch"
+            checked: root.windowBehaviorModel.startOnLogin
+            onToggled: root.windowBehaviorModel.startOnLogin = checked
+        }
+
+        CoreText {
+            objectName: "startOnLoginErrorText"
+            visible: root.windowBehaviorModel.startOnLoginError.length > 0
+            Layout.fillWidth: true
+            text: root.windowBehaviorModel.startOnLoginError
+            textStyle: Theme.text.caption
+            color: Theme.color.dangerText
+            wrap: true
         }
     }
 

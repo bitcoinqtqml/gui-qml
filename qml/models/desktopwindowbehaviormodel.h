@@ -8,6 +8,7 @@
 #include <qml/models/preferencesstore.h>
 
 #include <QObject>
+#include <QString>
 
 #include <atomic>
 #include <memory>
@@ -21,10 +22,13 @@ class DesktopWindowBehaviorModel : public QObject
     Q_PROPERTY(bool desktopNotifications READ desktopNotifications WRITE setDesktopNotifications NOTIFY desktopNotificationsChanged)
     Q_PROPERTY(bool minimizeToTray READ minimizeToTray WRITE setMinimizeToTray NOTIFY minimizeToTrayChanged)
     Q_PROPERTY(bool minimizeOnClose READ minimizeOnClose WRITE setMinimizeOnClose NOTIFY minimizeOnCloseChanged)
+    Q_PROPERTY(bool startOnLoginSupported READ startOnLoginSupported CONSTANT)
+    Q_PROPERTY(bool startOnLogin READ startOnLogin WRITE setStartOnLogin NOTIFY startOnLoginChanged)
+    Q_PROPERTY(QString startOnLoginError READ startOnLoginError NOTIFY startOnLoginErrorChanged)
 
 public:
-    explicit DesktopWindowBehaviorModel(PreferencesStore& preferences, QObject* parent = nullptr);
-    DesktopWindowBehaviorModel(bool desktop_platform, PreferencesStore& preferences, QObject* parent = nullptr);
+    explicit DesktopWindowBehaviorModel(PreferencesStore& preferences, QString chain_name = QStringLiteral("main"), QObject* parent = nullptr);
+    DesktopWindowBehaviorModel(bool desktop_platform, PreferencesStore& preferences, QString chain_name = QStringLiteral("main"), QObject* parent = nullptr);
     ~DesktopWindowBehaviorModel() override;
 
     bool desktopPlatform() const;
@@ -43,6 +47,11 @@ public:
     bool minimizeOnClose() const;
     void setMinimizeOnClose(bool minimize);
 
+    bool startOnLoginSupported() const;
+    bool startOnLogin() const { return m_start_on_login; }
+    void setStartOnLogin(bool enabled);
+    QString startOnLoginError() const { return m_start_on_login_error; }
+
     Q_INVOKABLE bool shouldHideToTrayOnMinimize() const;
     Q_INVOKABLE bool shouldMinimizeWindowOnClose() const;
 
@@ -52,6 +61,8 @@ Q_SIGNALS:
     void desktopNotificationsChanged();
     void minimizeToTrayChanged(bool minimize);
     void minimizeOnCloseChanged(bool minimize);
+    void startOnLoginChanged(bool enabled);
+    void startOnLoginErrorChanged();
 
 private:
     static constexpr const char* KEY_DESKTOP_NOTIFICATIONS{"fDesktopNotifications"};
@@ -64,6 +75,7 @@ private:
         bool desktop_notifications{false};
         bool minimize_to_tray{false};
         bool minimize_on_close{false};
+        bool start_on_login{false};
     };
 
     void loadFromSettings();
@@ -71,6 +83,7 @@ private:
     void persistValue(const char* key, bool value);
 
     PreferencesStore& m_preferences;
+    QString m_chain_name;
     std::shared_ptr<std::atomic<DesktopWindowBehaviorModel*>> m_alive;
     bool m_desktop_platform{false};
     bool m_loaded{false};
@@ -80,9 +93,13 @@ private:
     bool m_user_modified_notifications{false};
     bool m_minimize_to_tray{false};
     bool m_minimize_on_close{false};
+    bool m_start_on_login{false};
+    QString m_start_on_login_error;
     bool m_user_modified_show_tray{false};
     bool m_user_modified_minimize_to_tray{false};
     bool m_user_modified_minimize_on_close{false};
+    bool m_user_modified_start_on_login{false};
+    quint64 m_start_on_login_request_id{0};
 };
 
 #endif // BITCOIN_QML_MODELS_DESKTOPWINDOWBEHAVIORMODEL_H
