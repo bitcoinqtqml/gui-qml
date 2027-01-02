@@ -34,6 +34,7 @@ public:
     void refreshState();
     Q_INVOKABLE bool encryptWallet(const QString& passphrase);
     Q_INVOKABLE bool changeWalletPassphrase(const QString& old_passphrase, const QString& new_passphrase);
+    Q_INVOKABLE bool lockWallet();
     Q_INVOKABLE void clearError();
 
 Q_SIGNALS:
@@ -42,6 +43,7 @@ Q_SIGNALS:
     void errorChanged();
     void encryptFinished(bool success, const QString& error);
     void passphraseChangeFinished(bool success, const QString& error);
+    void lockFinished(bool success, const QString& error);
 
 private:
     void setError(const QString& error);

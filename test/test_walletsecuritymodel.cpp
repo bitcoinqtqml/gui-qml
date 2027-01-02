@@ -18,13 +18,24 @@ class FakeSecurityWallet : public MockWallet
 public:
     bool crypted{false};
     bool locked{false};
+    bool private_keys_disabled{false};
     bool fail_encrypt{false};
+    bool fail_lock{false};
     std::string current_passphrase{"secret"};
     int encrypt_calls{0};
     int change_calls{0};
+    int lock_calls{0};
 
     bool isCrypted() override { return crypted; }
     bool isLocked() override { return locked; }
+    bool privateKeysDisabled() override { return private_keys_disabled; }
+    bool lock() override
+    {
+        ++lock_calls;
+        if (fail_lock || !crypted) return false;
+        locked = true;
+        return true;
+    }
     bool encryptWallet(const SecureString& passphrase) override
     {
         ++encrypt_calls;
@@ -163,6 +174,48 @@ private Q_SLOTS:
         QCOMPARE(finished_spy.at(1).at(0).toBool(), true);
         QVERIFY(model.error().isEmpty());
         QCOMPARE(fake_ptr->current_passphrase, std::string("next-pass"));
+    }
+
+    void lockWalletUpdatesStateAndHandlesUnencryptedAndFailure()
+    {
+        ManualExecutor executor;
+        auto fake = std::make_unique<FakeSecurityWallet>();
+        fake->crypted = true;
+        fake->locked = false;
+        auto* fake_ptr = fake.get();
+        auto session = WalletSession::Create(executor, std::move(fake));
+        WalletSecurityModel model{session};
+        QVERIFY(model.isEncrypted());
+        QVERIFY(!model.isLocked());
+
+        QSignalSpy lock_spy{&model, &WalletSecurityModel::lockFinished};
+        QSignalSpy state_spy{&model, &WalletSecurityModel::securityStateChanged};
+
+        QVERIFY(model.lockWallet());
+        QVERIFY(model.busy());
+        QVERIFY(!model.lockWallet());
+        executor.drain();
+        QTRY_COMPARE(lock_spy.count(), 1);
+        QCOMPARE(lock_spy.at(0).at(0).toBool(), true);
+        QVERIFY(model.isLocked());
+        QCOMPARE(state_spy.count(), 1);
+        QCOMPARE(fake_ptr->lock_calls, 1);
+
+        // External unlock reflected via refreshState().
+        fake_ptr->locked = false;
+        model.refreshState();
+        executor.drain();
+        QTRY_VERIFY(!model.isLocked());
+        QCOMPARE(state_spy.count(), 2);
+
+        // Failing lock surfaces an error and leaves wallet unlocked.
+        fake_ptr->fail_lock = true;
+        QVERIFY(model.lockWallet());
+        executor.drain();
+        QTRY_COMPARE(lock_spy.count(), 2);
+        QCOMPARE(lock_spy.at(1).at(0).toBool(), false);
+        QVERIFY(!model.isLocked());
+        QVERIFY(!model.error().isEmpty());
     }
 };
 

@@ -475,6 +475,7 @@ WalletQmlModel::WalletQmlModel(std::shared_ptr<WalletSession> session, WalletPre
     connect(m_security_model, &WalletSecurityModel::securityStateChanged, this, &WalletQmlModel::securityStateChanged);
     connect(m_security_model, &WalletSecurityModel::encryptFinished, this, &WalletQmlModel::encryptFinished);
     connect(m_security_model, &WalletSecurityModel::passphraseChangeFinished, this, &WalletQmlModel::passphraseChangeFinished);
+    connect(m_security_model, &WalletSecurityModel::lockFinished, this, &WalletQmlModel::lockFinished);
     connect(m_security_model, &WalletSecurityModel::errorChanged, this, [this] {
         if (!m_security_model->error().isEmpty()) setSettingsError(m_security_model->error());
     });
@@ -1072,6 +1073,20 @@ bool WalletQmlModel::changeWalletPassphrase(const QString& old_passphrase, const
         return false;
     }
     return m_security_model->changeWalletPassphrase(old_passphrase, new_passphrase);
+}
+
+bool WalletQmlModel::lockWallet()
+{
+    clearSettingsError();
+    if (!m_session || !m_security_model) {
+        setSettingsError(tr("No wallet is selected."));
+        return false;
+    }
+    if (!available()) {
+        setSettingsError(tr("This wallet is closing."));
+        return false;
+    }
+    return m_security_model->lockWallet();
 }
 
 bool WalletQmlModel::backupWallet(const QString& path)

@@ -3643,6 +3643,19 @@ public:
         }
     }
 
+    Q_INVOKABLE bool lockWallet()
+    {
+        ++m_lock_wallet_calls;
+        if (!m_is_encrypted) {
+            Q_EMIT lockFinished(false, QStringLiteral("This wallet is not encrypted."));
+            return false;
+        }
+        m_is_locked = true;
+        Q_EMIT securityStateChanged();
+        Q_EMIT lockFinished(true, QString{});
+        return true;
+    }
+
 Q_SIGNALS:
     void availableChanged();
     void nameChanged();
@@ -3662,6 +3675,7 @@ Q_SIGNALS:
     void securityStateChanged();
     void encryptFinished(bool success, const QString& error);
     void passphraseChangeFinished(bool success, const QString& error);
+    void lockFinished(bool success, const QString& error);
     void walletInfoChanged();
     void settingsErrorChanged();
     void backupWalletCallsChanged();
@@ -3701,6 +3715,7 @@ private:
     bool m_send_amount_exhausts_balance{false};
     bool m_is_encrypted{false};
     bool m_is_locked{false};
+    int m_lock_wallet_calls{0};
     QString m_key_scheme{QStringLiteral("Descriptor")};
     int m_key_scheme_kind{0};
     QString m_private_keys_status{QStringLiteral("Enabled")};

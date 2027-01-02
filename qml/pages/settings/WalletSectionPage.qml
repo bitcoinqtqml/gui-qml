@@ -285,6 +285,16 @@ SettingsPage {
                 root.errorText = root.wallet ? root.wallet.settingsError : ""
             }
         }
+
+        function onLockFinished(success, error) {
+            if (success) {
+                root.errorText = ""
+                //: Confirmation shown after locking an encrypted wallet.
+                root.showResult(true, qsTr("Wallet locked."))
+            } else if (error && error.length > 0) {
+                root.showResult(false, error)
+            }
+        }
     }
 
     Connections {
@@ -382,6 +392,26 @@ SettingsPage {
             Layout.fillWidth: true
             title: qsTr("Private keys")
             value: root.wallet ? root.wallet.privateKeysStatus : ""
+            showDivider: walletEncryptionStatusRow.visible || walletExternalSignerRow.visible
+        }
+
+        ValueRow {
+            id: walletEncryptionStatusRow
+            objectName: "walletEncryptionStatusRow"
+            Layout.fillWidth: true
+            visible: root.canManagePassphrase
+            //: Label for the wallet's current encryption and lock state in Wallet settings.
+            title: qsTr("Encryption")
+            value: !root.wallet || !root.wallet.isEncrypted
+                //: Value shown when a wallet with private keys has no password set.
+                ? qsTr("Not encrypted")
+                : (root.wallet.isLocked
+                    //: Value shown when an encrypted wallet is locked.
+                    ? qsTr("Encrypted · Locked")
+                    //: Value shown when an encrypted wallet is currently unlocked.
+                    : qsTr("Encrypted · Unlocked"))
+            valueColor: root.wallet && root.wallet.isEncrypted && !root.wallet.isLocked
+                ? Theme.color.warningText : Theme.color.neutral9
             showDivider: walletExternalSignerRow.visible
         }
 
@@ -441,6 +471,23 @@ SettingsPage {
             title: root.wallet && root.wallet.isEncrypted ? qsTr("Update password") : qsTr("Set password")
             showsDisclosureIndicator: true
             onClicked: root.passwordRequested()
+        }
+
+        ListRow {
+            objectName: "walletLockRow"
+            visible: root.canManagePassphrase && !!root.wallet && root.wallet.isEncrypted && !root.wallet.isLocked
+            enabled: !(root.wallet && root.wallet.security && root.wallet.security.busy)
+            Layout.fillWidth: true
+            //: Action in Wallet settings that immediately locks an unlocked encrypted wallet.
+            title: qsTr("Lock wallet")
+            //: Subtitle explaining the Lock wallet action.
+            description: qsTr("Require your password again before signing or generating addresses.")
+            onClicked: {
+                if (!root.wallet) return
+                root.errorText = ""
+                root.resultText = ""
+                root.wallet.lockWallet()
+            }
         }
 
         ListRow {

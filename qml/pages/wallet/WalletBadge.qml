@@ -19,6 +19,8 @@ Button {
     property bool noWalletsFound: false
     property int keySchemeKind: WalletQmlModel.SingleKey
     property string walletType: ""
+    property bool isEncrypted: false
+    property bool isLocked: false
 
     implicitWidth: 240
     implicitHeight: Math.max(48, implicitContentHeight + topPadding + bottomPadding)
@@ -83,15 +85,54 @@ Button {
             visible: !root.loading
             Layout.fillWidth: true
             spacing: 3
-            CoreText {
+            RowLayout {
                 Layout.fillWidth: true
-                text: root.noWalletLoaded
-                    ? (root.noWalletsFound ? qsTr("Add wallet") : qsTr("Select wallet")) : root.text
-                textStyle: Theme.text.subheading
-                color: Theme.color.neutral9
-                horizontalAlignment: Text.AlignLeft
-                wrap: false
-                elide: Text.ElideRight
+                spacing: 4
+                CoreText {
+                    Layout.fillWidth: true
+                    text: root.noWalletLoaded
+                        ? (root.noWalletsFound ? qsTr("Add wallet") : qsTr("Select wallet")) : root.text
+                    textStyle: Theme.text.subheading
+                    color: Theme.color.neutral9
+                    horizontalAlignment: Text.AlignLeft
+                    wrap: false
+                    elide: Text.ElideRight
+                }
+                Icon {
+                    id: lockStatusIcon
+                    objectName: "walletBadgeLockIcon"
+                    visible: !root.noWalletLoaded && root.isEncrypted
+                    Layout.preferredWidth: 14
+                    Layout.preferredHeight: 14
+                    size: 14
+                    source: "qrc:/icons/lock.fill.svg"
+                    color: root.isLocked ? Theme.color.neutral7 : Theme.color.warningIcon
+                    animatesColor: false
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: root.isLocked
+                        //: Accessibility label and tooltip when an encrypted wallet is locked.
+                        ? qsTr("Wallet encrypted and locked")
+                        //: Accessibility label and tooltip when an encrypted wallet is currently unlocked.
+                        : qsTr("Wallet encrypted and unlocked")
+
+                    HoverHandler {
+                        id: lockIconHover
+                    }
+
+                    HoverToolTip {
+                        text: lockStatusIcon.Accessible.name
+                        visible: lockIconHover.hovered
+                    }
+                }
+                CoreText {
+                    objectName: "walletBadgeUnlockedLabel"
+                    visible: !root.noWalletLoaded && root.isEncrypted && !root.isLocked
+                    //: Short badge next to the wallet name when an encrypted wallet is currently unlocked.
+                    text: qsTr("Unlocked")
+                    textStyle: Theme.text.caption
+                    color: Theme.color.warningText
+                    wrap: false
+                }
             }
             BitcoinAmountDisplayLabel {
                 objectName: "walletBadgeBalanceText"

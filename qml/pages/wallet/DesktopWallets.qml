@@ -271,6 +271,8 @@ Page {
                 || !ApplicationModels.walletManager.selectedWallet.available
             noWalletsFound: ApplicationModels.walletManager.noWalletsFound
             keySchemeKind: ApplicationModels.walletManager.selectedWallet.keySchemeKind
+            isEncrypted: ApplicationModels.walletManager.selectedWallet.isEncrypted
+            isLocked: ApplicationModels.walletManager.selectedWallet.isLocked
 
             onClicked: {
                 root.toggleWalletSelection()
