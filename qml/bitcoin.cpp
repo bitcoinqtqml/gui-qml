@@ -132,7 +132,6 @@
 #include <QGuiApplication>
 #include <QJSEngine>
 #include <QLocale>
-#include <QMessageBox>
 #include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -447,7 +446,8 @@ bool ErrorSettingsRead(
     const std::vector<std::string>& details,
     std::optional<QmlOnboardingSettings::SettingsFileBackup>& settings_file_backup,
     QString& settings_file_backup_error,
-    QmlQuitHandler& quit_handler)
+    QmlQuitHandler& quit_handler,
+    const std::function<void(QQmlApplicationEngine&)>& engine_created)
 {
     const auto capture_backup = [&] {
         QmlOnboardingSettings::SettingsFileBackup backup;
@@ -463,26 +463,43 @@ bool ErrorSettingsRead(
 
     if (gArgs.GetBoolArg("-resetguisettings", false)) return !capture_backup();
 
-    QMessageBox message_box{
-        QMessageBox::Critical,
-        CLIENT_NAME,
-        QString::fromStdString(strprintf("%s.", error.translated)),
-        QMessageBox::Reset | QMessageBox::Abort,
-    };
-    /*: Explanatory text shown on startup when the settings file cannot be read.
-      Prompts user to make a choice between resetting or aborting. */
-    message_box.setInformativeText(QObject::tr("Do you want to reset settings to default values, or to abort without making changes?"));
-    message_box.setDetailedText(QString::fromStdString(util::MakeUnorderedList(details)));
-    message_box.setTextFormat(Qt::PlainText);
-    message_box.setDefaultButton(QMessageBox::Reset);
-    switch (ExecStartupDialog(message_box, quit_handler)) {
-    case QMessageBox::Reset:
-        return !capture_backup();
-    case QMessageBox::Abort:
-        return true;
-    default:
+    qCritical().noquote() << QString::fromStdString(error.original);
+    AppMode recovery_app_mode = SetupAppMode();
+    GlobalPreferences recovery_preferences;
+    RegisterQmlTypesOnce();
+
+    // Declared after local models so reverse destruction tears down the engine
+    // while referenced context objects are still alive.
+    const auto engine = CreateInitErrorEngine();
+    engine->rootContext()->setContextProperty(QStringLiteral("appMode"), &recovery_app_mode);
+    engine->rootContext()->setContextProperty(QStringLiteral("globalPreferences"), &recovery_preferences);
+    engine->rootContext()->setContextProperty(QStringLiteral("message"), QString::fromStdString(strprintf("%s.", error.translated)));
+    engine->rootContext()->setContextProperty(QStringLiteral("details"), QString::fromStdString(util::MakeUnorderedList(details)));
+    engine_created(*engine);
+
+    engine->load(QUrl(QStringLiteral("qrc:///qml/pages/settingsrecovery.qml")));
+    if (engine->rootObjects().isEmpty()) {
         return true;
     }
+
+#ifdef ENABLE_TEST_AUTOMATION
+    std::unique_ptr<TestBridge> test_bridge;
+    if (gArgs.IsArgSet("-test-automation")) {
+        const QString socket_path = QString::fromStdString(gArgs.GetArg("-test-automation", ""));
+        if (!socket_path.isEmpty()) {
+            test_bridge = std::make_unique<TestBridge>(engine.get(), socket_path);
+        }
+    }
+#endif
+
+    auto* window = qobject_cast<QQuickWindow*>(engine->rootObjects().first());
+    if (!window) {
+        return true;
+    }
+    ExecStartupDialog(*engine, *window, quit_handler);
+    const bool reset_confirmed = !quit_handler.isQuitRequested()
+        && window->property("resetConfirmed").toBool();
+    return reset_confirmed ? !capture_backup() : true;
 }
 
 struct PreInitOnboardingContext {
@@ -838,7 +855,11 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         QString settings_file_backup_error;
         const auto read_error = [&](const bilingual_str& message, const std::vector<std::string>& details) {
             bool abort{true};
-            const auto show_error = [&] { abort = ErrorSettingsRead(message, details, settings_file_backup, settings_file_backup_error, quit_handler); };
+            const auto show_error = [&] {
+                abort = ErrorSettingsRead(
+                    message, details, settings_file_backup, settings_file_backup_error, quit_handler,
+                    [this](QQmlApplicationEngine& engine) { qmlEngineCreated(engine); });
+            };
             if (QThread::currentThread() == app.thread()) show_error();
             else QMetaObject::invokeMethod(&app, show_error, Qt::BlockingQueuedConnection);
             return abort;

@@ -63,6 +63,48 @@ def run_case(binary, case):
         print(f"Passed: {case}")
 
 
+def run_settings_recovery_case(binary, action):
+    with tempfile.TemporaryDirectory(prefix=f"qml-settings-recovery-{action}-") as temporary:
+        root = Path(temporary)
+        data = root / "data"
+        network = data / "regtest"
+        network.mkdir(parents=True)
+        settings = network / "settings.json"
+        corrupt_bytes = b"{ not valid json !!!\n"
+        settings.write_bytes(corrupt_bytes)
+        config = root / "bitcoin.conf"
+        config.write_text("", encoding="utf8")
+        args = [
+            binary, "-regtest", "-disablewallet", "-listen=0", f"-conf={config}",
+            f"-datadir={data}", f"-test-settings-dir={root / 'gui'}",
+        ]
+        env = dict(
+            os.environ,
+            QT_QPA_PLATFORM="minimal",
+            QT_QUICK_BACKEND="software",
+            HOME=str(root),
+            XDG_CONFIG_HOME=str(root / "config"),
+            BITCOIN_QML_SETTINGS_RECOVERY_ACTION=action,
+        )
+        result = subprocess.run(args, cwd=root, env=env, capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, (action, result.returncode, result.stderr)
+        assert "SETTINGS_RECOVERY:" in result.stderr, result.stderr
+        assert "settings.json" in result.stderr, result.stderr
+        if action == "quit":
+            assert settings.read_bytes() == corrupt_bytes, "Quit must preserve unreadable settings.json bytes"
+            backups = list(network.glob("settings.json*"))
+            assert backups == [settings], f"Quit must not write backup files: {backups}"
+        else:
+            parsed = json.loads(settings.read_text(encoding="utf8"))
+            assert isinstance(parsed, dict), parsed
+            backups = [p for p in network.glob("settings.json*") if p != settings]
+            assert len(backups) == 1, f"Expected one settings backup file, got {backups}"
+            assert backups[0].read_bytes() == corrupt_bytes, "Backup must preserve exact original corrupt bytes"
+        print(f"Passed: settings-recovery-{action}")
+
+
 if __name__ == "__main__":
     for case in ("command-line-networks", "configured-network", "missing-configured-directory", "held-directory", "missing-blocksdir", "file-blocksdir"):
         run_case(sys.argv[1], case)
+    for action in ("quit", "reset"):
+        run_settings_recovery_case(sys.argv[1], action)

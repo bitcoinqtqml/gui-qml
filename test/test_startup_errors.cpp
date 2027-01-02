@@ -22,14 +22,37 @@ class StartupErrorApplication : public BitcoinQmlApplication
 {
 public:
     bool observed_error{false};
+    bool observed_settings_recovery{false};
 
 protected:
     void qmlEngineCreated(QQmlApplicationEngine& engine) override
     {
         QTimer::singleShot(0, &engine, [this, &engine] {
+            auto* window = engine.rootObjects().isEmpty() ? nullptr : qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+            if (window && window->objectName() == QLatin1String("settingsRecoveryWindow")) {
+                const auto message = engine.rootContext()->contextProperty("message").toString();
+                const auto details = engine.rootContext()->contextProperty("details").toString();
+                observed_settings_recovery = window->isVisible() && !message.isEmpty();
+                std::fprintf(stderr, "SETTINGS_RECOVERY: %s | %s\n", qPrintable(message), qPrintable(details));
+                const QByteArray action = qgetenv("BITCOIN_QML_SETTINGS_RECOVERY_ACTION");
+                if (action == "reset") {
+                    window->setProperty("resetConfirmed", true);
+                } else {
+                    window->setProperty("resetConfirmed", false);
+                }
+                Q_EMIT engine.quit();
+                return;
+            }
+            if (observed_settings_recovery && qgetenv("BITCOIN_QML_SETTINGS_RECOVERY_ACTION") == "reset") {
+                if (auto* quit_handler = engine.rootContext()->contextProperty("quitHandler").value<QObject*>()) {
+                    QMetaObject::invokeMethod(quit_handler, "requestQuit");
+                } else {
+                    Q_EMIT engine.quit();
+                }
+                return;
+            }
             const auto message = engine.rootContext()->contextProperty("message").toString();
             if (message.isEmpty()) return;
-            auto* window = engine.rootObjects().isEmpty() ? nullptr : qobject_cast<QQuickWindow*>(engine.rootObjects().first());
             observed_error = window && window->isVisible();
             std::fprintf(stderr, "STARTUP_ERROR: %s\n", qPrintable(message));
             Q_EMIT engine.quit();
@@ -68,5 +91,12 @@ int main(int argc, char* argv[])
 {
     StartupErrorApplication app;
     const int status = app.run(argc, argv);
+    const QByteArray recovery_action = qgetenv("BITCOIN_QML_SETTINGS_RECOVERY_ACTION");
+    if (recovery_action == "quit") {
+        return status == EXIT_FAILURE && app.observed_settings_recovery ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    if (recovery_action == "reset") {
+        return status == EXIT_SUCCESS && app.observed_settings_recovery ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     return status == EXIT_FAILURE && app.observed_error ? EXIT_SUCCESS : EXIT_FAILURE;
 }
