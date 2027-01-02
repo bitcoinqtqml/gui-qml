@@ -1233,7 +1233,7 @@ TestCase {
         const previousScale = Theme.textScale
         try {
             Theme.textScale = 1.3
-            optionsModel.setCustomDataDirString("/tmp/qml_tour_minimum_large_text_onboarding_4dg2mv20/gui_node")
+            optionsModel.selectCustomDataDir("/tmp/qml_tour_minimum_large_text_onboarding_4dg2mv20/gui_node")
             const page = createTemporaryObject(storageSettings, this, { width: 420 })
             verify(page !== null)
             const value = findChild(page, "dataDirectoryValue")

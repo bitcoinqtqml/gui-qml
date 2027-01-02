@@ -316,13 +316,19 @@ void TransactionActivityModel::readRequests()
         QList<RequestPtr> requests;
         for (const auto& entry : source->matchingEntriesForAddress(address)) {
             const auto details = entry.toMap();
-            Request request{
-                .id = details.value("requestId").toLongLong(), .address = address,
-                .time = QDateTime::fromString(details.value("dateIso").toString(), Qt::ISODate).toSecsSinceEpoch(),
-                .amount = details.value("amountSat").toLongLong(), .details = details,
-            };
-            const auto before = known.value(request.id);
-            requests.append(before && before->details == details ? before : std::make_shared<const Request>(std::move(request)));
+            const qint64 id = details.value("requestId").toLongLong();
+            const auto before = known.value(id);
+            if (before && before->details == details) {
+                requests.append(before);
+            } else {
+                requests.append(std::make_shared<const Request>(Request{
+                    .id = id,
+                    .address = address,
+                    .time = QDateTime::fromString(details.value("dateIso").toString(), Qt::ISODate).toSecsSinceEpoch(),
+                    .amount = details.value("amountSat").toLongLong(),
+                    .details = details,
+                }));
+            }
         }
         m_requests.insert(address, requests);
     }

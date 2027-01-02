@@ -27,6 +27,7 @@ public:
     bool unlockCoin(const COutPoint& p) override { locked.erase(p); return true; }
     std::vector<interfaces::WalletAddress> getAddresses() override {
         std::vector<interfaces::WalletAddress> result;
+        result.reserve(labels.size());
         for (const auto& [dest, name] : labels) result.emplace_back(dest, true, wallet::AddressPurpose::RECEIVE, name);
         return result;
     }

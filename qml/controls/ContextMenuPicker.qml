@@ -144,14 +144,24 @@ Item {
 
                     onTriggered: root.activated(_row.rowValue)
 
-                    contentItem: RowLayout {
-                        spacing: Theme.space.m
+                    contentItem: Item {
+                        id: rowContent
+                        readonly property bool hasLeadingIcon: _row.rowIconSource.toString() !== ""
+                        implicitWidth: (hasLeadingIcon ? root.iconSize + Theme.space.m : 0)
+                            + Math.max(rowTitleText.implicitWidth, rowSubtitleText.visible ? rowSubtitleText.implicitWidth : 0)
+                            + Theme.space.m + root.selectionSize
+                        implicitHeight: Math.max(
+                            hasLeadingIcon ? root.iconSize : 0,
+                            Math.ceil(textColumn.implicitHeight),
+                            root.selectionSize)
 
                         Item {
-                            visible: _row.rowIconSource.toString() !== ""
-                            Layout.alignment: Qt.AlignVCenter
-                            Layout.preferredWidth: visible && root ? root.iconSize : 0
-                            Layout.preferredHeight: visible && root ? root.iconSize : 0
+                            id: leadingIconBox
+                            visible: rowContent.hasLeadingIcon
+                            anchors.left: parent.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: visible && root ? root.iconSize : 0
+                            height: visible && root ? root.iconSize : 0
 
                             Icon {
                                 anchors.centerIn: parent
@@ -161,16 +171,18 @@ Item {
                             }
                         }
 
-                        ColumnLayout {
+                        Column {
                             id: textColumn
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            Layout.alignment: Qt.AlignVCenter
+                            anchors.left: rowContent.hasLeadingIcon ? leadingIconBox.right : parent.left
+                            anchors.leftMargin: rowContent.hasLeadingIcon ? Theme.space.m : 0
+                            anchors.right: selectionIconBox.left
+                            anchors.rightMargin: Theme.space.m
+                            anchors.verticalCenter: parent.verticalCenter
                             spacing: Theme.space.xxs
 
                             CoreText {
                                 id: rowTitleText
-                                Layout.fillWidth: true
+                                width: textColumn.width
                                 text: _row.rowText
                                 horizontalAlignment: Text.AlignLeft
                                 textStyle: Theme.text.menuItem
@@ -183,7 +195,7 @@ Item {
                                 id: rowSubtitleText
                                 objectName: _row.subtitleObjectName
                                 visible: _row.subtitle !== ""
-                                Layout.fillWidth: true
+                                width: textColumn.width
                                 text: _row.subtitle
                                 horizontalAlignment: Text.AlignLeft
                                 textStyle: Theme.text.caption
@@ -193,9 +205,11 @@ Item {
                         }
 
                         Item {
-                            Layout.alignment: Qt.AlignVCenter
-                            Layout.preferredWidth: root.selectionSize
-                            Layout.preferredHeight: root.selectionSize
+                            id: selectionIconBox
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: root.selectionSize
+                            height: root.selectionSize
 
                             Icon {
                                 anchors.centerIn: parent
