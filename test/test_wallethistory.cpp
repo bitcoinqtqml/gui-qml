@@ -112,6 +112,7 @@ public:
     std::vector<interfaces::WalletAddress> getAddresses() override
     {
         std::vector<interfaces::WalletAddress> result;
+        result.reserve(names.size());
         for (const auto& [address, name] : names) result.emplace_back(DecodeDestination(address), true, wallet::AddressPurpose::RECEIVE, name);
         return result;
     }

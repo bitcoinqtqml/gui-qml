@@ -18,6 +18,7 @@ FormSection {
     Column {
         id: tableColumn
         Layout.fillWidth: true
+        Layout.preferredHeight: implicitHeight
         spacing: 0
         Repeater {
             // Updating values must not recreate selectable text fields.
@@ -35,7 +36,7 @@ FormSection {
                     readonly property real contentHeightTotal: table.stacked
                         ? keyText.height + Theme.space.xxs + valueText.height
                         : Math.max(keyText.height, valueText.height)
-                    width: tableColumn.width
+                    width: tableColumn.width > 0 ? tableColumn.width : table.width
                     height: Math.max(48, Math.ceil(contentHeightTotal + verticalPadding * 2))
 
                     SelectableText {

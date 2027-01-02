@@ -34,8 +34,11 @@ def main():
                "-DBUILD_DAEMON=ON", "-DBUILD_CLI=ON", "-DENABLE_TEST_AUTOMATION=ON",
                "-DCMAKE_COMPILE_WARNING_AS_ERROR=ON", "-Werror=dev"]
     if args.mode == "asan":
-        # Keep debug information and compiler memory use within hosted runners.
-        command += ["-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O1 -g1", "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O1 -g1"]
+        # Keep debug information and compiler memory use within hosted runners,
+        # while retaining linkage names on inlined functions so Core's runtime
+        # UBSan suppressions (e.g. InsecureRandomContext::SplitMix64) still match.
+        flags = "-O1 -g1 -fdebug-info-for-profiling"
+        command += [f"-DCMAKE_C_FLAGS_RELWITHDEBINFO={flags}", f"-DCMAKE_CXX_FLAGS_RELWITHDEBINFO={flags}"]
     print(shlex.join(command), flush=True)
     return subprocess.call(command, cwd=root)
 

@@ -74,8 +74,9 @@ cmake --build build-asan --parallel 2
 ```
 
 This uses Core's Clang version and address, leak, undefined-behavior, float
-division and integer checks. The app CI configuration uses `-O1 -g1` to limit
-compiler memory use on hosted runners. IPC, app tests and test automation are
+division and integer checks. The app CI configuration uses `-O1 -g1 -fdebug-info-for-profiling`
+to limit compiler memory use on hosted runners while keeping inlined linkage
+names for Core's runtime UBSan suppressions. IPC, app tests and test automation are
 enabled. The workflow runs CTest and the five non-fatal `interface_qml_shutdown.py` lifecycle
 scenarios with Core's 512 KiB stack limit, the original timeout, and stderr/exit-status
 assertions.

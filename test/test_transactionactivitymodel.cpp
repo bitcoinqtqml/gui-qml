@@ -202,6 +202,7 @@ public:
     {
         blockingRead();
         std::vector<interfaces::WalletAddress> result;
+        result.reserve(labels.size());
         for (const auto& [address, label] : labels) result.emplace_back(DecodeDestination(address), true, purposes[address], label);
         return result;
     }
@@ -1569,10 +1570,19 @@ void TransactionActivityModelTests::savesBatchRecipientNotesWhenSending()
              QStringLiteral("Private request note"));
 
     const QString txid = Id(*f.state->send_draft);
-    QTRY_VERIFY(Find(*source, txid).isValid());
-    auto actions = Find(*source, txid).data(Model::ActionsRole).toList();
-    QCOMPARE(actions.size(), 3);
-    for (int i = 0; i < notes.size(); ++i) QCOMPARE(actions[i].toMap().value("label").toString(), notes[i]);
+    const auto current_labels = [&] {
+        QStringList result;
+        const auto index = Find(*source, txid);
+        if (!index.isValid()) return result;
+        const auto list = index.data(Model::ActionsRole).toList();
+        result.reserve(list.size());
+        for (const auto& action : list) result.append(action.toMap().value("label").toString());
+        return result;
+    };
+    // Transaction commit and address-book label saves notify separately, so
+    // wait for both the committed row and the queued label refresh to land.
+    QTRY_COMPARE(current_labels(), notes);
+    const auto actions = Find(*source, txid).data(Model::ActionsRole).toList();
     source->reload();
     Wait(source);
     QCOMPARE(Find(*source, txid).data(Model::ActionsRole).toList(), actions);

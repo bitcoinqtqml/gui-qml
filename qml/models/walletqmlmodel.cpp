@@ -1892,7 +1892,9 @@ void WalletQmlModel::requestFeeEstimatesNow()
             : wallet::DEFAULT_TX_CONFIRM_TARGET;
         out.default_target = default_target;
 
-        std::vector<unsigned int> preview_targets(STANDARD_FEE_TARGETS.begin(), STANDARD_FEE_TARGETS.end());
+        std::vector<unsigned int> preview_targets;
+        preview_targets.reserve(STANDARD_FEE_TARGETS.size() + 2);
+        preview_targets.insert(preview_targets.end(), STANDARD_FEE_TARGETS.begin(), STANDARD_FEE_TARGETS.end());
         if (std::find(preview_targets.begin(), preview_targets.end(), default_target) == preview_targets.end()) {
             preview_targets.push_back(default_target);
         }

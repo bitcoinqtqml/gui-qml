@@ -100,8 +100,8 @@ TabBar {
         const count = segments.count
         let tallest = 0
         for (let i = 0; i < count; ++i) {
-            const item = segments.itemAt(i) as Segment
-            if (item) tallest = Math.max(tallest, Math.ceil(item.requiredHeight))
+            const item = segments.itemAt(i)
+            if (item) tallest = Math.max(tallest, Math.ceil(item.implicitHeight))
         }
         return tallest
     }
@@ -176,7 +176,7 @@ TabBar {
     component Segment: TabButton {
         id: segment
 
-        readonly property real requiredHeight: Math.max(0, Math.ceil(segmentLabel.contentHeight) + topPadding + bottomPadding)
+        implicitHeight: Math.max(0, Math.ceil(segmentLabel.contentHeight) + topPadding + bottomPadding)
 
         checkable: true
         hoverEnabled: AppMode.isDesktop
