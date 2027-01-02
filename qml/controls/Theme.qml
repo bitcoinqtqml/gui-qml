@@ -46,13 +46,6 @@ Control {
     property Palette activePalette: coreDark
     property bool settingsLoaded: false
 
-    AppSettings {
-        id: settings
-        // Still written so that builds without palettes open in the same brightness.
-        property bool dark: true
-        property alias blockclocksize: root.blockclocksize
-    }
-
     // Builds before palettes only stored `dark`, which defaults to true.
     function migratedPaletteId(storedId, storedDark) {
         if (storedId !== undefined && storedId !== "") return storedId
@@ -80,6 +73,8 @@ Control {
         GlobalPreferences.paletteId = paletteId
     }
 
+    onDarkChanged: if (settingsLoaded) GlobalPreferences.dark = dark
+    onBlockclocksizeChanged: if (settingsLoaded) GlobalPreferences.blockclocksize = blockclocksize
     onReduceMotionChanged: if (settingsLoaded) GlobalPreferences.reduceMotion = reduceMotion
     onTextScaleChanged: if (settingsLoaded) GlobalPreferences.textScale = textScale
 
@@ -92,15 +87,15 @@ Control {
         return nearest
     }
 
-    // The palette is shared by every chain; `dark` stays per chain, where older builds read it.
     Component.onCompleted: {
-        paletteId = migratedPaletteId(GlobalPreferences.paletteId, settings.dark)
-        activePalette = paletteFor(paletteId, settings.dark)
+        paletteId = migratedPaletteId(GlobalPreferences.paletteId, GlobalPreferences.dark)
+        activePalette = paletteFor(paletteId, GlobalPreferences.dark)
+        blockclocksize = GlobalPreferences.blockclocksize > 0 ? GlobalPreferences.blockclocksize : (5 / 12)
         reduceMotion = GlobalPreferences.reduceMotion
         textScale = nearestTextScale(GlobalPreferences.textScale || 1)
         settingsLoaded = true
         GlobalPreferences.paletteId = paletteId
-        settings.dark = Qt.binding(function() { return root.dark })
+        GlobalPreferences.dark = dark
     }
 
     component ImageSet: QtObject {

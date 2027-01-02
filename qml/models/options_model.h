@@ -93,6 +93,8 @@ class OptionsQmlModel : public QObject
     Q_PROPERTY(QFont moneyFont READ moneyFont NOTIFY moneyFontChanged)
     Q_PROPERTY(bool hideAmounts READ hideAmounts WRITE setHideAmounts NOTIFY hideAmountsChanged)
     Q_PROPERTY(bool amountsHidden READ amountsHidden NOTIFY amountsHiddenChanged)
+    Q_PROPERTY(QString activityGrouping READ activityGrouping WRITE setActivityGrouping NOTIFY activityGroupingChanged)
+    Q_PROPERTY(QString activityDisplayDensity READ activityDisplayDensity WRITE setActivityDisplayDensity NOTIFY activityDisplayDensityChanged)
 
 public:
     explicit OptionsQmlModel(NodeSession& session, PreferencesStore& preferences, ArgsManager& args = gArgs);
@@ -194,6 +196,10 @@ public:
     bool hideAmounts() const { return m_display.hide_amounts; }
     void setHideAmounts(bool hide);
     bool amountsHidden() const { return !m_ready || m_display.hide_amounts; }
+    QString activityGrouping() const { return m_display.activity_grouping; }
+    void setActivityGrouping(const QString& grouping);
+    QString activityDisplayDensity() const { return m_display.activity_display_density; }
+    void setActivityDisplayDensity(const QString& density);
 
 public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void setCustomDataDirString(const QString &new_custom_datadir_string) {
@@ -242,6 +248,8 @@ Q_SIGNALS:
     void moneyFontChanged();
     void hideAmountsChanged();
     void amountsHiddenChanged();
+    void activityGroupingChanged();
+    void activityDisplayDensityChanged();
 
 private:
     enum class Section { Connection = 1, Storage = 2, Developer = 4, Mempool = 8, Proxy = 16, Wallet = 32 };

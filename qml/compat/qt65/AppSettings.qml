@@ -1,3 +1,0 @@
-import QtCore
-
-Settings { }

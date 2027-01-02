@@ -8,6 +8,8 @@
 
 #include <util/log.h>
 
+#include <cmath>
+
 namespace {
 bool DefaultDesktopPlatform()
 {
@@ -28,8 +30,23 @@ DesktopWindowBehaviorModel::DesktopWindowBehaviorModel(bool desktop_platform, Pr
     : QObject(parent),
       m_preferences(preferences),
       m_alive(std::make_shared<std::atomic<DesktopWindowBehaviorModel*>>(this)),
+      m_geometry_task(preferences.strand(), execution::SingleFlightPolicy::Coalesce),
       m_desktop_platform(desktop_platform)
 {
+    // Read initial window geometry before the main window is created so it can
+    // size itself once before first expose without triggering a post-layout resize.
+    const QVariantMap geometry = m_preferences.readInitialValues(
+        {}, {QString::fromLatin1(KEY_WINDOW_X), QString::fromLatin1(KEY_WINDOW_Y),
+             QString::fromLatin1(KEY_WINDOW_WIDTH), QString::fromLatin1(KEY_WINDOW_HEIGHT)});
+    const auto read_coord = [&geometry](const char* key) {
+        const double value = geometry.value(QString::fromLatin1(key), 0.0).toDouble();
+        return std::isfinite(value) ? value : 0.0;
+    };
+    m_window_x = read_coord(KEY_WINDOW_X);
+    m_window_y = read_coord(KEY_WINDOW_Y);
+    m_window_width = std::max(0.0, read_coord(KEY_WINDOW_WIDTH));
+    m_window_height = std::max(0.0, read_coord(KEY_WINDOW_HEIGHT));
+
     if (!m_desktop_platform) {
         m_show_tray_icon = false;
         m_minimize_to_tray = false;
@@ -50,6 +67,7 @@ void DesktopWindowBehaviorModel::beginShutdown()
     if (m_stopping) return;
     m_stopping = true;
     m_alive->store(nullptr, std::memory_order_release);
+    m_geometry_task.stop();
 }
 
 void DesktopWindowBehaviorModel::loadFromSettings()
@@ -181,4 +199,33 @@ bool DesktopWindowBehaviorModel::shouldHideToTrayOnMinimize() const
 bool DesktopWindowBehaviorModel::shouldMinimizeWindowOnClose() const
 {
     return m_desktop_platform && m_minimize_on_close;
+}
+
+void DesktopWindowBehaviorModel::saveWindowGeometry(double x, double y, double width, double height)
+{
+    if (m_stopping) return;
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(width) || !std::isfinite(height)) return;
+    if (m_window_x == x && m_window_y == y && m_window_width == width && m_window_height == height) return;
+
+    m_window_x = x;
+    m_window_y = y;
+    m_window_width = width;
+    m_window_height = height;
+    Q_EMIT windowGeometryChanged();
+
+    // Best-effort coalesced geometry save; rejected only while closing.
+    (void)m_geometry_task.run(
+        [persist = m_preferences.withSettings([x, y, width, height](QSettings& settings) {
+            settings.setValue(KEY_WINDOW_X, x);
+            settings.setValue(KEY_WINDOW_Y, y);
+            settings.setValue(KEY_WINDOW_WIDTH, width);
+            settings.setValue(KEY_WINDOW_HEIGHT, height);
+            settings.sync();
+            if (settings.status() != QSettings::NoError) {
+                LogWarning("Failed to save window geometry settings");
+            }
+        })]() mutable {
+            persist();
+        },
+        [] {});
 }

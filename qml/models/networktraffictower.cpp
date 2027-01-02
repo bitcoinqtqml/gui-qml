@@ -5,6 +5,7 @@
 #include <qml/models/networktraffictower.h>
 
 #include <interfaces/node.h>
+#include <util/log.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -14,6 +15,15 @@
 namespace {
 constexpr int MAX_SAMPLES{86400};
 constexpr int DEFAULT_FILTER_WINDOW_SIZE{30};
+constexpr int MIN_TRAFFIC_GRAPH_SCALE{10};
+const QString KEY_TRAFFIC_GRAPH_SCALE = QStringLiteral("trafficGraphScale");
+
+int NormalizeTrafficGraphScale(int scale)
+{
+    return (scale >= MIN_TRAFFIC_GRAPH_SCALE && scale <= MAX_SAMPLES)
+        ? scale
+        : NetworkTrafficTower::DEFAULT_TRAFFIC_GRAPH_SCALE;
+}
 
 quint64 NonNegativeTotal(int64_t total)
 {
@@ -191,12 +201,24 @@ struct NetworkTrafficTower::SamplerState {
     }
 };
 
-NetworkTrafficTower::NetworkTrafficTower(NodeSession& session, int sample_interval_ms)
+NetworkTrafficTower::NetworkTrafficTower(NodeSession& session, int sample_interval_ms, PreferencesStore* preferences)
     : m_session(session),
+      m_preferences(preferences),
       m_state(std::make_shared<SamplerState>()),
       m_drain_target(std::make_shared<std::atomic<NetworkTrafficTower*>>(this)),
       m_sample_task(session.normalExecutor(), execution::SingleFlightPolicy::Coalesce)
 {
+    if (m_preferences) {
+        const QVariantMap initial = m_preferences->readInitialValues({}, {KEY_TRAFFIC_GRAPH_SCALE});
+        if (initial.contains(KEY_TRAFFIC_GRAPH_SCALE)) {
+            bool ok{false};
+            const int stored = initial.value(KEY_TRAFFIC_GRAPH_SCALE).toInt(&ok);
+            if (ok) {
+                m_traffic_graph_scale = NormalizeTrafficGraphScale(stored);
+                m_state->filter_window_size = std::clamp(m_traffic_graph_scale / 10, 1, MAX_SAMPLES);
+            }
+        }
+    }
     m_timer.setInterval(std::max(1, sample_interval_ms));
     connect(&m_timer, &QTimer::timeout, this, &NetworkTrafficTower::scheduleSample);
 }
@@ -290,6 +312,25 @@ void NetworkTrafficTower::setActive(bool active)
             });
         }
     });
+}
+
+void NetworkTrafficTower::setTrafficGraphScale(int scale)
+{
+    const int normalized = NormalizeTrafficGraphScale(scale);
+    if (m_stopping || m_traffic_graph_scale == normalized) return;
+    m_traffic_graph_scale = normalized;
+    Q_EMIT trafficGraphScaleChanged();
+    if (m_preferences) {
+        if (!m_preferences->post([normalized](QSettings& settings) {
+                settings.setValue(KEY_TRAFFIC_GRAPH_SCALE, normalized);
+                settings.sync();
+                if (settings.status() != QSettings::NoError) {
+                    LogWarning("Failed to save network traffic graph scale setting");
+                }
+            })) {
+            LogWarning("Failed to schedule network traffic graph scale persistence");
+        }
+    }
 }
 
 void NetworkTrafficTower::updateFilterWindowSize(int new_size)

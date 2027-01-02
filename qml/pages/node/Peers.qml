@@ -66,50 +66,17 @@ Page {
         title: qsTr("Peers")
     }
 
-    AppSettings {
-        id: settings
-        objectName: "peerFilterSettings"
-        property string peerListSortBy: "nodeId"
-        property bool peerListSortAscending: true
-        property string peerDirectionFilters: ""
-        property string peerConnectionTypeFilters: ""
-        property string peerNetworkFilters: ""
-        property string peerTransportFilters: ""
-    }
-
-    function decodeFilter(value, options, singleSelection) {
-        const candidates = value.split(",")
-        const selected = []
-        for (let i = 0; i < candidates.length; ++i) {
-            if (selected.indexOf(candidates[i]) >= 0) continue
-            for (let j = 0; j < options.length; ++j) {
-                if (options[j].value === candidates[i]) {
-                    selected.push(candidates[i])
-                    break
-                }
-            }
-            if (singleSelection && selected.length > 0) return selected
-        }
-        return selected.length === options.length ? [] : selected
-    }
     function filtersFor(group) {
         if (group === "direction") return ApplicationModels.peerListModelProxy.directionFilters
         if (group === "connectionType") return ApplicationModels.peerListModelProxy.connectionTypeFilters
         if (group === "network") return ApplicationModels.peerListModelProxy.networkFilters
         return ApplicationModels.peerListModelProxy.transportFilters
     }
-    function validSort(value) {
-        for (let i = 0; i < sortOptions.length; ++i) {
-            if (sortOptions[i].value === value) return value
-        }
-        return "nodeId"
-    }
     function setFilters(group, values) {
         if (group === "direction") ApplicationModels.peerListModelProxy.directionFilters = values
         else if (group === "connectionType") ApplicationModels.peerListModelProxy.connectionTypeFilters = values
         else if (group === "network") ApplicationModels.peerListModelProxy.networkFilters = values
         else if (group === "transport") ApplicationModels.peerListModelProxy.transportFilters = values
-        storeFilters()
     }
     function toggleFilter(group, value, options) {
         const filters = filtersFor(group)
@@ -129,18 +96,11 @@ Page {
         ApplicationModels.peerListModelProxy.connectionTypeFilters = []
         ApplicationModels.peerListModelProxy.networkFilters = []
         ApplicationModels.peerListModelProxy.transportFilters = []
-        storeFilters()
     }
     function filterPopupX(button, popup) {
         const anchorX = button.mapToItem(root, 0, 0).x
         return Math.max(12 - anchorX, Math.min(button.mirrored ? 0 : button.width - popup.width,
             root.width - popup.width - anchorX - 12))
-    }
-    function storeFilters() {
-        settings.peerDirectionFilters = ApplicationModels.peerListModelProxy.directionFilters.join(",")
-        settings.peerConnectionTypeFilters = ApplicationModels.peerListModelProxy.connectionTypeFilters.join(",")
-        settings.peerNetworkFilters = ApplicationModels.peerListModelProxy.networkFilters.join(",")
-        settings.peerTransportFilters = ApplicationModels.peerListModelProxy.transportFilters.join(",")
     }
     function filterCount() {
         return (ApplicationModels.peerListModelProxy.directionFilters.length > 0 ? 1 : 0)
@@ -201,14 +161,6 @@ Page {
 
     Component.onCompleted: {
         ApplicationModels.peerListModelProxy.searchText = ""
-        ApplicationModels.peerListModelProxy.sortAscending = settings.peerListSortAscending
-        ApplicationModels.peerListModelProxy.sortBy = validSort(settings.peerListSortBy)
-        settings.peerListSortBy = ApplicationModels.peerListModelProxy.sortBy
-        ApplicationModels.peerListModelProxy.directionFilters = decodeFilter(settings.peerDirectionFilters, directionOptions, true)
-        ApplicationModels.peerListModelProxy.connectionTypeFilters = decodeFilter(settings.peerConnectionTypeFilters, connectionTypeOptions)
-        ApplicationModels.peerListModelProxy.networkFilters = decodeFilter(settings.peerNetworkFilters, networkOptions)
-        ApplicationModels.peerListModelProxy.transportFilters = decodeFilter(settings.peerTransportFilters, transportOptions)
-        storeFilters()
     }
 
     Item {
@@ -297,7 +249,6 @@ Page {
                             currentValue: ApplicationModels.peerListModelProxy.sortBy
                             onActivated: (value) => {
                                 ApplicationModels.peerListModelProxy.sortBy = value
-                                settings.peerListSortBy = value
                             }
                         }
                         ContextMenuDivider { }
@@ -309,7 +260,6 @@ Page {
                             currentValue: ApplicationModels.peerListModelProxy.sortAscending
                             onActivated: (value) => {
                                 ApplicationModels.peerListModelProxy.sortAscending = value
-                                settings.peerListSortAscending = value
                             }
                         }
                     }

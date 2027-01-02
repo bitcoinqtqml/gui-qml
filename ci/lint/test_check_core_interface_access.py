@@ -142,6 +142,28 @@ class CheckCoreInterfaceAccessTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertTrue(checker.FORBIDDEN_ACCESSORS_RE.search(f"auto* w = session.{name}();"))
 
+    def test_qml_settings_rejected(self):
+        for label, content in (
+            ("labs_import", "import Qt.labs.settings 1.0\nItem {}\n"),
+            ("qtcore_settings", "import QtCore\nItem { Settings { id: s } }\n"),
+            ("appsettings", "Item { AppSettings { id: s } }\n"),
+        ):
+            with self.subTest(label=label):
+                code, _, stderr = self._run_checker({"qml/pages/Example.qml": content})
+                self.assertEqual(code, 1)
+                self.assertIn("direct QML Settings usage outside PreferencesStore", stderr)
+
+    def test_qml_settings_comments_and_other_types_allowed(self):
+        code, _, stderr = self._run_checker({
+            "qml/pages/Example.qml": (
+                "// Settings { id: ignored }\n"
+                '/* import Qt.labs.settings 1.0 */\n'
+                'Item { property string label: "AppSettings {}" }\n'
+                "SettingsPage { id: page }\n"
+            ),
+        })
+        self.assertEqual(code, 0, stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

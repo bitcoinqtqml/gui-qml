@@ -28,6 +28,7 @@ private Q_SLOTS:
     void globalPreferencesMigrateOutsidePerChainSettings();
     void globalPreferencesPreserveOverridesAndDrainWrites();
     void globalPreferencesRejectClosedStore();
+    void globalPreferencesBlockclockSizeAndDark();
     void displayUnit_defaultIsBtc();
     void displayUnit_persistsToQSettings();
     void language_persistsToQSettings();
@@ -171,6 +172,44 @@ void DisplaySettingsTests::globalPreferencesRejectClosedStore()
     QCOMPARE(executor.pending(), 0U);
     preferences.setPaletteId(QStringLiteral("core-dark"));
     QCOMPARE(executor.pending(), 0U);
+}
+
+void DisplaySettingsTests::globalPreferencesBlockclockSizeAndDark()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QSettings defaults;
+    const QString application = QFileInfo(dir.path()).fileName();
+    QSettings legacy{defaults.format(), defaults.scope(), defaults.organizationName(), application};
+    QSettings shared{defaults.format(), defaults.scope(), defaults.organizationName(), application + QStringLiteral("-global")};
+    const auto cleanup = qScopeGuard([&] { legacy.clear(); shared.clear(); });
+    legacy.setValue("blockclocksize", 0.5);
+    legacy.setValue("dark", false);
+
+    ManualExecutor executor;
+    PreferencesStore store{executor, shared.applicationName(), defaults.organizationName(), defaults.format(), defaults.scope()};
+    GlobalPreferences preferences;
+    QVERIFY(preferences.initialize(store, application));
+    QCOMPARE(preferences.blockclocksize(), 0.5);
+    QCOMPARE(preferences.dark(), false);
+    QCOMPARE(executor.pending(), 1U);
+
+    // Invalid non-positive size is ignored; valid updates queue writes.
+    preferences.setBlockclocksize(0.0);
+    preferences.setBlockclocksize(-1.0);
+    QCOMPARE(preferences.blockclocksize(), 0.5);
+    preferences.setBlockclocksize(1.0 / 3.0);
+    preferences.setDark(true);
+    executor.drain();
+    shared.sync();
+    QCOMPARE(shared.value("blockclocksize").toDouble(), 1.0 / 3.0);
+    QCOMPARE(shared.value("dark").toBool(), true);
+
+    legacy.clear();
+    GlobalPreferences reloaded;
+    QVERIFY(reloaded.initialize(store, application));
+    QCOMPARE(reloaded.blockclocksize(), 1.0 / 3.0);
+    QCOMPARE(reloaded.dark(), true);
 }
 
 void DisplaySettingsTests::displayUnit_defaultIsBtc()

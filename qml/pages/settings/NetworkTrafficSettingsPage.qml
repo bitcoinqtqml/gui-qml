@@ -17,7 +17,7 @@ SettingsPage {
     showBackButton: false
     maximumContentWidth: width
 
-    property int trafficGraphScale: 300
+    readonly property int trafficGraphScale: ApplicationModels.networkTrafficTower.trafficGraphScale
     property bool ownsNetworkTrafficActivity: false
     readonly property var scaleOptions: [
         { text: qsTr("5 min"), seconds: 300 },
@@ -34,7 +34,7 @@ SettingsPage {
     }
 
     function selectScale(scale) {
-        root.trafficGraphScale = scale
+        ApplicationModels.networkTrafficTower.trafficGraphScale = scale
         ApplicationModels.networkTrafficTower.updateFilterWindowSize(scale / 10)
     }
 
@@ -56,11 +56,6 @@ SettingsPage {
             if (root.ownsNetworkTrafficActivity) ApplicationModels.networkTrafficTower.active = false
             root.ownsNetworkTrafficActivity = false
         }
-    }
-
-    AppSettings {
-        id: settings
-        property alias trafficGraphScale: root.trafficGraphScale
     }
 
     PageHeading {

@@ -4737,6 +4737,8 @@ class MockOptionsModel : public QObject
     Q_PROPERTY(QString moneyFontChoice MEMBER m_money_font_choice NOTIFY moneyFontChoiceChanged)
     Q_PROPERTY(bool hideAmounts MEMBER m_hide_amounts NOTIFY hideAmountsChanged)
     Q_PROPERTY(bool amountsHidden READ amountsHidden NOTIFY amountsHiddenChanged)
+    Q_PROPERTY(QString activityGrouping MEMBER m_activity_grouping NOTIFY activityGroupingChanged)
+    Q_PROPERTY(QString activityDisplayDensity MEMBER m_activity_display_density NOTIFY activityDisplayDensityChanged)
     Q_PROPERTY(QString externalSignerPath MEMBER m_external_signer_path NOTIFY externalSignerPathChanged)
     Q_PROPERTY(QFont moneyFont READ moneyFont NOTIFY moneyFontChanged)
 
@@ -5164,12 +5166,16 @@ Q_SIGNALS:
     void moneyFontChoiceChanged();
     void hideAmountsChanged();
     void amountsHiddenChanged();
+    void activityGroupingChanged();
+    void activityDisplayDensityChanged();
     void externalSignerPathChanged();
     void moneyFontChanged();
 
 private:
     int m_displayUnit{0};
     QString m_language;
+    QString m_activity_grouping{QStringLiteral("month")};
+    QString m_activity_display_density{QStringLiteral("comfortable")};
 };
 
 class MockChainModel : public QObject
@@ -5470,6 +5476,7 @@ class MockNetworkTrafficTower : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(bool active READ active WRITE setActive NOTIFY activeChanged)
+    Q_PROPERTY(int trafficGraphScale MEMBER m_traffic_graph_scale NOTIFY trafficGraphScaleChanged)
     Q_PROPERTY(quint64 totalBytesReceived MEMBER m_total_bytes_received NOTIFY totalBytesReceivedChanged)
     Q_PROPERTY(quint64 totalBytesSent MEMBER m_total_bytes_sent NOTIFY totalBytesSentChanged)
     Q_PROPERTY(double maxReceivedRateBps MEMBER m_max_received_rate_bps NOTIFY maxReceivedRateBpsChanged)
@@ -5494,6 +5501,7 @@ public:
     }
 
     bool m_active{false};
+    int m_traffic_graph_scale{300};
     quint64 m_total_bytes_received{1'000};
     quint64 m_total_bytes_sent{2'000};
     double m_max_received_rate_bps{100.0};
@@ -5510,6 +5518,7 @@ public:
 
 Q_SIGNALS:
     void activeChanged();
+    void trafficGraphScaleChanged();
     void totalBytesReceivedChanged();
     void totalBytesSentChanged();
     void maxReceivedRateBpsChanged();
@@ -6848,6 +6857,10 @@ class MockDesktopWindowBehaviorModel : public QObject
     Q_PROPERTY(bool showTrayIcon READ showTrayIcon WRITE setShowTrayIcon NOTIFY showTrayIconChanged)
     Q_PROPERTY(bool minimizeToTray READ minimizeToTray WRITE setMinimizeToTray NOTIFY minimizeToTrayChanged)
     Q_PROPERTY(bool minimizeOnClose READ minimizeOnClose WRITE setMinimizeOnClose NOTIFY minimizeOnCloseChanged)
+    Q_PROPERTY(double windowX READ windowX NOTIFY windowGeometryChanged)
+    Q_PROPERTY(double windowY READ windowY NOTIFY windowGeometryChanged)
+    Q_PROPERTY(double windowWidth READ windowWidth NOTIFY windowGeometryChanged)
+    Q_PROPERTY(double windowHeight READ windowHeight NOTIFY windowGeometryChanged)
 
 public:
     bool desktopPlatform() const { return m_desktop_platform; }
@@ -6877,6 +6890,19 @@ public:
         Q_EMIT minimizeOnCloseChanged(minimize);
     }
 
+    double windowX() const { return m_window_x; }
+    double windowY() const { return m_window_y; }
+    double windowWidth() const { return m_window_width; }
+    double windowHeight() const { return m_window_height; }
+    Q_INVOKABLE void saveWindowGeometry(double x, double y, double width, double height) {
+        if (m_window_x == x && m_window_y == y && m_window_width == width && m_window_height == height) return;
+        m_window_x = x;
+        m_window_y = y;
+        m_window_width = width;
+        m_window_height = height;
+        Q_EMIT windowGeometryChanged();
+    }
+
     Q_INVOKABLE bool shouldHideToTrayOnMinimize() const {
         return m_desktop_platform && m_show_tray_icon && m_minimize_to_tray;
     }
@@ -6889,6 +6915,7 @@ Q_SIGNALS:
     void showTrayIconChanged(bool show);
     void minimizeToTrayChanged(bool minimize);
     void minimizeOnCloseChanged(bool minimize);
+    void windowGeometryChanged();
 
 private:
     bool m_desktop_platform{true};
@@ -6896,6 +6923,10 @@ private:
     bool m_show_tray_icon{true};
     bool m_minimize_to_tray{false};
     bool m_minimize_on_close{false};
+    double m_window_x{0.0};
+    double m_window_y{0.0};
+    double m_window_width{0.0};
+    double m_window_height{0.0};
 };
 
 class MockDebugLogModel : public QAbstractListModel

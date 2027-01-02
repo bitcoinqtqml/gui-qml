@@ -14,6 +14,7 @@
 #include <QVariant>
 
 class PeerDetailsModel;
+class PreferencesStore;
 
 class PeerListSortProxy : public QSortFilterProxyModel
 {
@@ -28,9 +29,11 @@ class PeerListSortProxy : public QSortFilterProxyModel
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
 
 public:
-    explicit PeerListSortProxy(QObject* parent);
-    ~PeerListSortProxy() = default;
+    explicit PeerListSortProxy(QObject* parent, PreferencesStore* preferences = nullptr);
+    ~PeerListSortProxy() override = default;
 
+    void beginShutdown();
+    void setSourceModel(QAbstractItemModel* source_model) override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
     QString sortBy() const;
@@ -63,11 +66,15 @@ Q_SIGNALS:
     void countChanged();
 
 private:
+    void loadPreferences();
+    void persistSetting(const QString& key, const QVariant& value);
     bool lessThan(const QModelIndex& left_index, const QModelIndex& right_index) const override;
     bool filterAcceptsRow(int source_row, const QModelIndex& source_parent) const override;
     int RoleNameToRole(const QString & name) const;
+    PreferencesStore* m_preferences{nullptr};
+    bool m_stopping{false};
     int m_sort_role{0};
-    QString m_sort_by;
+    QString m_sort_by{QStringLiteral("nodeId")};
     bool m_sort_ascending{true};
     QString m_search_text;
     QStringList m_direction_filters;
