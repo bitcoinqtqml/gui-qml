@@ -1246,4 +1246,58 @@ TestCase {
             optionsModel.hideAmounts = originalHide
         }
     }
+
+    function test_addressDetails_verifyOnDevice_visibility_and_states() {
+        const standard = createTemporaryObject(detailsComponent, host, {
+            address: "bcrt1qm90ugl4d48jv8n6e5t9ln6t9zlpm5th68x4f8g",
+            canVerifyOnDevice: false
+        })
+        verify(standard !== null)
+        const hiddenBtn = findObject(standard, "addressDetailsVerifyDeviceButton")
+        verify(hiddenBtn !== null)
+        compare(hiddenBtn.visible, false)
+
+        let requestedAddr = ""
+        const ext = createTemporaryObject(detailsComponent, host, {
+            address: "bcrt1qm90ugl4d48jv8n6e5t9ln6t9zlpm5th68x4f8g",
+            canVerifyOnDevice: true,
+            verifyingOnDevice: false,
+            deviceVerificationStatus: ReceiveAddressModel.DeviceVerificationIdle,
+            deviceVerificationAddress: "",
+            deviceVerificationError: ""
+        })
+        verify(ext !== null)
+        ext.verifyOnDeviceRequested.connect(function(addr) { requestedAddr = addr })
+
+        const verifyBtn = findObject(ext, "addressDetailsVerifyDeviceButton")
+        const statusText = findObject(ext, "addressDetailsVerifyDeviceStatus")
+        verify(verifyBtn !== null && statusText !== null)
+        compare(verifyBtn.visible, true)
+        compare(verifyBtn.enabled, true)
+        compare(statusText.visible, false)
+
+        verifyBtn.clicked()
+        compare(requestedAddr, "bcrt1qm90ugl4d48jv8n6e5t9ln6t9zlpm5th68x4f8g")
+
+        ext.verifyingOnDevice = true
+        ext.deviceVerificationStatus = ReceiveAddressModel.DeviceVerificationVerifying
+        ext.deviceVerificationAddress = ext.address
+        compare(verifyBtn.enabled, false)
+        compare(statusText.visible, true)
+
+        ext.verifyingOnDevice = false
+        ext.deviceVerificationStatus = ReceiveAddressModel.DeviceVerificationVerified
+        compare(verifyBtn.enabled, true)
+        compare(statusText.visible, true)
+        verify(statusText.text.indexOf("verified") >= 0)
+
+        ext.deviceVerificationStatus = ReceiveAddressModel.DeviceVerificationFailed
+        ext.deviceVerificationError = "Signer echoed unexpected address"
+        compare(statusText.visible, true)
+        compare(statusText.text, "Signer echoed unexpected address")
+
+        // State belonging to another address does not bleed onto this address.
+        ext.deviceVerificationAddress = "bcrt1qotheraddress"
+        compare(statusText.visible, false)
+    }
 }

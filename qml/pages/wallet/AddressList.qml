@@ -124,7 +124,12 @@ SettingsPage {
         parent: Overlay.overlay
         title: qsTr("Address details")
         implicitWidth: 640
-        onClosed: root.addressModel.clearSelection()
+        onClosed: {
+            if (root.wallet && root.wallet.receiveAddress) {
+                root.wallet.receiveAddress.clearDeviceVerification()
+            }
+            root.addressModel.clearSelection()
+        }
         contentItem: ScrollView {
             id: detailsScroll
             contentWidth: availableWidth
@@ -143,8 +148,21 @@ SettingsPage {
                 scriptType: root.addressModel.selectedScriptType
                 used: root.addressModel.selectedUsed
                 hasPaymentRequest: root.addressModel.selectedHasPaymentRequest
+                canVerifyOnDevice: !!root.wallet && root.wallet.hasExternalSigner
+                verifyingOnDevice: !!root.wallet && !!root.wallet.receiveAddress && root.wallet.receiveAddress.verifyingOnDevice
+                deviceVerificationStatus: root.wallet && root.wallet.receiveAddress
+                    ? root.wallet.receiveAddress.deviceVerificationStatus : ReceiveAddressModel.DeviceVerificationIdle
+                deviceVerificationAddress: root.wallet && root.wallet.receiveAddress
+                    ? root.wallet.receiveAddress.deviceVerificationAddress : ""
+                deviceVerificationError: root.wallet && root.wallet.receiveAddress
+                    ? root.wallet.receiveAddress.deviceVerificationError : ""
                 onCloseRequested: detailsPopup.close()
                 onCreatePaymentRequestRequested: root.createPaymentRequestFromSelected()
+                onVerifyOnDeviceRequested: (address) => {
+                    if (root.wallet && root.wallet.receiveAddress) {
+                        root.wallet.receiveAddress.verifyAddressOnDevice(address)
+                    }
+                }
                 onEditLabelRequested: (address, label) => {
                     if (root.updateAddressLabel(address, label)) {
                         noteErrorText = "";

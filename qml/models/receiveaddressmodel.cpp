@@ -10,6 +10,7 @@
 #include <interfaces/wallet.h>
 #include <key_io.h>
 #include <script/solver.h>
+#include <util/result.h>
 #include <wallet/types.h>
 
 #include <QVariantMap>
@@ -58,6 +59,9 @@ ReceiveAddressModel::ReceiveAddressModel(std::shared_ptr<WalletSession> session,
         m_supported_types = m_session->supportedReceiveAddressTypes();
         m_available = !m_session->isUnloaded() && !m_session->isClosing();
         m_reservation_task = std::make_unique<execution::AsyncTask>(
+            m_session->strand(),
+            execution::TaskPolicy::RejectIfBusy);
+        m_device_verification_task = std::make_unique<execution::AsyncTask>(
             m_session->strand(),
             execution::TaskPolicy::RejectIfBusy);
     } else {
@@ -304,6 +308,10 @@ void ReceiveAddressModel::stop()
     if (m_reservation_task) {
         m_reservation_task->stop();
     }
+    if (m_device_verification_task) {
+        m_device_verification_task->stop();
+    }
+    setDeviceVerificationState(DeviceVerificationStatus::DeviceVerificationIdle, {}, {});
     setState(Status::Idle, {}, {});
 }
 
@@ -398,6 +406,98 @@ void ReceiveAddressModel::cancelUnlock()
         m_awaiting_user_action = true;
         setState(Status::Idle, {}, {});
     }
+}
+
+void ReceiveAddressModel::setDeviceVerificationState(DeviceVerificationStatus status,
+                                                     const QString& address,
+                                                     const QString& error)
+{
+    if (m_device_verification_status == status
+        && m_device_verification_address == address
+        && m_device_verification_error == error) {
+        return;
+    }
+    m_device_verification_status = status;
+    m_device_verification_address = address;
+    m_device_verification_error = error;
+    Q_EMIT deviceVerificationChanged();
+}
+
+void ReceiveAddressModel::clearDeviceVerification()
+{
+    if (verifyingOnDevice()) return;
+    setDeviceVerificationState(DeviceVerificationStatus::DeviceVerificationIdle, {}, {});
+}
+
+bool ReceiveAddressModel::verifyAddressOnDevice(const QString& address)
+{
+    if (m_stopping || !isAvailable() || !m_device_verification_task || verifyingOnDevice()) {
+        return false;
+    }
+
+    const QString trimmed = address.trimmed();
+    if (!m_session->hasExternalSigner()) {
+        //: Error shown if device address verification is requested for a wallet without an external signer.
+        setDeviceVerificationState(DeviceVerificationStatus::DeviceVerificationFailed, trimmed,
+                                   tr("This wallet does not use an external signer."));
+        return false;
+    }
+
+    const CTxDestination destination = DecodeDestination(trimmed.toStdString());
+    if (!IsValidDestination(destination)) {
+        //: Error shown when an invalid Bitcoin address is passed for device verification.
+        setDeviceVerificationState(DeviceVerificationStatus::DeviceVerificationFailed, trimmed,
+                                   tr("The address is not valid."));
+        return false;
+    }
+
+    setDeviceVerificationState(DeviceVerificationStatus::DeviceVerificationVerifying, trimmed, {});
+
+    struct VerifyResult {
+        bool ok{false};
+        QString error;
+    };
+
+    const bool accepted = m_session->run(
+        *m_device_verification_task,
+        [destination](interfaces::Wallet& wallet) -> VerifyResult {
+            VerifyResult out;
+            try {
+                const util::Result<void> result = wallet.displayAddress(destination);
+                if (result) {
+                    out.ok = true;
+                } else {
+                    const bilingual_str err = util::ErrorString(result);
+                    out.error = QString::fromStdString(err.translated.empty() ? err.original : err.translated);
+                }
+            } catch (const std::exception& e) {
+                out.error = QString::fromUtf8(e.what());
+            }
+            if (!out.ok && out.error.trimmed().isEmpty()) {
+                //: Fallback error shown when displaying an address on an external signing device fails.
+                out.error = tr("Could not verify the address on the signing device.");
+            }
+            return out;
+        },
+        [this, trimmed](VerifyResult out) {
+            if (m_stopping || !isAvailable()) return;
+            if (out.ok) {
+                setDeviceVerificationState(DeviceVerificationStatus::DeviceVerificationVerified, trimmed, {});
+            } else {
+                setDeviceVerificationState(DeviceVerificationStatus::DeviceVerificationFailed, trimmed, out.error);
+            }
+        },
+        [this, trimmed](std::exception_ptr) {
+            if (m_stopping || !isAvailable()) return;
+            //: Fallback error shown when displaying an address on an external signing device fails.
+            setDeviceVerificationState(DeviceVerificationStatus::DeviceVerificationFailed, trimmed,
+                                       tr("Could not verify the address on the signing device."));
+        });
+
+    if (!accepted) {
+        setDeviceVerificationState(DeviceVerificationStatus::DeviceVerificationIdle, {}, {});
+    }
+    return accepted;
 }
 
 bool ReceiveAddressModel::isAvailable() const

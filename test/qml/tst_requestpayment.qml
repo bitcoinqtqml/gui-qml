@@ -2095,4 +2095,58 @@ TestCase {
         compare(testWalletModel.receiveAddress.address, usable)
         compare(testWalletModel.ensureReceivingAddressCalls, callsAfterError)
     }
+
+    function test_paymentRequestCard_verifyOnDevice_external_signer_only() {
+        const origExt = testWalletModel.hasExternalSigner
+        try {
+            testWalletModel.hasExternalSigner = false
+            testPaymentRequest.id = "req-verify-1"
+            testPaymentRequest.address = "bcrt1qm90ugl4d48jv8n6e5t9ln6t9zlpm5th68x4f8g"
+            testPaymentRequest.paymentReceived = false
+
+            const card = createTemporaryObject(Qt.createComponent("../../qml/components/PaymentRequestCard.qml"), this, {
+                width: 560,
+                modalView: true,
+                wallet: testWalletModel,
+                request: testPaymentRequest
+            })
+            verify(card !== null)
+            const container = findChild(card, "requestPaymentVerifyDeviceContainer")
+            const button = findChild(card, "requestPaymentVerifyDeviceButton")
+            const status = findChild(card, "requestPaymentVerifyDeviceStatus")
+            verify(container !== null && button !== null && status !== null)
+            compare(container.visible, false)
+
+            testWalletModel.hasExternalSigner = true
+            compare(container.visible, true)
+            compare(button.enabled, true)
+            compare(status.visible, false)
+
+            testWalletModel.receiveAddress.verifyAddressDeferred = true
+            button.clicked()
+            compare(testWalletModel.receiveAddress.verifyAddressCalls, 1)
+            compare(testWalletModel.receiveAddress.lastVerifiedAddress, testPaymentRequest.address)
+            compare(button.enabled, false)
+            compare(status.visible, true)
+
+            testWalletModel.receiveAddress.finishDeferredDeviceVerification(true)
+            compare(button.enabled, true)
+            compare(status.visible, true)
+            verify(status.text.indexOf("verified") >= 0)
+
+            testWalletModel.receiveAddress.verifyAddressDeferred = false
+            testWalletModel.receiveAddress.verifyAddressSucceeds = false
+            testWalletModel.receiveAddress.verifyAddressFailureError = "Signer returned error: mismatch"
+            button.clicked()
+            compare(status.visible, true)
+            compare(status.text, "Signer returned error: mismatch")
+
+            // Paid requests hide the verify-on-device button.
+            testPaymentRequest.paymentReceived = true
+            compare(container.visible, false)
+        } finally {
+            testWalletModel.hasExternalSigner = origExt
+            testPaymentRequest.clear()
+        }
+    }
 }

@@ -40,6 +40,18 @@ Pane {
     readonly property bool hasReceivedCredit: !!request && request.receivedAmountSatoshi > 0
     readonly property bool addressShareable: visible && saved && !paymentReceived && !!wallet
         && !wallet.receiveRequestReconciliationPending
+    readonly property var receiveAddressModel: wallet ? wallet.receiveAddress : null
+    readonly property string requestAddress: request ? request.address : ""
+    readonly property bool canVerifyOnDevice: modalView && !!wallet && wallet.hasExternalSigner
+        && !paymentReceived && requestAddress !== "" && !!receiveAddressModel
+    readonly property bool verifyMatchesAddress: !!receiveAddressModel
+        && receiveAddressModel.deviceVerificationAddress === requestAddress
+    readonly property bool verifyingThisAddress: verifyMatchesAddress
+        && receiveAddressModel.deviceVerificationStatus === ReceiveAddressModel.DeviceVerificationVerifying
+    readonly property bool verifiedThisAddress: verifyMatchesAddress
+        && receiveAddressModel.deviceVerificationStatus === ReceiveAddressModel.DeviceVerificationVerified
+    readonly property bool verifyFailedThisAddress: verifyMatchesAddress
+        && receiveAddressModel.deviceVerificationStatus === ReceiveAddressModel.DeviceVerificationFailed
     // The QR code and copied request encode the saved request, so they are
     // offered only while the public fields in the form still match it,
     // including after a failed update. The private note is never shared.
@@ -543,6 +555,50 @@ Pane {
                 interactive: !root.saved || root.addressShareable
                 clipboard: root.clipboard
                 surfaceLevel: 2
+            }
+            ColumnLayout {
+                objectName: "requestPaymentVerifyDeviceContainer"
+                visible: root.canVerifyOnDevice
+                Layout.fillWidth: true
+                Layout.topMargin: Theme.space.s
+                spacing: Theme.space.s
+
+                NeutralButton {
+                    objectName: "requestPaymentVerifyDeviceButton"
+                    Layout.alignment: Qt.AlignHCenter
+                    enabled: !!root.receiveAddressModel && !root.receiveAddressModel.verifyingOnDevice
+                    text: root.verifyingThisAddress
+                        //: Shown on the button while waiting for an external signing device to display the receiving address.
+                        ? qsTr("Checking device…")
+                        : (root.verifiedThisAddress
+                            //: Allows re-verifying a receiving address on an external signing device.
+                            ? qsTr("Verify again on device")
+                            //: Prompts an external signing device to display the receiving address on its screen.
+                            : qsTr("Verify on device"))
+                    onClicked: {
+                        if (root.receiveAddressModel) {
+                            root.receiveAddressModel.verifyAddressOnDevice(root.requestAddress)
+                        }
+                    }
+                }
+
+                CoreText {
+                    objectName: "requestPaymentVerifyDeviceStatus"
+                    visible: root.verifyingThisAddress || root.verifiedThisAddress || root.verifyFailedThisAddress
+                    Layout.fillWidth: true
+                    text: root.verifyingThisAddress
+                        //: Instruction shown while the external signing device is displaying the receiving address.
+                        ? qsTr("Confirm this address on your signing device.")
+                        : (root.verifiedThisAddress
+                            //: Confirmation shown after the external signing device echoed the matching receiving address.
+                            ? qsTr("Address verified on signing device.")
+                            : (root.receiveAddressModel ? root.receiveAddressModel.deviceVerificationError : ""))
+                    textStyle: Theme.text.caption
+                    color: root.verifiedThisAddress ? Theme.color.successText
+                        : (root.verifyFailedThisAddress ? Theme.color.dangerText : Theme.color.neutral7)
+                    horizontalAlignment: Text.AlignHCenter
+                    wrap: true
+                }
             }
         }
 

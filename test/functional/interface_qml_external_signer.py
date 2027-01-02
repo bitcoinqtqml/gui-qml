@@ -561,6 +561,30 @@ def run_test(args):
         harness.driver.wait_for_property("walletBackupRow", "visible", True, timeout_ms=10000)
         checkpoints.checkpoint("external signer wallet hides password settings", harness.driver)
 
+        # Verify the first bech32 address on the mock external signer from Addresses -> Address details.
+        harness.driver.click("walletAddressesRow")
+        harness.driver.wait_for_page("addressListPage", timeout_ms=10000)
+        wait_until(
+            lambda: harness.driver.get_property("addressListView", "count") >= 1,
+            timeout=15,
+            description="external signer address list populated",
+        )
+        harness.driver.click_list_item("addressListView", 0, "addressRowDetailsButton")
+        harness.driver.wait_for_property("addressDetailsPopup", "opened", True, timeout_ms=10000)
+        harness.driver.wait_for_property("addressDetailsVerifyDeviceButton", "visible", True, timeout_ms=10000)
+        harness.driver.click("addressDetailsVerifyDeviceButton")
+        harness.driver.wait_for_property(
+            "addressDetailsVerifyDeviceStatus",
+            "text",
+            "Address verified on signing device.",
+            timeout_ms=15000,
+        )
+        checkpoints.checkpoint("external signer verified first receive address on device", harness.driver)
+        harness.driver.click("addressDetailsCloseButton")
+        harness.driver.wait_for_property("addressDetailsPopup", "opened", False, timeout_ms=10000)
+        harness.driver.click("addressListBackButton")
+        harness.driver.wait_for_page("walletSettingsPage", timeout_ms=10000)
+
         create_wallet(harness.gui_rpc_port, "miner", load_on_startup=False)
         setup_mock_wallet(harness.gui_rpc_port)
 

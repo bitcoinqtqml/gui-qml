@@ -73,6 +73,12 @@ public:
     bool throw_on_generation{false};
     bool has_saved_address{false};
     bool fail_history{false};
+    bool external_signer{false};
+    bool fail_display_address{false};
+    bool throw_on_display_address{false};
+    std::string display_address_error{"Signer echoed unexpected address wrong_address"};
+    std::atomic_int display_address_calls{0};
+    std::string last_displayed_address;
     std::string expected_passphrase{"correct-pass"};
     std::atomic_int get_new_destination_calls{0};
     std::atomic_int unlock_calls{0};
@@ -102,7 +108,19 @@ public:
         return {};
     }
     bool canGetAddresses() override { return true; }
-    bool hasExternalSigner() override { return false; }
+    bool hasExternalSigner() override { return external_signer; }
+    util::Result<void> displayAddress(const CTxDestination& dest) override
+    {
+        ++display_address_calls;
+        last_displayed_address = EncodeDestination(dest);
+        if (throw_on_display_address) {
+            throw std::runtime_error("External signer process failed");
+        }
+        if (fail_display_address) {
+            return util::Error{Untranslated(display_address_error)};
+        }
+        return {};
+    }
     bool getAddress(const CTxDestination&, std::string*, wallet::AddressPurpose* purpose) override
     {
         if (!has_saved_address) return false;
@@ -1009,6 +1027,122 @@ private Q_SLOTS:
         QCOMPARE(model.status(), ReceiveAddressModel::Status::Ready);
         QCOMPARE(model.addressType().toLower(), QStringLiteral("legacy"));
         QCOMPARE(model.defaultAddressType(), QStringLiteral("legacy"));
+
+        model.stop();
+        session->close();
+        prefs_exec.drain();
+        QCoreApplication::processEvents();
+    }
+
+    void verifyAddressOnDeviceSuccessFailureBusyAndStop()
+    {
+        TempReceiveSettings settings;
+        ManualExecutor wallet_exec;
+        ManualExecutor prefs_exec;
+        PreferencesStore store{prefs_exec};
+        auto fake = std::make_unique<FakeReceiveWallet>();
+        fake->external_signer = true;
+        auto* wallet = fake.get();
+        auto session = WalletSession::Create(wallet_exec, std::move(fake));
+        PaymentRequest receiving;
+        PaymentRequest draft;
+        WalletHistory history{session};
+        history.start();
+        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &history, &receiving, &draft};
+        wallet_exec.drain();
+        prefs_exec.drain();
+        QCoreApplication::processEvents();
+
+        QVERIFY(model.canVerifyOnDevice());
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationIdle);
+
+        const QString addr = QString::fromStdString(EncodeDestination(MakeDestination(OutputType::BECH32)));
+        QSignalSpy verify_spy{&model, &ReceiveAddressModel::deviceVerificationChanged};
+
+        // Start verification and confirm busy rejection while in flight.
+        QVERIFY(model.verifyAddressOnDevice(addr));
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationVerifying);
+        QVERIFY(model.verifyingOnDevice());
+        QCOMPARE(model.deviceVerificationAddress(), addr);
+        QVERIFY(!model.verifyAddressOnDevice(addr));
+        QCOMPARE(wallet->display_address_calls.load(), 0);
+
+        wallet_exec.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(wallet->display_address_calls.load(), 1);
+        QCOMPARE(QString::fromStdString(wallet->last_displayed_address), addr);
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationVerified);
+        QVERIFY(!model.verifyingOnDevice());
+        QVERIFY(model.deviceVerificationError().isEmpty());
+        QVERIFY(verify_spy.count() >= 2);
+
+        // Signer error result surfaces cleanly.
+        wallet->fail_display_address = true;
+        QVERIFY(model.verifyAddressOnDevice(addr));
+        wallet_exec.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationFailed);
+        QVERIFY(model.deviceVerificationError().contains(QStringLiteral("wrong_address")));
+
+        // Runtime exception from signer subprocess is caught cleanly.
+        wallet->throw_on_display_address = true;
+        QVERIFY(model.verifyAddressOnDevice(addr));
+        wallet_exec.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationFailed);
+        QVERIFY(model.deviceVerificationError().contains(QStringLiteral("External signer process failed")));
+
+        // Invalid address fails immediately without touching wallet strand.
+        wallet->throw_on_display_address = false;
+        wallet->fail_display_address = false;
+        const int calls_before_invalid = wallet->display_address_calls.load();
+        QVERIFY(!model.verifyAddressOnDevice(QStringLiteral("not-an-address")));
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationFailed);
+        QCOMPARE(wallet->display_address_calls.load(), calls_before_invalid);
+
+        // Clear resets non-verifying state to Idle.
+        model.clearDeviceVerification();
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationIdle);
+        QVERIFY(model.deviceVerificationAddress().isEmpty());
+
+        // Stopping while verification is pending discards the late completion safely.
+        QVERIFY(model.verifyAddressOnDevice(addr));
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationVerifying);
+        model.stop();
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationIdle);
+        wallet_exec.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationIdle);
+
+        session->close();
+        prefs_exec.drain();
+        QCoreApplication::processEvents();
+    }
+
+    void verifyAddressOnDeviceRejectsNonExternalSignerWallet()
+    {
+        TempReceiveSettings settings;
+        ManualExecutor wallet_exec;
+        ManualExecutor prefs_exec;
+        PreferencesStore store{prefs_exec};
+        auto fake = std::make_unique<FakeReceiveWallet>();
+        fake->external_signer = false;
+        auto* wallet = fake.get();
+        auto session = WalletSession::Create(wallet_exec, std::move(fake));
+        PaymentRequest receiving;
+        PaymentRequest draft;
+        WalletHistory history{session};
+        history.start();
+        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &history, &receiving, &draft};
+        wallet_exec.drain();
+        prefs_exec.drain();
+        QCoreApplication::processEvents();
+
+        QVERIFY(!model.canVerifyOnDevice());
+        const QString addr = QString::fromStdString(EncodeDestination(MakeDestination(OutputType::BECH32)));
+        QVERIFY(!model.verifyAddressOnDevice(addr));
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationFailed);
+        QCOMPARE(wallet->display_address_calls.load(), 0);
 
         model.stop();
         session->close();
