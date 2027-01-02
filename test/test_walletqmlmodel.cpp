@@ -8728,7 +8728,7 @@ void WalletQmlModelTests::sendDraftSweepsWalletNotifiesOnEffectiveChange()
 void WalletQmlModelTests::anyEditWhilePreparingIsNotReviewed_data()
 {
     QTest::addColumn<QString>("edit");
-    for (const char* edit : {"nothing", "address", "note", "added", "custom"}) QTest::newRow(edit) << edit;
+    for (const char* edit : {"nothing", "address", "note", "added", "custom", "manual"}) QTest::newRow(edit) << edit;
 }
 
 void WalletQmlModelTests::anyEditWhilePreparingIsNotReviewed()
@@ -8766,6 +8766,13 @@ void WalletQmlModelTests::anyEditWhilePreparingIsNotReviewed()
     if (edit == "note") second->setLabel(QStringLiteral("food"));
     if (edit == "added") form->add();
     if (edit == "custom") model.setCustomFeeEnabled(true);
+    if (edit == "manual") {
+        QVERIFY(!model.manualInputs());
+        QVERIFY(model.listSelectedCoins().empty());
+        model.setManualInputs(true);
+        QVERIFY(model.manualInputs());
+        QVERIFY(model.listSelectedCoins().empty());
+    }
     executor.drainWithGui();
 
     QCOMPARE(prepared.count(), 1);
@@ -11076,6 +11083,19 @@ void WalletQmlModelTests::draftEditsInvalidatePreparedSendTransaction()
     QSignalSpy invalidated{model.payment(), &WalletPayment::reviewedDraftInvalidated};
     prepare_ok();
 
+    // A no-op keeps the review. Manual with no inputs must revoke it.
+    QVERIFY(!model.manualInputs());
+    model.setManualInputs(false);
+    QVERIFY(model.payment()->currentTransaction() != nullptr);
+    QCOMPARE(invalidated.count(), 0);
+    model.setManualInputs(true);
+    QVERIFY(model.manualInputs());
+    QVERIFY(model.payment()->currentTransaction() == nullptr);
+    QVERIFY(!model.payment()->currentTransactionCanSend());
+    QCOMPARE(invalidated.count(), 1);
+    model.setManualInputs(false);
+    prepare_ok();
+
     // Editing amount discards reviewed SendDraft and emits invalidation notice.
     invalidated.clear();
     model.sendRecipientList()->currentRecipient()->amount()->setSatoshi(60'000);
@@ -11126,6 +11146,7 @@ void WalletQmlModelTests::draftEditsInvalidatePreparedSendTransaction()
     WalletPayment::PreparedPayment max_prepared;
     max_prepared.draft = PaymentDraft::Of(*model.sendRecipientList(), model.sendRecipientList()->currentRecipient());
     model.useMaximum();
+    max_prepared.draft.input_mode = PaymentDraft::InputMode::Manual;
     max_prepared.draft.selected_coins = model.listSelectedCoins();
     max_prepared.draft.target_blocks = 20;
     max_prepared.maximum_amount = 42'000;

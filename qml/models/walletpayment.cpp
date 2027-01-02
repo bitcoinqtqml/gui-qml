@@ -385,6 +385,7 @@ std::optional<PaymentDraft> BuildEditablePsbtDraftOnStrand(
 
     // All outputs must be standard addresses with unambiguous change (at most 1 change output).
     PaymentDraft draft;
+    draft.input_mode = PaymentDraft::InputMode::Manual;
     draft.selected_coins = std::move(selected_coins);
     size_t change_count{0};
     std::set<CTxDestination> seen_destinations;
