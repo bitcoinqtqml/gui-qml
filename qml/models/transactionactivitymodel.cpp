@@ -184,6 +184,7 @@ QHash<int, QByteArray> TransactionActivityModel::roleNames() const
         {LabelRole, "label"}, {StatusRole, "status"},
         {TypeRole, "type"}, {TxidRole, "txid"},
         {CanBumpRole, "canBump"}, {CanRebroadcastRole, "canRebroadcast"},
+        {CanAbandonRole, "canAbandon"},
         {ReplacesTxidRole, "replacesTxid"},
         {ReplacedByTxidRole, "replacedByTxid"}, {TimestampRole, "timestamp"},
         {IsPendingRequestRole, "isPendingRequest"}, {RequestIdRole, "requestId"},
@@ -276,7 +277,8 @@ TransactionActivityModel::RowData TransactionActivityModel::buildTransaction(con
         // UI policy: hide rebroadcast for any unconfirmed transaction marked as
         // replaced. One that merely left the mempool remains eligible even
         // though it is inactive.
-        {CanBumpRole, false}, {CanRebroadcastRole, record.canRebroadcast()}, {IsInactiveRole, record.inactive()},
+        {CanBumpRole, false}, {CanRebroadcastRole, record.canRebroadcast()},
+        {CanAbandonRole, record.canAbandon()}, {IsInactiveRole, record.inactive()},
         {ReplacesTxidRole, tx.replaces_txid}, {ReplacedByTxidRole, tx.replaced_by_txid},
         {IsPendingRole, record.pending()}, {IsPendingRequestRole, false},
         {WalletDebitSatRole, qint64(tx.wallet_debit)}, {WalletCreditSatRole, qint64(tx.wallet_credit)},
@@ -297,7 +299,7 @@ TransactionActivityModel::RowData TransactionActivityModel::buildRequest(const R
         {IsPendingRequestRole, true}, {IsPendingRole, true}, {IsInactiveRole, false},
         {TypeRole, int(Transaction::RecvWithAddress)}, {ActivityTypeRole, int(Receive)},
         {DepthRole, 0}, {StatusRole, int(Transaction::Unconfirmed)}, {StatusKnownRole, false},
-        {CanBumpRole, false}, {CanRebroadcastRole, false}, {FeeKnownRole, false},
+        {CanBumpRole, false}, {CanRebroadcastRole, false}, {CanAbandonRole, false}, {FeeKnownRole, false},
         {BlocksToMaturityRole, 0},
         {ReplacesTxidRole, QString{}}, {ReplacedByTxidRole, QString{}},
         {ActionsRole, QVariantList{}}, {PreviewActionsRole, QVariantList{}}, {ActionCountRole, 0},
@@ -542,6 +544,7 @@ TransactionActivityDetails::Data TransactionActivityModel::buildDetailData(
     data.can_bump = can_bump && data.status_known && data.depth == 0
         && !data.is_inactive && data.replaced_by_txid.isEmpty();
     data.can_rebroadcast = row_data.value("canRebroadcast").toBool();
+    data.can_abandon = row_data.value("canAbandon").toBool();
     data.fee_known = row_data.value("feeKnown").toBool();
     data.fee_sat = data.fee_known ? row_data.value("feeSat").toLongLong() : 0;
     if (!base_flow.isEmpty()) {
@@ -638,6 +641,7 @@ TransactionActivityDetailsSource::ResolvedDetail TransactionActivityModel::resol
         {"isInactive", record->inactive()},
         {"replacedByTxid", tx.replaced_by_txid},
         {"canRebroadcast", record->canRebroadcast()},
+        {"canAbandon", record->canAbandon()},
         {"feeKnown", tx.fee.has_value()},
         {"feeSat", tx.fee ? QVariant{qint64(*tx.fee)} : QVariant{}},
     };
@@ -750,6 +754,12 @@ bool TransactionActivityModel::canRebroadcastTransaction(const QString& txid) co
 {
     const auto record = m_history->find(txid);
     return record && record->canRebroadcast();
+}
+
+bool TransactionActivityModel::canAbandonTransaction(const QString& txid) const
+{
+    const auto record = m_history->find(txid);
+    return record && record->canAbandon();
 }
 
 QString TransactionActivityModel::paymentRequestUri(const QString& request_id) const

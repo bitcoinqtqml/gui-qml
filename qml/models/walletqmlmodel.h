@@ -125,6 +125,7 @@ private:
     Q_PROPERTY(bool canManagePassphrase READ canManagePassphrase CONSTANT)
     Q_PROPERTY(QString settingsError READ settingsError NOTIFY settingsErrorChanged)
     Q_PROPERTY(QStringList pendingRebroadcastTxids READ pendingRebroadcastTxids NOTIFY pendingRebroadcastTxidsChanged)
+    Q_PROPERTY(QStringList pendingAbandonTxids READ pendingAbandonTxids NOTIFY pendingAbandonTxidsChanged)
     Q_PROPERTY(bool hasRebroadcastFeedback READ hasRebroadcastFeedback NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(QString rebroadcastFeedbackTxid READ rebroadcastFeedbackTxid NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(QString rebroadcastFeedbackError READ rebroadcastFeedbackError NOTIFY rebroadcastFeedbackChanged)
@@ -216,9 +217,11 @@ public:
     Q_INVOKABLE void setDefaultReceiveAddressType(const QString& address_type);
     Q_INVOKABLE QString receiveAddressTypeLabel(const QString& address_type) const;
     Q_INVOKABLE void rebroadcastTransaction(const QString& txid);
+    Q_INVOKABLE void abandonTransaction(const QString& txid);
     Q_INVOKABLE void dismissRebroadcastFeedback();
     Q_INVOKABLE void clearRebroadcastFeedback();
     QStringList pendingRebroadcastTxids() const;
+    QStringList pendingAbandonTxids() const;
     bool hasRebroadcastFeedback() const { return !m_rebroadcast_feedback.empty(); }
     QString rebroadcastFeedbackTxid() const;
     QString rebroadcastFeedbackError() const;
@@ -311,9 +314,11 @@ Q_SIGNALS:
     void transactionChanged(const QString& txid, int change);
     void transactionNotification(const QString& title, const QString& body);
     void pendingRebroadcastTxidsChanged();
+    void pendingAbandonTxidsChanged();
     void rebroadcastFeedbackChanged();
     void rebroadcastFeedbackPresented();
     void transactionRebroadcastFinished(const QString& txid, const QString& error);
+    void transactionAbandonFinished(const QString& txid, const QString& error);
 
 private:
     void initializeBackend();
@@ -359,7 +364,9 @@ private:
     void setSettingsError(const QString& error);
     void setSupportedReceiveAddressTypes(std::vector<OutputType> types);
     void clearPendingRebroadcasts();
+    void clearPendingAbandons();
     void finishRebroadcastTransaction(const QString& txid, const QString& error);
+    void finishAbandonTransaction(const QString& txid, const QString& error);
 
     std::shared_ptr<WalletSession> m_session;
     WalletPreferences m_preferences;
@@ -375,6 +382,7 @@ private:
     };
 
     QSet<QString> m_pending_rebroadcast_txids;
+    QSet<QString> m_pending_abandon_txids;
     std::deque<RebroadcastNotice> m_rebroadcast_feedback;
     CFeeRate m_dust_relay_fee{DUST_RELAY_TX_FEE};
     bool m_stopping{false};

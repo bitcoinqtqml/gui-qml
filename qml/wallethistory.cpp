@@ -79,6 +79,9 @@ std::optional<HistoryRecord> ReadRecord(interfaces::Wallet& wallet, const Txid& 
     SetStatus(*record, status, in_mempool);
     record->can_broadcast = record->place == HistoryRecord::Place::Unconfirmed && !record->abandoned &&
         record->activity.type != TransactionActivity::Type::Mined && wallet.transactionCanBeBroadcast(txid);
+    record->can_abandon = record->place == HistoryRecord::Place::Unconfirmed && !record->abandoned &&
+        !record->in_mempool && record->activity.type != TransactionActivity::Type::Mined &&
+        wallet.transactionCanBeAbandoned(txid);
     return record;
 }
 } // namespace
@@ -125,6 +128,7 @@ bool HistoryRecord::operator==(const HistoryRecord& other) const
 {
     return activity == other.activity && place == other.place && height == other.height &&
            abandoned == other.abandoned && in_mempool == other.in_mempool && can_broadcast == other.can_broadcast &&
+           can_abandon == other.can_abandon &&
            inputs_mine == other.inputs_mine && outputs_mine == other.outputs_mine &&
            outputs_change == other.outputs_change;
 }

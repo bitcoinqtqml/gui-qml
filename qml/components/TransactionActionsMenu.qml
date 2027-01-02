@@ -18,6 +18,8 @@ ContextMenu {
     property var rawTransaction: null
     property bool canRebroadcast: false
     property bool rebroadcastPending: false
+    property bool canAbandon: false
+    property bool abandonPending: false
     property string itemObjectNamePrefix: "transaction"
     property var clipboard: Clipboard
     readonly property var explorerLinks: {
@@ -30,6 +32,7 @@ ContextMenu {
     // confirms them.
     signal explorerLinkRequested(string url)
     signal rebroadcastRequested(string txid)
+    signal abandonRequested(string txid)
 
     ContextMenuButton {
         objectName: root.itemObjectNamePrefix + "CopyTransactionId"
@@ -50,7 +53,7 @@ ContextMenu {
     }
     ContextMenuDivider {
         objectName: root.itemObjectNamePrefix + "RebroadcastDivider"
-        visible: root.canRebroadcast
+        visible: root.canRebroadcast || root.canAbandon
     }
     ContextMenuButton {
         objectName: root.itemObjectNamePrefix + "RebroadcastTransaction"
@@ -59,6 +62,15 @@ ContextMenu {
         text: qsTr("Rebroadcast transaction")
         iconSource: "qrc:/icons/refresh.svg"
         onTriggered: root.rebroadcastRequested(root.txid)
+    }
+    ContextMenuButton {
+        objectName: root.itemObjectNamePrefix + "AbandonTransaction"
+        visible: root.canAbandon
+        enabled: !root.abandonPending
+        //: Context menu action to mark an eligible unconfirmed transaction as abandoned in the wallet.
+        text: qsTr("Abandon transaction")
+        iconSource: "qrc:/icons/cross.svg"
+        onTriggered: root.abandonRequested(root.txid)
     }
     ContextMenuDivider {
         objectName: root.itemObjectNamePrefix + "ExplorerDivider"

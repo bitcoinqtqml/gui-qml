@@ -167,6 +167,8 @@ public:
     std::function<std::unique_ptr<interfaces::Handler>(TransactionChangedFn)> handle_transaction_changed_fn;
     std::function<bool(const Txid&)> transaction_can_be_broadcast_fn;
     std::function<util::Expected<void, wallet::WalletError>(const Txid&)> rebroadcast_transaction_fn;
+    std::function<bool(const Txid&)> transaction_can_be_abandoned_fn;
+    std::function<bool(const Txid&)> abandon_transaction_fn;
     std::function<bool(const Txid&)> transaction_can_be_bumped_fn;
     std::function<bool(const Txid&, const wallet::CCoinControl&, std::vector<bilingual_str>&, CAmount&, CAmount&, CMutableTransaction&)> create_bump_transaction_fn;
     std::function<bool(CMutableTransaction&)> sign_bump_transaction_fn;
@@ -189,6 +191,8 @@ public:
         CallCounter handleTransactionChanged{"handleTransactionChanged"};
         CallCounter transactionCanBeBroadcast{"transactionCanBeBroadcast"};
         CallCounter rebroadcastTransaction{"rebroadcastTransaction"};
+        CallCounter transactionCanBeAbandoned{"transactionCanBeAbandoned"};
+        CallCounter abandonTransaction{"abandonTransaction"};
         CallCounter transactionCanBeBumped{"transactionCanBeBumped"};
         CallCounter createBumpTransaction{"createBumpTransaction"};
         CallCounter signBumpTransaction{"signBumpTransaction"};
@@ -331,6 +335,18 @@ public:
         ++calls.rebroadcastTransaction;
         if (rebroadcast_transaction_fn) return rebroadcast_transaction_fn(txid);
         return util::Unexpected{wallet::WalletError{wallet::WalletErrorCode::GenericError, Untranslated("not implemented")}};
+    }
+
+    bool transactionCanBeAbandoned(const Txid& txid) override
+    {
+        ++calls.transactionCanBeAbandoned;
+        return transaction_can_be_abandoned_fn ? transaction_can_be_abandoned_fn(txid) : false;
+    }
+
+    bool abandonTransaction(const Txid& txid) override
+    {
+        ++calls.abandonTransaction;
+        return abandon_transaction_fn ? abandon_transaction_fn(txid) : false;
     }
 
     bool transactionCanBeBumped(const Txid& txid) override
