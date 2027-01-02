@@ -6055,6 +6055,13 @@ class MockBumpTransactionModel : public QObject
     Q_PROPERTY(QString prepareError MEMBER m_prepare_error NOTIFY resultChanged)
     Q_PROPERTY(QString rejectPassphraseError MEMBER m_reject_passphrase_error NOTIFY resultChanged)
     Q_PROPERTY(bool needsUnlock MEMBER m_needs_unlock NOTIFY needsUnlockChanged)
+    Q_PROPERTY(bool psbtMode MEMBER m_psbt_mode NOTIFY resultChanged)
+    Q_PROPERTY(bool canSignWithExternalSigner MEMBER m_can_sign_external NOTIFY resultChanged)
+    Q_PROPERTY(QString psbtBase64 MEMBER m_psbt_base64 NOTIFY resultChanged)
+    Q_PROPERTY(bool savingPsbt MEMBER m_saving_psbt NOTIFY savingPsbtChanged)
+    Q_PROPERTY(int saveBumpPsbtCalls MEMBER m_save_bump_psbt_calls)
+    Q_PROPERTY(QString lastSavedPsbtPath MEMBER m_last_saved_psbt_path)
+    Q_PROPERTY(QString savePsbtError MEMBER m_save_psbt_error)
 
 public:
     enum State { Idle, Preparing, NeedsConfirmation, Committing, Succeeded, Failed };
@@ -6133,6 +6140,14 @@ public:
         return confirmFeeBump();
     }
 
+    Q_INVOKABLE bool saveBumpPsbt(const QString& path)
+    {
+        ++m_save_bump_psbt_calls;
+        m_last_saved_psbt_path = path;
+        Q_EMIT psbtSaveFinished(m_save_psbt_error);
+        return m_save_psbt_error.isEmpty();
+    }
+
     Q_INVOKABLE void reset()
     {
         m_state = Idle;
@@ -6145,9 +6160,15 @@ public:
         m_reject_passphrase_error.clear();
         m_needs_unlock = false;
         m_require_unlock = false;
+        m_psbt_mode = false;
+        m_can_sign_external = false;
+        m_psbt_base64.clear();
+        m_saving_psbt = false;
+        m_save_psbt_error.clear();
         Q_EMIT stateChanged();
         Q_EMIT resultChanged();
         Q_EMIT needsUnlockChanged();
+        Q_EMIT savingPsbtChanged();
     }
 
 Q_SIGNALS:
@@ -6155,6 +6176,8 @@ Q_SIGNALS:
     void actionTypeChanged();
     void resultChanged();
     void needsUnlockChanged();
+    void savingPsbtChanged();
+    void psbtSaveFinished(const QString& error);
 
 private:
     int m_state{Idle};
@@ -6168,6 +6191,13 @@ private:
     QString m_reject_passphrase_error;
     bool m_needs_unlock{false};
     bool m_require_unlock{false};
+    bool m_psbt_mode{false};
+    bool m_can_sign_external{false};
+    QString m_psbt_base64;
+    bool m_saving_psbt{false};
+    int m_save_bump_psbt_calls{0};
+    QString m_last_saved_psbt_path;
+    QString m_save_psbt_error;
 };
 
 // Configurable presentation fixture. Transaction interpretation and filtering
