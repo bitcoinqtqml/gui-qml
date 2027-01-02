@@ -15,6 +15,12 @@ class QmlQuitHandler : public QObject
 public:
     QmlQuitHandler() { QCoreApplication::instance()->installEventFilter(this); }
     bool isQuitRequested() const { return m_quit_requested; }
+    Q_INVOKABLE void requestQuit()
+    {
+        if (m_quit_requested) return;
+        m_quit_requested = true;
+        Q_EMIT quitRequested();
+    }
 
 Q_SIGNALS:
     void quitRequested();

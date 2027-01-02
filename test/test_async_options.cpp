@@ -31,9 +31,9 @@ const TranslateFn G_TRANSLATION_FUN{nullptr};
 #endif
 
 namespace {
-struct ReleaseSemaphore {
+struct ScopedSemaphoreRelease {
     QSemaphore& semaphore;
-    ~ReleaseSemaphore() { semaphore.release(); }
+    ~ScopedSemaphoreRelease() { semaphore.release(); }
 };
 
 struct Fixture {
@@ -97,7 +97,7 @@ private Q_SLOTS:
         };
         TestNodeSession ts_model{fixture.node};
         OptionsQmlModel model(ts_model.session, ts_model.preferences, fixture.args);
-        ReleaseSemaphore release{gate};
+        ScopedSemaphoreRelease release{gate};
         QTRY_VERIFY(entered.load());
         QVERIFY(!model.settingsReady());
         int heartbeats{0};
@@ -370,7 +370,7 @@ private Q_SLOTS:
         };
         TestNodeSession ts_model{fixture.node};
         OptionsQmlModel model(ts_model.session, ts_model.preferences, fixture.args);
-        ReleaseSemaphore release{gate};
+        ScopedSemaphoreRelease release{gate};
         QTRY_VERIFY(model.settingsReady());
         const bool initial = model.natpmp();
         model.setNatpmp(!initial);
