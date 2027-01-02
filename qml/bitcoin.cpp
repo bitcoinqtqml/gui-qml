@@ -492,12 +492,13 @@ bool ErrorSettingsRead(
     }
 #endif
 
-    auto* window = qobject_cast<QQuickWindow*>(engine->rootObjects().first());
+    const QPointer<QQuickWindow> window = qobject_cast<QQuickWindow*>(engine->rootObjects().first());
     if (!window) {
         return true;
     }
     ExecStartupDialog(*engine, *window, quit_handler);
     const bool reset_confirmed = !quit_handler.isQuitRequested()
+        && window
         && window->property("resetConfirmed").toBool();
     return reset_confirmed ? !capture_backup() : true;
 }

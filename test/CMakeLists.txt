@@ -298,7 +298,7 @@ add_subdirectory(integration)
 
 if(ENABLE_TEST_AUTOMATION AND UNIX)
   add_executable(bitcoinqml_startup_error_tests test_startup_errors.cpp)
-  target_link_libraries(bitcoinqml_startup_error_tests PRIVATE bitcoinqml bitcoinqt Qt6::Test)
+  target_link_libraries(bitcoinqml_startup_error_tests PRIVATE bitcoinqml bitcoinqt Qt6::Test Qt6::QuickTest)
   target_include_directories(bitcoinqml_startup_error_tests PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/bitcoin/src ${PROJECT_BINARY_DIR}/bitcoin/src)
   bitcoin_qml_add_application_sources(bitcoinqml_startup_error_tests)
   add_test(NAME bitcoinqml_startup_error_tests

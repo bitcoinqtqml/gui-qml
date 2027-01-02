@@ -74,7 +74,7 @@ ApplicationWindow {
             onTriggered: root.resetConfirmed = true
         }
 
-        onClosed: Qt.quit()
+        onClosed: root.close()
         Component.onCompleted: open()
     }
 }
