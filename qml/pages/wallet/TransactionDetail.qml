@@ -15,7 +15,12 @@ Page {
     property WalletQmlModel wallet: null
     readonly property TransactionActivityModel activityModel: wallet ? wallet.transactionActivityModel : null
     property string transactionId: ""
-    onWalletChanged: paymentRequestModal.cancelForWalletChange()
+    onWalletChanged: {
+        paymentRequestModal.cancelForWalletChange()
+        editNotePopup.targetAddress = ""
+        editNotePopup.saving = false
+        if (editNotePopup.opened) editNotePopup.close()
+    }
     property int outputIndex: -1
     property real bottomFeedbackInset: 0
     property bool detailsExpanded: false
@@ -102,6 +107,13 @@ Page {
                 rebroadcastPending: root.wallet !== null
                     && root.txid.length > 0
                     && root.wallet.pendingRebroadcastTxids.indexOf(root.txid) >= 0
+                hideAmounts: root.hideAmounts
+                copyAmount: function(txid) {
+                    return root.activityModel ? root.activityModel.transactionAmount(txid) : ""
+                }
+                copyDetails: function(txid, hideAmounts) {
+                    return root.activityModel ? root.activityModel.transactionSummary(txid, hideAmounts) : ""
+                }
                 rawTransaction: function(txid) {
                     return root.activityModel ? root.activityModel.rawTransaction(txid) : ""
                 }
@@ -260,8 +272,15 @@ Page {
                     displayUnit: ApplicationModels.optionsModel.displayUnit
                     amountsHidden: root.hideAmounts
                     walletName: root.wallet && root.wallet.name ? root.wallet.name : qsTr("Your wallet")
+                    canEditNotes: root.wallet !== null
                     selectedEntryId: root.outputIndex >= 0 ? "output:" + root.outputIndex : ""
                     onPaymentRequestRequested: function(requestId) { root.openPaymentRequestDetail(requestId) }
+                    onEditNoteRequested: function(address, currentLabel) {
+                        editNotePopup.targetAddress = address
+                        editNoteField.text = currentLabel
+                        editNotePopup.errorText = ""
+                        editNotePopup.open()
+                    }
                 }
                 DropdownButton {
                     objectName: "transactionDetailsToggle"
@@ -296,6 +315,70 @@ Page {
                     signalsRbf: detailsObject.signalsRbf
                     coinbase: detailsObject.coinbase
                     rawTransaction: detailsObject.rawTransaction
+                }
+            }
+        }
+    }
+
+    Connections {
+        target: root.wallet
+        function onAddressLabelUpdated(address, success, error) {
+            if (address !== editNotePopup.targetAddress) return
+            editNotePopup.saving = false
+            if (success) {
+                editNotePopup.close()
+            } else {
+                //: Fallback error shown when saving a note for a recipient address fails.
+                editNotePopup.errorText = error.length > 0 ? error : qsTr("Could not save note.")
+            }
+        }
+    }
+
+    AlertPopup {
+        id: editNotePopup
+        objectName: "transactionEditNotePopup"
+        parent: Overlay.overlay
+        property string targetAddress: ""
+        property bool saving: false
+        onClosed: saving = false
+        //: Dialog title for editing a private wallet note on an outgoing recipient address.
+        title: qsTr("Note to self")
+        //: Dialog description explaining that the note is stored privately in the local wallet.
+        message: qsTr("Save a private note for this recipient address in your wallet.")
+        initialFocusItem: editNoteField.field
+        implicitWidth: Math.max(420, horizontalActionsWidth + 40)
+
+        content: LabeledTextField {
+            id: editNoteField
+            objectName: "transactionEditNoteField"
+            Layout.fillWidth: true
+            enabled: !editNotePopup.saving
+            //: Field label for the private note input in the edit-note dialog.
+            label: qsTr("Note")
+            fieldObjectName: "transactionEditNoteInput"
+            //: Placeholder text for the private note input in the edit-note dialog.
+            placeholderText: qsTr("Add a note for yourself")
+            fieldBackgroundColor: Theme.color.surface2
+        }
+
+        AlertAction {
+            //: Dismiss button in the edit-note dialog.
+            text: qsTr("Cancel")
+            role: AlertAction.Cancel
+            buttonObjectName: "transactionEditNoteCancelButton"
+        }
+        AlertAction {
+            //: Confirm button in the edit-note dialog that persists the note.
+            text: qsTr("Save note")
+            enabled: !editNotePopup.saving
+            closesPopup: false
+            buttonObjectName: "transactionEditNoteConfirmButton"
+            onTriggered: {
+                if (!root.wallet || editNotePopup.targetAddress.length === 0 || editNotePopup.saving) return
+                editNotePopup.errorText = ""
+                editNotePopup.saving = true
+                if (!root.wallet.updateAddressLabel(editNotePopup.targetAddress, editNoteField.text)) {
+                    editNotePopup.saving = false
                 }
             }
         }

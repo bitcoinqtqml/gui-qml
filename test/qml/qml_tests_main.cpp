@@ -2891,6 +2891,9 @@ private:
     Q_PROPERTY(QString lastRebroadcastTxid MEMBER m_last_rebroadcast_txid NOTIFY lastRebroadcastTxidChanged)
     Q_PROPERTY(int rebroadcastTransactionCalls MEMBER m_rebroadcast_transaction_calls NOTIFY rebroadcastTransactionCallsChanged)
     Q_PROPERTY(QStringList pendingRebroadcastTxids READ pendingRebroadcastTxids NOTIFY pendingRebroadcastTxidsChanged)
+    Q_PROPERTY(int updateAddressLabelCalls MEMBER m_update_address_label_calls)
+    Q_PROPERTY(QString lastUpdatedLabelAddress MEMBER m_last_updated_label_address)
+    Q_PROPERTY(QString lastUpdatedLabelText MEMBER m_last_updated_label_text)
     Q_PROPERTY(bool hasRebroadcastFeedback READ hasRebroadcastFeedback NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(QString rebroadcastFeedbackTxid READ rebroadcastFeedbackTxid NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(QString rebroadcastFeedbackError READ rebroadcastFeedbackError NOTIFY rebroadcastFeedbackChanged)
@@ -3562,6 +3565,9 @@ public:
     };
     bool m_defer_rebroadcast{false};
     QStringList m_pending_rebroadcast_txids;
+    int m_update_address_label_calls{0};
+    QString m_last_updated_label_address;
+    QString m_last_updated_label_text;
     QQueue<MockRebroadcastNotice> m_rebroadcast_feedback;
     QStringList pendingRebroadcastTxids() const { return m_pending_rebroadcast_txids; }
     bool hasRebroadcastFeedback() const { return !m_rebroadcast_feedback.isEmpty(); }
@@ -3643,6 +3649,15 @@ public:
         }
     }
 
+    Q_INVOKABLE bool updateAddressLabel(const QString& address, const QString& label)
+    {
+        ++m_update_address_label_calls;
+        m_last_updated_label_address = address;
+        m_last_updated_label_text = label;
+        Q_EMIT addressLabelUpdated(address, true, QString{});
+        return true;
+    }
+
 Q_SIGNALS:
     void availableChanged();
     void nameChanged();
@@ -3688,6 +3703,7 @@ Q_SIGNALS:
     void rebroadcastFeedbackChanged();
     void rebroadcastFeedbackPresented();
     void transactionRebroadcastFinished(const QString& txid, const QString& error);
+    void addressLabelUpdated(const QString& address, bool success, const QString& error);
     void walletUnloaded();
     void historyRecoveryChanged();
 
@@ -6394,6 +6410,18 @@ public:
         m_bump_check_calls = 0;
     }
     Q_INVOKABLE QString rawTransaction(const QString& txid) const { return rowForTxid(txid).value("rawTransaction").toString(); }
+    Q_INVOKABLE QString transactionAmount(const QString& txid) const { return rowForTxid(txid).value("amount").toString(); }
+    Q_INVOKABLE QString transactionSummary(const QString& txid, bool hide_amounts) const
+    {
+        const auto row = rowForTxid(txid);
+        if (row.isEmpty()) return {};
+        QStringList lines;
+        if (!hide_amounts) {
+            lines << QStringLiteral("Amount: %1").arg(row.value("amount").toString());
+        }
+        lines << QStringLiteral("Transaction ID: %1").arg(txid);
+        return lines.join(QLatin1Char('\n'));
+    }
     Q_INVOKABLE bool hasTransaction(const QString& txid) const
     {
         ++m_menu_lookup_calls;

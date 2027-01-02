@@ -16,6 +16,11 @@ ContextMenu {
     property string txid: ""
     // Returns the raw transaction hex for txid, or "" when unavailable.
     property var rawTransaction: null
+    // Returns formatted display amount for txid, or "" when unavailable.
+    property var copyAmount: null
+    // Returns plain-text summary for (txid, hideAmounts), or "" when unavailable.
+    property var copyDetails: null
+    property bool hideAmounts: ApplicationModels.optionsModel ? ApplicationModels.optionsModel.amountsHidden : true
     property bool canRebroadcast: false
     property bool rebroadcastPending: false
     property string itemObjectNamePrefix: "transaction"
@@ -36,6 +41,30 @@ ContextMenu {
         text: qsTr("Copy transaction ID")
         iconSource: "qrc:/icons/copy.svg"
         onTriggered: root.clipboard.setText(root.txid)
+    }
+    ContextMenuButton {
+        objectName: root.itemObjectNamePrefix + "CopyAmount"
+        visible: typeof root.copyAmount === "function" && !root.hideAmounts
+        //: Context menu action that copies the transaction amount to the clipboard.
+        text: qsTr("Copy amount")
+        iconSource: "qrc:/icons/copy.svg"
+        onTriggered: {
+            const amount = root.copyAmount(root.txid) // qmllint disable use-proper-function
+            if (amount.length === 0) return
+            root.clipboard.setText(amount)
+        }
+    }
+    ContextMenuButton {
+        objectName: root.itemObjectNamePrefix + "CopyDetails"
+        visible: typeof root.copyDetails === "function"
+        //: Context menu action that copies a plain-text summary of the transaction to the clipboard.
+        text: qsTr("Copy details")
+        iconSource: "qrc:/icons/copy.svg"
+        onTriggered: {
+            const summary = root.copyDetails(root.txid, root.hideAmounts) // qmllint disable use-proper-function
+            if (summary.length === 0) return
+            root.clipboard.setText(summary)
+        }
     }
     ContextMenuButton {
         objectName: root.itemObjectNamePrefix + "CopyRawTransaction"

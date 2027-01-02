@@ -138,6 +138,8 @@ public:
         std::function<void(const QSet<QString>& changed_txids, bool reload_all, bool resolve_details)> on_changed) override;
 
     Q_INVOKABLE QString rawTransaction(const QString& txid) const;
+    Q_INVOKABLE QString transactionAmount(const QString& txid) const;
+    Q_INVOKABLE QString transactionSummary(const QString& txid, bool hide_amounts) const;
     Q_INVOKABLE bool hasTransaction(const QString& txid) const;
     Q_INVOKABLE bool canRebroadcastTransaction(const QString& txid) const;
     Q_INVOKABLE QString paymentRequestUri(const QString& request_id) const;

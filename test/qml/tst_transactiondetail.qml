@@ -555,4 +555,66 @@ TestCase {
             testWalletModel.clearRebroadcastFeedback()
         }
     }
+
+    function test_copy_amount_and_details_respect_hide_amounts_and_edit_note_updates_label() {
+        const origHide = optionsModel.hideAmounts
+        try {
+            optionsModel.hideAmounts = false
+            const snapshot = transaction({
+                txid: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                amount: "-0.00075800 BTC"
+            })
+            testWalletModel.updateAddressLabelCalls = 0
+            testWalletModel.lastUpdatedLabelAddress = ""
+            testWalletModel.lastUpdatedLabelText = ""
+
+            const page = createDetail(snapshot)
+            const moreButton = findChild(page, "transactionDetailMoreButton")
+            const moreMenu = findChild(page, "transactionDetailMoreMenu")
+            verify(moreButton !== null && moreMenu !== null)
+            moreButton.clicked()
+            tryCompare(moreMenu, "opened", true)
+
+            const copyAmountBtn = findChild(moreMenu.contentItem, "transactionCopyAmount")
+            const copyDetailsBtn = findChild(moreMenu.contentItem, "transactionCopyDetails")
+            verify(copyAmountBtn !== null && copyDetailsBtn !== null)
+            compare(copyAmountBtn.visible, true)
+            copyAmountBtn.triggered()
+            compare(Clipboard.text(), "-0.00075800 BTC")
+
+            copyDetailsBtn.triggered()
+            verify(Clipboard.text().indexOf("-0.00075800 BTC") >= 0)
+            verify(Clipboard.text().indexOf(snapshot.txid) >= 0)
+
+            // Hide amounts must hide Copy amount and omit amounts from Copy details.
+            optionsModel.hideAmounts = true
+            compare(copyAmountBtn.visible, false)
+            copyDetailsBtn.triggered()
+            verify(Clipboard.text().indexOf("-0.00075800 BTC") < 0)
+            verify(Clipboard.text().indexOf(snapshot.txid) >= 0)
+            moreMenu.close()
+
+            // Edit outgoing note on external output card.
+            const editNoteBtn = findChild(page, "transactionFlowEditNote_output:0")
+            verify(editNoteBtn !== null)
+            compare(editNoteBtn.visible, true)
+            editNoteBtn.clicked()
+
+            const notePopup = findChild(page, "transactionEditNotePopup")
+            verify(notePopup !== null)
+            tryCompare(notePopup, "opened", true)
+            const noteInput = findChild(notePopup.contentItem, "transactionEditNoteInput")
+            const saveNoteBtn = findChild(notePopup.contentItem, "transactionEditNoteConfirmButton")
+            verify(noteInput !== null && saveNoteBtn !== null)
+            compare(noteInput.text, "Dinner with friends")
+            noteInput.text = "Updated dinner note"
+            saveNoteBtn.clicked()
+            compare(testWalletModel.updateAddressLabelCalls, 1)
+            compare(testWalletModel.lastUpdatedLabelAddress, "bcrt1qtestaddress01234567890123456789012")
+            compare(testWalletModel.lastUpdatedLabelText, "Updated dinner note")
+            tryCompare(notePopup, "opened", false)
+        } finally {
+            optionsModel.hideAmounts = origHide
+        }
+    }
 }

@@ -216,6 +216,7 @@ public:
     Q_INVOKABLE void setDefaultReceiveAddressType(const QString& address_type);
     Q_INVOKABLE QString receiveAddressTypeLabel(const QString& address_type) const;
     Q_INVOKABLE void rebroadcastTransaction(const QString& txid);
+    Q_INVOKABLE bool updateAddressLabel(const QString& address, const QString& label);
     Q_INVOKABLE void dismissRebroadcastFeedback();
     Q_INVOKABLE void clearRebroadcastFeedback();
     QStringList pendingRebroadcastTxids() const;
@@ -314,6 +315,7 @@ Q_SIGNALS:
     void rebroadcastFeedbackChanged();
     void rebroadcastFeedbackPresented();
     void transactionRebroadcastFinished(const QString& txid, const QString& error);
+    void addressLabelUpdated(const QString& address, bool success, const QString& error);
 
 private:
     void initializeBackend();

@@ -22,6 +22,7 @@ FormSection {
     property string walletName: qsTr("Your wallet")
     property string selectedEntryId: ""
     property bool interactive: true
+    property bool canEditNotes: false
     property color walletColor: Theme.color.txInternal
     property color externalColor: Theme.color.txOutgoing
     property color feeColor: Theme.color.info
@@ -51,6 +52,7 @@ FormSection {
     readonly property var geometry: FlowLayout.calculate(inputEntries, outputEntries,
         nodeMeasurements.inputs, nodeMeasurements.outputs, diagramWidth, !!flow.complete)
     signal paymentRequestRequested(string requestId)
+    signal editNoteRequested(string address, string currentLabel)
     onTransactionIdChanged: outputsExpanded = false
     Component.onDestruction: ribbonInstantiator.active = false
 
@@ -200,8 +202,10 @@ FormSection {
                                 walletName: root.walletName
                                 accentColor: entry.kind === "data" ? root.dataColor : root.ownershipColor(entry.ownership)
                                 interactive: root.interactive
+                                canEditNote: root.canEditNotes
                                 selected: root.selectedEntryId === entry.id
                                 onPaymentRequestRequested: function(requestId) { root.paymentRequestRequested(requestId) }
+                                onEditNoteRequested: function(address, currentLabel) { root.editNoteRequested(address, currentLabel) }
                             }
                         }
                     }

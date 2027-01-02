@@ -693,6 +693,13 @@ Page {
         rebroadcastPending: root.wallet !== null
             && txid.length > 0
             && root.wallet.pendingRebroadcastTxids.indexOf(txid) >= 0
+        hideAmounts: root.hideAmounts
+        copyAmount: function(txid) {
+            return root.wallet ? root.wallet.transactionActivityModel.transactionAmount(txid) : ""
+        }
+        copyDetails: function(txid, hideAmounts) {
+            return root.wallet ? root.wallet.transactionActivityModel.transactionSummary(txid, hideAmounts) : ""
+        }
         rawTransaction: function(txid) {
             return root.wallet ? root.wallet.transactionActivityModel.rawTransaction(txid) : ""
         }
