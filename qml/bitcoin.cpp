@@ -55,6 +55,9 @@
 #ifdef __ANDROID__
 #include <qml/androidnotifier.h>
 #endif
+#if defined(Q_OS_WIN)
+#include <qml/winshutdownmonitor.h>
+#endif
 #include <qml/components/blockclockdial.h>
 #include <qml/controls/linegraph.h>
 #include <qml/guiconstants.h>
@@ -689,6 +692,13 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
     // Route onboarding worker diagnostics to Core's logger as soon as logging is configured.
     qInstallMessageHandler(StartupDebugMessageHandler);
     QmlQuitHandler quit_handler;
+#if defined(Q_OS_WIN)
+    QmlWinShutdownMonitor win_shutdown_monitor{[&quit_handler] { quit_handler.requestQuit(); }};
+    app.installNativeEventFilter(&win_shutdown_monitor);
+    const auto remove_win_shutdown_monitor = qScopeGuard([&app, &win_shutdown_monitor] {
+        app.removeNativeEventFilter(&win_shutdown_monitor);
+    });
+#endif
     ButtonKeyActivation button_key_activation;
     app.setQuitOnLastWindowClosed(false);
     const auto drain_deferred_deletes_before_application_destruction = qScopeGuard([] {
@@ -1016,6 +1026,12 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
                      &node_model, &NodeModel::requestShutdown);
     QObject::connect(&node_model, &NodeModel::requestedShutdown,
                      &shutdown_coordinator, &QmlShutdownCoordinator::requestShutdown);
+#if defined(Q_OS_WIN)
+    win_shutdown_monitor.setShutdownCallback([&node_model] { node_model.requestShutdown(); });
+    const auto clear_win_shutdown_callback = qScopeGuard([&win_shutdown_monitor] {
+        win_shutdown_monitor.setShutdownCallback({});
+    });
+#endif
     QObject::connect(&node_model, &NodeModel::fatalExitRequested, &app, [](int exit_code) {
         std::_Exit(exit_code);
     });
@@ -1299,6 +1315,12 @@ int BitcoinQmlApplication::run(int argc, char* argv[])
         return EXIT_FAILURE;
     }
     desktop_tray_icon_controller.setMainWindow(main_window);
+#if defined(Q_OS_WIN)
+    QmlWinShutdownMonitor::registerShutdownBlockReason(
+        //: Shown by Windows while waiting for Bitcoin Core App to finish shutting down before OS logout or restart.
+        QObject::tr("%1 didn't yet exit safely…").arg(CLIENT_NAME),
+        main_window->winId());
+#endif
     if (pre_init_onboarding_context.window) {
         main_window->setGeometry(pre_init_onboarding_context.window->geometry());
     }
