@@ -42,6 +42,11 @@ Page {
         activityRowMenu.close()
         activityRequestMenu.close()
         exportResultPopup.close()
+        activityAbandonConfirmPopup.targetTxid = ""
+        activityAbandonConfirmPopup.lastRequestedTxid = ""
+        activityAbandonConfirmPopup.close()
+        activityAbandonErrorPopup.errorMessage = ""
+        activityAbandonErrorPopup.close()
         clearFilters()
         activityFilterProxy.searchText = ""
         searchField.text = ""
@@ -607,6 +612,8 @@ Page {
                                 activityRowMenu.txid = activityRow.txid
                                 activityRowMenu.canRebroadcast = root.wallet !== null
                                     && root.wallet.transactionActivityModel.canRebroadcastTransaction(activityRow.txid)
+                                activityRowMenu.canAbandon = root.wallet !== null
+                                    && root.wallet.transactionActivityModel.canAbandonTransaction(activityRow.txid)
                             }
                             menu.x = activityRow.LayoutMirroring.enabled ? point.x - menu.width : point.x
                             menu.y = point.y
@@ -674,6 +681,7 @@ Page {
             return
         }
         activityRowMenu.canRebroadcast = model.canRebroadcastTransaction(activityRowMenu.txid)
+        activityRowMenu.canAbandon = model.canAbandonTransaction(activityRowMenu.txid)
     }
 
     Connections {
@@ -693,12 +701,82 @@ Page {
         rebroadcastPending: root.wallet !== null
             && txid.length > 0
             && root.wallet.pendingRebroadcastTxids.indexOf(txid) >= 0
+        abandonPending: root.wallet !== null
+            && txid.length > 0
+            && root.wallet.pendingAbandonTxids.indexOf(txid) >= 0
         rawTransaction: function(txid) {
             return root.wallet ? root.wallet.transactionActivityModel.rawTransaction(txid) : ""
         }
         onExplorerLinkRequested: function(url) { explorerLinkPopup.openLink(url) }
         onRebroadcastRequested: function(txid) {
             if (root.wallet && txid.length > 0) root.wallet.rebroadcastTransaction(txid)
+        }
+        onAbandonRequested: function(txid) {
+            if (!root.wallet || txid.length === 0) return
+            activityAbandonConfirmPopup.targetTxid = txid
+            activityAbandonConfirmPopup.open()
+        }
+    }
+
+    Connections {
+        target: root.wallet
+        ignoreUnknownSignals: true
+        function onTransactionAbandonFinished(txid, error) {
+            if (txid !== activityAbandonConfirmPopup.lastRequestedTxid) return
+            activityAbandonConfirmPopup.lastRequestedTxid = ""
+            if (error && error.length > 0) {
+                activityAbandonErrorPopup.errorMessage = error
+                activityAbandonErrorPopup.open()
+            }
+        }
+    }
+
+    AlertPopup {
+        id: activityAbandonConfirmPopup
+        objectName: "activityAbandonTransactionConfirmPopup"
+        parent: Overlay.overlay
+        tone: AlertPopup.Warning
+        confirmOnReturn: false
+        property string targetTxid: ""
+        property string lastRequestedTxid: ""
+        //: Confirmation dialog title before abandoning an unconfirmed transaction.
+        title: qsTr("Abandon transaction?")
+        //: Explanation of what abandoning an unconfirmed transaction does in the local wallet.
+        message: qsTr("This marks the unconfirmed transaction as abandoned in your wallet so its inputs can be spent again. It does not cancel a transaction that is still on the network.")
+
+        AlertAction {
+            //: Dismiss button in the abandon-transaction confirmation dialog.
+            text: qsTr("Cancel")
+            role: AlertAction.Cancel
+            buttonObjectName: "activityAbandonTransactionCancelButton"
+        }
+        AlertAction {
+            //: Destructive confirm button in the abandon-transaction dialog.
+            text: qsTr("Abandon transaction")
+            role: AlertAction.Destructive
+            buttonObjectName: "activityAbandonTransactionConfirmButton"
+            onTriggered: {
+                if (root.wallet && activityAbandonConfirmPopup.targetTxid.length > 0) {
+                    activityAbandonConfirmPopup.lastRequestedTxid = activityAbandonConfirmPopup.targetTxid
+                    root.wallet.abandonTransaction(activityAbandonConfirmPopup.targetTxid)
+                }
+            }
+        }
+    }
+
+    AlertPopup {
+        id: activityAbandonErrorPopup
+        objectName: "activityAbandonTransactionErrorPopup"
+        parent: Overlay.overlay
+        tone: AlertPopup.Error
+        property string errorMessage: ""
+        //: Error dialog title shown when abandoning a transaction from Activity fails.
+        title: qsTr("Could not abandon transaction")
+        message: errorMessage
+        AlertAction {
+            //: Dismiss button for the abandon-transaction error dialog.
+            text: qsTr("OK")
+            role: AlertAction.Cancel
         }
     }
 

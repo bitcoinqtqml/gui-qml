@@ -1225,6 +1225,7 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void rebroadcastTransactionHandlesErrorsExceptionsAndRetry();
     void rebroadcastTransactionClearsPendingAndSuppressesLateCallbacksOnTeardown();
     void rebroadcastFeedbackQueuePreservesErrorsUntilDismissedAndClearsOnUnload();
+    void abandonTransactionSuccessFailureAndInvalidTxid();
     void sendDraftSweepsWalletNotifiesOnEffectiveChange();
     void transactionOperationTracksPrepareSendImportBroadcastAndShutdown();
     void anyEditWhilePreparingIsNotReviewed_data();
@@ -7997,6 +7998,55 @@ void WalletQmlModelTests::rebroadcastFeedbackQueuePreservesErrorsUntilDismissedA
     QVERIFY(!model.hasRebroadcastFeedback());
     QCOMPARE(feedback_presented.count(), 5);
     QVERIFY(feedback_changed.count() > changed_before_unload);
+
+    model.beginShutdown();
+    executor.drain();
+    QCoreApplication::processEvents();
+}
+
+void WalletQmlModelTests::abandonTransactionSuccessFailureAndInvalidTxid()
+{
+    const QString txid_ok = QString::fromStdString(uint256{11}.ToString());
+    const QString txid_fail = QString::fromStdString(uint256{12}.ToString());
+
+    ManualExecutor executor;
+    auto wallet = std::make_unique<MockWallet>();
+    auto* wallet_ptr = wallet.get();
+    wallet_ptr->abandon_transaction_fn = [&](const Txid& txid) {
+        return QString::fromStdString(txid.ToString()) == txid_ok;
+    };
+    auto session = WalletSession::Create(executor, std::move(wallet));
+    WalletQmlModel model(session);
+    executor.drain();
+    QCoreApplication::processEvents();
+
+    QSignalSpy finished_spy(&model, &WalletQmlModel::transactionAbandonFinished);
+
+    // Invalid hex fails synchronously without touching the wallet.
+    model.abandonTransaction(QStringLiteral("not-a-txid"));
+    QCOMPARE(finished_spy.count(), 1);
+    QVERIFY(!finished_spy.at(0).at(1).toString().isEmpty());
+    QCOMPARE(wallet_ptr->calls.abandonTransaction.load(), 0);
+
+    // Duplicate call while pending is deduplicated.
+    model.abandonTransaction(txid_ok);
+    model.abandonTransaction(txid_ok);
+    QCOMPARE(model.pendingAbandonTxids(), QStringList{txid_ok});
+    executor.drain();
+    QCoreApplication::processEvents();
+    QVERIFY(model.pendingAbandonTxids().isEmpty());
+    QCOMPARE(wallet_ptr->calls.abandonTransaction.load(), 1);
+    QCOMPARE(finished_spy.count(), 2);
+    QCOMPARE(finished_spy.at(1).at(0).toString(), txid_ok);
+    QCOMPARE(finished_spy.at(1).at(1).toString(), QString{});
+
+    // Rejected abandon emits an error.
+    model.abandonTransaction(txid_fail);
+    executor.drain();
+    QCoreApplication::processEvents();
+    QCOMPARE(finished_spy.count(), 3);
+    QCOMPARE(finished_spy.at(2).at(0).toString(), txid_fail);
+    QVERIFY(!finished_spy.at(2).at(1).toString().isEmpty());
 
     model.beginShutdown();
     executor.drain();

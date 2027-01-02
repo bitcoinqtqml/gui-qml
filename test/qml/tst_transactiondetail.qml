@@ -555,4 +555,39 @@ TestCase {
             testWalletModel.clearRebroadcastFeedback()
         }
     }
+
+    function test_abandon_transaction_menu_confirms_and_invokes_wallet() {
+        const snapshot = transaction({
+            txid: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            depth: 0,
+            isInactive: true,
+            status: Transaction.NotAccepted,
+            canBump: false,
+            canAbandon: true
+        })
+        testWalletModel.abandonTransactionCalls = 0
+        testWalletModel.lastAbandonedTxid = ""
+        const page = createDetail(snapshot)
+        compare(page.canAbandon, true)
+
+        const moreButton = findChild(page, "transactionDetailMoreButton")
+        const moreMenu = findChild(page, "transactionDetailMoreMenu")
+        verify(moreButton !== null && moreMenu !== null)
+        moreButton.clicked()
+        tryCompare(moreMenu, "opened", true)
+
+        const abandonBtn = findChild(moreMenu.contentItem, "transactionAbandonTransaction")
+        verify(abandonBtn !== null)
+        compare(abandonBtn.visible, true)
+        abandonBtn.triggered()
+
+        const confirmPopup = findChild(page, "abandonTransactionConfirmPopup")
+        verify(confirmPopup !== null)
+        tryCompare(confirmPopup, "opened", true)
+        const confirmBtn = findChild(confirmPopup.contentItem, "abandonTransactionConfirmButton")
+        verify(confirmBtn !== null)
+        confirmBtn.clicked()
+        compare(testWalletModel.abandonTransactionCalls, 1)
+        compare(testWalletModel.lastAbandonedTxid, snapshot.txid)
+    }
 }

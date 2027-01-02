@@ -15,7 +15,12 @@ Page {
     property WalletQmlModel wallet: null
     readonly property TransactionActivityModel activityModel: wallet ? wallet.transactionActivityModel : null
     property string transactionId: ""
-    onWalletChanged: paymentRequestModal.cancelForWalletChange()
+    onWalletChanged: {
+        paymentRequestModal.cancelForWalletChange()
+        abandonConfirmPopup.targetTxid = ""
+        if (abandonConfirmPopup.opened) abandonConfirmPopup.close()
+        root.abandonFeedbackText = ""
+    }
     property int outputIndex: -1
     property real bottomFeedbackInset: 0
     property bool detailsExpanded: false
@@ -38,6 +43,9 @@ Page {
     readonly property string replacedByTxid: inactive && depth <= 0 ? detailsObject.replacedByTxid : ""
     readonly property bool canBump: statusKnown && depth === 0 && !inactive && detailsObject.canBump
     readonly property bool canRebroadcast: detailsObject.canRebroadcast
+    readonly property bool canAbandon: detailsObject.canAbandon
+    property string abandonFeedbackText: ""
+    property bool abandonFeedbackIsError: false
     readonly property var flow: detailsObject.flow
     readonly property string inactiveLabel: replacedByTxid ? qsTr("Replaced")
         : detailsObject.status === Transaction.Abandoned ? qsTr("Cancelled")
@@ -102,12 +110,21 @@ Page {
                 rebroadcastPending: root.wallet !== null
                     && root.txid.length > 0
                     && root.wallet.pendingRebroadcastTxids.indexOf(root.txid) >= 0
+                canAbandon: root.canAbandon
+                abandonPending: root.wallet !== null
+                    && root.txid.length > 0
+                    && root.wallet.pendingAbandonTxids.indexOf(root.txid) >= 0
                 rawTransaction: function(txid) {
                     return root.activityModel ? root.activityModel.rawTransaction(txid) : ""
                 }
                 onExplorerLinkRequested: function(url) { root.openExternalLink(url) }
                 onRebroadcastRequested: function(txid) {
                     if (root.wallet && txid.length > 0) root.wallet.rebroadcastTransaction(txid)
+                }
+                onAbandonRequested: function(txid) {
+                    if (!root.wallet || txid.length === 0) return
+                    abandonConfirmPopup.targetTxid = txid
+                    abandonConfirmPopup.open()
                 }
             }
         }
@@ -224,6 +241,14 @@ Page {
                     actionText: qsTr("Try again")
                     onActionTriggered: root.retryDetails()
                 }
+                ToastBanner {
+                    objectName: "transactionAbandonFeedback"
+                    Layout.fillWidth: true
+                    shown: root.abandonFeedbackText.length > 0
+                    tone: root.abandonFeedbackIsError ? ToastBanner.Error : ToastBanner.Success
+                    text: root.abandonFeedbackText
+                    onDismissed: root.abandonFeedbackText = ""
+                }
                 InfoBanner {
                     objectName: "speedUpBanner"
                     visible: root.canBump
@@ -321,6 +346,48 @@ Page {
         onViewNewTransaction: function(txid) {
             close()
             root.showTransaction(txid)
+        }
+    }
+
+    Connections {
+        target: root.wallet
+        ignoreUnknownSignals: true
+        function onTransactionAbandonFinished(txid, error) {
+            if (txid !== root.txid) return
+            root.abandonFeedbackIsError = error.length > 0
+            //: Toast confirmation shown after abandoning an unconfirmed transaction.
+            root.abandonFeedbackText = error.length > 0 ? error : qsTr("Transaction abandoned")
+        }
+    }
+
+    AlertPopup {
+        id: abandonConfirmPopup
+        objectName: "abandonTransactionConfirmPopup"
+        parent: Overlay.overlay
+        tone: AlertPopup.Warning
+        confirmOnReturn: false
+        property string targetTxid: ""
+        //: Confirmation dialog title before abandoning an unconfirmed transaction.
+        title: qsTr("Abandon transaction?")
+        //: Explanation of what abandoning an unconfirmed transaction does in the local wallet.
+        message: qsTr("This marks the unconfirmed transaction as abandoned in your wallet so its inputs can be spent again. It does not cancel a transaction that is still on the network.")
+
+        AlertAction {
+            //: Dismiss button in the abandon-transaction confirmation dialog.
+            text: qsTr("Cancel")
+            role: AlertAction.Cancel
+            buttonObjectName: "abandonTransactionCancelButton"
+        }
+        AlertAction {
+            //: Destructive confirm button in the abandon-transaction dialog.
+            text: qsTr("Abandon transaction")
+            role: AlertAction.Destructive
+            buttonObjectName: "abandonTransactionConfirmButton"
+            onTriggered: {
+                if (root.wallet && abandonConfirmPopup.targetTxid.length > 0) {
+                    root.wallet.abandonTransaction(abandonConfirmPopup.targetTxid)
+                }
+            }
         }
     }
 }

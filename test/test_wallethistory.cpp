@@ -59,7 +59,7 @@ public:
     int tip{100};
     int full_reads{0}, quick_reads{0}, whole_histories{0};
     std::set<Txid> read; // in full
-    bool fail{false}, busy{false}, can_broadcast{false};
+    bool fail{false}, busy{false}, can_broadcast{false}, can_abandon{false};
     std::function<void(const Txid&, bool full)> before_read;
     TransactionChangedFn announce;
     AddressBookChangedFn announce_name;
@@ -109,6 +109,7 @@ public:
         return found->second.tx;
     }
     bool transactionCanBeBroadcast(const Txid&) override { return can_broadcast; }
+    bool transactionCanBeAbandoned(const Txid&) override { return can_abandon; }
     std::vector<interfaces::WalletAddress> getAddresses() override
     {
         std::vector<interfaces::WalletAddress> result;
@@ -636,6 +637,25 @@ private Q_SLOTS:
         QVERIFY(f.changes.empty());
         QVERIFY(!f.history->loaded());
         QVERIFY(!f.history->loading());
+    }
+
+    void tracksAbandonEligibilityForEvictedUnconfirmedTransactions()
+    {
+        Fixture f;
+        const auto tx = Payment(1, 1000, 10);
+        f.put(tx, Place::Unconfirmed, 0, true);
+        f.wallet->can_abandon = true;
+        f.open();
+        // In mempool: cannot abandon.
+        QVERIFY(!f.record(tx).canAbandon());
+        // Evicted from mempool: eligible.
+        f.put(tx, Place::Unconfirmed, 0, false);
+        f.refresh();
+        QVERIFY(f.record(tx).canAbandon());
+        // Once abandoned: no longer eligible.
+        f.wallet->entries.begin()->second.abandoned = true;
+        f.changed(tx);
+        QVERIFY(!f.record(tx).canAbandon());
     }
 };
 

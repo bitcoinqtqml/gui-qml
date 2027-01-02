@@ -664,6 +664,7 @@ void WalletQmlModel::beginShutdown(bool remove_wallet)
     if (m_receive_address_model) m_receive_address_model->stop();
     m_preferences.beginShutdown();
     clearPendingRebroadcasts();
+    clearPendingAbandons();
     clearRebroadcastFeedback();
     if (m_payment) m_payment->stop();
     if (was_available) Q_EMIT availableChanged();
@@ -2242,11 +2243,25 @@ QStringList WalletQmlModel::pendingRebroadcastTxids() const
     return txids;
 }
 
+QStringList WalletQmlModel::pendingAbandonTxids() const
+{
+    QStringList txids(m_pending_abandon_txids.cbegin(), m_pending_abandon_txids.cend());
+    txids.sort();
+    return txids;
+}
+
 void WalletQmlModel::clearPendingRebroadcasts()
 {
     if (m_pending_rebroadcast_txids.isEmpty()) return;
     m_pending_rebroadcast_txids.clear();
     Q_EMIT pendingRebroadcastTxidsChanged();
+}
+
+void WalletQmlModel::clearPendingAbandons()
+{
+    if (m_pending_abandon_txids.isEmpty()) return;
+    m_pending_abandon_txids.clear();
+    Q_EMIT pendingAbandonTxidsChanged();
 }
 
 QString WalletQmlModel::rebroadcastFeedbackTxid() const
@@ -2364,6 +2379,66 @@ void WalletQmlModel::rebroadcastTransaction(const QString& txid)
 
     if (!queued) {
         finishRebroadcastTransaction(canonical_txid, tr("Could not schedule the rebroadcast job in the background."));
+    }
+}
+
+void WalletQmlModel::finishAbandonTransaction(const QString& txid, const QString& error)
+{
+    if (m_pending_abandon_txids.remove(txid)) {
+        Q_EMIT pendingAbandonTxidsChanged();
+    }
+    if (error.isEmpty()) {
+        if (m_history) m_history->refresh();
+        if (m_coins) m_coins->refresh();
+    }
+    Q_EMIT transactionAbandonFinished(txid, error);
+}
+
+void WalletQmlModel::abandonTransaction(const QString& txid)
+{
+    if (!available()) {
+        finishAbandonTransaction(txid, tr("The wallet is not available."));
+        return;
+    }
+    const auto txid_opt{Txid::FromHex(txid.toStdString())};
+    if (!txid_opt.has_value()) {
+        finishAbandonTransaction(txid, tr("Could not parse transaction id: %1").arg(txid));
+        return;
+    }
+
+    const QString canonical_txid{QString::fromStdString(txid_opt->ToString())};
+    if (m_pending_abandon_txids.contains(canonical_txid)) {
+        return;
+    }
+    m_pending_abandon_txids.insert(canonical_txid);
+    Q_EMIT pendingAbandonTxidsChanged();
+
+    const QPointer<WalletQmlModel> guard{this};
+    const bool queued = m_session->post([guard, canonical_txid, target = *txid_opt](interfaces::Wallet& wallet) {
+        bool succeeded{false};
+        QString error;
+        try {
+            if (wallet.abandonTransaction(target)) {
+                succeeded = true;
+            } else {
+                error = tr("Transaction cannot be abandoned.");
+            }
+        } catch (const std::exception& e) {
+            error = QString::fromUtf8(e.what());
+            if (error.isEmpty()) {
+                error = tr("Unexpected exception while abandoning the transaction.");
+            }
+        } catch (...) {
+            error = tr("Unexpected exception while abandoning the transaction.");
+        }
+        guithread::PostToGui([guard, canonical_txid, succeeded, error = std::move(error)]() {
+            if (!guard || guard->m_stopping || guard->m_unload_requested->load()) return;
+            guard->finishAbandonTransaction(canonical_txid, succeeded ? QString{} : error);
+        });
+    });
+
+    if (!queued) {
+        finishAbandonTransaction(canonical_txid, tr("Could not schedule the abandon job in the background."));
     }
 }
 void WalletQmlModel::selectCoin(const COutPoint& output)

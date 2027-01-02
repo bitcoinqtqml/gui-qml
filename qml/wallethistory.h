@@ -53,6 +53,8 @@ struct HistoryRecord
     bool in_mempool{false};
     //! Core would send it again. Says nothing about a replaced transaction.
     bool can_broadcast{false};
+    //! Core would allow abandoning this transaction.
+    bool can_abandon{false};
 
     //! Confirmations at \p tip, negative once a conflicting block is found.
     int depth(int tip) const;
@@ -64,6 +66,7 @@ struct HistoryRecord
     bool inactive() const;
     bool pending() const { return place == Place::Unconfirmed && !inactive(); }
     bool canRebroadcast() const { return can_broadcast && !replaced(); }
+    bool canAbandon() const { return can_abandon && !replaced() && !abandoned; }
     //! Whether \p action pays an address of this wallet.
     static bool paysWallet(const TransactionAction& action);
 

@@ -2891,6 +2891,9 @@ private:
     Q_PROPERTY(QString lastRebroadcastTxid MEMBER m_last_rebroadcast_txid NOTIFY lastRebroadcastTxidChanged)
     Q_PROPERTY(int rebroadcastTransactionCalls MEMBER m_rebroadcast_transaction_calls NOTIFY rebroadcastTransactionCallsChanged)
     Q_PROPERTY(QStringList pendingRebroadcastTxids READ pendingRebroadcastTxids NOTIFY pendingRebroadcastTxidsChanged)
+    Q_PROPERTY(int abandonTransactionCalls MEMBER m_abandon_transaction_calls NOTIFY abandonTransactionCallsChanged)
+    Q_PROPERTY(QString lastAbandonedTxid MEMBER m_last_abandoned_txid NOTIFY abandonTransactionCallsChanged)
+    Q_PROPERTY(QStringList pendingAbandonTxids READ pendingAbandonTxids NOTIFY pendingAbandonTxidsChanged)
     Q_PROPERTY(bool hasRebroadcastFeedback READ hasRebroadcastFeedback NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(QString rebroadcastFeedbackTxid READ rebroadcastFeedbackTxid NOTIFY rebroadcastFeedbackChanged)
     Q_PROPERTY(QString rebroadcastFeedbackError READ rebroadcastFeedbackError NOTIFY rebroadcastFeedbackChanged)
@@ -3562,8 +3565,13 @@ public:
     };
     bool m_defer_rebroadcast{false};
     QStringList m_pending_rebroadcast_txids;
+    QStringList m_pending_abandon_txids;
+    int m_abandon_transaction_calls{0};
+    QString m_last_abandoned_txid;
+    QString m_abandon_response;
     QQueue<MockRebroadcastNotice> m_rebroadcast_feedback;
     QStringList pendingRebroadcastTxids() const { return m_pending_rebroadcast_txids; }
+    QStringList pendingAbandonTxids() const { return m_pending_abandon_txids; }
     bool hasRebroadcastFeedback() const { return !m_rebroadcast_feedback.isEmpty(); }
     QString rebroadcastFeedbackTxid() const { return m_rebroadcast_feedback.isEmpty() ? QString{} : m_rebroadcast_feedback.head().txid; }
     QString rebroadcastFeedbackError() const { return m_rebroadcast_feedback.isEmpty() ? QString{} : m_rebroadcast_feedback.head().error; }
@@ -3643,6 +3651,14 @@ public:
         }
     }
 
+    Q_INVOKABLE void abandonTransaction(const QString& txid)
+    {
+        if (m_pending_abandon_txids.contains(txid)) return;
+        ++m_abandon_transaction_calls;
+        m_last_abandoned_txid = txid;
+        Q_EMIT abandonTransactionCallsChanged();
+        Q_EMIT transactionAbandonFinished(txid, m_abandon_response);
+    }
 Q_SIGNALS:
     void availableChanged();
     void nameChanged();
@@ -3685,6 +3701,9 @@ Q_SIGNALS:
     void lastRebroadcastTxidChanged();
     void rebroadcastTransactionCallsChanged();
     void pendingRebroadcastTxidsChanged();
+    void abandonTransactionCallsChanged();
+    void pendingAbandonTxidsChanged();
+    void transactionAbandonFinished(const QString& txid, const QString& error);
     void rebroadcastFeedbackChanged();
     void rebroadcastFeedbackPresented();
     void transactionRebroadcastFinished(const QString& txid, const QString& error);
@@ -6090,7 +6109,7 @@ public:
             "activityId", "activityType", "txid", "requestId", "label", "address", "amount", "netAmountSat", "timestamp",
             "status", "depth", "blocksToMaturity", "statusKnown", "isInactive", "isPending", "isPendingRequest",
             "replacedByTxid", "hasPaymentRequest", "actions", "previewActions", "actionCount", "type", "paymentRequests",
-            "canBump", "canRebroadcast"};
+            "canBump", "canRebroadcast", "canAbandon"};
         for (int i = 0; i < names.size(); ++i) roles.insert(Qt::UserRole + 500 + i, names[i]);
         return roles;
     }
@@ -6247,6 +6266,7 @@ public:
         data.replaced_by_txid = row_data.value(QStringLiteral("replacedByTxid")).toString();
         data.can_bump = flow_resolved ? can_bump : row_data.value(QStringLiteral("canBump")).toBool();
         data.can_rebroadcast = row_data.value(QStringLiteral("canRebroadcast")).toBool();
+        data.can_abandon = row_data.value(QStringLiteral("canAbandon")).toBool();
         data.fee_known = row_data.value(QStringLiteral("feeKnown")).toBool();
         data.fee_sat = data.fee_known ? row_data.value(QStringLiteral("feeSat")).toLongLong() : 0;
         const QVariant fee_rate_value = row_data.value(QStringLiteral("feeRateSatPerVb"));
@@ -6410,6 +6430,17 @@ public:
             const auto map = row.toMap();
             if (map.value("txid").toString() == txid && !map.value("isPendingRequest").toBool()) {
                 return map.value("canRebroadcast").toBool();
+            }
+        }
+        return false;
+    }
+    Q_INVOKABLE bool canAbandonTransaction(const QString& txid) const
+    {
+        ++m_menu_lookup_calls;
+        for (const auto& row : m_rows) {
+            const auto map = row.toMap();
+            if (map.value("txid").toString() == txid && !map.value("isPendingRequest").toBool()) {
+                return map.value("canAbandon").toBool();
             }
         }
         return false;

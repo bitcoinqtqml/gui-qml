@@ -353,6 +353,7 @@ bool TransactionActivityDetails::apply(const Data& next)
     const bool replaced_by_txid_changed = m_data.replaced_by_txid != next.replaced_by_txid;
     const bool can_bump_changed = m_data.can_bump != next.can_bump;
     const bool can_rebroadcast_changed = m_data.can_rebroadcast != next.can_rebroadcast;
+    const bool can_abandon_changed = m_data.can_abandon != next.can_abandon;
     const bool fee_changed = m_data.fee_known != next.fee_known
         || m_data.fee_sat != next.fee_sat;
     const bool fee_rate_changed = m_data.fee_rate_known != next.fee_rate_known
@@ -375,7 +376,7 @@ bool TransactionActivityDetails::apply(const Data& next)
         || timestamp_changed || activity_type_changed || status_changed || depth_changed
         || blocks_to_maturity_changed || block_height_changed || status_known_changed
         || is_inactive_changed || net_amount_sat_changed || replaced_by_txid_changed
-        || can_bump_changed || can_rebroadcast_changed || fee_changed || fee_rate_changed
+        || can_bump_changed || can_rebroadcast_changed || can_abandon_changed || fee_changed || fee_rate_changed
         || size_changed || virtual_size_changed || weight_changed || version_changed
         || lock_time_changed || signals_rbf_changed || coinbase_changed
         || raw_transaction_changed || flow_changed;
@@ -400,6 +401,7 @@ bool TransactionActivityDetails::apply(const Data& next)
     if (replaced_by_txid_changed) Q_EMIT replacedByTxidChanged();
     if (can_bump_changed) Q_EMIT canBumpChanged();
     if (can_rebroadcast_changed) Q_EMIT canRebroadcastChanged();
+    if (can_abandon_changed) Q_EMIT canAbandonChanged();
     if (fee_changed) Q_EMIT feeChanged();
     if (fee_rate_changed) Q_EMIT feeRateChanged();
     if (size_changed) Q_EMIT sizeChanged();

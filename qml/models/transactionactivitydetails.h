@@ -57,6 +57,7 @@ public:
         QString replaced_by_txid;
         bool can_bump{false};
         bool can_rebroadcast{false};
+        bool can_abandon{false};
         bool fee_known{false};
         qint64 fee_sat{0};
         bool fee_rate_known{false};
@@ -148,6 +149,7 @@ class TransactionActivityDetails : public QObject
     Q_PROPERTY(QString replacedByTxid READ replacedByTxid NOTIFY replacedByTxidChanged)
     Q_PROPERTY(bool canBump READ canBump NOTIFY canBumpChanged)
     Q_PROPERTY(bool canRebroadcast READ canRebroadcast NOTIFY canRebroadcastChanged)
+    Q_PROPERTY(bool canAbandon READ canAbandon NOTIFY canAbandonChanged)
     Q_PROPERTY(bool feeKnown READ feeKnown NOTIFY feeChanged)
     Q_PROPERTY(qint64 feeSat READ feeSat NOTIFY feeChanged)
     Q_PROPERTY(bool feeRateKnown READ feeRateKnown NOTIFY feeRateChanged)
@@ -207,6 +209,7 @@ public:
     QString replacedByTxid() const { return m_data.replaced_by_txid; }
     bool canBump() const { return m_data.can_bump; }
     bool canRebroadcast() const { return m_data.can_rebroadcast; }
+    bool canAbandon() const { return m_data.can_abandon; }
     bool feeKnown() const { return m_data.fee_known; }
     qint64 feeSat() const { return m_data.fee_sat; }
     bool feeRateKnown() const { return m_data.fee_rate_known; }
@@ -251,6 +254,7 @@ Q_SIGNALS:
     void replacedByTxidChanged();
     void canBumpChanged();
     void canRebroadcastChanged();
+    void canAbandonChanged();
     void feeChanged();
     void feeRateChanged();
     void sizeChanged();
