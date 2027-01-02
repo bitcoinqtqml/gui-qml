@@ -5,12 +5,16 @@
 name: Depends Build
 
 on:
-  pull_request:
   push:
     branches:
-      - "**"
-    tags-ignore:
-      - "**"
+      - qt6
+      - staging
+    paths:
+      - 'patches/**'
+      - 'bitcoin'
+      - '.github/workflows/depends-build.yml'
+  schedule:
+    - cron: '0 7 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -34,11 +38,6 @@ jobs:
             host: x86_64-pc-linux-gnu
             make: make
             cache-id: linux-x86_64
-          - name: macos-native
-            os: macos-15
-            host: ""
-            make: gmake
-            cache-id: macos-15-native
 
     env:
       BUILD_DIR: build-depends
@@ -51,7 +50,6 @@ jobs:
           submodules: recursive
 
       - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -66,13 +64,6 @@ jobs:
             python3 \
             xz-utils
           echo "JOBS=$(nproc)" >> "$GITHUB_ENV"
-
-      - name: Install macOS build dependencies
-        if: runner.os == 'macOS'
-        run: |
-          brew install bison cmake make ninja pkgconf python
-          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
-          echo "JOBS=$(sysctl -n hw.logicalcpu)" >> "$GITHUB_ENV"
 
       - name: Select depends host
         run: |
