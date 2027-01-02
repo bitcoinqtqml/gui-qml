@@ -18,6 +18,9 @@ Item {
     property bool waitForWalletDiscovery: false
     property bool creatingWallet: false
     property bool importingWallet: false
+    // View-scoped routing flag so only migrations initiated from this flow navigate on completion.
+    property bool awaitingImportMigration: false
+    property string pendingImportMigrationPath: ""
     property string pendingImportResult: ""
     property bool completedWatchOnly: false
     property bool completedEncrypted: false
@@ -87,6 +90,7 @@ Item {
 
     function importFile(path) {
         if (!path || root.importingWallet || root.walletOperationInProgress) return
+        ApplicationModels.walletManager.clearWalletMigrationStatus()
         root.importingWallet = true
         if (!ApplicationModels.walletManager.importWallet(ApplicationModels.walletManager.normalizeWalletPath(path))) {
             root.importingWallet = false
@@ -95,6 +99,15 @@ Item {
         if (root.importingWallet && root.currentItem
                 && root.currentItem.objectName === "walletImportErrorPage") {
             pages.pop(StackView.Immediate)
+        }
+    }
+
+    function startImportedWalletMigration() {
+        if (root.importingWallet || root.walletOperationInProgress) return
+        root.pendingImportMigrationPath = ApplicationModels.walletManager.walletImportErrorBackupPath
+        root.awaitingImportMigration = true
+        if (!ApplicationModels.walletManager.restoreAndMigrateWallet(root.pendingImportMigrationPath, "")) {
+            root.awaitingImportMigration = false
         }
     }
 
@@ -188,11 +201,31 @@ Item {
             root.showImportResult()
         }
         function onWalletImportSucceeded(wallet) {
-            if (!root.importingWallet) return
+            if (!root.importingWallet && !root.awaitingImportMigration) return
             root.importingWallet = false
+            root.awaitingImportMigration = false
+            if (importMigrationPassphrasePopup.opened) importMigrationPassphrasePopup.close()
             root.completedWallet = wallet
             root.pendingImportResult = "success"
             root.showImportResult()
+        }
+        function onWalletImportMigrationPassphraseRequired(path) {
+            if (!root.awaitingImportMigration) return
+            root.awaitingImportMigration = false
+            root.pendingImportMigrationPath = path
+            importMigrationPassphrasePopup.errorText = ""
+            importMigrationPassphrasePopup.open()
+        }
+        function onWalletImportMigrationFailed() {
+            if (!root.awaitingImportMigration) return
+            root.awaitingImportMigration = false
+            const err = ApplicationModels.walletManager.walletMigrationError
+            if (ApplicationModels.walletManager.walletMigrationNeedsPassphrase) {
+                importMigrationPassphrasePopup.errorText = err
+                if (!importMigrationPassphrasePopup.opened) importMigrationPassphrasePopup.open()
+            } else {
+                if (importMigrationPassphrasePopup.opened) importMigrationPassphrasePopup.close()
+            }
         }
     }
 
@@ -308,9 +341,11 @@ Item {
     Component {
         id: importError
         WalletImportErrorPage {
+            migrationError: ApplicationModels.walletManager.walletMigrationError
             secondaryButtonEnabled: !root.importingWallet && !root.walletOperationInProgress
             onCancel: root.finished(false, null)
             onRetryRequested: root.chooseImportFile()
+            onMigrateRequested: root.startImportedWalletMigration()
         }
     }
     Component {
@@ -365,6 +400,36 @@ Item {
         id: externalConfirm
         WalletCreationExternalReadyPage {
             onDone: root.finished(true, root.completedWallet)
+        }
+    }
+
+    WalletPassphrasePopup {
+        id: importMigrationPassphrasePopup
+        parent: Overlay.overlay
+        popupObjectName: "importWalletMigrationPassphrasePopup"
+        passphraseFieldObjectName: "importWalletMigrationPassphraseField"
+        errorTextObjectName: "importWalletMigrationPassphraseErrorText"
+        cancelButtonObjectName: "importWalletMigrationPassphraseCancelButton"
+        confirmButtonObjectName: "importWalletMigrationPassphraseConfirmButton"
+        //: Dialog title prompting for the password of an encrypted legacy wallet backup.
+        titleText: qsTr("Enter wallet password")
+        //: Dialog description explaining why the wallet password is needed during legacy backup migration.
+        descriptionText: qsTr("Enter the wallet password to restore and migrate this legacy backup.")
+        //: Confirm button text in the legacy backup migration password prompt.
+        confirmText: qsTr("Restore and migrate")
+        //: Busy confirm button text while restoring and migrating a legacy wallet backup.
+        busyConfirmText: qsTr("Migrating…")
+        busy: ApplicationModels.walletManager.walletMigrationInProgress
+        onSubmitted: (passphrase) => {
+            importMigrationPassphrasePopup.errorText = ""
+            root.awaitingImportMigration = true
+            if (!ApplicationModels.walletManager.restoreAndMigrateWallet(root.pendingImportMigrationPath, passphrase)) {
+                root.awaitingImportMigration = false
+                importMigrationPassphrasePopup.errorText = ApplicationModels.walletManager.walletMigrationError.length > 0
+                    ? ApplicationModels.walletManager.walletMigrationError
+                    //: Fallback error shown when restoring and migrating a legacy wallet backup fails.
+                    : qsTr("Wallet update failed.")
+            }
         }
     }
 }

@@ -306,9 +306,16 @@ def legacy_restore_and_migration(harness, checkpoint):
     gui.click("walletTypeImport")
     gui.wait_for_page("walletImportErrorPage", timeout_ms=30000)
     gui.wait_for_property("importWalletErrorTitle", "text", "This wallet needs to be migrated")
+    gui.wait_for_property("importWalletMigrateButton", "visible", True)
     assert not (Path(harness.gui_wallets_path) / "legacy_import").exists()
     assert rpc_call(harness.gui_rpc_port, "listwallets") == []
     checkpoint("legacy backup requires migration without leaving a broken wallet")
+    gui.click("importWalletMigrateButton")
+    gui.wait_for_page("importWalletSuccessPage", timeout_ms=30000)
+    gui.click("importWalletSuccessOverviewButton")
+    gui.wait_for_property("walletBadge", "text", "legacy_import", timeout_ms=30000)
+    verify_migrated_wallet(harness, "legacy_import", str(Path(harness.gui_wallets_path) / "legacy_import"))
+    checkpoint("legacy backup restored and migrated in-app")
     # A fresh GUI process leaves the import wizard and discovers the two closed
     # legacy wallets through the same startup path used by an actual user.
     stop_gui_checked(harness)
@@ -320,7 +327,7 @@ def legacy_restore_and_migration(harness, checkpoint):
     select_wallet_for_migration(gui, "legacy_flow")
     gui.click("walletMigrationCancelButton")
     gui.wait_for_property("walletMigrationPopup", "visible", False)
-    assert rpc_call(harness.gui_rpc_port, "listwallets") == []
+    assert "legacy_flow" not in rpc_call(harness.gui_rpc_port, "listwallets")
     select_wallet_for_migration(gui, "legacy_flow")
     gui.click("walletMigrationConfirmButton")
     gui.wait_for_property("walletBadge", "text", "legacy_flow", timeout_ms=30000)
@@ -353,6 +360,6 @@ def legacy_restore_and_migration(harness, checkpoint):
 
 if __name__ == "__main__":
     raise SystemExit(run_scenarios('Legacy migration and Qt release compatibility', [
-        wallet_scenario("legacy-restore-and-migration", 4, legacy_restore_and_migration),
+        wallet_scenario("legacy-restore-and-migration", 5, legacy_restore_and_migration),
         wallet_scenario("qt-request-metadata", 5, qt_metadata_compatibility),
     ]))

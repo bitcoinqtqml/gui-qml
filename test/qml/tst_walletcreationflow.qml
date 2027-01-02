@@ -1257,4 +1257,72 @@ TestCase {
         compare(confirmEntry.text, "")
         compare(confirmEntry.passwordVisible, false)
     }
+
+    function test_legacy_import_error_offers_restore_and_migrate_with_passphrase() {
+        const flow = createFlow()
+        try {
+            walletManager.walletImportError = "Legacy wallet cannot be loaded"
+            walletManager.walletImportCanMigrate = true
+            walletManager.walletImportErrorBackupPath = "/tmp/legacy.bak"
+            walletManager.holdRestoreAndMigrate = true
+            walletManager.restoreAndMigrateWalletCalls = 0
+            walletManager.lastRestoreAndMigratePath = ""
+            walletManager.lastRestoreAndMigratePassphrase = ""
+
+            flow.importingWallet = true
+            walletManager.walletImportFailed()
+            tryVerify(function() { return findChild(flow, "walletImportErrorPage") !== null })
+            const errorPage = findChild(flow, "walletImportErrorPage")
+            const migrateButton = findChild(errorPage, "importWalletMigrateButton")
+            verify(migrateButton !== null)
+            compare(migrateButton.visible, true)
+            compare(migrateButton.enabled, true)
+
+            migrateButton.clicked()
+            compare(walletManager.restoreAndMigrateWalletCalls, 1)
+            compare(walletManager.lastRestoreAndMigratePath, "/tmp/legacy.bak")
+            compare(walletManager.lastRestoreAndMigratePassphrase, "")
+            compare(migrateButton.enabled, false)
+
+            walletManager.walletMigrationInProgress = false
+            walletManager.walletImportMigrationPassphraseRequired("/tmp/legacy.bak")
+            const passphrasePopup = findChild(flow, "importWalletMigrationPassphrasePopup")
+            verify(passphrasePopup !== null)
+            tryVerify(function() { return passphrasePopup.opened === true })
+
+            const passphraseField = findChild(passphrasePopup.contentItem, "importWalletMigrationPassphraseField")
+            const confirmButton = findChild(passphrasePopup.contentItem, "importWalletMigrationPassphraseConfirmButton")
+            const errorText = findChild(passphrasePopup.contentItem, "importWalletMigrationPassphraseErrorText")
+            verify(passphraseField !== null && confirmButton !== null && errorText !== null)
+
+            passphraseField.text = "wrong"
+            confirmButton.clicked()
+            compare(walletManager.restoreAndMigrateWalletCalls, 2)
+            compare(walletManager.lastRestoreAndMigratePassphrase, "wrong")
+            compare(passphraseField.text, "")
+
+            walletManager.walletMigrationInProgress = false
+            walletManager.walletMigrationNeedsPassphrase = true
+            walletManager.walletMigrationError = "Incorrect passphrase"
+            walletManager.walletImportMigrationFailed()
+            compare(passphrasePopup.opened, true)
+            compare(errorText.text, "Incorrect passphrase")
+
+            walletManager.holdRestoreAndMigrate = false
+            passphraseField.text = "correct"
+            confirmButton.clicked()
+            compare(walletManager.restoreAndMigrateWalletCalls, 3)
+            compare(walletManager.lastRestoreAndMigratePassphrase, "correct")
+            tryVerify(function() { return findChild(flow, "importWalletSuccessPage") !== null })
+            compare(passphrasePopup.opened, false)
+        } finally {
+            walletManager.walletImportError = ""
+            walletManager.walletImportCanMigrate = false
+            walletManager.walletImportErrorBackupPath = ""
+            walletManager.holdRestoreAndMigrate = false
+            walletManager.walletMigrationInProgress = false
+            walletManager.walletMigrationNeedsPassphrase = false
+            walletManager.walletMigrationError = ""
+        }
+    }
 }
