@@ -147,6 +147,9 @@ public:
     Q_INVOKABLE bool importPsbtFromFile(const QString& path);
     Q_INVOKABLE bool saveCurrentTransactionAsPsbt(const QString& path);
     Q_INVOKABLE void discardCurrentTransaction();
+    //! Send was left. What is still being prepared or imported is thrown away when
+    //! it is ready, also when Send is shown again by then.
+    Q_INVOKABLE void dropPendingReview();
     Q_INVOKABLE void clearImportedPsbtStatus();
     QString importedPsbtError() const { return m_imported_psbt_error; }
     QString importedPsbtMatchedTxid() const { return m_imported_psbt_matched_txid; }
@@ -197,6 +200,8 @@ private:
 
     bool available() const;
     void setTransactionOperation(TransactionOperation operation);
+    //! Ends preparing or importing. Returns whether the result is still wanted.
+    bool finishPendingReview();
     void setExternalSignerApprovalState(ExternalSignerApprovalState state, const QString& error = {});
     void resetExternalSignerApprovalState();
     bool sendTransactionInternal(std::optional<SecureString> passphrase = std::nullopt);
@@ -215,6 +220,7 @@ private:
     std::unique_ptr<execution::AsyncTask> m_send_task;
     std::unique_ptr<execution::AsyncTask> m_psbt_save_task;
     TransactionOperation m_transaction_operation{TransactionOperation::Idle};
+    bool m_pending_review_dropped{false};
     ExternalSignerApprovalState m_external_signer_approval_state{ExternalSignerApprovalState::ExternalSignerInitial};
     QString m_external_signer_approval_error;
     WalletQmlModelTransaction* m_current_transaction{nullptr};

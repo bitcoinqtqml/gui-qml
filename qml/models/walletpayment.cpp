@@ -525,6 +525,20 @@ void WalletPayment::setTransactionOperation(TransactionOperation operation)
     Q_EMIT transactionOperationChanged();
 }
 
+void WalletPayment::dropPendingReview()
+{
+    m_pending_review_dropped = m_transaction_operation == TransactionOperation::Preparing
+        || m_transaction_operation == TransactionOperation::PreparingWithPassphrase
+        || m_transaction_operation == TransactionOperation::ImportingPsbt;
+}
+
+bool WalletPayment::finishPendingReview()
+{
+    const bool dropped = std::exchange(m_pending_review_dropped, false);
+    setTransactionOperation(TransactionOperation::Idle);
+    return !dropped && !m_stopping;
+}
+
 void WalletPayment::setExternalSignerApprovalState(ExternalSignerApprovalState state, const QString& error)
 {
     if (m_external_signer_approval_state == state && m_external_signer_approval_error == error) return;
@@ -702,9 +716,10 @@ bool WalletPayment::prepare(const Request& request, std::optional<SecureString> 
             return out;
         },
         [this, prepared = request.draft, unit = request.unit, target_blocks = request.target_blocks, fee_rate = request.fee_rate](PrepareResult out) mutable {
-            setTransactionOperation(TransactionOperation::Idle);
+            const bool wanted = finishPendingReview();
             if (m_stopping) return;
             if (out.refresh_security) Q_EMIT securityStateChanged();
+            if (!wanted) return;
             if (!out.ok || !out.tx) {
                 setTransactionStatus(out.error, out.needs_unlock);
                 Q_EMIT prepareTransactionFinished(false, out.needs_unlock, out.error);
@@ -729,8 +744,7 @@ bool WalletPayment::prepare(const Request& request, std::optional<SecureString> 
             Q_EMIT draftPrepared(prepared_payment);
         },
         [this](std::exception_ptr) {
-            setTransactionOperation(TransactionOperation::Idle);
-            if (m_stopping) return;
+            if (!finishPendingReview()) return;
             const QString err = tr("Failed to prepare transaction.");
             setTransactionStatus(err);
             Q_EMIT prepareTransactionFinished(false, false, err);
@@ -1682,8 +1696,7 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
             return out;
         },
         [this](ImportResult out) {
-            setTransactionOperation(TransactionOperation::Idle);
-            if (m_stopping) return;
+            if (!finishPendingReview()) return;
             if (out.status == PsbtImportResult::TransactionAlreadyKnown) {
                 setImportedPsbtMatchedTxid(out.matched_txid);
                 Q_EMIT psbtImportFinished(PsbtImportResult::TransactionAlreadyKnown);
@@ -1723,8 +1736,7 @@ bool WalletPayment::importPsbtFromFile(const QString& path)
             Q_EMIT psbtImportFinished(out.status);
         },
         [this](std::exception_ptr) {
-            setTransactionOperation(TransactionOperation::Idle);
-            if (m_stopping) return;
+            if (!finishPendingReview()) return;
             setImportedPsbtError(tr("This PSBT is not supported yet."));
             Q_EMIT psbtImportFinished(PsbtImportResult::PsbtUnsupported);
         });
