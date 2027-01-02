@@ -59,6 +59,7 @@ struct GuiSettingsStore {
 
 struct SettingsFileBackup {
     QString source_path;
+    QString backup_path;
     QByteArray contents;
 };
 

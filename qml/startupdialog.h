@@ -18,7 +18,7 @@ inline void ExecStartupDialog(QQmlEngine& engine, QQuickWindow& window, QmlQuitH
     QObject::connect(&engine, &QQmlEngine::quit, &dialog_loop, &QEventLoop::quit);
     QObject::connect(&window, SIGNAL(closing(QQuickCloseEvent*)), &dialog_loop, SLOT(quit()));
     QObject::connect(&quit_handler, &QmlQuitHandler::quitRequested, &dialog_loop, &QEventLoop::quit);
-    if (!quit_handler.isQuitRequested()) dialog_loop.exec();
+    if (!quit_handler.isQuitRequested() && window.isVisible()) dialog_loop.exec();
 }
 
 inline int ExecStartupDialog(QDialog& dialog, QmlQuitHandler& quit_handler)

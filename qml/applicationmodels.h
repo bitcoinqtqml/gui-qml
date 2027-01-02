@@ -54,6 +54,7 @@ class ApplicationModels : public QObject
     Q_PROPERTY(PaymentUriHandler* paymentUriHandler READ paymentUriHandler CONSTANT)
     Q_PROPERTY(OnboardingOptionsModel* onboardingOptionsModel READ onboardingOptionsModel CONSTANT)
     Q_PROPERTY(QString startupError READ startupError CONSTANT)
+    Q_PROPERTY(QString startupErrorDetails READ startupErrorDetails CONSTANT)
 
 public:
     explicit ApplicationModels(QQmlEngine* engine) : QObject(engine), m_context(engine->rootContext()) {}
@@ -78,6 +79,7 @@ public:
     PaymentUriHandler* paymentUriHandler() const { return m_context ? m_context->contextProperty(QStringLiteral("paymentUriHandler")).value<PaymentUriHandler*>() : nullptr; }
     OnboardingOptionsModel* onboardingOptionsModel() const { return m_context ? m_context->contextProperty(QStringLiteral("optionsModel")).value<OnboardingOptionsModel*>() : nullptr; }
     QString startupError() const { return m_context ? m_context->contextProperty(QStringLiteral("message")).toString() : QString{}; }
+    QString startupErrorDetails() const { return m_context ? m_context->contextProperty(QStringLiteral("details")).toString() : QString{}; }
 
 private:
     QPointer<QQmlContext> m_context;

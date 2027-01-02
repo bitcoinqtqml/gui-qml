@@ -100,6 +100,9 @@ void BootstrapBeforeExecTests::dismissedStartupDialogAllowsFinalDrain()
     });
     while (!drained) drain.exec();
     QVERIFY(work_finished.load());
+    if (action == "close") {
+        QVERIFY(!quit_handler.isQuitRequested());
+    }
 }
 
 void BootstrapBeforeExecTests::repeatedNativeQuitAllowsOnboardingExitAndFinalDrain()

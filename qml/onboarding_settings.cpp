@@ -498,10 +498,76 @@ bool WriteSettingsFile(ArgsManager& args, QString* error)
     return true;
 }
 
+bool WriteUniqueSettingsBackup(
+    const fs::path& base_backup_path,
+    const QByteArray& contents,
+    QString* written_path,
+    QString* error)
+{
+    const auto set_write_error = [&](const QString& path) {
+        if (error) {
+            //: Startup error shown when the original settings file cannot be saved before settings are reset. %1 is the backup file path.
+            *error = QObject::tr("Settings file backup could not be written to %1.").arg(path);
+        }
+    };
+
+    constexpr int MAX_BACKUP_ATTEMPTS{10000};
+    const std::string base_utf8{fs::PathToString(base_backup_path)};
+    for (int attempt{0}; attempt <= MAX_BACKUP_ATTEMPTS; ++attempt) {
+        const fs::path candidate{
+            attempt == 0
+                ? base_backup_path
+                : fs::PathFromString(base_utf8 + "." + std::to_string(attempt))
+        };
+        const QString candidate_qstr{QString::fromStdString(fs::PathToString(candidate))};
+        std::error_code ec;
+        const fs::file_status status{fs::symlink_status(candidate, ec)};
+        if (!ec) {
+            if (status.type() != fs::file_type::not_found) {
+                continue;
+            }
+        } else if (ec != std::errc::no_such_file_or_directory) {
+            set_write_error(candidate_qstr);
+            return false;
+        }
+
+        QFile backup_file{candidate_qstr};
+        if (!backup_file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+            std::error_code race_ec;
+            const fs::file_status race_status{fs::symlink_status(candidate, race_ec)};
+            if (!race_ec && race_status.type() != fs::file_type::not_found) {
+                continue;
+            }
+            set_write_error(candidate_qstr);
+            return false;
+        }
+
+        if (backup_file.write(contents) != contents.size() || !backup_file.flush()) {
+            backup_file.close();
+            backup_file.remove();
+            set_write_error(candidate_qstr);
+            return false;
+        }
+        backup_file.close();
+        if (backup_file.error() != QFileDevice::NoError) {
+            backup_file.remove();
+            set_write_error(candidate_qstr);
+            return false;
+        }
+        if (written_path) *written_path = candidate_qstr;
+        if (error) error->clear();
+        return true;
+    }
+
+    set_write_error(QString::fromStdString(base_utf8));
+    return false;
+}
+
 bool BackupSettingsFile(
     ArgsManager& args,
     const QmlOnboardingSettings::SettingsFileBackup* captured_backup,
-    QString* error)
+    QString* error,
+    QString* written_backup_path = nullptr)
 {
     fs::path settings_path;
     if (!args.GetSettingsPath(&settings_path)) {
@@ -526,21 +592,18 @@ bool BackupSettingsFile(
         if (!args.GetSettingsPath(&backup_path, /*temp=*/false, /*backup=*/true)) {
             return true;
         }
-        QSaveFile backup_file{
-            QString::fromStdString(fs::PathToString(backup_path))
-        };
-        if (!backup_file.open(QIODevice::WriteOnly) ||
-            backup_file.write(captured_backup->contents) != captured_backup->contents.size() ||
-            !backup_file.commit()) {
-            if (error) {
-                //: Startup error shown when the original settings file cannot be saved before settings are reset. %1 is the backup file path.
-                *error = QObject::tr("Settings file backup could not be written to %1.")
-                             .arg(QString::fromStdString(fs::PathToString(backup_path)));
+        if (!captured_backup->backup_path.isEmpty()) {
+            std::error_code ec;
+            const fs::file_status existing_status{
+                fs::symlink_status(QmlDataDir::QStringToPath(captured_backup->backup_path), ec)
+            };
+            if (!ec && existing_status.type() == fs::file_type::regular) {
+                if (written_backup_path) *written_backup_path = captured_backup->backup_path;
+                if (error) error->clear();
+                return true;
             }
-            return false;
         }
-        if (error) error->clear();
-        return true;
+        return WriteUniqueSettingsBackup(backup_path, captured_backup->contents, written_backup_path, error);
     }
 
     std::vector<std::string> settings_errors;
@@ -981,7 +1044,7 @@ bool CaptureSettingsFileBackup(ArgsManager& args, SettingsFileBackup& backup, QS
     }
     // InitConfig overwrites an unreadable file as soon as its error callback
     // accepts Reset. Persist the original bytes before accepting that choice.
-    return BackupSettingsFile(args, &backup, error);
+    return BackupSettingsFile(args, &backup, error, &backup.backup_path);
 }
 
 bool PrepareSettingsDirectory(const PendingApply& pending, QString* error)

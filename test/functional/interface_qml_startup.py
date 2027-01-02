@@ -12,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 from qml_driver import QmlDriverError
-from qml_process_checks import check_gui_exit
+from qml_process_checks import check_gui_exit, unexpected_gui_stderr
 from qml_scenarios import (
     gui_process,
     run_scenarios,
@@ -407,6 +407,72 @@ def run_malformed_settings_reset_recovers():
             harness.stop(cleanup=False)
 
 
+def run_malformed_settings_recovery_dialog(action):
+    with tempfile.TemporaryDirectory(prefix=f"qml_recovery_{action}_") as case_tmpdir:
+        harness = QmlTestHarness(
+            tmpdir=case_tmpdir,
+            extra_args=["-regtest", "-disablewallet"],
+        )
+        network_dir = os.path.join(harness.datadir, "regtest")
+        os.makedirs(network_dir, exist_ok=True)
+        settings_path = os.path.join(network_dir, "settings.json")
+        malformed_settings = "{not valid json\n"
+        with open(settings_path, "w", encoding="utf8") as settings_file:
+            settings_file.write(malformed_settings)
+        existing_backup_path = settings_path + ".bak"
+        existing_backup = '{"existing": true}\n'
+        if action == "reset":
+            with open(existing_backup_path, "w", encoding="utf8") as backup_file:
+                backup_file.write(existing_backup)
+
+        gui = None
+        try:
+            harness.start()
+            gui = harness.driver
+            gui.wait_for_property("settingsRecoveryPopup", "visible", True, timeout_ms=10000)
+            if action == "quit":
+                gui.click("settingsRecoveryQuitButton")
+                _, stderr = harness.process.communicate(timeout=30)
+                assert harness.process.returncode == 1, stderr.decode("utf8", errors="replace")
+                with open(settings_path, encoding="utf8") as settings_file:
+                    assert settings_file.read() == malformed_settings
+                assert not os.path.exists(existing_backup_path)
+            else:
+                gui.click("settingsRecoveryResetButton")
+                gui = harness.wait_for_main_window_reconnect()
+                assert_node_shell_visible(gui)
+                # Verify no leaked quit event from the recovery dialog shuts
+                # down the running app after MainWindow starts.
+                time.sleep(2.0)
+                assert harness.process.poll() is None, harness.process_output()
+                assert gui.object_exists("mainPageStack")
+                with open(existing_backup_path, encoding="utf8") as backup_file:
+                    assert backup_file.read() == existing_backup
+                with open(settings_path + ".bak.1", encoding="utf8") as backup_file:
+                    assert backup_file.read() == malformed_settings
+                settings = load_settings(harness.datadir)
+                assert isinstance(settings, dict), settings
+                gui.request_quit()
+                harness.process.wait(timeout=30)
+                _, stderr = harness.process.communicate(timeout=5)
+                stderr_text = stderr.decode("utf8", errors="replace")
+                assert harness.process.returncode == 0, (
+                    f"GUI exited with status {harness.process.returncode}:\n{stderr_text}"
+                )
+                unexpected = [
+                    line
+                    for line in unexpected_gui_stderr(stderr_text, socket_path=harness.socket_path)
+                    if line != "Settings file could not be read"
+                ]
+                assert not unexpected, "Unexpected GUI stderr:\n" + "\n".join(unexpected)
+        except Exception:
+            if gui is not None and harness.process and harness.process.poll() is None:
+                dump_qml_tree(gui)
+            raise
+        finally:
+            harness.stop(cleanup=False)
+
+
 def run_untouched_legacy_store_does_not_block():
     with tempfile.TemporaryDirectory(prefix="qml_untouched_legacy_") as case_tmpdir:
         harness = QmlTestHarness(
@@ -783,6 +849,8 @@ if __name__ == "__main__":
         scenario("reset-window-with-tray", 2, run_window_behavior_reset, hide_tray_icon=False),
         scenario("reset-window-without-tray", 2, run_window_behavior_reset, hide_tray_icon=True),
         scenario("malformed-settings-reset", 2, run_malformed_settings_reset_recovers),
+        scenario("settings-recovery-quit", 2, run_malformed_settings_recovery_dialog, "quit"),
+        scenario("settings-recovery-reset", 2, run_malformed_settings_recovery_dialog, "reset"),
         scenario("untouched-legacy-store", 2, run_untouched_legacy_store_does_not_block),
         scenario("explicit-false-reset", 2, run_explicit_false_reset_preserves_qsettings),
         scenario("resolved-network-reset", 2, run_resolved_network_reset_flag_shows_onboarding),

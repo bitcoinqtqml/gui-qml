@@ -137,6 +137,7 @@ private Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void resetGuiSettingsPreservesMalformedSettingsBackup();
     void resetMalformedSettingsBackupPrecedesGuiReadFailure();
     void resetMalformedSettingsBackupFailurePreservesOriginal();
+    void captureSettingsFileBackupPreservesExistingBackup();
     void resetLegacyCleanupRollsBackOnWriteFailure();
     void resetGuiSettingsPreviewIgnoresSelectedCustomDataDirSettingsJson();
     void resetGuiSettingsApplyClearsSelectedCustomDataDirSettingsJson();
@@ -6537,14 +6538,39 @@ void OptionsModelTests::resetMalformedSettingsBackupFailurePreservesOriginal()
     SavedGuiDataDirSettings saved_settings;
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    QVERIFY(QDir(directory.path()).mkpath(QStringLiteral("regtest/settings.json.bak")));
-    QFile settings{directory.filePath(QStringLiteral("regtest/settings.json"))};
+    QVERIFY(QDir(directory.path()).mkpath(QStringLiteral("regtest")));
+    const QString regtest_dir{directory.filePath(QStringLiteral("regtest"))};
     const QByteArray original{"{original malformed settings"};
-    QVERIFY(settings.open(QIODevice::WriteOnly));
-    QCOMPARE(settings.write(original), original.size());
-    settings.close();
+
+    // Exceed NAME_MAX when ".bak" is appended so creating any backup fails even
+    // when tests run as root (which bypasses directory write permissions).
+    QString settings_name(253, QLatin1Char('s'));
+    QFile settings{QDir(regtest_dir).filePath(settings_name)};
+    QFileDevice::Permissions original_permissions{};
+    bool restricted_dir{false};
+    [[maybe_unused]] const auto restore_permissions = qScopeGuard([&] {
+        if (restricted_dir) QFile::setPermissions(regtest_dir, original_permissions);
+    });
+    if (!settings.open(QIODevice::WriteOnly)) {
+        settings_name = QStringLiteral("settings.json");
+        settings.setFileName(QDir(regtest_dir).filePath(settings_name));
+        QVERIFY(settings.open(QIODevice::WriteOnly));
+        QCOMPARE(settings.write(original), original.size());
+        settings.close();
+        original_permissions = QFile::permissions(regtest_dir);
+        QVERIFY(QFile::setPermissions(regtest_dir, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        restricted_dir = true;
+        if (QFileInfo(regtest_dir).isWritable()) {
+            QSKIP("Cannot make regtest directory unwritable on this platform.");
+        }
+    } else {
+        QCOMPARE(settings.write(original), original.size());
+        settings.close();
+    }
+
     ArgsManager args;
     PrepareArgsForDataDir(args, directory.path());
+    args.ForceSetArg("-settings", settings_name.toStdString());
     QmlOnboardingSettings::SettingsFileBackup backup;
     QString error;
     const auto init_error{common::InitConfig(args, [&](const bilingual_str&, const std::vector<std::string>&) {
@@ -6555,6 +6581,84 @@ void OptionsModelTests::resetMalformedSettingsBackupFailurePreservesOriginal()
     QVERIFY(!error.isEmpty());
     QVERIFY(settings.open(QIODevice::ReadOnly));
     QCOMPARE(settings.readAll(), original);
+}
+
+void OptionsModelTests::captureSettingsFileBackupPreservesExistingBackup()
+{
+    SavedGuiDataDirSettings saved_settings;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QVERIFY(QDir(directory.path()).mkpath(QStringLiteral("regtest")));
+
+    const QString settings_path{directory.filePath(QStringLiteral("regtest/settings.json"))};
+    const QString existing_bak_path{settings_path + QStringLiteral(".bak")};
+    const QString first_free_path{settings_path + QStringLiteral(".bak.1")};
+    const QString second_free_path{settings_path + QStringLiteral(".bak.2")};
+
+    const QByteArray good_backup{R"({"prune": 550})"};
+    {
+        QFile existing_bak{existing_bak_path};
+        QVERIFY(existing_bak.open(QIODevice::WriteOnly));
+        QCOMPARE(existing_bak.write(good_backup), good_backup.size());
+    }
+
+    const QByteArray first_corrupt{"{first malformed settings"};
+    {
+        QFile settings{settings_path};
+        QVERIFY(settings.open(QIODevice::WriteOnly));
+        QCOMPARE(settings.write(first_corrupt), first_corrupt.size());
+    }
+
+    ArgsManager args;
+    PrepareArgsForDataDir(args, directory.path());
+    QmlOnboardingSettings::SettingsFileBackup backup;
+    QString error;
+    const auto init_error{common::InitConfig(args, [&](const bilingual_str&, const std::vector<std::string>&) {
+        return !QmlOnboardingSettings::CaptureSettingsFileBackup(args, backup, &error);
+    })};
+    QVERIFY2(!init_error, qPrintable(error));
+    QCOMPARE(backup.backup_path, first_free_path);
+
+    // Finalizing startup with the already-written backup must not create a
+    // second copy or overwrite any existing backup file.
+    QVERIFY2(
+        QmlOnboardingSettings::FinalizeStartupSettings(
+            args,
+            QmlOnboardingSettings::CurrentGuiSettingsStore(),
+            /*pending=*/nullptr,
+            /*result=*/nullptr,
+            &error,
+            &backup),
+        qPrintable(error));
+
+    QFile kept_good{existing_bak_path};
+    QVERIFY(kept_good.open(QIODevice::ReadOnly));
+    QCOMPARE(kept_good.readAll(), good_backup);
+
+    QFile first_saved{first_free_path};
+    QVERIFY(first_saved.open(QIODevice::ReadOnly));
+    QCOMPARE(first_saved.readAll(), first_corrupt);
+    QVERIFY(!QFileInfo::exists(second_free_path));
+
+    // A second recovery while .bak and .bak.1 exist picks .bak.2.
+    const QByteArray second_corrupt{"{second malformed settings"};
+    {
+        QFile settings{settings_path};
+        QVERIFY(settings.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(settings.write(second_corrupt), second_corrupt.size());
+    }
+    ArgsManager second_args;
+    PrepareArgsForDataDir(second_args, directory.path());
+    QmlOnboardingSettings::SettingsFileBackup second_backup;
+    const auto second_init_error{common::InitConfig(second_args, [&](const bilingual_str&, const std::vector<std::string>&) {
+        return !QmlOnboardingSettings::CaptureSettingsFileBackup(second_args, second_backup, &error);
+    })};
+    QVERIFY2(!second_init_error, qPrintable(error));
+    QCOMPARE(second_backup.backup_path, second_free_path);
+
+    QFile second_saved{second_free_path};
+    QVERIFY(second_saved.open(QIODevice::ReadOnly));
+    QCOMPARE(second_saved.readAll(), second_corrupt);
 }
 
 void OptionsModelTests::newDataDirPreviewReadsAbsoluteConfig_data()
