@@ -9,6 +9,7 @@
 #include <test/mocks/mocknode.h>
 #include <test/qt_test_registry.h>
 
+#include <qml/models/macosappnap.h>
 #include <qml/models/nodemodel.h>
 #include <qml/initexecutor.h>
 #include <qml/quithandler.h>
@@ -200,6 +201,7 @@ private Q_SLOTS:
     void runtimeQuestionUnblocksOnShutdownBeforeGuiDelivery();
     void runtimeQuestionUnblocksOnShutdownWhenQueuedAfterGuiDelivery();
     void runtimeQuestionUnblocksOnShutdownWhenActive();
+    void appNapControllerTracksSyncPauseAndShutdown();
 };
 
 void NodeModelTests::refreshMempoolInfoUpdatesProperties()
@@ -3039,6 +3041,42 @@ void NodeModelTests::runtimeQuestionUnblocksOnShutdownWhenActive()
     model.beginShutdown();
     QVERIFY(worker_done.tryAcquire(1, ASYNC_TIMEOUT_MS));
     QVERIFY(!question_result.load(std::memory_order_acquire));
+}
+
+void NodeModelTests::appNapControllerTracksSyncPauseAndShutdown()
+{
+    std::vector<bool> transitions;
+    {
+        QmlAppNapController controller([&](bool inhibit) { transitions.push_back(inhibit); });
+        QVERIFY(!controller.inhibited());
+
+        // Active IBD inhibits App Nap once (idempotent on repeated updates).
+        controller.updateSyncState(/*initial_sync_complete=*/false, /*block_sync_active=*/true,
+                                   /*header_sync_active=*/false, /*paused=*/false, /*shutting_down=*/false);
+        controller.updateSyncState(false, true, true, false, false);
+        QVERIFY(controller.inhibited());
+        QCOMPARE(transitions, (std::vector<bool>{true}));
+
+        // Pausing releases App Nap.
+        controller.updateSyncState(false, true, false, /*paused=*/true, false);
+        QVERIFY(!controller.inhibited());
+        QCOMPARE(transitions, (std::vector<bool>{true, false}));
+
+        // Resuming while still syncing inhibits again.
+        controller.updateSyncState(false, false, true, false, false);
+        QVERIFY(controller.inhibited());
+        QCOMPARE(transitions, (std::vector<bool>{true, false, true}));
+
+        // Reaching full sync releases App Nap.
+        controller.updateSyncState(/*initial_sync_complete=*/true, false, false, false, false);
+        QVERIFY(!controller.inhibited());
+        QCOMPARE(transitions, (std::vector<bool>{true, false, true, false}));
+
+        // Falling behind inhibits again, and destruction releases it.
+        controller.updateSyncState(true, /*block_sync_active=*/true, false, false, false);
+        QVERIFY(controller.inhibited());
+    }
+    QCOMPARE(transitions, (std::vector<bool>{true, false, true, false, true, false}));
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN
