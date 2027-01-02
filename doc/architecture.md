@@ -42,6 +42,18 @@ Sessions expose named domains as `execution::Executor&` rather than
 submissions validate executor ownership and are rejected once the owning domain
 or session begins closing.
 
+### `AsyncTask` Policies
+
+`execution::AsyncTask` coordinates GUI-thread admission, busy tracking, result
+marshaling, and teardown across four `TaskPolicy` modes:
+
+| Policy | Queuing / overlap | Cancellation & `stop()` semantics |
+| --- | --- | --- |
+| `RejectIfBusy` | Single-flight; rejects overlap while running | Accepted work runs to completion; callbacks are suppressed and discarded results are destroyed off-GUI |
+| `CancelPrevious` | Single-flight; cancels active run and keeps only latest follow-up | Sets cooperative cancellation flag, drops pending follow-up, and discards stale results off-GUI |
+| `Coalesce` | Single-flight; lets active run publish and keeps at most one trailing run | Sets cooperative cancellation flag, drops pending follow-up, and discards results off-GUI |
+| `QueueAll` | Multi-flight; posts every accepted run directly to the underlying executor without a second queue in `AsyncTask` | Requires a serial executor (`Strand`) for FIFO execution and completion order. Accepted work runs to completion even after `cancel()`/`stop()`; callbacks are suppressed and discarded results are destroyed off-GUI |
+
 ### Shared data models and sessions
 
 Follow the [shared data model rules](../architecture.md#shared-data-models)
@@ -118,7 +130,7 @@ other spellings keep the ordinary RPC path.
 
 `DebugLogModel` does not touch Core interfaces. It owns a stateful
 `DebugLogReader` (`m_reader`) cursor moved behind a single coalesced `AsyncTask`
-(`m_read_task`) on the shared `ThreadPool` with `SingleFlightPolicy::Coalesce`
+(`m_read_task`) on the shared `ThreadPool` with `TaskPolicy::Coalesce`
 (no dedicated strand). Rapid refreshes fold into at most one trailing read,
 preserving full-reload requests. On shutdown (`DebugLogModel::stop()`), the file
 watcher, debounce timer, and `AsyncTask` stop immediately, setting the task's
@@ -127,7 +139,7 @@ cooperative cancellation flag checked between chunks.
 ### Payment URI File Imports
 
 `BitcoinUriFileImport` runs file reads and URI parsing on the shared
-`ThreadPool` with `SingleFlightPolicy::CancelPrevious` so slow filesystems do
+`ThreadPool` with `TaskPolicy::CancelPrevious` so slow filesystems do
 not block the GUI thread. `ReadPaymentFile()` rejects existing non-regular
 files (`!QFileInfo::isFile()`, such as directories, FIFOs, or device nodes)
 before opening them. Draft edits, page changes, and teardown discard stale

@@ -42,7 +42,7 @@ void SignVerifyMessageModel::setWalletSession(std::shared_ptr<WalletSession> ses
     if (m_session) {
         m_sign_task = std::make_unique<execution::AsyncTask>(
             m_session->strand(),
-            execution::SingleFlightPolicy::RejectIfBusy,
+            execution::TaskPolicy::RejectIfBusy,
             [this] { Q_EMIT signingChanged(); });
     }
     clear();

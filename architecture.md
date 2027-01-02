@@ -125,7 +125,7 @@ Keep low-level synchronization inside the session, executor or other resource ow
 | Wallet lifecycle | NodeSession owns loader subscription, wallet directory access, load/create/restore/migrate serialization. WalletManager reconciles results on the GUI thread |
 | Signer discovery | NodeSession isolates enumeration from ordinary queries. Signing stays with the wallet. A second strand cannot bypass Core's wallet lock |
 | Per open wallet | [WalletSession](qml/walletsession.h) owns one wallet handle, its serialized work, notifications and retirement. Tracked recovery rescans use `runBackground()` with an abort and drain contract |
-| Preferences | [PreferencesStore](qml/models/preferencesstore.h) serializes work for a settings identity. Node-affecting settings use `NodeSession::postOnPreferences` so shutdown accounts for them |
+| Preferences | [PreferencesStore](qml/models/preferencesstore.h) serializes work for a settings identity. Node-affecting settings use `NodeSession::runOnPreferences` so shutdown accounts for them |
 | Independent work | Use the shared executor for isolated jobs with value inputs or exclusively owned worker state. DebugLogReader owns a cursor behind one coalesced read task. Activity CSV export uses a captured snapshot and `QSaveFile` |
 
 ### Choose by effect, then by scheduling policy
@@ -134,10 +134,10 @@ Keep low-level synchronization inside the session, executor or other resource ow
 
 | Semantics | Mechanism | Required behavior |
 | --- | --- | --- |
-| One accepted action, such as signing or export | `AsyncTask::run` with `SingleFlightPolicy::RejectIfBusy` | Reject overlap visibly. Accepted work can finish after the UI stops listening. Do not imply rollback |
+| One accepted action, such as signing or export | `AsyncTask::run` with `TaskPolicy::RejectIfBusy` | Reject overlap visibly. Accepted work can finish after the UI stops listening. Do not imply rollback |
 | Only the newest query matters | `CancelPrevious` | Cooperatively stop obsolete work, suppress its result and retain the latest queued input. Never use this to discard a wallet mutation |
 | Notification burst | `Coalesce` | Allow current work to publish and run at most one trailing refresh. Merge invalidations so a full reload cannot be lost |
-| Every accepted change matters | Owning FIFO executor with checked admission | Run all writes in order. Separate operation completion from the revision allowed to update the display. Do not squeeze a write queue into a single-flight task |
+| Every accepted change matters | `AsyncTask::run` with `TaskPolicy::QueueAll` on a serial `Strand` (or direct `Strand::post` for fire-and-forget prefs) | Let the strand own the FIFO queue. Every accepted write runs to completion even after `cancel()`/`stop()`, while callbacks are suppressed on teardown and rejected submissions do not disturb earlier accepted writes |
 
 For every async operation define admission, inputs, effects, completion, invalidation and teardown. Capture values and the relevant resource identity. On delivery check lifetime **and** relevance. A live receiver can refer to a different wallet, address or transaction. Distinguish failure from a superseded result. Capture transient notification facts when Core emits them.
 
@@ -146,7 +146,7 @@ For every async operation define admission, inputs, effects, completion, invalid
 
 **Proposed.** Mark these submission methods `[[nodiscard]]` so the compiler can flag unchecked calls.
 
-[AsyncTask](qml/asynctask.h) is controlled on the GUI thread. `cancel()` allows reuse and `stop()` ends admission. Neither waits for a worker. Cooperative cancellation requires checkpoints, and blocking calls may return later. `RejectIfBusy` preserves accepted work. Use session closure and explicit drain callbacks for resource safety. [DropOffGui](qml/executor.h) is best effort and can destroy inline after rejection. It cannot guarantee thread-affine teardown.
+[AsyncTask](qml/asynctask.h) is controlled on the GUI thread. `cancel()` allows reuse and `stop()` ends admission. Neither waits for a worker. Cooperative cancellation requires checkpoints, and blocking calls may return later. `RejectIfBusy` and `QueueAll` preserve accepted work while suppressing GUI callbacks and destroying discarded results off-GUI. `QueueAll` requires a serial executor (`Strand`) so FIFO execution and completion order match submission order. Use session closure and explicit drain callbacks for resource safety. [DropOffGui](qml/executor.h) is best effort and can destroy inline after rejection. It cannot guarantee thread-affine teardown.
 
 Treat cancellation, backend interruption and resource release separately. If an abort must unblock a running job, it needs a path that can run while that job is blocked. Release the target only after both calls finish. Use the drain callback to confirm resource release.
 
@@ -186,7 +186,7 @@ Standalone console `stop` and `stop()` request coordinated quit without history 
 | Wallet | `WalletPreferences` | Use stable wallet identity including the unnamed wallet and network scope. Reject late replies for a retired or reopened instance |
 | Runtime node | `RuntimeNodeSettings`, `CoreSettingsModel` and `OptionsQmlModel` | Respect Core precedence. Distinguish effective startup value, user draft, accepted write, verified readback and restart needed |
 
-**Current:** `OptionsQmlModel` derives restart requirements directly from current versus startup values and combines each Core settings save and readback into one ordered unit on the preferences strand via `NodeSession::postOnPreferences`. **Required:** account for every write even when only the latest matching revision may update visible values. A single FIFO job does not create a transaction across Core and QSettings. Test partial failure, submission rejection, failed readback and close between steps. Never clear a newer edit or hide a persistence failure behind a stale success.
+**Current:** `OptionsQmlModel` derives restart requirements directly from current versus startup values and combines each Core settings save and readback into one ordered unit on the preferences strand via `NodeSession::runOnPreferences` with `TaskPolicy::QueueAll` (using a separate `QueueAll` task for display preferences). **Required:** account for every write and apply UI reconciliation only when no newer write in that task remains in flight. A single FIFO job does not create a transaction across Core and QSettings. Test partial failure, submission rejection, failed readback and close between steps. Never clear a newer edit or hide a persistence failure behind a stale success.
 
 **Required:** onboarding discovers existing directories, configuration and settings without committing a proposed change. Show what is inherited or overridden. Check the chosen directory on selection and revalidate at final apply. Cancel must preserve existing data. Preserve backup and recovery behavior when settings are unreadable. Apply once after consent. Model readiness, error, retry and quit explicitly. A directory probe does not reserve a future lock.
 

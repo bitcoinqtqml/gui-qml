@@ -62,7 +62,7 @@ BitcoinUriParseResult ReadPaymentFile(const QString& path)
 
 BitcoinUriFileImport::BitcoinUriFileImport(execution::Executor& executor, QObject* parent)
     : QObject(parent),
-      m_task(executor, execution::SingleFlightPolicy::CancelPrevious, [this] { Q_EMIT pendingChanged(); })
+      m_task(executor, execution::TaskPolicy::CancelPrevious, [this] { Q_EMIT pendingChanged(); })
 {
 }
 

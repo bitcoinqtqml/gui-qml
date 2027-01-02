@@ -782,6 +782,108 @@ private Q_SLOTS:
         QVERIFY(model.proxyEnabled());
         QCOMPARE(model.proxyAddress(), QStringLiteral("10.0.0.7:9050"));
     }
+
+    void rejectedSubmissionPreservesEarlierAcceptedWriteAndRollbackBaseline()
+    {
+        Fixture fixture;
+        ManualExecutor executor;
+        NodeSession session{executor, fixture.node};
+        PreferencesStore preferences{executor};
+        OptionsQmlModel model(session, preferences, fixture.args);
+        executor.drainWithGui();
+        QVERIFY(model.settingsReady());
+
+        const int initial_dbcache = model.dbcacheSizeMiB();
+        const int initial_mempool = model.maxMempoolSizeMB();
+        const int initial_unit = model.displayUnit();
+        const int next_unit = (initial_unit == 0) ? 1 : 0;
+        const bool initial_hide = model.hideAmounts();
+
+        // Queue one accepted Core write and one accepted display write.
+        model.setDbcacheSizeMiB(initial_dbcache + 64);
+        model.setDisplayUnit(next_unit);
+        QVERIFY(model.settingsPending());
+        QCOMPARE(model.dbcacheSizeMiB(), initial_dbcache + 64);
+        QCOMPARE(model.displayUnit(), next_unit);
+
+        // Close the preferences strand so subsequent writes are rejected while
+        // the already-accepted writes remain queued on the executor.
+        preferences.close();
+
+        QSignalSpy mempool_spy(&model, &OptionsQmlModel::maxMempoolSizeMBChanged);
+        QSignalSpy hide_spy(&model, &OptionsQmlModel::hideAmountsChanged);
+        model.setMaxMempoolSizeMB(initial_mempool + 32);
+        model.setHideAmounts(!initial_hide);
+
+        // Rejected submissions must not disturb earlier optimistic values,
+        // pending state, or rollback baselines.
+        QCOMPARE(mempool_spy.size(), 0);
+        QCOMPARE(hide_spy.size(), 0);
+        QCOMPARE(model.maxMempoolSizeMB(), initial_mempool);
+        QCOMPARE(model.hideAmounts(), initial_hide);
+        QCOMPARE(model.dbcacheSizeMiB(), initial_dbcache + 64);
+        QCOMPARE(model.displayUnit(), next_unit);
+        QVERIFY(model.settingsPending());
+
+        // Fail the first Core write on readback so it must roll back to its
+        // original baseline while the accepted display write still commits.
+        bool throw_core = true;
+        fixture.node.get_persistent_setting_fn = [&](const std::string& name) {
+            if (throw_core) throw std::runtime_error("queued core boom");
+            return fixture.args.GetPersistentSetting(name);
+        };
+        executor.drainWithGui();
+
+        QVERIFY(!model.settingsPending());
+        QCOMPARE(model.dbcacheSizeMiB(), initial_dbcache);
+        QCOMPARE(model.maxMempoolSizeMB(), initial_mempool);
+        QCOMPARE(model.displayUnit(), next_unit);
+        QCOMPARE(model.hideAmounts(), initial_hide);
+        QVERIFY(model.settingsError().contains(QStringLiteral("queued core boom")));
+    }
+
+    void displayEditDoesNotInterfereWithInFlightCoreRollback()
+    {
+        Fixture fixture;
+        ManualExecutor executor;
+        NodeSession session{executor, fixture.node};
+        PreferencesStore preferences{executor};
+        OptionsQmlModel model(session, preferences, fixture.args);
+        executor.drainWithGui();
+        QVERIFY(model.settingsReady());
+
+        const int initial_dbcache = model.dbcacheSizeMiB();
+        const int initial_unit = model.displayUnit();
+        const int next_unit = (initial_unit == 0) ? 1 : 0;
+
+        bool throw_core = true;
+        fixture.node.get_persistent_setting_fn = [&](const std::string& name) {
+            if (throw_core) throw std::runtime_error("core rollback boom");
+            return fixture.args.GetPersistentSetting(name);
+        };
+
+        // Queue a failing Core write followed by an independent display write.
+        model.setDbcacheSizeMiB(initial_dbcache + 64);
+        model.setDisplayUnit(next_unit);
+        QVERIFY(model.settingsPending());
+
+        // Finish only the Core write first; its rollback must happen immediately
+        // even though the independent display preference write is still pending.
+        QVERIFY(executor.step());
+        QCoreApplication::processEvents();
+        QCOMPARE(model.dbcacheSizeMiB(), initial_dbcache);
+        QCOMPARE(model.displayUnit(), next_unit);
+        QVERIFY(model.settingsPending());
+        QVERIFY(model.settingsError().contains(QStringLiteral("core rollback boom")));
+
+        // Finish the display write; it must commit without clearing the Core error.
+        throw_core = false;
+        executor.drainWithGui();
+        QVERIFY(!model.settingsPending());
+        QCOMPARE(model.dbcacheSizeMiB(), initial_dbcache);
+        QCOMPARE(model.displayUnit(), next_unit);
+        QVERIFY(model.settingsError().contains(QStringLiteral("core rollback boom")));
+    }
 };
 
 #ifdef BITCOINQML_NO_TEST_MAIN

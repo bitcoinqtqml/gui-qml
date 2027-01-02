@@ -43,9 +43,9 @@ QmlInitExecutor::QmlInitExecutor(NodeSession& session, interfaces::Node& node, S
       m_node(node),
       m_worker_state(std::make_shared<WorkerState>(std::move(subscribe))),
       m_lifecycle_strand(session.pool()),
-      m_init_task(m_lifecycle_strand, execution::SingleFlightPolicy::RejectIfBusy),
-      m_shutdown_task(m_lifecycle_strand, execution::SingleFlightPolicy::RejectIfBusy),
-      m_interrupt_task(session.pool(), execution::SingleFlightPolicy::RejectIfBusy)
+      m_init_task(m_lifecycle_strand, execution::TaskPolicy::RejectIfBusy),
+      m_shutdown_task(m_lifecycle_strand, execution::TaskPolicy::RejectIfBusy),
+      m_interrupt_task(session.pool(), execution::TaskPolicy::RejectIfBusy)
 {
     m_shutdown_poll_timer.setInterval(SHUTDOWN_POLL_INTERVAL);
     connect(&m_shutdown_poll_timer, &QTimer::timeout, this, &QmlInitExecutor::pollShutdownRequested);

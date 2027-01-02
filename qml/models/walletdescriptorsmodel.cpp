@@ -601,10 +601,10 @@ WalletDescriptorsModel::WalletDescriptorsModel(std::shared_ptr<WalletSession> se
 {
     if (m_session) {
         m_refresh_task = std::make_unique<execution::AsyncTask>(
-            m_session->strand(), execution::SingleFlightPolicy::Coalesce);
+            m_session->strand(), execution::TaskPolicy::Coalesce);
         m_import_task = std::make_unique<execution::AsyncTask>(
             m_session->strand(),
-            execution::SingleFlightPolicy::CancelPrevious,
+            execution::TaskPolicy::CancelPrevious,
             [this] { Q_EMIT importDataChanged(); });
 
         // Core signals this when the active descriptors change.

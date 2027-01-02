@@ -74,7 +74,7 @@ AddressListModel::AddressListModel(WalletQmlModel* parent)
 {
     if (m_session) {
         m_refresh_task = std::make_unique<execution::AsyncTask>(
-            m_session->strand(), execution::SingleFlightPolicy::Coalesce);
+            m_session->strand(), execution::TaskPolicy::Coalesce);
     }
     if (m_wallet_model) {
         connect(m_wallet_model, &WalletQmlModel::addressListChanged, this, &AddressListModel::refresh);

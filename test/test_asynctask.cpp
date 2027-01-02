@@ -34,7 +34,7 @@ private Q_SLOTS:
         int busy_changes{0};
         execution::AsyncTask task{
             worker,
-            execution::SingleFlightPolicy::RejectIfBusy,
+            execution::TaskPolicy::RejectIfBusy,
             [&] { ++busy_changes; },
             QueueTo(gui),
         };
@@ -67,7 +67,7 @@ private Q_SLOTS:
         int busy_changes{0};
         execution::AsyncTask task{
             worker,
-            execution::SingleFlightPolicy::CancelPrevious,
+            execution::TaskPolicy::CancelPrevious,
             [&] { ++busy_changes; },
             QueueTo(gui),
         };
@@ -103,7 +103,7 @@ private Q_SLOTS:
         int busy_changes{0};
         execution::AsyncTask task{
             worker,
-            execution::SingleFlightPolicy::Coalesce,
+            execution::TaskPolicy::Coalesce,
             [&] { ++busy_changes; },
             QueueTo(gui),
         };
@@ -132,7 +132,7 @@ private Q_SLOTS:
             ManualExecutor worker;
             ManualExecutor gui;
             int changes{0};
-            execution::AsyncTask task{worker, execution::SingleFlightPolicy::Coalesce,
+            execution::AsyncTask task{worker, execution::TaskPolicy::Coalesce,
                                       [&] { ++changes; }, QueueTo(gui)};
             std::vector<int> ran;
             std::vector<int> delivered;
@@ -168,7 +168,7 @@ private Q_SLOTS:
         QString error_message;
 
         {
-            execution::AsyncTask task{worker, execution::SingleFlightPolicy::RejectIfBusy, {}, QueueTo(gui)};
+            execution::AsyncTask task{worker, execution::TaskPolicy::RejectIfBusy, {}, QueueTo(gui)};
             QVERIFY(task.run(
                 [] [[noreturn]] () -> int { throw std::runtime_error("boom"); },
                 [](int) { QFAIL("should not succeed"); },
@@ -187,7 +187,7 @@ private Q_SLOTS:
         // Destroyed task never delivers queued GUI callback.
         bool called{false};
         {
-            execution::AsyncTask task{worker, execution::SingleFlightPolicy::Coalesce, {}, QueueTo(gui)};
+            execution::AsyncTask task{worker, execution::TaskPolicy::Coalesce, {}, QueueTo(gui)};
             QVERIFY(task.run([] { return 7; }, [&](int) { called = true; }));
             worker.drain();
         }
@@ -199,7 +199,7 @@ private Q_SLOTS:
     {
         execution::ThreadPool pool{execution::ThreadPool::Config{.min_threads = 1}};
         execution::Strand strand{pool};
-        execution::AsyncTask task{strand, execution::SingleFlightPolicy::RejectIfBusy};
+        execution::AsyncTask task{strand, execution::TaskPolicy::RejectIfBusy};
 
         int delivered{0};
         bool worker_off_gui{false};
@@ -218,6 +218,219 @@ private Q_SLOTS:
         QVERIFY(worker_off_gui);
         QVERIFY(on_gui);
         QVERIFY(!task.busy());
+    }
+
+    void queueAllRunsEveryWriteFifoAndTracksBusy()
+    {
+        ManualExecutor worker;
+        ManualExecutor gui;
+        int busy_changes{0};
+        execution::AsyncTask task{
+            worker,
+            execution::TaskPolicy::QueueAll,
+            [&] { ++busy_changes; },
+            QueueTo(gui),
+        };
+
+        std::vector<int> ran;
+        std::vector<int> delivered;
+        std::vector<bool> busy_during_delivery;
+        QString failure_message;
+
+        QVERIFY(task.run(
+            [&] {
+                ran.push_back(1);
+                return 1;
+            },
+            [&](int v) {
+                delivered.push_back(v);
+                busy_during_delivery.push_back(task.busy());
+            }));
+        QVERIFY(task.busy());
+        QCOMPARE(busy_changes, 1);
+
+        QVERIFY(task.run(
+            [&]() -> int {
+                ran.push_back(2);
+                throw std::runtime_error("second failed");
+            },
+            [&](int) { QFAIL("throwing write must not call on_done"); },
+            [&](std::exception_ptr err) {
+                try {
+                    std::rethrow_exception(err);
+                } catch (const std::exception& e) {
+                    failure_message = QString::fromUtf8(e.what());
+                }
+                delivered.push_back(-2);
+                busy_during_delivery.push_back(task.busy());
+            }));
+
+        QVERIFY(task.run(
+            [&] {
+                ran.push_back(3);
+                return 3;
+            },
+            [&](int v) {
+                delivered.push_back(v);
+                busy_during_delivery.push_back(task.busy());
+            }));
+
+        // All three operations are queued directly on the underlying executor.
+        QCOMPARE(worker.pending(), size_t{3});
+        QCOMPARE(busy_changes, 1);
+
+        worker.drain();
+        QCOMPARE(ran, (std::vector<int>{1, 2, 3}));
+        QVERIFY(task.busy());
+
+        gui.drain();
+        QCOMPARE(delivered, (std::vector<int>{1, -2, 3}));
+        QCOMPARE(failure_message, QStringLiteral("second failed"));
+        QCOMPARE(busy_during_delivery, (std::vector<bool>{true, true, false}));
+        QVERIFY(!task.busy());
+        QCOMPARE(busy_changes, 2);
+    }
+
+    void queueAllRejectionDoesNotDisturbAcceptedRuns()
+    {
+        ManualExecutor worker;
+        ManualExecutor gui;
+        int busy_changes{0};
+        execution::AsyncTask task{
+            worker,
+            execution::TaskPolicy::QueueAll,
+            [&] { ++busy_changes; },
+            QueueTo(gui),
+        };
+
+        std::vector<int> delivered;
+        QVERIFY(task.run([] { return 10; }, [&](int v) { delivered.push_back(v); }));
+        QVERIFY(task.busy());
+        QCOMPARE(busy_changes, 1);
+
+        worker.close();
+        QVERIFY(!task.run([] { return 20; }, [&](int v) { delivered.push_back(v); }));
+        QVERIFY(task.busy());
+        QCOMPARE(busy_changes, 1);
+
+        worker.drain();
+        gui.drain();
+        QCOMPARE(delivered, (std::vector<int>{10}));
+        QVERIFY(!task.busy());
+        QCOMPARE(busy_changes, 2);
+    }
+
+    void queueAllStopPreservesCommittedWorkAndDropsResultsOffGui()
+    {
+        struct Probe {
+            std::shared_ptr<int> destroyed;
+            ~Probe()
+            {
+                if (destroyed) ++(*destroyed);
+            }
+        };
+
+        ManualExecutor worker;
+        ManualExecutor gui;
+        int busy_changes{0};
+        execution::AsyncTask task{
+            worker,
+            execution::TaskPolicy::QueueAll,
+            [&] { ++busy_changes; },
+            QueueTo(gui),
+        };
+
+        auto destroyed = std::make_shared<int>(0);
+        int ran{0};
+        int delivered{0};
+        QVERIFY(task.run(
+            [&] {
+                ++ran;
+                return Probe{destroyed};
+            },
+            [&](Probe) { ++delivered; }));
+        QVERIFY(task.run(
+            [&] {
+                ++ran;
+                return Probe{destroyed};
+            },
+            [&](Probe) { ++delivered; }));
+        QCOMPARE(worker.pending(), size_t{2});
+
+        task.stop();
+        QVERIFY(!task.busy());
+        QCOMPARE(busy_changes, 2);
+        QVERIFY(!task.run([&] {
+            ++ran;
+            return Probe{destroyed};
+        }, [&](Probe) { ++delivered; }));
+
+        worker.drain();
+        QCOMPARE(ran, 2);
+        // Results are destroyed on the worker thread before GUI callbacks run.
+        QVERIFY(*destroyed >= 2);
+        const int destroyed_after_worker = *destroyed;
+
+        gui.drain();
+        QCOMPARE(delivered, 0);
+        QCOMPARE(*destroyed, destroyed_after_worker);
+    }
+
+    void queueAllCancelSuppressesInFlightCallbacksWhileAllowingNewRuns()
+    {
+        ManualExecutor worker;
+        ManualExecutor gui;
+        int busy_changes{0};
+        execution::AsyncTask task{
+            worker,
+            execution::TaskPolicy::QueueAll,
+            [&] { ++busy_changes; },
+            QueueTo(gui),
+        };
+
+        std::vector<int> ran;
+        std::vector<int> delivered;
+        QVERIFY(task.run([&] { ran.push_back(1); return 1; }, [&](int v) { delivered.push_back(v); }));
+        QVERIFY(task.run([&] { ran.push_back(2); return 2; }, [&](int v) { delivered.push_back(v); }));
+        task.cancel();
+        QVERIFY(!task.busy());
+        QCOMPARE(busy_changes, 2);
+
+        QVERIFY(task.run([&] { ran.push_back(3); return 3; }, [&](int v) { delivered.push_back(v); }));
+        QVERIFY(task.busy());
+        QCOMPARE(busy_changes, 3);
+
+        worker.drain();
+        gui.drain();
+        QCOMPARE(ran, (std::vector<int>{1, 2, 3}));
+        QCOMPARE(delivered, (std::vector<int>{3}));
+        QVERIFY(!task.busy());
+        QCOMPARE(busy_changes, 4);
+    }
+
+    void queueAllDestructionDuringCallbackIsSafe()
+    {
+        ManualExecutor worker;
+        ManualExecutor gui;
+        auto task = std::make_unique<execution::AsyncTask>(
+            worker, execution::TaskPolicy::QueueAll, std::function<void()>{}, QueueTo(gui));
+
+        std::vector<int> ran;
+        std::vector<int> delivered;
+        QVERIFY(task->run(
+            [&] { ran.push_back(1); return 1; },
+            [&](int v) {
+                delivered.push_back(v);
+                task.reset();
+            }));
+        QVERIFY(task->run(
+            [&] { ran.push_back(2); return 2; },
+            [&](int v) { delivered.push_back(v); }));
+
+        worker.drain();
+        gui.drain();
+        QCOMPARE(ran, (std::vector<int>{1, 2}));
+        QCOMPARE(delivered, (std::vector<int>{1}));
     }
 };
 

@@ -65,7 +65,7 @@ WalletCoins::WalletCoins(std::shared_ptr<WalletSession> session, WalletHistory& 
     if (m_session) {
         state->balance = m_session->initialBalance();
         state->available = m_session->initialAvailableBalance();
-        m_read_task = std::make_unique<execution::AsyncTask>(m_session->strand(), execution::SingleFlightPolicy::RejectIfBusy);
+        m_read_task = std::make_unique<execution::AsyncTask>(m_session->strand(), execution::TaskPolicy::RejectIfBusy);
         connect(&m_history, &WalletHistory::changed, this, &WalletCoins::historyChanged);
         connect(m_session.get(), &WalletSession::statusChanged, this, &WalletCoins::refresh);
         connect(m_session.get(), &WalletSession::unloaded, this, &WalletCoins::stop);

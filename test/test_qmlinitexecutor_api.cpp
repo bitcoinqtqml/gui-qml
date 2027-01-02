@@ -78,6 +78,7 @@ private Q_SLOTS:
     void finalShutdownRunsAfterNodeSessionClosedAndRejectsNewWork();
     void walletDisabledShutdownDrainsNodeSessionAndCallsAppShutdownOnce();
     void nodeSessionRejectsUnownedExecutorAndDrainsAllDomainsBeforeClosed();
+    void nodeSessionRunOnPreferencesTracksQueueAllAndRejectsForeignOrClosed();
     void nodeSessionDestroysOnGuiThreadWhileWorkerHoldsState();
     void rejectedInterruptEmitsRunawayExceptionInsteadOfClearingFlag();
     void rejectedShutdownAfterDrainEmitsRunawayExceptionInsteadOfHanging();
@@ -855,7 +856,7 @@ void QmlInitExecutorApiTests::finalShutdownRunsAfterNodeSessionClosedAndRejectsN
     QVERIFY(!ts.session.post([](interfaces::Node&) {}));
     QVERIFY(!ts.session.postWalletLifecycle([](interfaces::Node&) {}));
     QVERIFY(!ts.session.postOnPreferences(ts.preferences, [](interfaces::Node&) {}));
-    execution::AsyncTask task{ts.session.normalExecutor(), execution::SingleFlightPolicy::RejectIfBusy};
+    execution::AsyncTask task{ts.session.normalExecutor(), execution::TaskPolicy::RejectIfBusy};
     QVERIFY(!ts.session.run(task, [](interfaces::Node&) {}, [] {}));
 
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, SIGNAL_TIMEOUT);
@@ -895,7 +896,7 @@ void QmlInitExecutorApiTests::nodeSessionRejectsUnownedExecutorAndDrainsAllDomai
     StrictMockNode node;
     TestNodeSession ts{node};
     execution::Strand foreign_strand{ts.pool};
-    execution::AsyncTask foreign_task{foreign_strand, execution::SingleFlightPolicy::RejectIfBusy};
+    execution::AsyncTask foreign_task{foreign_strand, execution::TaskPolicy::RejectIfBusy};
     QVERIFY(!ts.session.ownsExecutor(foreign_strand));
     QVERIFY(!ts.session.run(foreign_task, [](interfaces::Node&) {}, [] {}));
 
@@ -913,7 +914,7 @@ void QmlInitExecutorApiTests::nodeSessionRejectsUnownedExecutorAndDrainsAllDomai
         release_prefs.acquire();
         prefs_done.store(true);
     }));
-    execution::AsyncTask signer_task{ts.session.signerExecutor(), execution::SingleFlightPolicy::RejectIfBusy};
+    execution::AsyncTask signer_task{ts.session.signerExecutor(), execution::TaskPolicy::RejectIfBusy};
     QVERIFY(ts.session.run(signer_task, [&](interfaces::Node&) {
         entered_signer.release();
         release_signer.acquire();
@@ -937,6 +938,66 @@ void QmlInitExecutorApiTests::nodeSessionRejectsUnownedExecutorAndDrainsAllDomai
     QTRY_COMPARE_WITH_TIMEOUT(closed.count(), 1, SIGNAL_TIMEOUT);
     QVERIFY(prefs_done.load());
     QVERIFY(signer_done.load());
+}
+
+void QmlInitExecutorApiTests::nodeSessionRunOnPreferencesTracksQueueAllAndRejectsForeignOrClosed()
+{
+    StrictMockNode node;
+    ManualExecutor pool;
+    NodeSession session{pool, node};
+    PreferencesStore preferences{pool};
+
+    // Foreign executor is rejected without submitting work.
+    execution::Strand foreign_strand{pool};
+    execution::AsyncTask foreign_task{foreign_strand, execution::TaskPolicy::QueueAll};
+    QVERIFY(!session.runOnPreferences(preferences, foreign_task, [](interfaces::Node&) { return 1; }, [](int) {}));
+    QCOMPARE(pool.pending(), size_t{0});
+
+    // Stopped task rejection must release external_inflight immediately so close() does not hang.
+    execution::AsyncTask stopped_task{preferences.strand(), execution::TaskPolicy::QueueAll};
+    stopped_task.stop();
+    QVERIFY(!session.runOnPreferences(preferences, stopped_task, [](interfaces::Node&) { return 1; }, [](int) {}));
+
+    // Multiple QueueAll runs execute FIFO on preferences.strand() and hold NodeSession::close() until done.
+    execution::AsyncTask prefs_task{preferences.strand(), execution::TaskPolicy::QueueAll};
+    std::vector<int> ran;
+    std::vector<int> delivered;
+    QVERIFY(session.runOnPreferences(
+        preferences, prefs_task,
+        [&](interfaces::Node&) {
+            ran.push_back(1);
+            return 1;
+        },
+        [&](int v) { delivered.push_back(v); }));
+    QVERIFY(session.runOnPreferences(
+        preferences, prefs_task,
+        [&](interfaces::Node&) {
+            ran.push_back(2);
+            return 2;
+        },
+        [&](int v) { delivered.push_back(v); }));
+    QVERIFY(prefs_task.busy());
+
+    QSignalSpy closed{&session, &NodeSession::closed};
+    session.close();
+    // Closing rejects new runOnPreferences submissions while letting accepted ones drain.
+    QVERIFY(!session.runOnPreferences(preferences, prefs_task, [](interfaces::Node&) { return 3; }, [](int) {}));
+    QCOMPARE(closed.count(), 0);
+
+    // Step first write: second write is still tracked, so session stays open.
+    QVERIFY(pool.step());
+    QCoreApplication::sendPostedEvents();
+    QCOMPARE(ran, (std::vector<int>{1}));
+    QCOMPARE(delivered, (std::vector<int>{1}));
+    QVERIFY(prefs_task.busy());
+    QCOMPARE(closed.count(), 0);
+
+    // Drain remaining writes and session closure.
+    pool.drainWithGui();
+    QCOMPARE(ran, (std::vector<int>{1, 2}));
+    QCOMPARE(delivered, (std::vector<int>{1, 2}));
+    QVERIFY(!prefs_task.busy());
+    QCOMPARE(closed.count(), 1);
 }
 
 void QmlInitExecutorApiTests::nodeSessionDestroysOnGuiThreadWhileWorkerHoldsState()

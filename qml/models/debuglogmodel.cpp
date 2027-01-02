@@ -19,7 +19,7 @@ DebugLogModel::DebugLogModel(execution::Executor& executor, const fs::path& log_
     , m_url_opener(url_opener)
     , m_executor(executor)
     , m_reader(std::make_shared<DebugLogReader>(log_path))
-    , m_read_task(m_executor, execution::SingleFlightPolicy::Coalesce)
+    , m_read_task(m_executor, execution::TaskPolicy::Coalesce)
 {
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(500);

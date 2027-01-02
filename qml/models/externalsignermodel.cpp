@@ -39,7 +39,7 @@ ExternalSignerModel::ExternalSignerModel(NodeSession& session, ArgsManager& args
       m_command_line_signer_negated{m_command_line && args.IsArgNegated("-signer")},
       m_command_line_signer_path{m_command_line && !m_command_line_signer_negated
           ? QString::fromStdString(args.GetArg("-signer", "")).trimmed() : QString{}},
-      m_discovery_task{session.signerExecutor(), execution::SingleFlightPolicy::RejectIfBusy}
+      m_discovery_task{session.signerExecutor(), execution::TaskPolicy::RejectIfBusy}
 {
     m_draft_path = m_options.externalSignerPath();
 

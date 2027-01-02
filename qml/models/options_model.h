@@ -24,10 +24,7 @@
 #include <qml/models/runtimenodesettings.h>
 #include <qml/nodesession.h>
 
-#include <atomic>
-#include <exception>
 #include <limits>
-#include <memory>
 #include <optional>
 
 #include <QObject>
@@ -253,25 +250,19 @@ private:
     RuntimeNodeSettings m_runtime;
     PreferencesStore& m_preferences;
     CoreSettingsModel m_core_settings;
-    std::shared_ptr<std::atomic<OptionsQmlModel*>> m_alive;
-    execution::AsyncTask m_signer_task;
-    execution::AsyncTask m_datadir_task;
     void applyResult(RuntimeNodeSettings::Result& result);
     void updateCommittedState(const RuntimeNodeSettings::Result& result);
     void restoreCommittedState();
-    bool runCommand(RuntimeNodeSettings::Command command, std::function<void(bool)> on_finished = {},
-                    std::optional<QString> language = std::nullopt);
-    void finishCommand(const QString& error, std::exception_ptr failure);
+    bool persistNodeSettings(RuntimeNodeSettings::Mutation mutation, std::function<void(bool)> on_finished = {},
+                             std::optional<QString> language = std::nullopt);
     void emitPreferenceChanges(const NetworkPreferences& previous, bool emit_amounts_hidden = true);
-    void persistPreference(NetworkPreferences::Field field);
+    bool persistPreference(NetworkPreferences::Field field, const NetworkPreferences& requested);
+    void syncPending();
     void setPending(bool pending);
     void setError(const QString& error);
     bool m_ready{false};
     bool m_pending{false};
     bool m_proxy_save_pending{false};
-    int m_pending_commands{0};
-    quint64 m_command_revision{0};
-    quint64 m_preference_revision{0};
     bool m_stopping{false};
     bool m_shutdown_drain_started{false};
     bool m_validation_pending{false};
@@ -318,6 +309,11 @@ private:
     QString m_chain;
     NetworkPreferences m_display;
     QVariantMap m_core_setting_statuses;
+    execution::AsyncTask m_node_settings_task;
+    execution::AsyncTask m_preference_task;
+    execution::AsyncTask m_shutdown_task;
+    execution::AsyncTask m_signer_task;
+    execution::AsyncTask m_datadir_task;
 
     common::SettingsValue currentCoreSettingValue(const QString& name) const;
     bool canEditCoreSetting(const QString& name) const;

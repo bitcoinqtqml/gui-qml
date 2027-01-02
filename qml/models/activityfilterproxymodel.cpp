@@ -113,7 +113,7 @@ ActivityFilterProxyModel::ActivityFilterProxyModel(execution::Executor& executor
 
 void ActivityFilterProxyModel::initExportTask(execution::Executor& executor)
 {
-    m_export_task.emplace(executor, execution::SingleFlightPolicy::RejectIfBusy, [this] { Q_EMIT exportPendingChanged(); });
+    m_export_task.emplace(executor, execution::TaskPolicy::RejectIfBusy, [this] { Q_EMIT exportPendingChanged(); });
 }
 
 QHash<int, QByteArray> ActivityFilterProxyModel::roleNames() const

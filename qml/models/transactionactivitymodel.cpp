@@ -659,7 +659,7 @@ std::unique_ptr<TransactionActivityDetailsSource::DetailTask> TransactionActivit
             : m_model(model)
             , m_session(std::move(session))
             , m_task(std::make_unique<execution::AsyncTask>(
-                  m_session->strand(), execution::SingleFlightPolicy::CancelPrevious))
+                  m_session->strand(), execution::TaskPolicy::CancelPrevious))
         {
         }
 

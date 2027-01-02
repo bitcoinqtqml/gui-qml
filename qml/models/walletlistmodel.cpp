@@ -32,7 +32,7 @@ WalletListModel::WalletListModel(NodeSession& session, PreferencesStore& prefere
       m_session(session),
       m_preferences(preferences),
       m_alive(std::make_shared<std::atomic<WalletListModel*>>(this)),
-      m_list_task(session.walletLifecycleExecutor(), execution::SingleFlightPolicy::Coalesce)
+      m_list_task(session.walletLifecycleExecutor(), execution::TaskPolicy::Coalesce)
 {
     refreshDisplayNames();
 }
