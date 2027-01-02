@@ -1149,6 +1149,110 @@ private Q_SLOTS:
         prefs_exec.drain();
         QCoreApplication::processEvents();
     }
+
+    void clearDeviceVerificationDuringInFlightSuppressesStaleResultAndResetsBusy()
+    {
+        TempReceiveSettings settings;
+        ManualExecutor wallet_exec;
+        ManualExecutor prefs_exec;
+        PreferencesStore store{prefs_exec};
+        auto fake = std::make_unique<FakeReceiveWallet>();
+        fake->external_signer = true;
+        auto* wallet = fake.get();
+        auto session = WalletSession::Create(wallet_exec, std::move(fake));
+        PaymentRequest receiving;
+        PaymentRequest draft;
+        WalletHistory history{session};
+        history.start();
+        ReceiveAddressModel model{session, WalletPreferences{session->walletName(), store, &settings.args}, &history, &receiving, &draft};
+        wallet_exec.drain();
+        prefs_exec.drain();
+        QCoreApplication::processEvents();
+
+        const QString addr1 = QString::fromStdString(EncodeDestination(MakeDestination(OutputType::BECH32)));
+        const QString addr2 = QString::fromStdString(EncodeDestination(MakeDestination(OutputType::BECH32)));
+
+        // 1) Clearing during an in-flight verification suppresses a late failure while keeping
+        // single-flight protection active until the worker finishes.
+        wallet->fail_display_address = true;
+        QVERIFY(model.verifyAddressOnDevice(addr1));
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationVerifying);
+        QVERIFY(model.verifyingOnDevice());
+
+        QSignalSpy verify_spy{&model, &ReceiveAddressModel::deviceVerificationChanged};
+        model.clearDeviceVerification();
+        QCOMPARE(verify_spy.count(), 1);
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationIdle);
+        QVERIFY(model.deviceVerificationAddress().isEmpty());
+        QVERIFY(model.deviceVerificationError().isEmpty());
+        QVERIFY(model.verifyingOnDevice());
+
+        // Single-flight protection prevents starting a concurrent displayAddress() call.
+        QVERIFY(!model.verifyAddressOnDevice(addr1));
+        QVERIFY(!model.verifyAddressOnDevice(addr2));
+        QCOMPARE(wallet->display_address_calls.load(), 0);
+
+        wallet_exec.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(wallet->display_address_calls.load(), 1);
+        QCOMPARE(verify_spy.count(), 2);
+        QVERIFY(!model.verifyingOnDevice());
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationIdle);
+        QVERIFY(model.deviceVerificationAddress().isEmpty());
+        QVERIFY(model.deviceVerificationError().isEmpty());
+
+        // 2) Clearing during an in-flight verification also suppresses a late success.
+        wallet->fail_display_address = false;
+        QVERIFY(model.verifyAddressOnDevice(addr1));
+        model.clearDeviceVerification();
+        QVERIFY(model.verifyingOnDevice());
+        wallet_exec.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(wallet->display_address_calls.load(), 2);
+        QVERIFY(!model.verifyingOnDevice());
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationIdle);
+        QVERIFY(model.deviceVerificationAddress().isEmpty());
+
+        // 3) Clearing during an in-flight verification that throws suppresses the late exception error.
+        wallet->throw_on_display_address = true;
+        QVERIFY(model.verifyAddressOnDevice(addr1));
+        model.clearDeviceVerification();
+        QVERIFY(model.verifyingOnDevice());
+        wallet_exec.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(wallet->display_address_calls.load(), 3);
+        QVERIFY(!model.verifyingOnDevice());
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationIdle);
+        QVERIFY(model.deviceVerificationError().isEmpty());
+
+        // 4) Subsequent verification works cleanly after the dismissed worker completes.
+        wallet->throw_on_display_address = false;
+        QVERIFY(model.verifyAddressOnDevice(addr2));
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationVerifying);
+        QVERIFY(model.verifyingOnDevice());
+        wallet_exec.drain();
+        QCoreApplication::processEvents();
+        QCOMPARE(wallet->display_address_calls.load(), 4);
+        QVERIFY(!model.verifyingOnDevice());
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationVerified);
+        QCOMPARE(model.deviceVerificationAddress(), addr2);
+        QVERIFY(model.deviceVerificationError().isEmpty());
+
+        // 5) Wallet becoming unavailable mid-verification clears state and resets busy on completion.
+        QVERIFY(model.verifyAddressOnDevice(addr1));
+        model.setAvailable(false);
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationIdle);
+        QVERIFY(model.verifyingOnDevice());
+        wallet_exec.drain();
+        QCoreApplication::processEvents();
+        QVERIFY(!model.verifyingOnDevice());
+        QCOMPARE(model.deviceVerificationStatus(), ReceiveAddressModel::DeviceVerificationStatus::DeviceVerificationIdle);
+
+        model.stop();
+        session->close();
+        prefs_exec.drain();
+        QCoreApplication::processEvents();
+    }
 };
 
 #ifdef BITCOINQML_NO_TEST_MAIN

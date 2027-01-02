@@ -220,6 +220,7 @@ void ReceiveAddressModel::setAvailable(bool available)
     m_available = available;
     if (!m_available) {
         invalidateReservation(Status::Idle);
+        clearDeviceVerification();
         return;
     }
     evaluate();
@@ -311,7 +312,8 @@ void ReceiveAddressModel::stop()
     if (m_device_verification_task) {
         m_device_verification_task->stop();
     }
-    setDeviceVerificationState(DeviceVerificationStatus::DeviceVerificationIdle, {}, {});
+    ++m_device_verification_epoch;
+    setDeviceVerificationState(/*in_flight=*/false, DeviceVerificationStatus::DeviceVerificationIdle, {}, {});
     setState(Status::Idle, {}, {});
 }
 
@@ -408,15 +410,18 @@ void ReceiveAddressModel::cancelUnlock()
     }
 }
 
-void ReceiveAddressModel::setDeviceVerificationState(DeviceVerificationStatus status,
+void ReceiveAddressModel::setDeviceVerificationState(bool in_flight,
+                                                     DeviceVerificationStatus status,
                                                      const QString& address,
                                                      const QString& error)
 {
-    if (m_device_verification_status == status
+    if (m_device_verification_in_flight == in_flight
+        && m_device_verification_status == status
         && m_device_verification_address == address
         && m_device_verification_error == error) {
         return;
     }
+    m_device_verification_in_flight = in_flight;
     m_device_verification_status = status;
     m_device_verification_address = address;
     m_device_verification_error = error;
@@ -425,8 +430,12 @@ void ReceiveAddressModel::setDeviceVerificationState(DeviceVerificationStatus st
 
 void ReceiveAddressModel::clearDeviceVerification()
 {
-    if (verifyingOnDevice()) return;
-    setDeviceVerificationState(DeviceVerificationStatus::DeviceVerificationIdle, {}, {});
+    // Advance the epoch so an already in-flight displayAddress() call clears
+    // m_device_verification_in_flight on completion without publishing a stale
+    // result or error, while keeping single-flight protection active.
+    ++m_device_verification_epoch;
+    setDeviceVerificationState(m_device_verification_in_flight,
+                               DeviceVerificationStatus::DeviceVerificationIdle, {}, {});
 }
 
 bool ReceiveAddressModel::verifyAddressOnDevice(const QString& address)
@@ -438,7 +447,7 @@ bool ReceiveAddressModel::verifyAddressOnDevice(const QString& address)
     const QString trimmed = address.trimmed();
     if (!m_session->hasExternalSigner()) {
         //: Error shown if device address verification is requested for a wallet without an external signer.
-        setDeviceVerificationState(DeviceVerificationStatus::DeviceVerificationFailed, trimmed,
+        setDeviceVerificationState(/*in_flight=*/false, DeviceVerificationStatus::DeviceVerificationFailed, trimmed,
                                    tr("This wallet does not use an external signer."));
         return false;
     }
@@ -446,12 +455,13 @@ bool ReceiveAddressModel::verifyAddressOnDevice(const QString& address)
     const CTxDestination destination = DecodeDestination(trimmed.toStdString());
     if (!IsValidDestination(destination)) {
         //: Error shown when an invalid Bitcoin address is passed for device verification.
-        setDeviceVerificationState(DeviceVerificationStatus::DeviceVerificationFailed, trimmed,
+        setDeviceVerificationState(/*in_flight=*/false, DeviceVerificationStatus::DeviceVerificationFailed, trimmed,
                                    tr("The address is not valid."));
         return false;
     }
 
-    setDeviceVerificationState(DeviceVerificationStatus::DeviceVerificationVerifying, trimmed, {});
+    const quint64 req_epoch = ++m_device_verification_epoch;
+    setDeviceVerificationState(/*in_flight=*/true, DeviceVerificationStatus::DeviceVerificationVerifying, trimmed, {});
 
     struct VerifyResult {
         bool ok{false};
@@ -463,6 +473,11 @@ bool ReceiveAddressModel::verifyAddressOnDevice(const QString& address)
         [destination](interfaces::Wallet& wallet) -> VerifyResult {
             VerifyResult out;
             try {
+                // Core's displayAddress() holds cs_wallet across external signer
+                // I/O with no timeout, so wallet calls, block processing, and
+                // shutdown wait until the device responds. Unlocking device I/O
+                // requires an upstream Core interface change (see
+                // architecture.md, "External signer I/O & cancellation").
                 const util::Result<void> result = wallet.displayAddress(destination);
                 if (result) {
                     out.ok = true;
@@ -479,23 +494,31 @@ bool ReceiveAddressModel::verifyAddressOnDevice(const QString& address)
             }
             return out;
         },
-        [this, trimmed](VerifyResult out) {
-            if (m_stopping || !isAvailable()) return;
+        [this, trimmed, req_epoch](VerifyResult out) {
+            if (m_stopping) return;
+            if (!isAvailable() || req_epoch != m_device_verification_epoch) {
+                setDeviceVerificationState(/*in_flight=*/false, DeviceVerificationStatus::DeviceVerificationIdle, {}, {});
+                return;
+            }
             if (out.ok) {
-                setDeviceVerificationState(DeviceVerificationStatus::DeviceVerificationVerified, trimmed, {});
+                setDeviceVerificationState(/*in_flight=*/false, DeviceVerificationStatus::DeviceVerificationVerified, trimmed, {});
             } else {
-                setDeviceVerificationState(DeviceVerificationStatus::DeviceVerificationFailed, trimmed, out.error);
+                setDeviceVerificationState(/*in_flight=*/false, DeviceVerificationStatus::DeviceVerificationFailed, trimmed, out.error);
             }
         },
-        [this, trimmed](std::exception_ptr) {
-            if (m_stopping || !isAvailable()) return;
+        [this, trimmed, req_epoch](std::exception_ptr) {
+            if (m_stopping) return;
+            if (!isAvailable() || req_epoch != m_device_verification_epoch) {
+                setDeviceVerificationState(/*in_flight=*/false, DeviceVerificationStatus::DeviceVerificationIdle, {}, {});
+                return;
+            }
             //: Fallback error shown when displaying an address on an external signing device fails.
-            setDeviceVerificationState(DeviceVerificationStatus::DeviceVerificationFailed, trimmed,
+            setDeviceVerificationState(/*in_flight=*/false, DeviceVerificationStatus::DeviceVerificationFailed, trimmed,
                                        tr("Could not verify the address on the signing device."));
         });
 
     if (!accepted) {
-        setDeviceVerificationState(DeviceVerificationStatus::DeviceVerificationIdle, {}, {});
+        setDeviceVerificationState(/*in_flight=*/false, DeviceVerificationStatus::DeviceVerificationIdle, {}, {});
     }
     return accepted;
 }

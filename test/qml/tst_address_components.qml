@@ -1254,8 +1254,10 @@ TestCase {
         })
         verify(standard !== null)
         const hiddenBtn = findObject(standard, "addressDetailsVerifyDeviceButton")
-        verify(hiddenBtn !== null)
+        const hiddenHint = findObject(standard, "addressDetailsVerifyDeviceHint")
+        verify(hiddenBtn !== null && hiddenHint !== null)
         compare(hiddenBtn.visible, false)
+        compare(hiddenHint.visible, false)
 
         let requestedAddr = ""
         const ext = createTemporaryObject(detailsComponent, host, {
@@ -1271,10 +1273,15 @@ TestCase {
 
         const verifyBtn = findObject(ext, "addressDetailsVerifyDeviceButton")
         const statusText = findObject(ext, "addressDetailsVerifyDeviceStatus")
-        verify(verifyBtn !== null && statusText !== null)
+        const hintText = findObject(ext, "addressDetailsVerifyDeviceHint")
+        verify(verifyBtn !== null && statusText !== null && hintText !== null)
         compare(verifyBtn.visible, true)
         compare(verifyBtn.enabled, true)
         compare(statusText.visible, false)
+        compare(hintText.visible, true)
+        verify(hintText.text.indexOf("wallet") >= 0)
+        verify(hintText.text.indexOf("sync") >= 0)
+        verify(hintText.text.indexOf("quitting") >= 0)
 
         verifyBtn.clicked()
         compare(requestedAddr, "bcrt1qm90ugl4d48jv8n6e5t9ln6t9zlpm5th68x4f8g")
@@ -1284,20 +1291,125 @@ TestCase {
         ext.deviceVerificationAddress = ext.address
         compare(verifyBtn.enabled, false)
         compare(statusText.visible, true)
+        compare(hintText.visible, false)
+        verify(statusText.text.indexOf("Confirm this address") >= 0)
+        verify(statusText.text.indexOf("wallet") >= 0)
+        verify(statusText.text.indexOf("sync") >= 0)
+        verify(statusText.text.indexOf("quitting") >= 0)
+
+        // When a previous check was dismissed while still in flight, the button stays disabled
+        // and explains that the wallet, sync, and quitting wait for the device.
+        ext.deviceVerificationStatus = ReceiveAddressModel.DeviceVerificationIdle
+        ext.deviceVerificationAddress = ""
+        compare(verifyBtn.enabled, false)
+        compare(statusText.visible, true)
+        compare(hintText.visible, false)
+        verify(statusText.text.indexOf("Waiting for your signing device") >= 0)
+        verify(statusText.text.indexOf("wallet") >= 0)
+        verify(statusText.text.indexOf("sync") >= 0)
+        verify(statusText.text.indexOf("quitting") >= 0)
 
         ext.verifyingOnDevice = false
+        ext.deviceVerificationAddress = ext.address
         ext.deviceVerificationStatus = ReceiveAddressModel.DeviceVerificationVerified
         compare(verifyBtn.enabled, true)
         compare(statusText.visible, true)
+        compare(hintText.visible, false)
         verify(statusText.text.indexOf("verified") >= 0)
 
         ext.deviceVerificationStatus = ReceiveAddressModel.DeviceVerificationFailed
         ext.deviceVerificationError = "Signer echoed unexpected address"
         compare(statusText.visible, true)
+        compare(hintText.visible, false)
         compare(statusText.text, "Signer echoed unexpected address")
 
         // State belonging to another address does not bleed onto this address.
         ext.deviceVerificationAddress = "bcrt1qotheraddress"
         compare(statusText.visible, false)
+        compare(hintText.visible, true)
+    }
+
+    function test_addressList_verifyOnDevice_clear_during_inflight_suppresses_late_error() {
+        const origExt = testWalletModel.hasExternalSigner
+        Theme.motion.mode = "off"
+        try {
+            testWalletModel.resetReceivingAddressTestState()
+            testWalletModel.hasExternalSigner = true
+            testWalletModel.receiveAddress.verifyAddressDeferred = true
+
+            const page = createTemporaryObject(addressListComponent, host)
+            verify(page !== null)
+            page.addressModel.resetForTest()
+            const list = findObject(page, "addressListView")
+            tryVerify(function() { return list.itemAtIndex(0) !== null })
+
+            const openFirstDetails = function() {
+                const row = list.itemAtIndex(0)
+                const detailsButton = findObject(row, "addressRowDetailsButton")
+                mouseClick(detailsButton, detailsButton.width / 2, detailsButton.height / 2)
+                const popup = findChild(page, "addressDetailsPopup")
+                tryCompare(popup, "opened", true)
+                return { popup: popup, details: findObject(popup, "addressDetails") }
+            }
+
+            let opened = openFirstDetails()
+            let verifyBtn = findObject(opened.details, "addressDetailsVerifyDeviceButton")
+            let statusText = findObject(opened.details, "addressDetailsVerifyDeviceStatus")
+            let hintText = findObject(opened.details, "addressDetailsVerifyDeviceHint")
+            verify(verifyBtn !== null && statusText !== null && hintText !== null)
+            compare(verifyBtn.visible, true)
+            compare(verifyBtn.enabled, true)
+            compare(hintText.visible, true)
+
+            // Start deferred verification, then close details before the device answers.
+            verifyBtn.clicked()
+            compare(testWalletModel.receiveAddress.verifyingOnDevice, true)
+            compare(verifyBtn.enabled, false)
+            compare(statusText.visible, true)
+            verify(statusText.text.indexOf("wallet") >= 0)
+
+            opened.popup.close()
+            tryCompare(opened.popup, "opened", false)
+            compare(testWalletModel.receiveAddress.deviceVerificationStatus, ReceiveAddressModel.DeviceVerificationIdle)
+            compare(testWalletModel.receiveAddress.verifyingOnDevice, true)
+
+            // Reopen the same address while still waiting on the device: button stays disabled
+            // and waiting notice is shown.
+            opened = openFirstDetails()
+            verifyBtn = findObject(opened.details, "addressDetailsVerifyDeviceButton")
+            statusText = findObject(opened.details, "addressDetailsVerifyDeviceStatus")
+            hintText = findObject(opened.details, "addressDetailsVerifyDeviceHint")
+            compare(verifyBtn.enabled, false)
+            compare(statusText.visible, true)
+            verify(statusText.text.indexOf("Waiting for your signing device") >= 0)
+
+            // Late failure from the dismissed verification must not publish an old error.
+            testWalletModel.receiveAddress.finishDeferredDeviceVerification(false, "Device timed out")
+            compare(testWalletModel.receiveAddress.verifyingOnDevice, false)
+            compare(testWalletModel.receiveAddress.deviceVerificationStatus, ReceiveAddressModel.DeviceVerificationIdle)
+            compare(testWalletModel.receiveAddress.deviceVerificationError, "")
+            compare(verifyBtn.enabled, true)
+            compare(statusText.visible, false)
+            compare(hintText.visible, true)
+
+            // Subsequent verification succeeds and clears on close.
+            testWalletModel.receiveAddress.verifyAddressDeferred = false
+            verifyBtn.clicked()
+            compare(statusText.visible, true)
+            compare(statusText.text, "Address verified on signing device.")
+
+            opened.popup.close()
+            tryCompare(opened.popup, "opened", false)
+            compare(testWalletModel.receiveAddress.deviceVerificationStatus, ReceiveAddressModel.DeviceVerificationIdle)
+
+            opened = openFirstDetails()
+            statusText = findObject(opened.details, "addressDetailsVerifyDeviceStatus")
+            hintText = findObject(opened.details, "addressDetailsVerifyDeviceHint")
+            compare(statusText.visible, false)
+            compare(hintText.visible, true)
+        } finally {
+            testWalletModel.hasExternalSigner = origExt
+            testWalletModel.resetReceivingAddressTestState()
+        }
     }
 }

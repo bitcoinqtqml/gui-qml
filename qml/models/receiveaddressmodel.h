@@ -93,7 +93,7 @@ public:
     DeviceVerificationStatus deviceVerificationStatus() const { return m_device_verification_status; }
     QString deviceVerificationAddress() const { return m_device_verification_address; }
     QString deviceVerificationError() const { return m_device_verification_error; }
-    bool verifyingOnDevice() const { return m_device_verification_status == DeviceVerificationStatus::DeviceVerificationVerifying; }
+    bool verifyingOnDevice() const { return m_device_verification_in_flight; }
 
     Q_INVOKABLE bool nextAddress(const QString& address_type = {});
     Q_INVOKABLE bool selectAddressType(const QString& address_type);
@@ -187,7 +187,8 @@ private:
                      bool next, const QString& address_type, bool persist_preferred_type,
                      const QString& error_override = {});
     void setState(Status status, const QString& error, const QString& unlock_error);
-    void setDeviceVerificationState(DeviceVerificationStatus status, const QString& address, const QString& error);
+    void setDeviceVerificationState(bool in_flight, DeviceVerificationStatus status,
+                                    const QString& address, const QString& error);
     void clearPendingRequests();
     void invalidateReservation(Status status);
     void resetReservedAddress();
@@ -222,6 +223,8 @@ private:
     Status m_status{Status::Idle};
     QString m_error;
     QString m_unlock_error;
+    quint64 m_device_verification_epoch{0};
+    bool m_device_verification_in_flight{false};
     DeviceVerificationStatus m_device_verification_status{DeviceVerificationStatus::DeviceVerificationIdle};
     QString m_device_verification_address;
     QString m_device_verification_error;

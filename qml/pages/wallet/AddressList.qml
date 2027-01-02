@@ -130,6 +130,11 @@ SettingsPage {
             }
             root.addressModel.clearSelection()
         }
+        Component.onDestruction: {
+            if (opened && root.wallet && root.wallet.receiveAddress) {
+                root.wallet.receiveAddress.clearDeviceVerification()
+            }
+        }
         contentItem: ScrollView {
             id: detailsScroll
             contentWidth: availableWidth

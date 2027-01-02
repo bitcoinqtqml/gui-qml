@@ -36,6 +36,9 @@ ColumnLayout {
         && root.deviceVerificationStatus === ReceiveAddressModel.DeviceVerificationVerified
     readonly property bool verifyFailedThisAddress: verifyMatchesAddress
         && root.deviceVerificationStatus === ReceiveAddressModel.DeviceVerificationFailed
+    readonly property bool verifyingOtherOrDismissed: root.verifyingOnDevice && !root.verifyingThisAddress
+    readonly property bool hasDeviceVerificationStatus: root.verifyingOnDevice
+        || root.verifiedThisAddress || root.verifyFailedThisAddress
 
     signal closeRequested
     signal createPaymentRequestRequested
@@ -149,8 +152,8 @@ ColumnLayout {
         Layout.topMargin: 24
         visible: root.canVerifyOnDevice && root.address !== ""
         enabled: !root.verifyingOnDevice
-        text: root.verifyingThisAddress
-            //: Shown on the button while waiting for an external signing device to display the address.
+        text: root.verifyingOnDevice
+            //: Shown on the button while waiting for an external signing device to display an address.
             ? qsTr("Checking device…")
             : (root.verifiedThisAddress
                 //: Allows re-verifying the address on an external signing device.
@@ -164,17 +167,34 @@ ColumnLayout {
         objectName: "addressDetailsVerifyDeviceStatus"
         Layout.fillWidth: true
         Layout.topMargin: Theme.space.s
-        visible: root.canVerifyOnDevice && (root.verifyingThisAddress || root.verifiedThisAddress || root.verifyFailedThisAddress)
+        visible: root.canVerifyOnDevice && root.address !== "" && root.hasDeviceVerificationStatus
         text: root.verifyingThisAddress
             //: Instruction shown while the external signing device is displaying the address.
-            ? qsTr("Confirm this address on your signing device.")
-            : (root.verifiedThisAddress
-                //: Confirmation shown after the external signing device echoed the matching address.
-                ? qsTr("Address verified on signing device.")
-                : root.deviceVerificationError)
+            ? qsTr("Confirm this address on your signing device. The wallet, sync, and quitting wait until the device responds.")
+            : (root.verifyingOtherOrDismissed
+                //: Status shown when an earlier signing device check is still waiting for a response.
+                ? qsTr("Waiting for your signing device to respond. The wallet, sync, and quitting wait until the device responds.")
+                : (root.verifiedThisAddress
+                    //: Confirmation shown after the external signing device echoed the matching address.
+                    ? qsTr("Address verified on signing device.")
+                    : root.deviceVerificationError))
         textStyle: Theme.text.caption
-        color: root.verifiedThisAddress ? Theme.color.successText
-            : (root.verifyFailedThisAddress ? Theme.color.dangerText : Theme.color.neutral7)
+        color: root.verifyingOnDevice ? Theme.color.neutral7
+            : (root.verifiedThisAddress ? Theme.color.successText
+                : (root.verifyFailedThisAddress ? Theme.color.dangerText : Theme.color.neutral7))
+        horizontalAlignment: Text.AlignHCenter
+        wrap: true
+    }
+
+    CoreText {
+        objectName: "addressDetailsVerifyDeviceHint"
+        Layout.fillWidth: true
+        Layout.topMargin: Theme.space.s
+        visible: root.canVerifyOnDevice && root.address !== "" && !root.hasDeviceVerificationStatus
+        //: Helper note below the verify-on-device button warning that wallet operations, sync, and quitting wait until the device responds.
+        text: qsTr("The wallet, sync, and quitting wait until your signing device responds.")
+        textStyle: Theme.text.caption
+        color: Theme.color.neutral6
         horizontalAlignment: Text.AlignHCenter
         wrap: true
     }
