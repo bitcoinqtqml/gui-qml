@@ -120,6 +120,7 @@ class WalletManager : public QObject
     Q_PROPERTY(bool walletMigrationNeedsPassphrase READ walletMigrationNeedsPassphrase NOTIFY walletMigrationNeedsPassphraseChanged)
     Q_PROPERTY(QString lastImportedWalletName READ lastImportedWalletName NOTIFY lastImportedWalletInfoChanged)
     Q_PROPERTY(QString lastImportedWalletKeyScheme READ lastImportedWalletKeyScheme NOTIFY lastImportedWalletInfoChanged)
+    Q_PROPERTY(QString lastImportedWalletBackupPath READ lastImportedWalletBackupPath NOTIFY lastImportedWalletInfoChanged)
     Q_PROPERTY(QString walletLocationOpenError READ walletLocationOpenError NOTIFY walletLocationOpenErrorChanged)
     //! How much of its rescan a view-only import has done, in percent, or -1.
     Q_PROPERTY(int importProgress READ importProgress NOTIFY importProgressChanged)
@@ -192,6 +193,7 @@ public:
     bool walletMigrationNeedsPassphrase() const { return m_wallet_migration_needs_passphrase; }
     QString lastImportedWalletName() const { return m_last_imported_wallet_name; }
     QString lastImportedWalletKeyScheme() const { return m_last_imported_wallet_key_scheme; }
+    QString lastImportedWalletBackupPath() const { return m_last_imported_wallet_backup_path; }
     QString walletLocationOpenError() const { return m_wallet_location_open_error; }
     int importProgress() const { return m_import_progress; }
     qint64 importHistoryStart() const { return m_import_history_start; }
@@ -288,7 +290,8 @@ private:
                             const QString& warnings,
                             const QString& imported_key_scheme,
                             bool shutdown_requested,
-                            const QString& backup_path = QString());
+                            const QString& backup_path = QString(),
+                            const QString& original_error = QString());
     void startWalletLoad(const QString& path, const QString& wallet_format = QString());
     void startWalletMigration(const QString& path, SecureString passphrase);
     void startRestoreAndMigrateWallet(const QString& path, SecureString passphrase);
@@ -304,15 +307,22 @@ private:
     void failWalletLoad(const QString& error);
     void setWalletLoadInProgress(bool in_progress);
     void setImportingWalletName(const QString& wallet_name);
-    void failWalletImport(const QString& error, bool shutdown_requested = false, const QString& backup_path = QString());
+    void failWalletImport(const QString& error,
+                          bool shutdown_requested = false,
+                          const QString& backup_path = QString(),
+                          const QString& original_error = QString());
     void setWalletLoadError(const QString& error);
-    void setWalletImportError(const QString& error, const QString& backup_path = QString());
+    void setWalletImportError(const QString& error,
+                              const QString& backup_path = QString(),
+                              const QString& original_error = QString());
     void clearWalletImportError();
     void setWalletLoadWarnings(const QString& warnings);
     void setWalletMigrationInProgress(bool in_progress);
     void setWalletMigrationError(const QString& error);
     void setWalletMigrationNeedsPassphrase(bool needs_passphrase);
-    void setLastImportedWalletInfo(const QString& wallet_name, const QString& key_scheme);
+    void setLastImportedWalletInfo(const QString& wallet_name,
+                                   const QString& key_scheme,
+                                   const QString& backup_path = QString());
     void clearLastImportedWalletInfo();
     void publishWalletInfo(WalletQmlModel* wallet_model);
     void subscribeWalletInfo(WalletQmlModel* wallet_model);
@@ -355,6 +365,7 @@ private:
     // Kept apart from the load error, which other wallet actions replace, so
     // the details of a background import failure outlive a wallet switch.
     QString m_wallet_import_error;
+    QString m_wallet_import_error_original;
     QString m_wallet_import_error_backup_path;
     QString m_wallet_load_warnings;
     QString m_wallet_create_error;
@@ -363,6 +374,7 @@ private:
     bool m_wallet_migration_needs_passphrase{false};
     QString m_last_imported_wallet_name;
     QString m_last_imported_wallet_key_scheme;
+    QString m_last_imported_wallet_backup_path;
     QString m_wallet_location_open_error;
     QPointer<ExternalSignerModel> m_external_signer;
     const UrlOpener& m_url_opener;

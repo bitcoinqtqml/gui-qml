@@ -20,6 +20,8 @@ Item {
     property bool importingWallet: false
     // View-scoped routing flag so only migrations initiated from this flow navigate on completion.
     property bool awaitingImportMigration: false
+    readonly property bool migratingWallet: awaitingImportMigration
+        || ApplicationModels.walletManager.walletMigrationInProgress
     property string pendingImportMigrationPath: ""
     property string pendingImportResult: ""
     property bool completedWatchOnly: false
@@ -61,7 +63,10 @@ Item {
         return pages.push(item)
     }
     function pop() { return pages.pop() }
-    function goBack() { pages.goBack() }
+    function goBack() {
+        if (root.migratingWallet) return
+        pages.goBack()
+    }
 
     function showReady() {
         if (root.busy) {
@@ -341,9 +346,10 @@ Item {
     Component {
         id: importError
         WalletImportErrorPage {
+            migrating: root.migratingWallet
             migrationError: ApplicationModels.walletManager.walletMigrationError
             secondaryButtonEnabled: !root.importingWallet && !root.walletOperationInProgress
-            onCancel: root.finished(false, null)
+            onCancel: if (!root.migratingWallet) root.finished(false, null)
             onRetryRequested: root.chooseImportFile()
             onMigrateRequested: root.startImportedWalletMigration()
         }

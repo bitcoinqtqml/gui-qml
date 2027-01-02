@@ -1309,12 +1309,70 @@ TestCase {
             compare(errorText.text, "Incorrect passphrase")
 
             walletManager.holdRestoreAndMigrate = false
+            walletManager.lastImportedWalletBackupPath = "/tmp/wallets/legacy_1700000000.legacy.bak"
             passphraseField.text = "correct"
             confirmButton.clicked()
             compare(walletManager.restoreAndMigrateWalletCalls, 3)
             compare(walletManager.lastRestoreAndMigratePassphrase, "correct")
             tryVerify(function() { return findChild(flow, "importWalletSuccessPage") !== null })
             compare(passphrasePopup.opened, false)
+            const backupRow = findChild(flow, "importWalletSuccessBackupPath")
+            const footer = findChild(flow, "importWalletInfoSectionFooter")
+            verify(backupRow !== null && footer !== null)
+            compare(backupRow.visible, true)
+            compare(backupRow.text, "/tmp/wallets/legacy_1700000000.legacy.bak")
+            compare(footer.visible, true)
+        } finally {
+            walletManager.walletImportError = ""
+            walletManager.walletImportCanMigrate = false
+            walletManager.walletImportErrorBackupPath = ""
+            walletManager.lastImportedWalletBackupPath = ""
+            walletManager.holdRestoreAndMigrate = false
+            walletManager.walletMigrationInProgress = false
+            walletManager.walletMigrationNeedsPassphrase = false
+            walletManager.walletMigrationError = ""
+        }
+    }
+
+    function test_modal_stays_busy_and_blocks_dismiss_during_import_migration() {
+        const modal = createTemporaryObject(modalComponent, this)
+        try {
+            walletManager.walletImportError = "The wallet appears to be a Legacy wallet, please use the wallet migration tool (migratewallet RPC or the GUI option)."
+            walletManager.walletImportCanMigrate = true
+            walletManager.walletImportErrorBackupPath = "/tmp/legacy.bak"
+            walletManager.holdRestoreAndMigrate = true
+
+            modal.openForImportError()
+            tryVerify(function() {
+                return modal.opened && modal.flow !== null
+                    && findChild(modal.flow, "walletImportErrorPage") !== null
+            })
+            const errorPage = findChild(modal.flow, "walletImportErrorPage")
+            const migrateButton = findChild(errorPage, "importWalletMigrateButton")
+            verify(migrateButton !== null)
+            compare(modal.busy, false)
+            compare(errorPage.showCloseButton, true)
+            compare(errorPage.showBackButton, true)
+
+            migrateButton.clicked()
+            compare(modal.busy, true)
+            compare(errorPage.showCloseButton, false)
+            compare(errorPage.showBackButton, false)
+
+            // Pressing Escape while migration runs must not dismiss the modal and hide failures.
+            keyClick(Qt.Key_Escape)
+            compare(modal.opened, true)
+            compare(modal.busy, true)
+
+            walletManager.walletMigrationInProgress = false
+            walletManager.walletMigrationNeedsPassphrase = false
+            walletManager.walletMigrationError = "Migration failed"
+            walletManager.walletImportMigrationFailed()
+
+            compare(modal.opened, true)
+            compare(modal.busy, false)
+            compare(errorPage.showCloseButton, true)
+            compare(findChild(errorPage, "importWalletMigrationErrorText").text, "Migration failed")
         } finally {
             walletManager.walletImportError = ""
             walletManager.walletImportCanMigrate = false

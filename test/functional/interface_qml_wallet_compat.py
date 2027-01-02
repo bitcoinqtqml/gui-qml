@@ -312,16 +312,29 @@ def legacy_restore_and_migration(harness, checkpoint):
     checkpoint("legacy backup requires migration without leaving a broken wallet")
     gui.click("importWalletMigrateButton")
     gui.wait_for_page("importWalletSuccessPage", timeout_ms=30000)
+    gui.wait_for_property("importWalletSuccessBackupPath", "visible", True)
+    migration_backup_path = gui.get_property("importWalletSuccessBackupPath", "text")
+    assert migration_backup_path.endswith(".legacy.bak"), (
+        f"Expected legacy backup path on completion page, got {migration_backup_path!r}"
+    )
+    assert os.path.isfile(migration_backup_path), (
+        f"Expected legacy backup copy to exist at {migration_backup_path!r}"
+    )
     gui.click("importWalletSuccessOverviewButton")
     gui.wait_for_property("walletBadge", "text", "legacy_import", timeout_ms=30000)
     verify_migrated_wallet(harness, "legacy_import", str(Path(harness.gui_wallets_path) / "legacy_import"))
     checkpoint("legacy backup restored and migrated in-app")
-    # A fresh GUI process leaves the import wizard and discovers the two closed
-    # legacy wallets through the same startup path used by an actual user.
+    # A fresh GUI process leaves the import wizard, reloads the migrated wallet
+    # from settings.json, and discovers the two closed legacy wallets through
+    # the same startup path used by an actual user.
     stop_gui_checked(harness)
     harness.start_gui()
     gui = harness.driver
     gui.wait_for_property("walletBadge", "loading", False, timeout_ms=30000)
+    reloaded_wallets = rpc_call(harness.gui_rpc_port, "listwallets")
+    assert "legacy_import" in reloaded_wallets, (
+        f"Expected migrated wallet legacy_import to reload on restart, got {reloaded_wallets}"
+    )
     for name in paths:
         verify_legacy_wallet_warning(harness.gui_rpc_port, name)
     select_wallet_for_migration(gui, "legacy_flow")

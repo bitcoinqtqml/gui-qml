@@ -27,8 +27,8 @@ OnboardingView {
     headingObjectName: "importWalletErrorTitle"
     subheadingObjectName: "importWalletErrorDescription"
     maximumContentWidth: 800
-    showBackButton: true
-    showCloseButton: modalView
+    showBackButton: !root.migrating
+    showCloseButton: modalView && !root.migrating
     primaryButtonText: root.canMigrate
         //: Primary button text shown while restoring and migrating a legacy wallet backup.
         ? (root.migrating ? qsTr("Migrating…")

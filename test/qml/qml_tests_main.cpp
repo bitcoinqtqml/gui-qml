@@ -4151,6 +4151,7 @@ class MockWalletManager : public QObject
     Q_PROPERTY(bool walletMigrationNeedsPassphrase MEMBER m_wallet_migration_needs_passphrase NOTIFY walletMigrationNeedsPassphraseChanged)
     Q_PROPERTY(QString lastImportedWalletName MEMBER m_last_imported_wallet_name NOTIFY lastImportedWalletInfoChanged)
     Q_PROPERTY(QString lastImportedWalletKeyScheme MEMBER m_last_imported_wallet_key_scheme NOTIFY lastImportedWalletInfoChanged)
+    Q_PROPERTY(QString lastImportedWalletBackupPath MEMBER m_last_imported_wallet_backup_path NOTIFY lastImportedWalletInfoChanged)
     Q_PROPERTY(QString lastSelectedWalletName READ lastSelectedWalletName NOTIFY lastSelectedWalletNameChanged)
     Q_PROPERTY(QString lastClosedWalletName READ lastClosedWalletName NOTIFY lastClosedWalletNameChanged)
     Q_PROPERTY(int closeWalletCalls READ closeWalletCalls NOTIFY closeWalletCallsChanged)
@@ -4225,6 +4226,7 @@ public:
     bool m_wallet_migration_needs_passphrase{false};
     QString m_last_imported_wallet_name;
     QString m_last_imported_wallet_key_scheme;
+    QString m_last_imported_wallet_backup_path;
     QObject* m_selected_wallet{nullptr};
     QList<QObject*> m_open_wallets;
     MockOpenWalletsModel* m_open_wallets_model{nullptr};
@@ -4419,7 +4421,13 @@ public:
         m_wallet_load_in_progress = false;
         Q_EMIT walletLoadInProgressChanged();
         m_wallet_import_error.clear();
+        m_wallet_import_can_migrate = false;
+        m_wallet_import_error_backup_path.clear();
         Q_EMIT walletImportErrorChanged();
+        m_restore_and_migrate_wallet_calls = 0;
+        m_last_restore_and_migrate_path.clear();
+        m_last_restore_and_migrate_passphrase.clear();
+        m_hold_restore_and_migrate = false;
         clearWalletCreateStatus();
         clearWalletMigrationStatus();
         m_wallet_migration_in_progress = false;
@@ -4431,6 +4439,7 @@ public:
         Q_EMIT walletImportInProgressChanged();
         m_last_imported_wallet_name.clear();
         m_last_imported_wallet_key_scheme.clear();
+        m_last_imported_wallet_backup_path.clear();
         m_retry_history_recovery_calls = 0;
         m_import_progress = -1;
         m_import_history_start = -1;

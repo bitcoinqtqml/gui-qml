@@ -684,6 +684,39 @@ TestCase {
         compare(shutdownSpy.count, 0)
     }
 
+    function test_exit_during_migration_asks_before_quitting() {
+        const window = createMain(true)
+        const popup = findChild(window, "quitDuringImportPopup")
+        try {
+            walletManager.walletMigrationInProgress = true
+
+            findChild(window, "desktopMenuActions").exit.trigger()
+            tryCompare(popup, "opened", true)
+            compare(shutdownSpy.count, 0)
+            compare(popup.title, "Quit while migrating?")
+            verify(popup.message.indexOf("migration") >= 0)
+            compare(quitDuringImportButton(popup, "quitDuringImportCancelButton").text, "Keep migrating")
+
+            quitDuringImportButton(popup, "quitDuringImportCancelButton").clicked()
+            tryCompare(popup, "opened", false)
+            compare(shutdownSpy.count, 0)
+
+            window.close()
+            tryCompare(popup, "opened", true)
+            walletManager.walletMigrationInProgress = false
+            tryCompare(popup, "opened", false)
+            compare(shutdownSpy.count, 0)
+
+            walletManager.walletMigrationInProgress = true
+            quitHandler.requestQuitForTest()
+            tryCompare(popup, "opened", true)
+            quitDuringImportButton(popup, "quitDuringImportConfirmButton").clicked()
+            compare(shutdownSpy.count, 1)
+        } finally {
+            walletManager.walletMigrationInProgress = false
+        }
+    }
+
     function test_background_import_failure_offers_details_without_interrupting() {
         const window = createMain(true)
         const modal = findChild(window, "walletCreationModal")

@@ -46,7 +46,7 @@ DialogPopup {
     horizontalPadding: 0
     closesOnPressOutside: false
     readonly property var flow: creationLoader.item
-    busy: !!flow && (flow.creatingWallet || flow.readyPending ||
+    busy: !!flow && (flow.creatingWallet || flow.migratingWallet || flow.readyPending ||
         (flow.currentItem && flow.currentItem.creatingWallet) ||
         (flow.currentItem && (flow.currentItem.objectName === "walletCreationReadyPage"
             || flow.currentItem.objectName === "externalWalletCreatedPage")))
